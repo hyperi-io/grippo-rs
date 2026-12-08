@@ -17672,3 +17672,22 @@ sha256 = "50b335f1cb836b920fa1089b9ef25d7b1923997de315775a5e9b0503d394d25a"
 tags = ["text"]
 unit = "line"
 keep = "extract lines grep user:secret"
+
+[[source]]
+id = "otrf-apt29"
+name = "OTRF Security Datasets, APT29 evaluation day 2"
+url = "https://github.com/OTRF/Security-Datasets"
+ref = "d9d40ef123d2c87d5d3df28c96bcab4f0faccc87"
+licence = "MIT"
+licence_read = "LICENSE (the README's licence heading says GPL-3.0, so the source stays local)"
+needs_notice = false
+mode = "local"
+fetch = "git"
+changes = "Local only. The day 2 host log unzipped, keeping the event records that hold `/user:`."
+
+[[source.file]]
+path = "datasets/compound/apt29/day2/apt29_evals_day2_manual.zip"
+sha256 = "377f8cba5db95a453a3ee8bd19f493efafc23724541482a4da99da28ee4665f9"
+tags = ["json"]
+unit = "line"
+keep = "extract lines grep /user:"

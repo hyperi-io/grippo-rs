@@ -2683,6 +2683,139 @@ fn a_non_ascii_keyword_gates_the_text_it_names() {
     assert_eq!(out, None);
 }
 
+/// The `net use` rule docs/scrub.md ships, read from the doc, masks the
+/// password after `/user:` in the APT29 day 2 records, as JSON and as raw
+/// text, and finds nothing in their Mimikatz lines, where a switch follows
+/// the user.
+#[test]
+fn the_documented_net_use_rule_masks_its_password() {
+    use crate::sub::scrub::shared_tests::corpus::{MANIFEST, lines, load};
+    const ID: &str = "windows-net-use-password";
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scrub.md"))
+        .unwrap();
+    let section = doc
+        .split("## Opt-in rules")
+        .nth(1)
+        .expect("an opt-in section");
+    let snippet = section
+        .split("```toml\n")
+        .nth(1)
+        .and_then(|s| s.split("```").next())
+        .expect("a toml block");
+    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    config
+        .rules
+        .extend(RuleConfig::from_toml(snippet).unwrap().rules);
+    let s = Scrubber::new(&config).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    // Built here so no credential literal sits in source.
+    let password = format!("V@m0s0rc0!{}", 2020);
+    let source = MANIFEST.iter().find(|s| s.id == "otrf-apt29").unwrap();
+    match load(source, &source.files[0]) {
+        None => println!("otrf-apt29 not in the cache: run scripts/corpus_fetch.py"),
+        Some(bytes) => {
+            let (mut net_use, mut cut) = (0, 0);
+            for (n, line) in lines(&bytes) {
+                let text = String::from_utf8_lossy(line);
+                let is_net_use = text.contains(" use y: ");
+                net_use += usize::from(is_net_use);
+                // A script cuts the command from a string with a count in front.
+                cut += usize::from(text.contains("00035net use y: "));
+                report.clear();
+                let json = s.scrub_json_with(line, &mut scratch, &mut report);
+                let json = String::from_utf8_lossy(json.as_deref().unwrap_or(line)).into_owned();
+                let found = report.count(ID, FindKind::Redacted);
+                report.clear();
+                let raw = s.scrub_text_with(line, &mut scratch, &mut report);
+                let raw = String::from_utf8_lossy(raw.as_deref().unwrap_or(line)).into_owned();
+                let raw_found = report.count(ID, FindKind::Redacted);
+                if is_net_use {
+                    assert!(!json.contains(&password) && found > 0, "{n}: {json}");
+                    assert!(!raw.contains(&password) && raw_found > 0, "{n}: {raw}");
+                } else {
+                    assert_eq!((found, raw_found), (0, 0), "{n}: {text}");
+                }
+            }
+            assert_eq!((net_use, cut), (9, 4));
+        }
+    }
+    // Hand-written supplements: what is no password, then the forms the
+    // records don't hold.
+    for (text, masked) in [
+        (r"net use \\srv\share /user:CORP\bob /persistent:no", None),
+        (r"net use x: \\srv\share /user:bob *", None),
+        (r"net use x: \\srv\share * /user:bob", None),
+        (r#"net use \\srv\ipc$ "" /user:"""#, None),
+        (r"net use x: \\srv\share && dir x:", None),
+        (r"net use x: \\srv\share 2>nul", None),
+        (r#"net use x: "\\srv\my share" s3cret"#, Some("s3cret")),
+        (
+            r#"{"c":"net use x: \"\\\\srv\\my share\" s3cret"}"#,
+            Some("s3cret"),
+        ),
+        (r"net use x: \\srv\share 1234 /user:bob", Some("1234")),
+        (r"net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
+        // The password before the user, as `net help use` lists it, or alone.
+        (r"net use x: \\srv\share s3cret /user:bob", Some("s3cret")),
+        (r"net use x: \\srv\share p4ss", Some("p4ss")),
+        (r"net use \\srv\ipc$ /u:CORP\bob p4ss", Some("p4ss")),
+        (
+            r"net use x: \\srv\share /user:bob \newSecret",
+            Some(r"\newSecret"),
+        ),
+        (
+            r#"NET.EXE use x: \\srv\s /user:bob "two words""#,
+            Some("two words"),
+        ),
+        (r"runas /user:bob cmd", None),
+        // A digit before a longer word that starts with `net` isn't the command.
+        (r"1netstat use x: \\srv\share /user:bob p4ss", None),
+        // It over-matches a name that ends in a digit and `net`.
+        (r"v2net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
+        // A password may start with a backslash, upper case after it too.
+        (
+            r"net use x: \\srv\share /user:bob \Secret123",
+            Some(r"\Secret123"),
+        ),
+        (
+            r"net use x: \\srv\share /user:bob \Tango1",
+            Some(r"\Tango1"),
+        ),
+        (
+            r#"{"c":"net use x: \\\\srv\\s /user:bob \\\\Secret1"}"#,
+            Some("Secret1"),
+        ),
+        // A command with no password doesn't reach into the next line.
+        ("net use x: /user:bob\necho hello", None),
+    ] {
+        report.clear();
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        match masked {
+            Some(value) => assert!(
+                !out.contains(value) && report.count(ID, FindKind::Redacted) == 1,
+                "{text}: {out}"
+            ),
+            None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
+        }
+    }
+    // A bare password ends at the next command or redirect.
+    for (text, kept) in [
+        (
+            r"net use x: \\srv\share /user:bob p@ss&echo done",
+            "&echo done",
+        ),
+        (r"net use x: \\srv\share p@ss>nul", ">nul"),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        assert!(
+            !out.contains("p@ss") && out.ends_with(kept),
+            "{text}: {out}"
+        );
+    }
+}
+
 /// A redaction rewrites the values it finds and leaves every other byte as it
 /// was, bytes that are not UTF-8 included, so what is lost doesn't depend on
 /// whether something was found.

@@ -28,6 +28,7 @@ scripts/windows_lab.py. It has no upstream, so --check only re-hashes its files.
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -36,6 +37,7 @@ import sys
 import tomllib
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -148,10 +150,13 @@ def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
     head N lines, or extract NAME [grep TEXT] [head N], grep keeping the
     records holding TEXT. Words split as a shell does, so TEXT can be quoted.
-    An upstream .gz is read unpacked. Packing for `gzip = true` is left to
-    the caller."""
+    An upstream .gz is read unpacked, and an upstream .zip as its members
+    joined. Packing for `gzip = true` is left to the caller."""
     if row["path"].endswith(".gz"):
         data = gzip.decompress(data)
+    if row["path"].endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            data = b"".join(z.read(name) for name in z.namelist())
     words = shlex.split(row["keep"])
     if words[0] == "all":
         if words[1:2] == ["drop"]:
