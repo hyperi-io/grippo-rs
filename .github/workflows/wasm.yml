@@ -22,8 +22,19 @@ permissions:
 
 jobs:
   wasm32-wasip2:
-    # The same rule as hyperi-ci's rust-ci: the org's Rust ARC runner while private, free once public.
-    runs-on: ${{ (github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'ubuntu-latest' || vars.GH_RUNNER_RUST || vars.GH_RUNNER_DEFAULT || 'ubuntu-latest' }}
+    # The runner hyperi-ci's rust-ci gives a Rust test job: the org map HYPERCI_RUNNERS, under the repo's HYPERCI_RUNNERS_OVERRIDE,
+    # sized by jobs.rust.test, else jobs.default.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
