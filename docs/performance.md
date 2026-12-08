@@ -732,6 +732,28 @@ The JSON splits find where a value closes by its brackets and quotes. They read 
 
 The Lf and NUL splits don't use it.
 
+`json_pointer` and the json-file container reach the same scan through each value's end. `pointer` is each record as the one element of `/records` in a document with a field before it, and `file` each record as the `log` string of a json-file line (8 Dec 2026, build host, 3 repeats, spread 0.00%):
+
+| Split | Instructions a record |
+| --- | --- |
+| `json_concat` | 3,014.5 |
+| `json_seq` | 3,300.1 |
+| `json_array` | 3,103.4 |
+| `json_pointer` | 3,851.2 |
+| json-file | 13,231.0 |
+
+`benches/framing.rs` frames 2,000 records of about 200 bytes whole, beside a memchr split of the same records one a line. The memchr arm finds the delimiters and does nothing else, so it is the floor, not a rival. Built with PGO and BOLT (`scripts/bench_optimised.py framing --features framing,format-cri --bolt`) and run on the quiet desktop pinned to a fast core after a warm-up, 8 Dec 2026:
+
+| Split | Framer | memchr |
+| --- | --- | --- |
+| `lf` | 13.7 GiB/s | 21.7 GiB/s |
+| `json_concat` | 4.1 GiB/s | 22.0 GiB/s |
+| `json_seq` | 3.5 GiB/s | 21.7 GiB/s |
+| `json_pointer` | 5.5 GiB/s | 22.2 GiB/s |
+| json-file | 1.8 GiB/s | 22.7 GiB/s |
+
+A JSON split runs at a fifth of the floor. The byte scan ran near 1 GB/s, unpinned. The json-file container reads each line's members to find `log` and `stream`, so it costs 4.4 times `json_concat`'s instructions.
+
 ## key=value delimiters of several bytes
 
 `KvConfig`'s pair delimiter and separator are strings, so a source can write `a::1 | b::2`. The key=value parser reads every byte of a line, so each step on the way there was benched against the parser before it (27 Nov 2026, `parser.kv` in the costs bench, the old and new binaries run back to back), ns:
