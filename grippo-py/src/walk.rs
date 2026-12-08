@@ -19,7 +19,6 @@
 //! own `scrub_value`, which reads the key paths this walk writes.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 
 use grippo::scrub::field::{CredentialMatcher, Spellings};
 use grippo::scrub::{Report, ScrubScratch, Scrubber};
@@ -35,6 +34,216 @@ use serde_json::{Map, Number, Value};
 use crate::fields::readable;
 
 const ELIDED: &str = "<elided>";
+
+/// A placeholder the walk writes in a value's place, by why.
+#[derive(Clone, Copy)]
+enum StandIn {
+    Strings,
+    Nodes,
+    Depth,
+    Cycle,
+    Unprintable,
+    DuplicateKeys,
+}
+
+const KINDS: [&str; 6] = [
+    "max_strings",
+    "max_nodes",
+    "max_depth",
+    "cycle",
+    "unprintable",
+    "duplicate_keys",
+];
+
+/// One step from a container to what it holds.
+enum Step {
+    Key(Box<str>),
+    Index(usize),
+}
+
+/// A [`Step`] borrowed from the record [`StandIns::locate`] reads.
+#[derive(Clone, Copy)]
+enum StepIn<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+/// A step and the edge it follows, `None` for one from the root.
+struct Edge {
+    up: Option<usize>,
+    step: Step,
+}
+
+/// A placeholder in the record before the scrub: the edge to its string,
+/// `None` for the root, and the string's address. A placeholder key's edge is
+/// the key itself.
+struct Spot {
+    edge: Option<usize>,
+    at: usize,
+    kind: StandIn,
+}
+
+/// One step on the path [`StandIns::locate`] reads, and its edge once copied.
+type PathStep<'a> = (StepIn<'a>, Option<usize>);
+
+/// The placeholders a walk wrote, each by the address of its string and its
+/// text, then by where [`StandIns::locate`] found each in the record. Spots
+/// share their edges, so a key above many placeholders is copied once.
+#[derive(Default)]
+pub struct StandIns {
+    wrote: Vec<(usize, Box<str>, StandIn)>,
+    edges: Vec<Edge>,
+    spots: Vec<Spot>,
+}
+
+impl StandIns {
+    fn note(&mut self, text: &str, kind: StandIn) {
+        self.wrote.push((text.as_ptr().addr(), text.into(), kind));
+    }
+
+    /// Finds each placeholder in `record`, the record before the scrub.
+    pub fn locate(&mut self, record: &Value) {
+        let Self {
+            wrote,
+            edges,
+            spots,
+        } = self;
+        if wrote.is_empty() {
+            return;
+        }
+        let mut wrote: Vec<(usize, &str, StandIn)> = wrote
+            .iter()
+            .map(|(at, text, kind)| (*at, &**text, *kind))
+            .collect();
+        // Stable, so of two placeholders at one freed address the later is last.
+        wrote.sort_by_key(|&(at, ..)| at);
+        // Most strings open with a byte no placeholder does and are passed over.
+        let mut firsts = [false; 256];
+        for &(_, text, _) in &wrote {
+            if let Some(&b) = text.as_bytes().first() {
+                firsts[usize::from(b)] = true;
+            }
+        }
+        let found = |text: &str| {
+            let &first = text.as_bytes().first()?;
+            if !firsts[usize::from(first)] {
+                return None;
+            }
+            let at = text.as_ptr().addr();
+            let end = wrote.partition_point(|&(written, ..)| written <= at);
+            let &(written, placeholder, kind) = wrote.get(end.checked_sub(1)?)?;
+            (written == at && text == placeholder).then_some((at, kind))
+        };
+        let mut path: Vec<PathStep<'_>> = Vec::new();
+        let mut todo: Vec<(usize, Option<PathStep<'_>>, &Value)> = vec![(0, None, record)];
+        while let Some((depth, step, node)) = todo.pop() {
+            path.truncate(depth);
+            path.extend(step);
+            match node {
+                Value::String(text) => {
+                    if let Some((at, kind)) = found(text) {
+                        let edge = copy_path(edges, &mut path);
+                        spots.push(Spot { edge, at, kind });
+                    }
+                }
+                Value::Array(items) => todo.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| (path.len(), Some((StepIn::Index(i), None)), item)),
+                ),
+                Value::Object(map) => {
+                    for (key, item) in map {
+                        let mut step: PathStep<'_> = (StepIn::Key(key), None);
+                        if let Some((at, kind)) = found(key) {
+                            path.push(step);
+                            step.1 = copy_path(edges, &mut path);
+                            path.pop();
+                            spots.push(Spot {
+                                edge: step.1,
+                                at,
+                                kind,
+                            });
+                        }
+                        todo.push((path.len(), Some(step), item));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `(kind, count)` for each kind of placeholder `value`, the scrubbed
+    /// output, still holds where [`StandIns::locate`] found it, in `KINDS`
+    /// order. A mask is a string of its own, so one never counts. A
+    /// placeholder under a key the scrub renames isn't counted.
+    pub fn rows(&self, value: &Value) -> Vec<(&'static str, u32)> {
+        // An edge comes after the edge it follows, so one pass finds each once.
+        let mut found: Vec<Option<(Option<&str>, &Value)>> = Vec::with_capacity(self.edges.len());
+        for edge in &self.edges {
+            let node = match edge.up {
+                None => Some(value),
+                Some(up) => found[up].map(|(_, node)| node),
+            };
+            let here = match (&edge.step, node) {
+                (Step::Key(key), Some(Value::Object(map))) => map
+                    .get_key_value(&**key)
+                    .map(|(name, item)| (Some(name.as_str()), item)),
+                (Step::Index(i), Some(Value::Array(items))) => {
+                    items.get(*i).map(|item| (None, item))
+                }
+                _ => None,
+            };
+            found.push(here);
+        }
+        let mut counts = [0_u32; KINDS.len()];
+        for spot in &self.spots {
+            let is_it = |text: &str| text.as_ptr().addr() == spot.at;
+            let (name, node) = match spot.edge {
+                None => (None, Some(value)),
+                Some(id) => found[id].map_or((None, None), |(name, node)| (name, Some(node))),
+            };
+            // The scrub's `replace` builds each rewrite before it drops the value
+            // it replaces, so a rewrite at this path never has the placeholder's address.
+            if name.is_some_and(is_it) || matches!(node, Some(Value::String(text)) if is_it(text)) {
+                counts[spot.kind as usize] += 1;
+            }
+        }
+        KINDS
+            .into_iter()
+            .zip(counts)
+            .filter(|&(_, n)| n > 0)
+            .collect()
+    }
+}
+
+/// The edge at the end of `path`, copying each step on it not yet copied.
+/// The copied steps are a prefix of `path`, so only the rest is read.
+fn copy_path(edges: &mut Vec<Edge>, path: &mut [PathStep<'_>]) -> Option<usize> {
+    let copied = path.iter().rposition(|(_, edge)| edge.is_some());
+    let mut up = copied.and_then(|i| path[i].1);
+    let start = copied.map_or(0, |i| i + 1);
+    for (step, edge) in &mut path[start..] {
+        let id = *edge.get_or_insert_with(|| {
+            let step = match *step {
+                StepIn::Key(key) => Step::Key(key.into()),
+                StepIn::Index(i) => Step::Index(i),
+            };
+            edges.push(Edge { up, step });
+            edges.len() - 1
+        });
+        up = Some(id);
+    }
+    up
+}
+
+/// Where a container's reading starts, so a container elided whole drops
+/// the tokens and placeholders read inside it.
+#[derive(Clone, Copy)]
+struct Mark {
+    tokens: usize,
+    stand_ins: usize,
+}
 
 /// How far a walk reads, and what it renders a non-JSON value with.
 pub struct Limits<'py> {
@@ -74,9 +283,10 @@ struct Walk<'a, 'py> {
     /// Above zero while a credential's value is read for its token, which
     /// charges nothing and pairs nothing.
     held: usize,
-    /// A budget left part of the container being read unread, so it and
-    /// every container holding it, short of the record, are elided whole.
-    cut: bool,
+    /// The budget that left part of the container being read unread, so it
+    /// and every container holding it, short of the record, are elided whole.
+    cut: Option<StandIn>,
+    stand_ins: StandIns,
     /// The containers being read, by address.
     open: Vec<usize>,
     /// The key path to the value being read, as `scrub_value` reads it.
@@ -106,8 +316,8 @@ struct Token {
     held: Value,
 }
 
-/// `value` as JSON for `scrubber`'s `scrub_value`. A dict is a record: its
-/// own keys and string values are never elided.
+/// `value` as JSON for `scrubber`'s `scrub_value`, and the placeholders it
+/// holds. A dict is a record: its own keys and string values are never elided.
 ///
 /// # Errors
 ///
@@ -120,14 +330,15 @@ pub fn to_json<'py>(
     scrubber: &Scrubber,
     scratch: &mut ScrubScratch,
     report: &mut Report,
-) -> PyResult<Value> {
+) -> PyResult<(Value, StandIns)> {
     let mut walk = Walk {
         default: limits.default,
         max_depth: limits.max_depth,
         budget: limits.max_strings,
         nodes: limits.max_nodes,
         held: 0,
-        cut: false,
+        cut: None,
+        stand_ins: StandIns::default(),
         open: Vec::new(),
         keys: Vec::new(),
         credentials,
@@ -139,17 +350,17 @@ pub fn to_json<'py>(
         fatal: None,
     };
     let mut json = match value.cast::<PyDict>() {
-        Ok(dict) => walk.record(dict).unwrap_or_else(|e| {
-            walk.stand_in(e);
-            Value::String(unprintable(value))
-        }),
+        Ok(dict) => walk
+            .record(dict)
+            .unwrap_or_else(|e| walk.unprintable(e, value)),
         Err(_) => walk.value(value, 0, "", false),
     };
+    walk.cut = None;
     if let Some(fatal) = walk.fatal.take() {
         return Err(fatal);
     }
     walk.settle(&mut json);
-    Ok(json)
+    Ok((json, walk.stand_ins))
 }
 
 impl<'py> Walk<'_, 'py> {
@@ -160,10 +371,45 @@ impl<'py> Walk<'_, 'py> {
             let key = self.key(&key, &item, "");
             let value = self.under(&key, &item, 0);
             // A record's own members are all read, so a cut ends at its value.
-            self.cut = false;
+            self.cut = None;
             alike |= put(&mut out, key.name, value);
         }
-        Ok(closed_if(alike, out))
+        let read = closed_if(alike, out);
+        if alike {
+            self.stand_ins.wrote.clear();
+            self.note_marker(&read, StandIn::DuplicateKeys);
+        }
+        Ok(read)
+    }
+
+    /// Notes the placeholder `marker` holds: a string, a list's one item or
+    /// an object's one key.
+    fn note_marker(&mut self, marker: &Value, kind: StandIn) {
+        let text = match marker {
+            Value::String(text) => Some(text),
+            Value::Array(items) => items.first().and_then(|item| match item {
+                Value::String(text) => Some(text),
+                _ => None,
+            }),
+            Value::Object(map) => map.keys().next(),
+            _ => None,
+        };
+        if let Some(text) = text {
+            self.stand_ins.note(text, kind);
+        }
+    }
+
+    /// The string `text` as a placeholder of `kind`.
+    fn stand_in_text(&mut self, text: String, kind: StandIn) -> Value {
+        self.stand_ins.note(&text, kind);
+        Value::String(text)
+    }
+
+    const fn mark(&self) -> Mark {
+        Mark {
+            tokens: self.tokens.len(),
+            stand_ins: self.stand_ins.wrote.len(),
+        }
     }
 
     /// The value `key` holds: whole for a credential, for its token.
@@ -183,9 +429,11 @@ impl<'py> Walk<'_, 'py> {
             .cast::<PyString>()
             .map_or_else(|_| key.str().ok().map(|s| lossy(&s)), |s| Some(lossy(s)));
         let Some(raw) = raw else {
+            let name = unprintable(key);
+            self.stand_ins.note(&name, StandIn::Unprintable);
             return Key {
                 raw: String::new(),
-                name: unprintable(key),
+                name,
                 printable: false,
                 credential: false,
             };
@@ -221,10 +469,24 @@ impl<'py> Walk<'_, 'py> {
         if self.fatal.is_some() {
             return Value::Null;
         }
+        let mark = self.mark();
         self.read(value, depth, parent, entry).unwrap_or_else(|e| {
-            self.stand_in(e);
-            Value::String(unprintable(value))
+            self.rewind(mark);
+            self.unprintable(e, value)
         })
+    }
+
+    /// Drops the tokens and placeholders read since `mark`, whose strings are
+    /// gone, so another string reusing an address isn't counted.
+    fn rewind(&mut self, mark: Mark) {
+        self.tokens.truncate(mark.tokens);
+        self.stand_ins.wrote.truncate(mark.stand_ins);
+    }
+
+    /// `<unprintable TYPE>` for `value`, which raised `err`.
+    fn unprintable(&mut self, err: PyErr, value: &Bound<'py, PyAny>) -> Value {
+        self.stand_in(err);
+        self.stand_in_text(unprintable(value), StandIn::Unprintable)
     }
 
     /// Keeps `err` to end the walk unless it is an `Exception` other than
@@ -276,7 +538,7 @@ impl<'py> Walk<'_, 'py> {
         if self.charge(nested) {
             Value::String(text)
         } else {
-            self.cut = true;
+            self.cut = Some(StandIn::Strings);
             Value::String(ELIDED.to_owned())
         }
     }
@@ -297,8 +559,16 @@ impl<'py> Walk<'_, 'py> {
         }
     }
 
-    const fn spent(&self) -> bool {
-        self.held == 0 && matches!(self.budget, Some(0))
+    /// The budget that stops the next value inside a container, taking one
+    /// from the node budget when none does.
+    const fn exhausted(&mut self) -> Option<StandIn> {
+        if self.held == 0 && matches!(self.budget, Some(0)) {
+            Some(StandIn::Strings)
+        } else if self.node() {
+            None
+        } else {
+            Some(StandIn::Nodes)
+        }
     }
 
     /// Take one value inside a container from the node budget, a credential's
@@ -322,11 +592,11 @@ impl<'py> Walk<'_, 'py> {
         entry: bool,
     ) -> PyResult<Value> {
         if depth >= self.max_depth {
-            return Ok(Value::String("<depth limit>".to_owned()));
+            return Ok(self.stand_in_text("<depth limit>".to_owned(), StandIn::Depth));
         }
         let at = value.as_ptr().addr();
         if self.open.contains(&at) {
-            return Ok(Value::String("<cycle>".to_owned()));
+            return Ok(self.stand_in_text("<cycle>".to_owned(), StandIn::Cycle));
         }
         self.open.push(at);
         let out = match value.cast::<PyDict>() {
@@ -345,21 +615,21 @@ impl<'py> Walk<'_, 'py> {
     ) -> PyResult<Value> {
         let entries = dict.copy()?;
         let len = entries.len();
-        let tokens = self.tokens.len();
+        let mark = self.mark();
         let mut out = Map::new();
         let mut alike = false;
         for (key, item) in entries.iter() {
-            if self.spent() || !self.node() {
-                self.cut = true;
+            self.cut = self.exhausted();
+            if self.cut.is_some() {
                 break;
             }
             let key = self.key(&key, &item, parent);
             if key.printable && !self.charge(true) {
-                self.cut = true;
+                self.cut = Some(StandIn::Strings);
                 break;
             }
             let value = self.under(&key, &item, depth);
-            if self.cut {
+            if self.cut.is_some() {
                 break;
             }
             alike |= put(&mut out, key.name, value);
@@ -369,7 +639,7 @@ impl<'py> Walk<'_, 'py> {
             Value::Object(Map::from_iter([(ELIDED.to_owned(), more)]))
         };
         let read = closed_if(alike, out);
-        Ok(self.close(tokens, alike, read, elided))
+        Ok(self.close(mark, alike, read, elided))
     }
 
     fn sequence(
@@ -381,12 +651,12 @@ impl<'py> Walk<'_, 'py> {
     ) -> PyResult<Value> {
         let tuple = value.is_instance_of::<PyTuple>();
         let len = value.len()?;
-        let tokens = self.tokens.len();
+        let mark = self.mark();
         let elided = || Value::Array(vec![Value::String(format!("<elided: {len} more items>"))]);
         if len == 2 && (entry || tuple) {
             let (name, held) = (value.get_item(0)?, value.get_item(1)?);
             if let Some(pair) = self.pair(&name, &held, depth, parent, entry) {
-                return Ok(self.close(tokens, false, pair, elided));
+                return Ok(self.close(mark, false, pair, elided));
             }
         }
         // Items are read one at a time, so a list far past the budget is
@@ -396,34 +666,41 @@ impl<'py> Walk<'_, 'py> {
             .map_or(len, |left| len.min(left.saturating_add(1)));
         let mut out = Vec::with_capacity(room);
         for item in value.try_iter()? {
-            if self.spent() || !self.node() {
-                self.cut = true;
+            self.cut = self.exhausted();
+            if self.cut.is_some() {
                 break;
             }
             out.push(self.value(&item?, depth, parent, true));
-            if self.cut {
+            if self.cut.is_some() {
                 break;
             }
         }
-        Ok(self.close(tokens, false, Value::Array(out), elided))
+        Ok(self.close(mark, false, Value::Array(out), elided))
     }
 
     /// A list or object as `read` holds it, or `elided` when a budget cut it,
     /// so no value goes out without the members that give it meaning. The cut
     /// stays set, for the container holding this one. One elided, or `alike`
-    /// for duplicate keys, drops the tokens read inside it, `tokens` on, as
-    /// their strings are gone and another may reuse an address.
+    /// for duplicate keys, drops the tokens and placeholders read inside it,
+    /// from `mark` on, as their strings are gone and another may reuse an
+    /// address.
     fn close(
         &mut self,
-        tokens: usize,
+        mark: Mark,
         alike: bool,
         read: Value,
         elided: impl FnOnce() -> Value,
     ) -> Value {
-        if self.cut || alike {
-            self.tokens.truncate(tokens);
+        if self.cut.is_none() && !alike {
+            return read;
         }
-        if self.cut { elided() } else { read }
+        self.rewind(mark);
+        let (out, kind) = match self.cut {
+            Some(cause) => (elided(), cause),
+            None => (read, StandIn::DuplicateKeys),
+        };
+        self.note_marker(&out, kind);
+        out
     }
 
     /// `[name, value]` when `name`, a `str` or latin-1 `bytes`, is a
@@ -503,7 +780,7 @@ impl<'py> Walk<'_, 'py> {
         if self.tokens.is_empty() {
             return;
         }
-        let mut done: HashMap<usize, Value> = HashMap::new();
+        let mut done: Vec<(usize, Option<Value>)> = Vec::with_capacity(self.tokens.len());
         for token in std::mem::take(&mut self.tokens) {
             let path: Vec<&str> = token.path.iter().map(String::as_str).collect();
             let out = self.scrubber.scrub_record_field_with(
@@ -516,13 +793,20 @@ impl<'py> Walk<'_, 'py> {
             let value = out.map_or(token.held, |out| {
                 Value::String(String::from_utf8_lossy(&out).into_owned())
             });
-            done.insert(token.at, value);
+            done.push((token.at, Some(value)));
         }
+        // Stable, so of two tokens at one freed address the later is last.
+        done.sort_by_key(|&(at, _)| at);
         let mut todo = vec![json];
         while let Some(node) = todo.pop() {
             match node {
                 Value::String(s) => {
-                    if let Some(value) = done.remove(&s.as_ptr().addr()) {
+                    let at = s.as_ptr().addr();
+                    let end = done.partition_point(|&(token, _)| token <= at);
+                    if let Some((token, value)) = end.checked_sub(1).and_then(|i| done.get_mut(i))
+                        && *token == at
+                        && let Some(value) = value.take()
+                    {
                         *node = value;
                     }
                 }
@@ -535,11 +819,9 @@ impl<'py> Walk<'_, 'py> {
 }
 
 /// Insert `value` under `name`, `true` when a key read the same way is there
-/// already, as `1` and `"1"` are. `<elided>` names many on purpose.
+/// already, as `1` and `"1"` are.
 fn put(out: &mut Map<String, Value>, name: String, value: Value) -> bool {
-    let alike = name != ELIDED && out.contains_key(&name);
-    out.insert(name, value);
-    alike
+    out.insert(name, value).is_some()
 }
 
 /// `out`, or `<duplicate keys>` in its place when two of its keys read

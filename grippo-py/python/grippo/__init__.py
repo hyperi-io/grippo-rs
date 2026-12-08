@@ -14,7 +14,7 @@ Up to 9 times faster than the stock Rust regex.
 import importlib.metadata as _metadata
 
 from grippo._errors import GrippoError, PanicError, Refusal
-from grippo._rows import Count, RuleId, Skipped
+from grippo._rows import Count, RuleId, Skipped, StandIn
 from grippo._grippo import (
     FIELD_NAMES,
     FIELD_RULE,
@@ -71,6 +71,7 @@ __all__ = [
     "ScrubRules",
     "Scrubber",
     "Skipped",
+    "StandIn",
     "StrMatcher",
     "ValueProgram",
     "is_credential_name",

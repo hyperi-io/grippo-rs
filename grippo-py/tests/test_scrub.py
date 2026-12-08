@@ -16,7 +16,8 @@ import random
 import re
 import threading
 import tomllib
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -910,6 +911,13 @@ class Boom:
         raise RuntimeError("no")
 
 
+class ElidedName:
+    """A key that reads as `<elided>`."""
+
+    def __str__(self) -> str:
+        return "<elided>"
+
+
 class Colour(StrEnum):
     """A str value of its own type."""
 
@@ -1089,14 +1097,105 @@ WALK_CASES: list[tuple[str, Callable[[], object], object]] = [
 ]
 
 
+PLACEHOLDERS = {"<depth limit>": "max_depth", "<cycle>": "cycle", "<duplicate keys>": "duplicate_keys"}
+
+
+def placeholders(value: object, elided: str) -> Counter[str]:
+    """The placeholders `value` holds by kind, an elided container as `elided`."""
+    found: Counter[str] = Counter()
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            if "<elided>" in v:
+                found[elided] += 1
+                continue
+            found["unprintable"] += sum(k.startswith("<unprintable ") for k in v)
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            if len(v) == 1 and isinstance(v[0], str) and v[0].startswith("<elided: "):
+                found[elided] += 1
+                continue
+            todo.extend(v)
+        elif isinstance(v, str):
+            kind = PLACEHOLDERS.get(v, "unprintable" if v.startswith("<unprintable ") else "")
+            found[kind] += bool(kind)
+    return +found
+
+
+def assert_stand_ins(report: grippo.Report, want: object, elided: str = "max_strings") -> None:
+    rows = report.stand_ins()
+    assert all(n > 0 for _, n in rows), rows
+    assert Counter(dict(rows)) == placeholders(want, elided)
+
+
 @pytest.mark.parametrize(
     ("build", "want"), [c[1:] for c in WALK_CASES], ids=[c[0] for c in WALK_CASES]
 )
 def test_scrub_value_walks_as_the_log_field_walker_does(
     build: Callable[[], object], want: object
 ) -> None:
-    out, _ = grippo.Scrubber(layers=["field"]).scrub_value(build())
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(build())
     assert out == want
+    assert_stand_ins(report, want)
+
+
+class BreaksAfterBoom(list[object]):
+    """Yields a `Boom`, then raises."""
+
+    def __iter__(self) -> Iterator[object]:
+        yield Boom()
+        raise RuntimeError("no")
+
+
+def test_a_list_that_raises_counts_only_its_own_placeholder() -> None:
+    # The caller's string reads as the dropped child placeholder and may reuse its address.
+    record = {"a": BreaksAfterBoom([0]), "b": "<unprintable Boom>"}
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record)
+    assert out == {"a": "<unprintable BreaksAfterBoom>", "b": "<unprintable Boom>"}
+    assert report.stand_ins() == [("unprintable", 1)]
+
+
+def cyclic(build: Callable[[dict[str, object]], dict[str, object]]) -> dict[str, object]:
+    """Return `{"a": d}`, `d` a dict `build` fills with references back to `d`."""
+    held: dict[str, object] = {}
+    held.update(build(held))
+    return {"a": held}
+
+
+@pytest.mark.parametrize(
+    ("build", "want", "rows"),
+    [
+        (
+            lambda r: {"password": r, "token": Boom(), "secret": r, "keep": r, "b": "<cycle>"},
+            {"password": T, "token": T, "secret": T, "keep": "<cycle>", "b": "<cycle>"},
+            [("cycle", 1)],
+        ),
+        (
+            lambda r: {"l": [r, ("password", r), r]},
+            {"l": ["<cycle>", ["password", T], "<cycle>"]},
+            [("cycle", 2)],
+        ),
+        (lambda r: {"bob@example.com": r}, {"[EMAIL_REDACTED]": "<cycle>"}, []),
+    ],
+    ids=["masks-take-freed-addresses", "list-indices", "renamed-key-undercounts"],
+)
+def test_stand_ins_counts_placeholders_where_the_walk_wrote_them(
+    build: Callable[[dict[str, object]], dict[str, object]],
+    want: object,
+    rows: list[tuple[str, int]],
+) -> None:
+    out, report = grippo.Scrubber().scrub_value(cyclic(build))
+    assert out == {"a": want}
+    assert report.stand_ins() == rows
+
+
+def test_placeholders_under_one_long_deep_path_share_it() -> None:
+    # Copied or walked once per placeholder, the path would take 10,000 x 100 KB.
+    record = cyclic(lambda r: {"k" * 100_000: nested(20, [r] * 10_000)})
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record, max_strings=None)
+    assert out == {"a": {"k" * 100_000: nested(20, ["<cycle>"] * 10_000)}}
+    assert report.stand_ins() == [("cycle", 10_000)]
 
 
 def test_scrub_value_keeps_the_key_order() -> None:
@@ -1230,13 +1329,20 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
         ({"a": [1] * 100}, {"max_nodes": None}, {"a": [1] * 100}),
         ({"a": {1: "x", "1": "y"}}, {}, {"a": "<duplicate keys>"}),
         ({1: "x", "1": "y"}, {}, "<duplicate keys>"),
+        ({"<elided>": Boom(), ElidedName(): 1}, {}, "<duplicate keys>"),
+        ({"a": {"<elided>": Boom(), ElidedName(): 1}}, {}, {"a": "<duplicate keys>"}),
+        # A placeholder the field rule masks leaves the output and the counts.
+        ({"password": Boom()}, {}, {"password": FIELD_MASK}),
+        ({"password": {"a": nested(70, 1)}}, {"max_strings": None}, {"password": FIELD_MASK}),
     ],
 )
 def test_the_limits_are_options(
     record: object, options: dict[str, object], want: object
 ) -> None:
-    out, _ = grippo.Scrubber(layers=["field"]).scrub_value(record, **options)
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record, **options)
     assert out == want
+    nodes = isinstance(options.get("max_nodes"), int)
+    assert_stand_ins(report, want, "max_nodes" if nodes else "max_strings")
 
 
 def test_a_value_that_shares_its_parts_is_read_within_the_node_budget() -> None:
