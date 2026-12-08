@@ -29,9 +29,15 @@ use std::fmt::Write as _;
 
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
+use super::written::{Held, Written};
 use super::{
-    FieldException, FieldLayer, Layer, Report, Role, Scope, ScrubScratch, Scrubber, role_of,
+    FieldException, FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber,
+    role_of,
 };
+
+/// The values a [`super::LogFp`] exemption left in one event's value, by the
+/// event's index and place.
+type HeldIn<P> = (usize, P, Vec<Held>);
 
 /// What a value is, as far as the rules care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +311,7 @@ impl Scrubber {
             &mut credential,
         );
         let mut edits: Vec<(usize, P, Vec<u8>)> = Vec::new();
+        let mut held: Vec<HeldIn<P>> = Vec::new();
         let names = std::mem::take(&mut scratch.unit_names);
         let done = self.scrub_linked(
             events,
@@ -312,8 +319,8 @@ impl Scrubber {
             scratch,
             report,
             |i, at, out| edits.push((i, at, out)),
-            &mut stack,
-            &mut path,
+            &mut held,
+            (&mut stack, &mut path),
         );
         scratch.unit_names = names;
         scratch.stack = stack;
@@ -323,7 +330,11 @@ impl Scrubber {
         if self.keys_hold_secret(events, &left, scratch) {
             return Err(Malformed);
         }
-        let mut keys = self.key_edits(events, &left, scratch, report)?.into_iter();
+        let keys = self.key_edits(events, &left, scratch, report)?;
+        if !held.is_empty() {
+            self.settle_held((events, values), &mut edits, &keys, held, report)?;
+        }
+        let mut keys = keys.into_iter();
         let mut key = keys.next();
         for (i, at, out) in edits {
             while let Some((_, key_at, name)) = key.take_if(|(k, ..)| *k <= i) {
@@ -334,6 +345,70 @@ impl Scrubber {
         }
         for (_, key_at, name) in key.into_iter().chain(keys) {
             masked(key_at, name, Part::Key);
+        }
+        Ok(())
+    }
+
+    /// Masks each value an exemption left that a token the walk wrote, in
+    /// any value or key, makes sensitive, as a second scrub reads them in
+    /// its unit, and counts the rest as [`FindKind::LogFp`]. `edits`, by
+    /// event in order, gains or changes the values masked. A token written
+    /// here can make another value sensitive, so it reads again until none
+    /// is masked.
+    fn settle_held<'a, P: Copy>(
+        &self,
+        (events, values): (&[Event<'a, P>], &impl Values<'a, P>),
+        edits: &mut Vec<(usize, P, Vec<u8>)>,
+        keys: &[(usize, P, Vec<u8>)],
+        mut held: Vec<HeldIn<P>>,
+        report: &mut Report,
+    ) -> Result<(), Malformed> {
+        loop {
+            // Each entry of `held` with values to mask, by its place there.
+            let mut masked: Vec<(usize, Vec<Held>)> = Vec::new();
+            {
+                let tokens: Vec<Cow<'_, str>> = edits
+                    .iter()
+                    .chain(keys)
+                    .map(|(.., out)| String::from_utf8_lossy(out))
+                    .collect();
+                if tokens.is_empty() {
+                    break;
+                }
+                for (j, (.., left)) in held.iter_mut().enumerate() {
+                    let (now, kept) = self.vetoed(&tokens, std::mem::take(left));
+                    *left = kept;
+                    if !now.is_empty() {
+                        masked.push((j, now));
+                    }
+                }
+            }
+            if masked.is_empty() {
+                break;
+            }
+            for (j, mut now) in masked {
+                let (index, at, left) = &mut held[j];
+                now.sort_unstable_by_key(|h| (h.span.start, h.span.end));
+                let slot = edits.binary_search_by_key(index, |(i, ..)| *i);
+                let current = match slot {
+                    Ok(s) => std::mem::take(&mut edits[s].2),
+                    Err(_) => value_bytes(&events[*index], values).ok_or(Malformed)?,
+                };
+                let mut written = Written::holding(std::mem::take(left));
+                let out = self.write_held(&current, now, &mut written, report);
+                *left = written.held;
+                for row in written.spent {
+                    report.add(row, FindKind::LogFp);
+                }
+                match slot {
+                    Ok(s) => edits[s].2 = out,
+                    Err(s) => edits.insert(s, (*index, *at, out)),
+                }
+            }
+            report.set_changed();
+        }
+        for h in held.into_iter().flat_map(|(.., left)| left) {
+            report.add(h.row, FindKind::LogFp);
         }
         Ok(())
     }
@@ -385,8 +460,9 @@ impl Scrubber {
 
     /// [`Scrubber::scrub_events`] once `events` are linked and their pairs
     /// marked, with `lens` and `path` as working space. `masked` gets each
-    /// value replaced by its event's index. `names` are the record's names
-    /// and other text outside its events.
+    /// value replaced by its event's index, and `held` each value's
+    /// exemptions, to settle once every value is read. `names` are the
+    /// record's names and other text outside its events.
     #[allow(clippy::too_many_arguments, reason = "the walk's working buffers")]
     fn scrub_linked<'a, 'e, P: Copy>(
         &self,
@@ -395,8 +471,8 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
         mut masked: impl FnMut(usize, P, Vec<u8>),
-        lens: &mut Vec<usize>,
-        path: &mut Vec<&'e str>,
+        held: &mut Vec<HeldIn<P>>,
+        (lens, path): (&mut Vec<usize>, &mut Vec<&'e str>),
     ) -> Result<(), Malformed> {
         // The path's length after the event at each depth.
         lens.clear();
@@ -404,7 +480,7 @@ impl Scrubber {
             unit_text(events, values, out);
             names.write(out);
         };
-        let unit = RecordUnit::new(&fill);
+        let unit = RecordUnit::deferred(&fill);
         // The context of the event and each container above it.
         let mut context: Vec<InForce<'e>> = Vec::new();
         // Each credential list or object opened for an exception below it, by
@@ -547,6 +623,7 @@ impl Scrubber {
                     out
                 }
             };
+            hold(held, index, e.pos, unit.take_held());
             if let Some(out) = out {
                 masked(index, e.pos, out);
             }
@@ -1258,6 +1335,27 @@ pub(super) fn unit_text<'a, P: Copy>(
             }
             ValueKind::Null | ValueKind::List | ValueKind::Map => {}
         }
+    }
+}
+
+/// Adds `left`, the values an exemption left in event `index`, to `held`.
+fn hold<P>(held: &mut Vec<HeldIn<P>>, index: usize, at: P, left: Vec<Held>) {
+    if !left.is_empty() {
+        held.push((index, at, left));
+    }
+}
+
+/// The bytes of `e`'s string or scalar as the walk scrubbed them, `None` for
+/// any other value or one that doesn't read.
+fn value_bytes<'a, P: Copy>(e: &Event<'a, P>, values: &impl Values<'a, P>) -> Option<Vec<u8>> {
+    match e.kind {
+        ValueKind::Str => values.bytes(e.pos).map(Cow::into_owned),
+        ValueKind::Scalar => {
+            let mut number = String::new();
+            values.scalar(e.pos, &mut number)?;
+            Some(number.into_bytes())
+        }
+        ValueKind::Null | ValueKind::List | ValueKind::Map => None,
     }
 }
 

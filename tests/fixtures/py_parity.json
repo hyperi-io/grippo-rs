@@ -81,6 +81,10 @@
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
       },
+      "jc/tests/fixtures/generic/authorized_keys--key-type-names.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
       "logtriage/samples/aws-config/benign/aws_config_normal.json": {
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
