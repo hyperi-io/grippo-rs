@@ -527,13 +527,20 @@ fn an_unwind_returns_the_scratch() {
 #[test]
 fn what_is_kept_after_contention_is_bounded_and_serves_a_quiet_thread() {
     let p = small_pool();
+    // Joined by hand: a scope's own wait ends before a thread's thread-locals
+    // drop, so the owner may not read as exited yet.
     std::thread::scope(|scope| {
-        for _ in 0..64 {
-            scope.spawn(|| {
-                for _ in 0..300 {
-                    let _ = p.parse(POOL_UA);
-                }
-            });
+        let workers: Vec<_> = (0..64)
+            .map(|_| {
+                scope.spawn(|| {
+                    for _ in 0..300 {
+                        let _ = p.parse(POOL_UA);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
         }
     });
     assert!(
@@ -543,11 +550,14 @@ fn what_is_kept_after_contention_is_bounded_and_serves_a_quiet_thread() {
     );
     let made = p.pool.made();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            for _ in 0..200 {
-                let _ = p.parse(POOL_UA);
-            }
-        });
+        scope
+            .spawn(|| {
+                for _ in 0..200 {
+                    let _ = p.parse(POOL_UA);
+                }
+            })
+            .join()
+            .unwrap();
     });
     assert_eq!(p.pool.made(), made, "a quiet phase rebuilt");
 }
@@ -883,7 +893,7 @@ fn read(dir: &Path, name: &str) -> String {
 /// `GRIPPO_UAP_CORE` set to a checkout, and says so where it is unset.
 #[test]
 #[ignore = "needs a uap-core checkout named by GRIPPO_UAP_CORE"]
-fn uap_core_test_files_agree() {
+fn by_hand_uap_core_test_files_agree() {
     let Some(dir) = std::env::var_os("GRIPPO_UAP_CORE") else {
         eprintln!("skipped: GRIPPO_UAP_CORE is unset");
         return;
@@ -1051,18 +1061,26 @@ fn natural_user_agents_stay_inside_the_backtracker() {
 fn a_scratch_a_finished_thread_returned_serves_the_next_thread() {
     let p = UaParser::new(&hand_rules()).unwrap();
     let ua = "Mozilla/5.0 (Linux; Android 14; SM-A515F) Firefox/133.0";
+    // Joined by hand: a scope's own wait ends before a thread's thread-locals
+    // drop, so the owner may not read as exited yet.
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let _ = p.parse(ua);
-        });
+        scope
+            .spawn(|| {
+                let _ = p.parse(ua);
+            })
+            .join()
+            .unwrap();
     });
     assert_eq!(p.pool.made(), 1, "one lookup builds one scratch");
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            for _ in 0..200 {
-                let _ = p.parse(ua);
-            }
-        });
+        scope
+            .spawn(|| {
+                for _ in 0..200 {
+                    let _ = p.parse(ua);
+                }
+            })
+            .join()
+            .unwrap();
     });
     assert_eq!(p.pool.made(), 1, "a quiet phase on another thread rebuilt");
 }

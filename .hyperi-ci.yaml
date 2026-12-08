@@ -37,6 +37,11 @@ test:
   rust:
     nextest: true
     features: [all, default]
+  # The full tier runs the slow #[ignore] tests. A `by_hand_` test needs a local
+  # file, a quiet host or a reader, so it runs only when named.
+  full:
+    rust:
+      filter: "not test(/(^|::)by_hand_/)"
 build:
   enabled: true
   strategies:

@@ -1798,7 +1798,7 @@ mod tests {
     /// the reference.
     #[test]
     #[ignore = "needs GRIPPO_LINES, a local file of real log lines"]
-    fn real_lines_match_the_reference() {
+    fn by_hand_real_lines_match_the_reference() {
         let path = std::env::var_os("GRIPPO_LINES").unwrap();
         let text = std::fs::read_to_string(path).unwrap();
         let (mut objects, mut valid) = (0_usize, 0_usize);
