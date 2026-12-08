@@ -125,10 +125,11 @@ impl Scrubber {
         let mut unit = std::mem::take(&mut scratch.unit_names);
         unit.clear();
         let unit = RefCell::new(unit);
+        let memo = RefCell::new(std::mem::take(&mut scratch.keys));
         let name = |part: Name<'_>| {
             let (Name::Literal(text) | Name::Path(text) | Name::Context(text)) = part;
             unit.borrow_mut().push(text, matches!(part, Name::Path(_)));
-            self.keep_fixed(&mut names.borrow_mut(), part);
+            self.keep_fixed(&mut names.borrow_mut(), part, &mut memo.borrow_mut());
         };
         let walked = record.walk_named(
             |n| {
@@ -141,6 +142,7 @@ impl Scrubber {
             },
             &name,
         );
+        scratch.keys = memo.into_inner();
         let mut unit = unit.into_inner();
         record.passed_keys(&mut |key| unit.push(key.as_bytes(), false));
         // Fields' names are read once their edits are planned.
@@ -620,7 +622,7 @@ impl Scrubber {
         let names = crate::sub::scrub::record::names_after(fields, &spots)?;
         let mut held = self.take_names(scratch);
         for name in &names {
-            self.keep_fixed(&mut held, Name::Path(name.as_bytes()));
+            self.keep_fixed(&mut held, Name::Path(name.as_bytes()), &mut scratch.keys);
         }
         if self.names_hold_secret(held, scratch) {
             return Err(Miss::Malformed);

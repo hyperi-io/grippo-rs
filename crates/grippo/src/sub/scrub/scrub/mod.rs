@@ -2327,8 +2327,9 @@ impl Scrubber {
     /// secret layer and each key for the others. A field's name is a path
     /// its parser wrote, read a key at a time as the record reads it, so an
     /// RFC 5424 name such as `structured_data.origin@32473.ip` holds no
-    /// address.
-    pub(super) fn keep_fixed(&self, names: &mut Names, name: Name<'_>) {
+    /// address. `memo` holds each name's answer, so a name every record
+    /// repeats is read once.
+    fn keep_fixed(&self, names: &mut Names, name: Name<'_>, memo: &mut KeyMemo) {
         // Other text the record holds, such as a namespace URI, can't be
         // rewritten either, so it is read as a literal name is.
         let (path, name) = match name {
@@ -2339,7 +2340,7 @@ impl Scrubber {
         let text = match std::str::from_utf8(name) {
             Ok(text) if path => text,
             _ => {
-                if self.name_may_mask(name) {
+                if self.key_may_mask(name, memo) {
                     names.fixed.push(name);
                 }
                 return;
@@ -2349,7 +2350,7 @@ impl Scrubber {
             if key.len() != name.len() {
                 names.push(key.as_bytes());
             }
-            if self.name_may_mask(key.as_bytes()) {
+            if self.key_may_mask(key.as_bytes(), memo) {
                 names.fixed.push(key.as_bytes());
             }
         }
@@ -2427,8 +2428,8 @@ impl Scrubber {
         })
     }
 
-    /// [`Scrubber::name_may_mask`], each layer's answer for `name` read once
-    /// while `memo` holds it.
+    /// `false` only when neither the text layer nor a PII check can change
+    /// `name`, each layer's answer read once while `memo` holds it.
     fn key_may_mask(&self, name: &[u8], memo: &mut KeyMemo) -> bool {
         let c = self.compiled();
         let text = self.layers.runs(Layer::Text);
@@ -2441,14 +2442,6 @@ impl Scrubber {
                 | (u8::from(c.pii_gate.may_find(name)) * KeyMemo::PII_MAY)
         });
         (text && may & KeyMemo::TEXT_MAY != 0) || (pii && may & KeyMemo::PII_MAY != 0)
-    }
-
-    /// `false` only when neither the text layer nor a PII check can change
-    /// `name`, read with no copy.
-    fn name_may_mask(&self, name: &[u8]) -> bool {
-        let c = self.compiled();
-        (self.layers.runs(Layer::Text) && field::may_mask(name, false))
-            || (self.layers.runs(Layer::Pii) && !c.pii.is_empty() && c.pii_gate.may_find(name))
     }
 
     /// Whether the secret layer finds a secret in `text` that it would mask,
