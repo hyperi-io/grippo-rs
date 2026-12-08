@@ -4440,6 +4440,36 @@ mod pcre2_oracle {
     fn random_patterns_read_as_pcre2test_does() {
         super::oracle::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
     }
+
+    /// Repeats PCRE2 makes possessive before what shares a character with
+    /// them, among those it leaves alone, read as pcre2test reads them.
+    #[test]
+    fn possessive_repeats_read_as_pcre2test_does() {
+        let out = check_pcre2(include_str!(
+            "../../../../../../tests/fixtures/dialect/pcre2_possess.jsonl"
+        ));
+        eprintln!("refused:\n{}", out.refused.join("\n"));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!(out.rows, 115, "rows pcre2test reads");
+        assert_eq!(
+            out.read + out.refused.len(),
+            out.rows,
+            "each row read or refused"
+        );
+        assert_eq!(out.skipped, 0, "each read row ran on every haystack");
+        #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+        assert_eq!(out.refused, Vec::<String>::new(), "rows refused");
+        // The core tier reads the other 22 rows, and names the tier for these.
+        #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
+        {
+            assert_eq!(out.refused.len(), 93, "rows refused");
+            assert!(
+                out.refused.iter().all(|r| r.contains("backtracking")),
+                "{:?}",
+                out.refused
+            );
+        }
+    }
 }
 
 /// The JavaScript dialect held to node: the rows `scripts/dialect_oracle.py`
@@ -4849,27 +4879,97 @@ mod pcre2_dialect {
         }
     }
 
-    /// `\R` after a repeat reads a character `.+` took, which PCRE2's
-    /// automatic possessive repeat doesn't give back.
+    /// A repeat ending a group PCRE2 copies for its count is read apart in
+    /// each copy. A repeat before the group reads it as one.
     #[test]
-    fn refuses_a_repeated_space_before_a_non_space() {
-        for pattern in [r"\h*\S", r"\v+\W", r"x\h?\D", r"\h{1,2}\S"] {
+    fn refuses_a_repeat_ending_a_copied_group() {
+        for pattern in [r"(?:a\S+){2}\h", r"(?:a\h+){1,3}\S", r"(?:a\S+){2,}\h"] {
             assert!(
-                matches!(pcre2(pattern), Err(BuildError::Dialect { hint, .. }) if hint.contains("\\h or \\v")),
+                matches!(pcre2(pattern), Err(BuildError::Dialect { hint, .. }) if hint.contains("copies for a count")),
                 "{pattern:?}"
             );
         }
-        for pattern in [r"\h\S", r"\h*\s", r"\S\h*", r"\h{2}\S"] {
+        for pattern in [r"(?:a\S+)+\h", r"(?:\S+a){2}\h", r"a(?:\h){1,3}"] {
             assert!(pcre2(pattern).is_ok(), "{pattern:?}");
         }
     }
 
+    /// PCRE2 walks from 999 repeats at most, whatever they repeat and
+    /// however many a counted group copies, so `\R?` after 998 others is
+    /// possessive and after 999 is plain: pcre2test 10.49 gives no match,
+    /// then a match.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     #[test]
-    fn refuses_linebreak_after_a_repeat() {
-        assert!(matches!(
-            pcre2(r".+\R"),
-            Err(BuildError::Dialect { hint, .. }) if hint.contains("after a repeat")
+    fn a_repeat_past_the_walk_limit_stays_plain() {
+        for (repeat, unit) in [(r"\h+a", "\ta"), (r"\d+a", "1a"), ("a+b", "ab")] {
+            for (n, matched) in [(998, false), (999, true), (1001, true)] {
+                // Written out, and as a group PCRE2 copies for its count.
+                for pattern in [
+                    format!(r"{}\R?\s+$", repeat.repeat(n)),
+                    format!(r"(?:{repeat}){{{n}}}\R?\s+$"),
+                ] {
+                    let hay = format!("{}\r\n", unit.repeat(n));
+                    let m = pcre2(&pattern).unwrap_or_else(|e| panic!("{pattern:.12} {n}: {e}"));
+                    let found = m.find_iter(hay.as_bytes()).next().is_some();
+                    assert_eq!(found, matched, "{pattern:.12} {n}");
+                }
+            }
+        }
+        // A class's walk may take a step or none, so the count is refused.
+        let pattern = format!(r"{}\R?\s+$", "[^a]?b".repeat(1000));
+        assert!(
+            matches!(pcre2(&pattern), Err(BuildError::Dialect { hint, .. }) if hint.contains("999-step")),
+            "{pattern:.20}"
+        );
+        // PCRE2 walks a copied group's copies in turn: the first copies' `\R?`
+        // is possessive and pcre2test 10.49 finds no match for 2, 500 or 999.
+        // Past the limit later copies stay plain, which one pattern can't
+        // write, so 999 is refused. 500 may be refused for its upper bound.
+        for (n, built) in [(2, Some(true)), (500, None), (999, Some(false))] {
+            let pattern = format!(r"^(?:a+b\R?\s+){{{n}}}$");
+            let hay = "ab\r\n".repeat(n);
+            match pcre2(&pattern) {
+                Ok(m) => {
+                    assert_ne!(built, Some(false), "{n}");
+                    assert!(m.find_iter(hay.as_bytes()).next().is_none(), "{n}");
+                }
+                Err(BuildError::Dialect { hint, .. }) => {
+                    assert_ne!(built, Some(true), "{n}");
+                    assert!(hint.contains("999-step"), "{n}: {hint}");
+                }
+                Err(e) => panic!("{n}: {e}"),
+            }
+        }
+    }
+
+    /// The same limit decides the core tier: `\h?` before `\S`, which both
+    /// read U+180E, is possessive after 998 repeats, so it needs backtracking,
+    /// and plain after 999. pcre2test 10.49 gives no match, then a match.
+    #[test]
+    fn the_core_tier_reads_a_repeat_past_the_walk_limit() {
+        let backtracking = cfg!(any(
+            feature = "backtracking",
+            feature = "format-kv-patterns"
         ));
+        for (n, matched) in [(998, false), (999, true), (1001, true)] {
+            let hay = format!("{}\u{180e}", "\ta".repeat(n));
+            for pattern in [
+                format!(r"{}\h?\S$", r"\h+a".repeat(n)),
+                format!(r"(?:\h+a){{{n}}}\h?\S$"),
+            ] {
+                let built = pcre2(&pattern);
+                if !backtracking && !matched {
+                    assert!(
+                        matches!(&built, Err(BuildError::Dialect { hint, .. }) if hint.contains("backtracking")),
+                        "{pattern:.12} {n}"
+                    );
+                    continue;
+                }
+                let m = built.unwrap_or_else(|e| panic!("{pattern:.12} {n}: {e}"));
+                let found = m.find_iter(hay.as_bytes()).next().is_some();
+                assert_eq!(found, matched, "{pattern:.12} {n}");
+            }
+        }
     }
 
     #[test]
