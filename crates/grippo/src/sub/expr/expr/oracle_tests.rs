@@ -4086,13 +4086,17 @@ fn literal_rows_match_what_a_set_of_the_same_rows_matches() {
             .filter_map(|r| serde_json::from_slice(r).ok())
             .collect();
         let mut rows = Vec::new();
+        // A set reads at most MAX_SET_FIELDS paths: the file's first keys.
+        let mut keys = std::collections::HashSet::new();
         for record in &parsed {
             if let Json::Object(map) = record {
                 for (key, value) in map {
                     let ident = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                         && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                         && !super::parse::RESERVED.contains(&key.as_str());
-                    if let (true, Json::String(s)) = (ident, value) {
+                    let room = keys.contains(key) || keys.len() < super::MAX_SET_FIELDS;
+                    if let (true, true, Json::String(s)) = (ident, room, value) {
+                        keys.insert(key.clone());
                         rows.push((vec![key.clone()], s.clone()));
                     }
                 }

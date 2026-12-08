@@ -14,7 +14,7 @@ auto.cef	syslog	0	1157
 auto.cef	text	0	151
 auto.cef	vpc-flow	0	40
 auto.cef	w3c	0	8
-auto.cef	xml	0	4136
+auto.cef	xml	0	4146
 auto.cef	zeek	0	143
 auto.cri	access	0	38108
 auto.cri	alb	0	7
@@ -29,7 +29,7 @@ auto.cri	syslog	0	1157
 auto.cri	text	0	151
 auto.cri	vpc-flow	0	40
 auto.cri	w3c	0	8
-auto.cri	xml	0	4136
+auto.cri	xml	0	4146
 auto.cri	zeek	0	143
 auto.ndjson	access	0	38108
 auto.ndjson	alb	0	7
@@ -44,7 +44,7 @@ auto.ndjson	syslog	0	1157
 auto.ndjson	text	0	151
 auto.ndjson	vpc-flow	0	40
 auto.ndjson	w3c	0	8
-auto.ndjson	xml	0	4136
+auto.ndjson	xml	0	4146
 auto.ndjson	zeek	0	143
 auto.syslog	access	0	38108
 auto.syslog	alb	0	7
@@ -59,7 +59,7 @@ auto.syslog	syslog	1123	1157
 auto.syslog	text	0	151
 auto.syslog	vpc-flow	0	40
 auto.syslog	w3c	0	8
-auto.syslog	xml	0	4136
+auto.syslog	xml	0	4146
 auto.syslog	zeek	0	143
 auto.xml	access	0	38108
 auto.xml	alb	0	7
@@ -74,7 +74,7 @@ auto.xml	syslog	0	1157
 auto.xml	text	0	151
 auto.xml	vpc-flow	0	40
 auto.xml	w3c	0	8
-auto.xml	xml	4000	4136
+auto.xml	xml	4010	4146
 auto.xml	zeek	0	143
 parser.base64	access	0	38108
 parser.base64	alb	0	7
@@ -89,7 +89,7 @@ parser.base64	syslog	0	1157
 parser.base64	text	0	151
 parser.base64	vpc-flow	0	40
 parser.base64	w3c	0	8
-parser.base64	xml	0	4136
+parser.base64	xml	0	4146
 parser.base64	zeek	0	143
 parser.base64url	access	0	38108
 parser.base64url	alb	0	7
@@ -104,7 +104,7 @@ parser.base64url	syslog	0	1157
 parser.base64url	text	0	151
 parser.base64url	vpc-flow	0	40
 parser.base64url	w3c	0	8
-parser.base64url	xml	0	4136
+parser.base64url	xml	0	4146
 parser.base64url	zeek	0	143
 parser.cef	access	0	38108
 parser.cef	alb	0	7
@@ -119,7 +119,7 @@ parser.cef	syslog	0	1157
 parser.cef	text	0	151
 parser.cef	vpc-flow	0	40
 parser.cef	w3c	0	8
-parser.cef	xml	0	4136
+parser.cef	xml	0	4146
 parser.cef	zeek	0	143
 parser.charset:windows-1252	access	38108	38108
 parser.charset:windows-1252	alb	7	7
@@ -134,7 +134,7 @@ parser.charset:windows-1252	syslog	1157	1157
 parser.charset:windows-1252	text	151	151
 parser.charset:windows-1252	vpc-flow	40	40
 parser.charset:windows-1252	w3c	8	8
-parser.charset:windows-1252	xml	4136	4136
+parser.charset:windows-1252	xml	4146	4146
 parser.charset:windows-1252	zeek	143	143
 parser.cri	access	0	38108
 parser.cri	alb	0	7
@@ -149,7 +149,7 @@ parser.cri	syslog	0	1157
 parser.cri	text	0	151
 parser.cri	vpc-flow	0	40
 parser.cri	w3c	0	8
-parser.cri	xml	0	4136
+parser.cri	xml	0	4146
 parser.cri	zeek	0	143
 parser.gelf	access	0	38108
 parser.gelf	alb	0	7
@@ -164,7 +164,7 @@ parser.gelf	syslog	0	1157
 parser.gelf	text	0	151
 parser.gelf	vpc-flow	0	40
 parser.gelf	w3c	0	8
-parser.gelf	xml	0	4136
+parser.gelf	xml	0	4146
 parser.gelf	zeek	0	143
 parser.gzip	access	0	38108
 parser.gzip	alb	0	7
@@ -179,7 +179,7 @@ parser.gzip	syslog	0	1157
 parser.gzip	text	0	151
 parser.gzip	vpc-flow	0	40
 parser.gzip	w3c	0	8
-parser.gzip	xml	0	4136
+parser.gzip	xml	0	4146
 parser.gzip	zeek	0	143
 parser.hex	access	0	38108
 parser.hex	alb	0	7
@@ -194,7 +194,7 @@ parser.hex	syslog	0	1157
 parser.hex	text	0	151
 parser.hex	vpc-flow	0	40
 parser.hex	w3c	0	8
-parser.hex	xml	0	4136
+parser.hex	xml	0	4146
 parser.hex	zeek	0	143
 parser.kv	access	4301	38108
 parser.kv	alb	7	7
@@ -209,7 +209,7 @@ parser.kv	syslog	311	1157
 parser.kv	text	12	151
 parser.kv	vpc-flow	0	40
 parser.kv	w3c	1	8
-parser.kv	xml	4044	4136
+parser.kv	xml	4054	4146
 parser.kv	zeek	16	143
 parser.leef	access	0	38108
 parser.leef	alb	0	7
@@ -224,7 +224,7 @@ parser.leef	syslog	0	1157
 parser.leef	text	0	151
 parser.leef	vpc-flow	0	40
 parser.leef	w3c	0	8
-parser.leef	xml	0	4136
+parser.leef	xml	0	4146
 parser.leef	zeek	0	143
 parser.ndjson	access	0	38108
 parser.ndjson	alb	0	7
@@ -239,7 +239,7 @@ parser.ndjson	syslog	0	1157
 parser.ndjson	text	0	151
 parser.ndjson	vpc-flow	0	40
 parser.ndjson	w3c	0	8
-parser.ndjson	xml	0	4136
+parser.ndjson	xml	0	4146
 parser.ndjson	zeek	0	143
 parser.rsyslog	access	38108	38108
 parser.rsyslog	alb	7	7
@@ -254,7 +254,7 @@ parser.rsyslog	syslog	1157	1157
 parser.rsyslog	text	151	151
 parser.rsyslog	vpc-flow	40	40
 parser.rsyslog	w3c	8	8
-parser.rsyslog	xml	4136	4136
+parser.rsyslog	xml	4146	4146
 parser.rsyslog	zeek	143	143
 parser.snappy	access	0	38108
 parser.snappy	alb	0	7
@@ -269,7 +269,7 @@ parser.snappy	syslog	0	1157
 parser.snappy	text	0	151
 parser.snappy	vpc-flow	0	40
 parser.snappy	w3c	0	8
-parser.snappy	xml	0	4136
+parser.snappy	xml	0	4146
 parser.snappy	zeek	0	143
 parser.snappy_raw	access	0	38108
 parser.snappy_raw	alb	0	7
@@ -284,7 +284,7 @@ parser.snappy_raw	syslog	0	1157
 parser.snappy_raw	text	0	151
 parser.snappy_raw	vpc-flow	0	40
 parser.snappy_raw	w3c	0	8
-parser.snappy_raw	xml	0	4136
+parser.snappy_raw	xml	0	4146
 parser.snappy_raw	zeek	0	143
 parser.syslog	access	0	38108
 parser.syslog	alb	0	7
@@ -299,7 +299,7 @@ parser.syslog	syslog	1123	1157
 parser.syslog	text	0	151
 parser.syslog	vpc-flow	0	40
 parser.syslog	w3c	0	8
-parser.syslog	xml	0	4136
+parser.syslog	xml	0	4146
 parser.syslog	zeek	0	143
 parser.syslog_nopri	access	0	38108
 parser.syslog_nopri	alb	0	7
@@ -314,7 +314,7 @@ parser.syslog_nopri	syslog	1147	1157
 parser.syslog_nopri	text	0	151
 parser.syslog_nopri	vpc-flow	0	40
 parser.syslog_nopri	w3c	8	8
-parser.syslog_nopri	xml	0	4136
+parser.syslog_nopri	xml	0	4146
 parser.syslog_nopri	zeek	0	143
 parser.utf16be	access	38108	38108
 parser.utf16be	alb	7	7
@@ -329,7 +329,7 @@ parser.utf16be	syslog	1157	1157
 parser.utf16be	text	151	151
 parser.utf16be	vpc-flow	40	40
 parser.utf16be	w3c	8	8
-parser.utf16be	xml	4136	4136
+parser.utf16be	xml	4146	4146
 parser.utf16be	zeek	143	143
 parser.utf16le	access	38108	38108
 parser.utf16le	alb	7	7
@@ -344,7 +344,7 @@ parser.utf16le	syslog	1157	1157
 parser.utf16le	text	151	151
 parser.utf16le	vpc-flow	40	40
 parser.utf16le	w3c	8	8
-parser.utf16le	xml	4136	4136
+parser.utf16le	xml	4146	4146
 parser.utf16le	zeek	143	143
 parser.utf8	access	38108	38108
 parser.utf8	alb	7	7
@@ -359,7 +359,7 @@ parser.utf8	syslog	1157	1157
 parser.utf8	text	151	151
 parser.utf8	vpc-flow	40	40
 parser.utf8	w3c	8	8
-parser.utf8	xml	4136	4136
+parser.utf8	xml	4146	4146
 parser.utf8	zeek	143	143
 parser.xml	access	0	38108
 parser.xml	alb	0	7
@@ -374,7 +374,7 @@ parser.xml	syslog	0	1157
 parser.xml	text	0	151
 parser.xml	vpc-flow	0	40
 parser.xml	w3c	0	8
-parser.xml	xml	4000	4136
+parser.xml	xml	4010	4146
 parser.xml	zeek	0	143
 parser.zlib	access	0	38108
 parser.zlib	alb	0	7
@@ -389,7 +389,7 @@ parser.zlib	syslog	0	1157
 parser.zlib	text	0	151
 parser.zlib	vpc-flow	0	40
 parser.zlib	w3c	0	8
-parser.zlib	xml	0	4136
+parser.zlib	xml	0	4146
 parser.zlib	zeek	0	143
 parser.zstd	access	0	38108
 parser.zstd	alb	0	7
@@ -404,33 +404,33 @@ parser.zstd	syslog	0	1157
 parser.zstd	text	0	151
 parser.zstd	vpc-flow	0	40
 parser.zstd	w3c	0	8
-parser.zstd	xml	0	4136
+parser.zstd	xml	0	4146
 parser.zstd	zeek	0	143
 check	decisions
-auto.cef	ef325cd0567cc5cd56aa50159e954027
-auto.cri	5f14fb13835fc6e443b1d3115fcc324b
-auto.ndjson	c57d97df972ff7ed8fc0b87d56a1b32e
-auto.syslog	b789ed9dbe59b42e556363d75f5cf539
-auto.xml	3e7983b99266626efff38097c10fcec0
-parser.base64	7e48e97dd972a4f42b89664c2074b221
-parser.base64url	4bbbb3d98ac8b54ba115579f28e20cbd
-parser.cef	d3459d247b73cd4edb14fc00995122cb
-parser.charset:windows-1252	9bc98a327b8a85c76a3d64b06e0bdf7d
-parser.cri	bd6c3a46ed0ffd026bd50a10c5b0ab03
-parser.gelf	0839edce5eac5cdbd1fa0f28d01f1a77
-parser.gzip	4fc33b76eacfcb94d74a8abf099bf507
-parser.hex	7e60d46bb8e5fadffc65873a76d9a41b
-parser.kv	2b503e404f43ad3b41889b20f05c2d7c
-parser.leef	70af7c25f41bd12502f77051534519af
-parser.ndjson	9fc97131ce8a311af6830bee2957ad06
-parser.rsyslog	9bc98a327b8a85c76a3d64b06e0bdf7d
-parser.snappy	cd0d0638b4f51d0e44cbc2f229f25c2f
-parser.snappy_raw	68b699c002e6405206bb438b18610f09
-parser.syslog	1ec8953e29b284e0d9dbf5a88c2d6ba5
-parser.syslog_nopri	4b221f4ffa38d5ac41428a6b79a09008
-parser.utf16be	9bc98a327b8a85c76a3d64b06e0bdf7d
-parser.utf16le	9bc98a327b8a85c76a3d64b06e0bdf7d
-parser.utf8	9bc98a327b8a85c76a3d64b06e0bdf7d
-parser.xml	3e7983b99266626efff38097c10fcec0
-parser.zlib	8a4864d0b1cc354b212a03af500c2fc7
-parser.zstd	0249462f0e7983aafc85e0100ccb3fc5
+auto.cef	dd991b6c6599184da94f93e065ce03e6
+auto.cri	27290bafe7c6fb05f1350e32a1e51db2
+auto.ndjson	8d91a87bfb972c0f3d43f39e98ba9e95
+auto.syslog	e1dccc1783089dbcf7a46b9f737ebf60
+auto.xml	1f07cd541ae00b7b1b07b4a70e8872ff
+parser.base64	465cfa1a3dd9d915d90ca16d628d9d88
+parser.base64url	dd98c2dee7e8940ba2fc3aff81d39ae0
+parser.cef	123ef938878b372052972d4a843e70d8
+parser.charset:windows-1252	f46f1cf661ddab7949a5134e73165a28
+parser.cri	85804ae3517731241958453207c9966a
+parser.gelf	d04dfe6ac31390fd7f7d4a4a123805de
+parser.gzip	17d74c134f36ffb684cdc5e04bb4e06e
+parser.hex	4674e5081d4d2f01a9e8c25bb8f28f82
+parser.kv	362a46b0bf19837e5c12f58ae733e90d
+parser.leef	38c38cc258830546b07aab72955e0516
+parser.ndjson	67dd81ce32f1653ca406470f6b70986d
+parser.rsyslog	f46f1cf661ddab7949a5134e73165a28
+parser.snappy	952116d5195c512ff24efe136c0b4796
+parser.snappy_raw	30caaa5c674d7473b43e7eac5a79fa70
+parser.syslog	264febc2e5fb54830e81e168f990c0fa
+parser.syslog_nopri	69e10920d3fe8402319990048c8506d1
+parser.utf16be	f46f1cf661ddab7949a5134e73165a28
+parser.utf16le	f46f1cf661ddab7949a5134e73165a28
+parser.utf8	f46f1cf661ddab7949a5134e73165a28
+parser.xml	1f07cd541ae00b7b1b07b4a70e8872ff
+parser.zlib	525c756d1633696ccead3ed092251b2e
+parser.zstd	ca5d56cb72e0b7ccaa091b314ee42b2c
