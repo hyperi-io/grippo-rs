@@ -163,29 +163,29 @@ ns a record. Best other is the quickest of the other three engines over grippo, 
 | Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
 | --- | --- | --- | --- | --- | --- | --- |
 | syslog, hit | tuned | 964 | 2,382 | 2,412 | 1,698 | 1.76 |
-|  | portable | 898 | 2,055 | 2,025 | 1,420 | 1.58 |
+| | portable | 898 | 2,055 | 2,025 | 1,420 | 1.58 |
 | syslog, late miss | tuned | 325 | 312 | 308 | 18,210 | 0.95 |
-|  | portable | 297 | 288 | 270 | 15,340 | 0.91 |
+| | portable | 297 | 288 | 270 | 15,340 | 0.91 |
 | syslog, early miss | tuned | 319 | 300 | 298 | 6,894 | 0.93 |
-|  | portable | 258 | 261 | 250 | 5,875 | 0.97 |
+| | portable | 258 | 261 | 250 | 5,875 | 0.97 |
 | access, hit | tuned | 1,328 | 3,402 | 3,214 | 2,274 | 1.71 |
-|  | portable | 1,176 | 2,916 | 2,834 | 1,739 | 1.48 |
+| | portable | 1,176 | 2,916 | 2,834 | 1,739 | 1.48 |
 | access, late miss | tuned | 248 | 258 | 241 | 30,291 | 0.97 |
-|  | portable | 226 | 236 | 214 | 31,263 | 0.95 |
+| | portable | 226 | 236 | 214 | 31,263 | 0.95 |
 | access, early miss | tuned | 38.6 | 44.6 | 23.0 | 41,323 | 0.60 |
-|  | portable | 32.2 | 40.2 | 24.4 | 37,762 | 0.76 |
+| | portable | 32.2 | 40.2 | 24.4 | 37,762 | 0.76 |
 | firewall, hit | tuned | 1,462 | 2,709 | 2,499 | 1,604 | 1.10 |
-|  | portable | 1,390 | 2,441 | 2,590 | 1,369 | 0.99 |
+| | portable | 1,390 | 2,441 | 2,590 | 1,369 | 0.99 |
 | firewall, late miss | tuned | 88.9 | 101 | 76.5 | 2,817 | 0.86 |
-|  | portable | 83.1 | 91.2 | 69.2 | 2,522 | 0.83 |
+| | portable | 83.1 | 91.2 | 69.2 | 2,522 | 0.83 |
 | firewall, early miss | tuned | 154 | 165 | 146 | 4,773 | 0.94 |
-|  | portable | 156 | 148 | 137 | 4,400 | 0.88 |
+| | portable | 156 | 148 | 137 | 4,400 | 0.88 |
 | key=value, hit | tuned | 727 | 2,234 | 2,267 | 1,149 | 1.58 |
-|  | portable | 765 | 2,048 | 1,972 | 952 | 1.24 |
+| | portable | 765 | 2,048 | 1,972 | 952 | 1.24 |
 | key=value, late miss | tuned | 98.6 | 111 | 82.1 | 800 | 0.83 |
-|  | portable | 90.2 | 108 | 76.5 | 653 | 0.85 |
+| | portable | 90.2 | 108 | 76.5 | 653 | 0.85 |
 | key=value, early miss | tuned | 46.0 | 55.0 | 35.1 | 171 | 0.76 |
-|  | portable | 41.1 | 54.7 | 31.0 | 153 | 0.75 |
+| | portable | 41.1 | 54.7 | 31.0 | 153 | 0.75 |
 
 ## What the crates table says
 
@@ -238,23 +238,23 @@ ns a record, anchored.
 | Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
 | --- | --- | --- | --- | --- | --- | --- |
 | syslog, hit | tuned | 237 | 1,869 | 1,815 | 1,272 | 5.36 |
-|  | portable | 250 | 2,025 | 1,907 | 1,348 | 5.40 |
+| | portable | 250 | 2,025 | 1,907 | 1,348 | 5.40 |
 | syslog, late miss | tuned | 35.2 | 44.5 | 26.7 | 5,926 | 0.76 |
-|  | portable | 33.7 | 50.4 | 32.5 | 5,377 | 0.96 |
+| | portable | 33.7 | 50.4 | 32.5 | 5,377 | 0.96 |
 | syslog, early miss | tuned | 31.4 | 45.1 | 23.0 | 2,612 | 0.73 |
-|  | portable | 29.7 | 43.0 | 23.0 | 2,806 | 0.77 |
+| | portable | 29.7 | 43.0 | 23.0 | 2,806 | 0.77 |
 | access, hit | tuned | 464 | 2,524 | 2,731 | 1,652 | 3.56 |
-|  | portable | 442 | 2,770 | 2,785 | 1,920 | 4.34 |
+| | portable | 442 | 2,770 | 2,785 | 1,920 | 4.34 |
 | access, late miss | tuned | 65.3 | 69.5 | 55.7 | 5,925 | 0.85 |
-|  | portable | 61.0 | 81.4 | 52.6 | 7,073 | 0.86 |
+| | portable | 61.0 | 81.4 | 52.6 | 7,073 | 0.86 |
 | access, early miss | tuned | 33.0 | 45.0 | 28.0 | 5,152 | 0.85 |
-|  | portable | 30.1 | 43.0 | 24.3 | 5,414 | 0.81 |
+| | portable | 30.1 | 43.0 | 24.3 | 5,414 | 0.81 |
 | firewall, hit | tuned | 732 | 2,102 | 2,121 | 1,558 | 2.13 |
-|  | portable | 697 | 2,258 | 2,192 | 1,555 | 2.23 |
+| | portable | 697 | 2,258 | 2,192 | 1,555 | 2.23 |
 | firewall, late miss | tuned | 37.5 | 45.0 | 26.0 | 894 | 0.69 |
-|  | portable | 34.1 | 51.4 | 25.7 | 818 | 0.75 |
+| | portable | 34.1 | 51.4 | 25.7 | 818 | 0.75 |
 | firewall, early miss | tuned | 29.4 | 43.2 | 24.3 | 1,103 | 0.83 |
-|  | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
+| | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
 
 Instructions and malloc calls a record, anchored, tuned build.
 
@@ -1166,107 +1166,107 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 
 | Set | Arm | Instructions | Median ns, first run | Median ns, second run | Fewest instructions |
 | --- | --- | --- | --- | --- | --- |
-| iso_offset | grippo-iso-grok | 810 | 99.0 | 77.0 |  |
-|  | jiff-1.0.3-timestamp | 746 | 86.0 | 44.0 |  |
-|  | chrono-0.4.45-rfc3339 | 544 | 71.0 | 35.0 |  |
-|  | time-0.3.55-rfc3339 | 446 | 53.0 | 41.0 | yes |
-|  | speedate-0.18.0 | 516 | 57.0 | 50.0 |  |
-| iso_z | grippo-iso-grok | 759 | 105 | 67.0 |  |
-|  | jiff-1.0.3-timestamp | 707 | 82.0 | 79.0 |  |
-|  | chrono-0.4.45-rfc3339 | 495 | 68.0 | 34.0 |  |
-|  | time-0.3.55-rfc3339 | 404 | 46.0 | 20.0 | yes |
-|  | speedate-0.18.0 | 460 | 52.0 | 48.0 |  |
-| ymd_hms_utc | grippo-java | 1,612 | 188 | 157 |  |
-|  | grippo-strptime-jiff | 1,425 | 197 | 173 |  |
-|  | jiff-1.0.3-strtime | 1,301 | 164 | 74.0 |  |
-|  | chrono-0.4.45-parse_from_str | 2,452 | 461 | 208 |  |
-|  | chrono-0.4.45-items | 1,368 | 182 | 88.0 |  |
-|  | time-0.3.55-description | 1,280 | 204 | 135 |  |
-|  | speedate-0.18.0 | 364 | 43.0 | 24.0 | yes |
-| ymd_hms_sydney | grippo-java | 1,767 | 246 | 112 |  |
-|  | grippo-strptime-jiff | 1,580 | 231 | 214 |  |
-|  | jiff-1.0.3-strtime | 1,456 | 214 | 99.0 | yes |
-|  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 2,932 | 556 | 385 |  |
-|  | chrono-0.4.45-items+chrono-tz-0.10.4 | 1,848 | 238 | 217 |  |
-| syslog_noyear | grippo-syslog | 1,198 | 201 | 67.0 |  |
-|  | grippo-java | 1,699 | 233 | 178 |  |
-|  | jiff-1.0.3-strtime | 1,060 | 150 | 65.0 | yes |
-|  | chrono-0.4.45-items | 1,185 | 158 | 178 |  |
+| iso_offset | grippo-iso-grok | 810 | 99.0 | 77.0 | |
+| | jiff-1.0.3-timestamp | 746 | 86.0 | 44.0 | |
+| | chrono-0.4.45-rfc3339 | 544 | 71.0 | 35.0 | |
+| | time-0.3.55-rfc3339 | 446 | 53.0 | 41.0 | yes |
+| | speedate-0.18.0 | 516 | 57.0 | 50.0 | |
+| iso_z | grippo-iso-grok | 759 | 105 | 67.0 | |
+| | jiff-1.0.3-timestamp | 707 | 82.0 | 79.0 | |
+| | chrono-0.4.45-rfc3339 | 495 | 68.0 | 34.0 | |
+| | time-0.3.55-rfc3339 | 404 | 46.0 | 20.0 | yes |
+| | speedate-0.18.0 | 460 | 52.0 | 48.0 | |
+| ymd_hms_utc | grippo-java | 1,612 | 188 | 157 | |
+| | grippo-strptime-jiff | 1,425 | 197 | 173 | |
+| | jiff-1.0.3-strtime | 1,301 | 164 | 74.0 | |
+| | chrono-0.4.45-parse_from_str | 2,452 | 461 | 208 | |
+| | chrono-0.4.45-items | 1,368 | 182 | 88.0 | |
+| | time-0.3.55-description | 1,280 | 204 | 135 | |
+| | speedate-0.18.0 | 364 | 43.0 | 24.0 | yes |
+| ymd_hms_sydney | grippo-java | 1,767 | 246 | 112 | |
+| | grippo-strptime-jiff | 1,580 | 231 | 214 | |
+| | jiff-1.0.3-strtime | 1,456 | 214 | 99.0 | yes |
+| | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 2,932 | 556 | 385 | |
+| | chrono-0.4.45-items+chrono-tz-0.10.4 | 1,848 | 238 | 217 | |
+| syslog_noyear | grippo-syslog | 1,198 | 201 | 67.0 | |
+| | grippo-java | 1,699 | 233 | 178 | |
+| | jiff-1.0.3-strtime | 1,060 | 150 | 65.0 | yes |
+| | chrono-0.4.45-items | 1,185 | 158 | 178 | |
 | clf | grippo-clf | 1,344 | 157 | 91.0 | yes |
-|  | grippo-strptime-jiff | 1,604 | 221 | 115 |  |
-|  | jiff-1.0.3-strtime | 1,490 | 197 | 128 |  |
-|  | chrono-0.4.45-parse_from_str | 2,933 | 486 | 316 |  |
-|  | chrono-0.4.45-items | 1,649 | 232 | 137 |  |
-|  | time-0.3.55-description | 1,675 | 260 | 233 |  |
-| http_date | grippo-rfc2822 | 1,079 | 130 | 74.0 |  |
-|  | jiff-1.0.3-rfc2822 | 761 | 95.0 | 46.0 |  |
-|  | chrono-0.4.45-rfc2822 | 1,588 | 237 | 117 |  |
-|  | time-0.3.55-rfc2822 | 603 | 64.0 | 68.0 | yes |
-|  | httpdate-1.0.3 | 755 | 103 | 98.0 |  |
-| epoch_s | grippo-epoch | 334 | 47.0 | 24.0 |  |
-|  | jiff-1.0.3-epoch | 181 | 18.0 | 13.0 | yes |
-|  | chrono-0.4.45-from_timestamp | 289 | 36.0 | 23.0 |  |
-|  | time-0.3.55-epoch | 303 | 37.0 | 25.0 |  |
-|  | speedate-0.18.0 | 480 | 56.0 | 35.0 |  |
-| epoch_ms | grippo-epoch | 395 | 58.0 | 32.0 |  |
-|  | jiff-1.0.3-epoch | 224 | 24.0 | 16.0 | yes |
-|  | chrono-0.4.45-from_timestamp | 338 | 42.0 | 28.0 |  |
-|  | time-0.3.55-epoch | 395 | 52.0 | 38.0 |  |
-|  | speedate-0.18.0 | 525 | 63.0 | 37.0 |  |
-| splunk_n | grippo-percent-n | 1,819 | 251 | 110 |  |
-|  | jiff-1.0.3-strtime | 1,694 | 246 | 210 |  |
-|  | chrono-0.4.45-parse_from_str | 2,796 | 457 | 393 |  |
-|  | chrono-0.4.45-items | 1,506 | 211 | 110 |  |
-|  | time-0.3.55-description | 1,486 | 234 | 104 |  |
-|  | speedate-0.18.0 | 454 | 54.0 | 28.0 | yes |
-| java_z | grippo-java | 2,015 | 303 | 116 |  |
-| zone_rotating | grippo-java | 1,995 | 307 | 268 |  |
-|  | jiff-1.0.3-strtime | 1,706 | 235 | 129 | yes |
-|  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 3,035 | 466 | 254 |  |
-| zone_ignored | grippo-iso-grok | 1,086 | 164 | 80.0 |  |
-|  | jiff-1.0.3-timestamp | 1,052 | 156 | 84.0 |  |
-|  | chrono-0.4.45-rfc3339+chrono-tz-0.10.4 | 804 | 98.0 | 95.0 | yes |
-| any_after_3 | grippo-parse_any | 2,816 | 415 | 165 |  |
-|  | jiff-1.0.3-strtime | 3,420 | 529 | 456 |  |
-|  | chrono-0.4.45-parse_from_str | 4,198 | 821 | 391 |  |
-|  | time-0.3.55-description | 2,352 | 346 | 163 | yes |
-| epoch_int | grippo-parse_value | 183 | 116 | 66.0 |  |
-|  | jiff-1.0.3-epoch | 68.0 | 11.0 | 8.0 | yes |
-|  | chrono-0.4.45-from_timestamp | 174 | 22.0 | 12.0 |  |
-|  | time-0.3.55-epoch | 161 | 20.0 | 12.0 |  |
-|  | speedate-0.18.0 | 318 | 38.0 | 25.0 |  |
-| epoch_float | grippo-parse_value | 1,386 | 228 | 103 |  |
-|  | jiff-1.0.3-epoch | 95.0 | 14.0 | 9.0 | yes |
-|  | chrono-0.4.45-from_timestamp | 205 | 32.0 | 21.0 |  |
-|  | time-0.3.55-epoch | 244 | 35.0 | 47.0 |  |
-|  | speedate-0.18.0 | 343 | 46.0 | 30.0 |  |
-| invalid_iso | grippo-iso-grok | 629 | 119 | 64.0 |  |
-|  | jiff-1.0.3-timestamp | 505 | 86.0 | 104 |  |
-|  | chrono-0.4.45-rfc3339 | 180 | 22.0 | 20.0 | yes |
-|  | time-0.3.55-rfc3339 | 342 | 41.0 | 20.0 |  |
-|  | speedate-0.18.0 | 231 | 31.0 | 12.0 |  |
-| invalid_ymd_hms | grippo-java | 1,485 | 292 | 168 |  |
-|  | grippo-strptime-jiff | 1,920 | 341 | 213 |  |
-|  | jiff-1.0.3-strtime | 1,664 | 268 | 241 |  |
-|  | chrono-0.4.45-parse_from_str | 2,248 | 354 | 301 |  |
-|  | chrono-0.4.45-items | 1,164 | 149 | 173 |  |
-|  | time-0.3.55-description | 1,230 | 217 | 166 |  |
-|  | speedate-0.18.0 | 231 | 26.0 | 24.0 | yes |
-| invalid_syslog | grippo-syslog | 1,082 | 224 | 99.0 |  |
-|  | grippo-java | 2,520 | 597 | 316 |  |
-|  | jiff-1.0.3-strtime | 1,457 | 277 | 164 |  |
-|  | chrono-0.4.45-items | 987 | 171 | 68.0 | yes |
+| | grippo-strptime-jiff | 1,604 | 221 | 115 | |
+| | jiff-1.0.3-strtime | 1,490 | 197 | 128 | |
+| | chrono-0.4.45-parse_from_str | 2,933 | 486 | 316 | |
+| | chrono-0.4.45-items | 1,649 | 232 | 137 | |
+| | time-0.3.55-description | 1,675 | 260 | 233 | |
+| http_date | grippo-rfc2822 | 1,079 | 130 | 74.0 | |
+| | jiff-1.0.3-rfc2822 | 761 | 95.0 | 46.0 | |
+| | chrono-0.4.45-rfc2822 | 1,588 | 237 | 117 | |
+| | time-0.3.55-rfc2822 | 603 | 64.0 | 68.0 | yes |
+| | httpdate-1.0.3 | 755 | 103 | 98.0 | |
+| epoch_s | grippo-epoch | 334 | 47.0 | 24.0 | |
+| | jiff-1.0.3-epoch | 181 | 18.0 | 13.0 | yes |
+| | chrono-0.4.45-from_timestamp | 289 | 36.0 | 23.0 | |
+| | time-0.3.55-epoch | 303 | 37.0 | 25.0 | |
+| | speedate-0.18.0 | 480 | 56.0 | 35.0 | |
+| epoch_ms | grippo-epoch | 395 | 58.0 | 32.0 | |
+| | jiff-1.0.3-epoch | 224 | 24.0 | 16.0 | yes |
+| | chrono-0.4.45-from_timestamp | 338 | 42.0 | 28.0 | |
+| | time-0.3.55-epoch | 395 | 52.0 | 38.0 | |
+| | speedate-0.18.0 | 525 | 63.0 | 37.0 | |
+| splunk_n | grippo-percent-n | 1,819 | 251 | 110 | |
+| | jiff-1.0.3-strtime | 1,694 | 246 | 210 | |
+| | chrono-0.4.45-parse_from_str | 2,796 | 457 | 393 | |
+| | chrono-0.4.45-items | 1,506 | 211 | 110 | |
+| | time-0.3.55-description | 1,486 | 234 | 104 | |
+| | speedate-0.18.0 | 454 | 54.0 | 28.0 | yes |
+| java_z | grippo-java | 2,015 | 303 | 116 | |
+| zone_rotating | grippo-java | 1,995 | 307 | 268 | |
+| | jiff-1.0.3-strtime | 1,706 | 235 | 129 | yes |
+| | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 3,035 | 466 | 254 | |
+| zone_ignored | grippo-iso-grok | 1,086 | 164 | 80.0 | |
+| | jiff-1.0.3-timestamp | 1,052 | 156 | 84.0 | |
+| | chrono-0.4.45-rfc3339+chrono-tz-0.10.4 | 804 | 98.0 | 95.0 | yes |
+| any_after_3 | grippo-parse_any | 2,816 | 415 | 165 | |
+| | jiff-1.0.3-strtime | 3,420 | 529 | 456 | |
+| | chrono-0.4.45-parse_from_str | 4,198 | 821 | 391 | |
+| | time-0.3.55-description | 2,352 | 346 | 163 | yes |
+| epoch_int | grippo-parse_value | 183 | 116 | 66.0 | |
+| | jiff-1.0.3-epoch | 68.0 | 11.0 | 8.0 | yes |
+| | chrono-0.4.45-from_timestamp | 174 | 22.0 | 12.0 | |
+| | time-0.3.55-epoch | 161 | 20.0 | 12.0 | |
+| | speedate-0.18.0 | 318 | 38.0 | 25.0 | |
+| epoch_float | grippo-parse_value | 1,386 | 228 | 103 | |
+| | jiff-1.0.3-epoch | 95.0 | 14.0 | 9.0 | yes |
+| | chrono-0.4.45-from_timestamp | 205 | 32.0 | 21.0 | |
+| | time-0.3.55-epoch | 244 | 35.0 | 47.0 | |
+| | speedate-0.18.0 | 343 | 46.0 | 30.0 | |
+| invalid_iso | grippo-iso-grok | 629 | 119 | 64.0 | |
+| | jiff-1.0.3-timestamp | 505 | 86.0 | 104 | |
+| | chrono-0.4.45-rfc3339 | 180 | 22.0 | 20.0 | yes |
+| | time-0.3.55-rfc3339 | 342 | 41.0 | 20.0 | |
+| | speedate-0.18.0 | 231 | 31.0 | 12.0 | |
+| invalid_ymd_hms | grippo-java | 1,485 | 292 | 168 | |
+| | grippo-strptime-jiff | 1,920 | 341 | 213 | |
+| | jiff-1.0.3-strtime | 1,664 | 268 | 241 | |
+| | chrono-0.4.45-parse_from_str | 2,248 | 354 | 301 | |
+| | chrono-0.4.45-items | 1,164 | 149 | 173 | |
+| | time-0.3.55-description | 1,230 | 217 | 166 | |
+| | speedate-0.18.0 | 231 | 26.0 | 24.0 | yes |
+| invalid_syslog | grippo-syslog | 1,082 | 224 | 99.0 | |
+| | grippo-java | 2,520 | 597 | 316 | |
+| | jiff-1.0.3-strtime | 1,457 | 277 | 164 | |
+| | chrono-0.4.45-items | 987 | 171 | 68.0 | yes |
 | invalid_clf | grippo-clf | 1,151 | 215 | 93.0 | yes |
-|  | grippo-strptime-jiff | 2,127 | 467 | 421 |  |
-|  | jiff-1.0.3-strtime | 2,057 | 394 | 254 |  |
-|  | chrono-0.4.45-parse_from_str | 2,667 | 549 | 237 |  |
-|  | chrono-0.4.45-items | 1,379 | 211 | 217 |  |
-|  | time-0.3.55-description | 1,558 | 255 | 217 |  |
-| invalid_http_date | grippo-rfc2822 | 1,388 | 201 | 138 |  |
-|  | jiff-1.0.3-rfc2822 | 1,032 | 167 | 155 |  |
-|  | chrono-0.4.45-rfc2822 | 1,323 | 188 | 90.0 |  |
-|  | time-0.3.55-rfc2822 | 500 | 71.0 | 55.0 | yes |
-|  | httpdate-1.0.3 | 626 | 79.0 | 102 |  |
+| | grippo-strptime-jiff | 2,127 | 467 | 421 | |
+| | jiff-1.0.3-strtime | 2,057 | 394 | 254 | |
+| | chrono-0.4.45-parse_from_str | 2,667 | 549 | 237 | |
+| | chrono-0.4.45-items | 1,379 | 211 | 217 | |
+| | time-0.3.55-description | 1,558 | 255 | 217 | |
+| invalid_http_date | grippo-rfc2822 | 1,388 | 201 | 138 | |
+| | jiff-1.0.3-rfc2822 | 1,032 | 167 | 155 | |
+| | chrono-0.4.45-rfc2822 | 1,323 | 188 | 90.0 | |
+| | time-0.3.55-rfc2822 | 500 | 71.0 | 55.0 | yes |
+| | httpdate-1.0.3 | 626 | 79.0 | 102 | |
 
 grippo's instruction counts are at beta 984b99f2 with the shared zone handling in `crates/grippo/src/sub/field/time/mod.rs` (9 Dec 2026). Every other count and both ns columns are from 6c25a686.
 
