@@ -1,6 +1,6 @@
 # Where grippo came from
 
-grippo is a port of the parser optimisation code in HyperI's [Data Fusion Engine](https://hyperi.io/data-fusion-engine/), most of it in dfe-transform-elastic, and of the lessons learned building it over three years. It is a standalone library with no dependency on that engine.
+grippo is a consolidation and port of the parser optimisation code from several components of HyperI's [Data Fusion Engine](https://hyperi.io/data-fusion-engine/), most of it from dfe-transform-elastic, and of the lessons learned building it over three years. It is a standalone library with no dependency on that engine.
 
 ## The approach
 
