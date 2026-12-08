@@ -1,0 +1,11 @@
+error: use of deprecated constant `main::__grippo_runs_on_regex`: grippo: pattern "\\bfoo\\b" runs on the regex engine (word-boundary). Hint: remove the word-boundary assertion if the surrounding context is known, or accept the Regex tier. Rewrite it for a native tier, or write `pattern!(regex_ok, ...)` to accept it.
+ --> tests/ui/fail/regex_fall_through.rs:4:37
+  |
+4 |     let _ = grippo_macros::pattern!(r"\bfoo\b");
+  |                                     ^^^^^^^^^^
+  |
+note: the lint level is defined here
+ --> tests/ui/fail/regex_fall_through.rs:1:9
+  |
+1 | #![deny(deprecated)]
+  |         ^^^^^^^^^^

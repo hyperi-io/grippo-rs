@@ -1,0 +1,1112 @@
+# Performance
+
+grippo's benches, their numbers, the decisions they drove, and how to run them yourself.
+
+All figures are from one host: an x86_64 Ubuntu desktop, idle (load under 0.1 before each run), the release profile. They're medians from Criterion. Treat them as 2x bands: the data moves every one of them. There's no arm64 bench host, so there's no arm64 column. A figure with no build named ran the default release build, before the tuned path existed: every section dated 27 Nov, and the compiled formats against PCRE2-JIT. Every later section names its build: tuned, which is the CPU flags and fat LTO in [build-optimisation.md](build-optimisation.md), or tuned with PGO and BOLT.
+
+To run them:
+
+```sh
+cargo bench --bench grok --features grok       # grok: native steps against the regex
+cargo bench --bench strmatch --features strmatch     # string matching tiers
+cargo bench --bench costs --all-features             # every primitive, fixed plus per byte
+cargo bench --bench vs_crates --features grok --no-run  # grippo against the regex and grok crates, read by scripts/bench_vs_crates.py
+```
+
+With `CRITERION_HOME` and `GRIPPO_COSTS_OUT` set, the costs bench ends by writing the table `grippo::cost` reads:
+
+```sh
+env CRITERION_HOME=crit GRIPPO_COSTS_OUT=crates/grippo/src/sub/core/cost/x86_64.tsv cargo bench --bench costs --all-features
+```
+
+To compare grippo against your own code, put both in one bench binary and alternate them. Identical source compiled into two builds has moved up to 11.5% in instructions per call on a small function, and up to 13% in time, so two binaries can't settle a gap under about 12%. Count `instructions:u` with `perf stat` over two run lengths and take the slope, so start-up drops out.
+
+## What a primitive costs
+
+Each primitive runs on a line it matches and one it doesn't, at 64, 256 and 1,024 bytes. The fit is a fixed cost plus a cost per byte. `cost::of("field.IPV4")` returns the same figures in code. This run is from 28 Nov 2026, on the tuned build with PGO and BOLT trained on the bench.
+
+| Primitive | Fixed, ns | Per byte, ns | At 256 B, ns |
+| --- | --- | --- | --- |
+| `memchr` | 2.4 | 0.006 | 4 |
+| `memmem` | 3.3 | 0.030 | 11 |
+| an 8-byte literal at a known place | 0.7 | 0 | 1 |
+| UTF-8 check of the line | 1.6 | 0.021 | 7 |
+| Aho-Corasick, 16 words | 29 | 1.46 | 402 |
+| lazy DFA, find | 26 | 1.44 | 394 |
+| field `TIMESTAMP_ISO8601` | 11 | 0 | 11 |
+| field `IP`, an IPv4 address | 70 | 0.002 | 70 |
+| field `IPV6` | 192 | 0 | 193 |
+| field `NOTSPACE` | 4.3 | 0.029 | 12 |
+| one-pass DFA, captures | 32 | 2.83 | 756 |
+| PikeVM, captures | 28 | 21.6 | 5,570 |
+| backtracking, captures | 75 | 3.23 | 901 |
+| stock `syslog` parser | 54 | 0 | 54 |
+| stock `cri` parser | 32 | 0 | 32 |
+
+Against the default release build at e3f6a98, a day earlier, the tuned build took 10 to 60% off the parsers and grok rows (`syslog` 54 ns against 98, grok on an access line 293 against 737 at 256 B). The lazy and one-pass DFAs were the same on both: the lazy DFA reads a byte in about 1.4 ns. A fixed cost has moved by 2x between two runs of the same code, which is why we compare in 2x bands.
+
+One row went the other way on the tuned build: `WINPATH` read its path a byte at a time, and that loop went from 0.27 to 0.84 ns a byte. It now finds each segment's end with `memchr3`, at 0.02 ns a byte.
+
+Two things to read from it. The lazy DFA costs about 1.4 ns for every byte it reads, so anything that reads a whole line before deciding pays that. And a typed field such as a timestamp or an IP address costs a flat 11 to 192 ns, because it stops at the field's end.
+
+The first run of this table found the field scanners decoding every ASCII byte as UTF-8: `NOTSPACE` cost 5.7 ns a byte and `WORD` 6.2. Reading ASCII bytes directly took `NOTSPACE` to 0.93.
+
+## Grok against PCRE2-JIT
+
+PCRE2 with its JIT is the fastest regex engine we know of for capture-heavy patterns, so it's the bar for grok. The arm here runs the regex's lazy DFA to reject, then PCRE2-JIT anchored to capture. The harness lives outside the repo: PCRE2 isn't a grippo dependency.
+
+Hit times on fixed lines, ns:
+
+| Pattern | Start (27 Nov) | After the class tables | After the lazy-run skip | PCRE2-JIT bar |
+| --- | --- | --- | --- | --- |
+| combined access log | 1,637 | 929 | 958 | 670 |
+| timestamp, level, message | 836 | 397 | 401 | 302 |
+| firewall deny line | 1,378 | 1,276 | 1,031 | 696 |
+| flow pair | 548 | 377 | 336 | 275 |
+
+The changes, in order:
+
+- A pattern that starts with `^` searches forward only. 12-16% off hits.
+- Each character class keeps its ASCII members as a 128-bit table, so an ASCII byte costs a shift and a mask. A run of "anything but newline" ends at the next newline, found with `memchr`. 19-44% off hits.
+- A lazy run like `%{DATA}` steps over bytes that can't end it, without trying an end at each. 19% off the firewall line.
+
+Misses stayed level with the bar throughout, because both arms reject with the same DFA pass.
+
+Three of the four hits beat the bar once a parser with one pattern tried its steps from the start of the line, before the DFA runs. The flow pair didn't:
+
+| Pattern | Hit, ns | Bar, ns | Real lines, ns per line | Bar, ns per line |
+| --- | --- | --- | --- | --- |
+| combined access log | 489 | 620 | 622 | 853 |
+| timestamp, level, message | 178 | 306 | 168 | 421 |
+| firewall deny line | 491 | 678 | 1,303 | 853 |
+| flow pair | 371 | 303 | - | - |
+
+Unbounded, this made misses 2 to 13 times slower: steps that fail backtrack through every alternative, where the DFA rejects in one pass. So the first try runs on a small work budget, and each parser keeps a score of recent lines. A run of misses turns the first try off, and lines that match from the start turn it back on. With that, misses came back to within 1.15x of the bar.
+
+A mixed stream is the hard case: a hit now and then keeps the first try on, and each miss between pays for it. The pattern below retries at every space, `^%{DATA:a} %{DATA:b} %{DATA:c} %{INT:n}$`, and the miss is a line of words with no number at its end (29 Nov 2026, bench host, PGO and BOLT, one core, medians of 3 rounds, widest spread 0.11), us:
+
+| Line | 256 B | 1 KB | 4 KB |
+| --- | --- | --- | --- |
+| a miss, first try off | 0.36 | 1.43 | 5.73 |
+| the same miss among hits, first try on | 0.79 | 2.44 | 9.02 |
+| one hit then four misses, steps / regex | 1.55 / 1.74 | 5.84 / 6.04 | 23.0 / 23.2 |
+| a matching line of words, steps / regex | 2.72 / 5.21 | 10.8 / 20.3 | 43.1 / 81.4 |
+| a line that matches by a second branch, steps / regex | 20.6 / 13.8 | 81.2 / 55.0 | 324 / 220 |
+
+The budget counts a byte scanned as 1 and a step run or an end tried as 16. A first try gets 2 for each byte of the line plus a fixed part for the pattern. When a step cost 1 the miss among hits took 9.8, 38.7 and 154.7 us, 27 times the miss alone. A first try that runs out counts 16 against the score, so two in a row turn it off.
+
+Two costs are left. A matching line with an end to try at every space spends more than a first try gets, so it runs after the DFA and takes 14% longer than it did (2.39, 9.34 and 37.4 us). A line the steps give up on after the DFA located it costs about 1.5 times the regex, where it cost 6.7 times.
+
+On the tuned build with PGO and BOLT the hits come down again (28 Nov 2026, 3 rounds, medians of rounds 2 and 3, the flow pair's 28% apart). The bar wasn't rebuilt that way, so these sit beside the table above, not against it:
+
+| Pattern | Hit, ns | The same pattern on the regex, ns |
+| --- | --- | --- |
+| combined access log | 452 | 2,937 |
+| timestamp, level, message | 129 | 859 |
+| firewall deny line | 399 | 1,699 |
+| flow pair | 253 | 970 |
+| syslog line | 173 | 1,494 |
+
+regexr picks an engine per pattern, the one crate we know of that does, so it got the same lines (27 Nov 2026, bench host, hit times):
+
+| Pattern | grippo, ns | regexr, ns | its engine |
+| --- | --- | --- | --- |
+| timestamp, level, message | 175 | 11,650 | PikeVM |
+| firewall deny line | 584 | 78,489 | PikeVM |
+| flow pair | 284 | 65,810 | PikeVM |
+
+It chose its PikeVM for each, with or without its JIT, and didn't build the access log or syslog patterns. On a line that fails early it's quicker than grippo's steps, 17-26 ns. Late misses on the flow pair take 64 us. It isn't a second picker for grok captures.
+
+## Against the regex and grok crates
+
+`regex` and `grok` are what a Rust developer installs for this job. `crates/grippo/benches/vs_crates.rs` runs four rules, and the anchored stock spelling of three, on grippo, `regex` 1.13.2 and `grok` 2.4.1 (19 Mar 2026, Apache-2.0), over corpus lines.
+
+- `regex` runs each rule's expansion, with the field lookarounds dropped as the grok bench drops them. It runs as `captures`, which builds a `Captures` on every call, and as `captures_read` over locations kept between calls.
+- `grok` runs the rule's text on its pattern library and Oniguruma, the C engine it defaults to. Its `regex` feature isn't benched: the README says that engine "does not support backtracking, so many patterns are unusable".
+
+A hit is a line the rule takes. A late miss starts like the rule and fails part way in. An early miss shares no text with it, and is the same 60 JSON lines of `own-nginx` (224 B) for every rule. All come from `tests/corpus`, at most 128 lines a set. A set that runs over takes lines evenly from each file, so no one file sets the cost of a hit.
+
+| Rule | Pattern | Hits | Late misses |
+| --- | --- | --- | --- |
+| syslog, RFC 3164 | `%{SYSLOGLINE}` | 114 lines of `own-syslog` (127 B) | 22 firewall lines that open with a month and a day, then give a year where the rule wants a time (230 B) |
+| combined access log | `%{COMBINEDAPACHELOG}` | 99 lines of `own-httpd`, `own-nginx` and `apache-http-logs` (139 B) | 49 common-format lines, which stop at the byte count (80 B) |
+| firewall deny | `%{CISCOFW106023}` | the 1 such line in `logtriage` (161 B) | its 13 other firewall messages (170 B) |
+| key=value | `srcip=%{IP:srcip} srcport=%{INT:srcport} dstip=%{IP:dstip} dstport=%{INT:dstport} proto=%{INT:proto} action="%{WORD:action}"` | 3 traffic lines of `logtriage` (348 B) | 5 event and UTM lines, none with `srcport=` (329 B) |
+
+`vs_crates check` puts all 546 lines through every engine. They take and refuse the same lines and write the same fields, and the command exits non-zero if an engine fails to build or differs on one line. One binary holds every engine, so a gap between them isn't a gap between two builds.
+
+## How the crates were timed
+
+Elapsed time is from a 12-core x86_64 desktop, one fast core pinned with `taskset -c 0` after a 45 s warm-up, a desktop session open on the other cores (6 Dec 2026, grippo at ad2caadf). `vs_crates ARM N` runs `N` records of one arm, and the script divides the difference between a run of `N` and one of `N/4` by the records between. Process start, the corpus read and the rule compile drop out. Each of 9 repeats runs every arm, and the tables have medians. The middle half of the repeats spans 1% to 28% of the median on the portable build (median arm 10%) and 4% to 58% on the tuned (median arm 16%). CPU time, from `perf stat`'s `task-clock`, is within 1.3% of elapsed time on every arm, so the tables have elapsed time.
+
+The portable run came first and the tuned run 15 minutes after it. The `grok` crate, which no build flag changes, ran 17% slower in the second (median arm, from 3% faster to 31% slower), so the two builds' times can't be read against each other and each build's ratios can. `instructions:u` can be read across them: the two runs' counts differ by 0.6% at the median arm and 4.4% at most.
+
+Instructions in the table below are from the same script on a 32-core build host. They match the desktop's to 0.02% for grippo and within 7.6% for the crates, which pick SIMD paths at run time. Mallocs are calls a record, counted on the tuned build with jemalloc preloaded and its thread cache off, so Oniguruma's C allocations count.
+
+Portable is the release profile for plain x86-64: fat LTO, no target flags. Tuned adds `-C target-cpu=x86-64-v3` and PCLMULQDQ ([build-optimisation.md](build-optimisation.md)). The portable binary has 1,049 disassembly lines that use `ymm`, `vpshufb` or `vpmovmskb`, the tuned one 15,910. Neither has PGO or BOLT.
+
+```sh
+cargo bench -p grippo --bench vs_crates --features grok --no-run    # tuned, and cargo prints the executable's path
+cargo bench -p grippo --bench vs_crates --features grok --no-run \
+    --config 'target.x86_64-unknown-linux-gnu.rustflags=["-C", "target-cpu=x86-64", "-C", "target-feature=-pclmulqdq"]'   # portable
+vs_crates check                                                     # every engine against grippo, line by line
+scripts/bench_vs_crates.py --exe vs_crates --pin 0 --warmup 45      # ns, CPU ns and instructions a record
+scripts/bench_vs_crates.py --exe vs_crates --allocs --records 4000 --repeats 2   # malloc calls, needs libjemalloc
+```
+
+The bench reads `tests/corpus` at the path its crate was built from, so a binary copied to another host needs the corpus at that path there.
+
+## The crates on hits and misses
+
+ns a record. Best other is the quickest of the other three engines over grippo, so under 1 means grippo lost.
+
+| Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
+| --- | --- | --- | --- | --- | --- | --- |
+| syslog, hit | tuned | 964 | 2,382 | 2,412 | 1,698 | 1.76 |
+|  | portable | 898 | 2,055 | 2,025 | 1,420 | 1.58 |
+| syslog, late miss | tuned | 325 | 312 | 308 | 18,210 | 0.95 |
+|  | portable | 297 | 288 | 270 | 15,340 | 0.91 |
+| syslog, early miss | tuned | 319 | 300 | 298 | 6,894 | 0.93 |
+|  | portable | 258 | 261 | 250 | 5,875 | 0.97 |
+| access, hit | tuned | 1,328 | 3,402 | 3,214 | 2,274 | 1.71 |
+|  | portable | 1,176 | 2,916 | 2,834 | 1,739 | 1.48 |
+| access, late miss | tuned | 248 | 258 | 241 | 30,291 | 0.97 |
+|  | portable | 226 | 236 | 214 | 31,263 | 0.95 |
+| access, early miss | tuned | 38.6 | 44.6 | 23.0 | 41,323 | 0.60 |
+|  | portable | 32.2 | 40.2 | 24.4 | 37,762 | 0.76 |
+| firewall, hit | tuned | 1,462 | 2,709 | 2,499 | 1,604 | 1.10 |
+|  | portable | 1,390 | 2,441 | 2,590 | 1,369 | 0.99 |
+| firewall, late miss | tuned | 88.9 | 101 | 76.5 | 2,817 | 0.86 |
+|  | portable | 83.1 | 91.2 | 69.2 | 2,522 | 0.83 |
+| firewall, early miss | tuned | 154 | 165 | 146 | 4,773 | 0.94 |
+|  | portable | 156 | 148 | 137 | 4,400 | 0.88 |
+| key=value, hit | tuned | 727 | 2,234 | 2,267 | 1,149 | 1.58 |
+|  | portable | 765 | 2,048 | 1,972 | 952 | 1.24 |
+| key=value, late miss | tuned | 98.6 | 111 | 82.1 | 800 | 0.83 |
+|  | portable | 90.2 | 108 | 76.5 | 653 | 0.85 |
+| key=value, early miss | tuned | 46.0 | 55.0 | 35.1 | 171 | 0.76 |
+|  | portable | 41.1 | 54.7 | 31.0 | 153 | 0.75 |
+
+## What the crates table says
+
+- These rows are unanchored: they measure the step interpreter and the lazy DFA, not compiled code. The anchored rows are in their own section below.
+- On a hit `regex` takes 1.7 to 3.1 times grippo's time and 2.4 to 3.3 times its instructions, in both forms. `grok` takes 1.2 to 1.8 times on syslog, the access log and key=value, and 1.0 to 1.1 times on the firewall rule.
+- On a miss grippo takes from 6% more to 25% less time than `captures`. `captures_read` takes 3 to 40% less time than grippo and 3 to 28% fewer instructions. `captures` makes 1 malloc a call and `captures_read` none. These are the rows grippo loses.
+- `grok` refuses a line 3.7 to 1,173 times slower than grippo, at 153 ns to 41 us. A late miss on the access log costs it 30 us and 352,626 instructions.
+- Portable and tuned land on the same side of 1 on 11 of the 12 rows. The firewall hit is 1.10 on tuned and 0.99 on portable. A second timing session, 7 repeats with the host busier, agrees on the side of 1 for 20 of 24 rows. It differs on the syslog early miss, the key=value late miss and the firewall hit on tuned, and the firewall hit on portable.
+- `Grok::explain` prices the four hits at 269, 396, 294 and 323 ns at 256 B on native steps. The portable build took 2.4 to 4.7 times that on these lines, 127 to 348 B.
+
+Not run: arm64, PGO and BOLT, and `grok` on its `regex`, `fancy-regex` or `pcre2` engines.
+
+## The crates in instructions and mallocs
+
+Instructions and malloc calls a record, tuned build.
+
+| Rule, set | grippo | regex | regex, locations reused | grok crate | Mallocs: grippo | regex | reused | grok crate |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| syslog, hit | 10,178 | 24,207 | 24,022 | 16,047 | 1.00 | 1.00 | 0.00 | 4.20 |
+| syslog, late miss | 4,236 | 4,304 | 4,116 | 159,193 | 0.00 | 1.00 | 0.00 | 4.00 |
+| syslog, early miss | 3,525 | 3,593 | 3,405 | 59,075 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, hit | 10,443 | 29,856 | 29,668 | 18,571 | 1.32 | 1.00 | 0.00 | 4.01 |
+| access, late miss | 3,174 | 3,225 | 3,037 | 352,626 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, early miss | 472 | 526 | 338 | 461,949 | 0.00 | 1.00 | 0.00 | 4.00 |
+| firewall, hit | 9,167 | 30,335 | 30,152 | 16,180 | 1.00 | 1.00 | 0.00 | 4.00 |
+| firewall, late miss | 1,014 | 1,076 | 888 | 25,740 | 0.00 | 1.00 | 0.00 | 4.00 |
+| firewall, early miss | 1,763 | 1,831 | 1,643 | 45,314 | 0.00 | 1.00 | 0.00 | 4.00 |
+| key=value, hit | 6,764 | 19,345 | 19,162 | 11,609 | 0.00 | 1.00 | 0.00 | 4.00 |
+| key=value, late miss | 1,050 | 1,106 | 925 | 7,477 | 0.00 | 1.00 | 0.00 | 3.80 |
+| key=value, early miss | 606 | 668 | 486 | 1,178 | 0.00 | 1.00 | 0.00 | 3.00 |
+
+grippo makes no malloc on a miss. It makes 1 a hit on syslog and the firewall rule, 1.32 on the access log and none on key=value. `captures` makes 1 on every call and `captures_read` none. `grok` makes 3 to 4.2.
+
+## The stock spellings, anchored
+
+grippo has compiled code for the stock rules in one spelling, `^%{NAME}$`. The rows above are unanchored, so they measure the step interpreter and the lazy DFA, not compiled code. This section runs the anchored spelling of the three rules that have one, against the same engines. key=value has no stock spelling.
+
+The anchored rules read a line as the stage before them hands it on. The syslog hits lose their leading `<NN>` priority, as a syslog stage leaves them, and the firewall lines lose their `%ASA-n-nnnnnn: ` tag, as `CISCO_TAGGED_SYSLOG` does. The early misses are the same 60 JSON lines.
+
+| Rule | Pattern | Hits | Late misses |
+| --- | --- | --- | --- |
+| syslog | `^%{SYSLOGLINE}$` | 114 lines of `own-syslog` (123 B) | the 22 firewall lines (230 B) |
+| combined access log | `^%{COMBINEDAPACHELOG}$` | 111 lines of `own-httpd`, `own-nginx` and `apache-http-logs` (117 B) | 111 common-format and scanner lines the anchored rule refuses (208 B) |
+| firewall deny | `^%{CISCOFW106023}$` | the 1 line (113 B) | its 13 other messages (122 B) |
+
+`vs_crates check` puts these through every engine with the other rules. They ran in a second timing session on the same desktop, 7 repeats, with the host busier: the middle half spans 5% to 51% of the median, and the median arm 18% (tuned) and 20% (portable). Compare them with the unanchored rows by instructions, not by time.
+
+ns a record, anchored.
+
+| Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
+| --- | --- | --- | --- | --- | --- | --- |
+| syslog, hit | tuned | 237 | 1,869 | 1,815 | 1,272 | 5.36 |
+|  | portable | 250 | 2,025 | 1,907 | 1,348 | 5.40 |
+| syslog, late miss | tuned | 35.2 | 44.5 | 26.7 | 5,926 | 0.76 |
+|  | portable | 33.7 | 50.4 | 32.5 | 5,377 | 0.96 |
+| syslog, early miss | tuned | 31.4 | 45.1 | 23.0 | 2,612 | 0.73 |
+|  | portable | 29.7 | 43.0 | 23.0 | 2,806 | 0.77 |
+| access, hit | tuned | 464 | 2,524 | 2,731 | 1,652 | 3.56 |
+|  | portable | 442 | 2,770 | 2,785 | 1,920 | 4.34 |
+| access, late miss | tuned | 65.3 | 69.5 | 55.7 | 5,925 | 0.85 |
+|  | portable | 61.0 | 81.4 | 52.6 | 7,073 | 0.86 |
+| access, early miss | tuned | 33.0 | 45.0 | 28.0 | 5,152 | 0.85 |
+|  | portable | 30.1 | 43.0 | 24.3 | 5,414 | 0.81 |
+| firewall, hit | tuned | 732 | 2,102 | 2,121 | 1,558 | 2.13 |
+|  | portable | 697 | 2,258 | 2,192 | 1,555 | 2.23 |
+| firewall, late miss | tuned | 37.5 | 45.0 | 26.0 | 894 | 0.69 |
+|  | portable | 34.1 | 51.4 | 25.7 | 818 | 0.75 |
+| firewall, early miss | tuned | 29.4 | 43.2 | 24.3 | 1,103 | 0.83 |
+|  | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
+
+Instructions and malloc calls a record, anchored, tuned build.
+
+| Rule, set | grippo | regex | regex, locations reused | grok crate | Mallocs: grippo | regex | reused | grok crate |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| syslog, hit | 3,105 | 19,651 | 19,466 | 12,575 | 0.00 | 1.00 | 0.00 | 4.00 |
+| syslog, late miss | 503 | 591 | 403 | 58,054 | 0.00 | 1.00 | 0.00 | 4.00 |
+| syslog, early miss | 432 | 521 | 333 | 22,993 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, hit | 4,794 | 24,122 | 23,938 | 16,593 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, late miss | 643 | 667 | 479 | 68,884 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, early miss | 438 | 521 | 333 | 61,167 | 0.00 | 1.00 | 0.00 | 4.00 |
+| firewall, hit | 8,981 | 28,562 | 28,379 | 15,514 | 0.00 | 1.00 | 0.00 | 4.00 |
+| firewall, late miss | 472 | 549 | 361 | 5,869 | 0.00 | 1.00 | 0.00 | 3.69 |
+| firewall, early miss | 430 | 521 | 333 | 6,347 | 0.00 | 1.00 | 0.00 | 3.00 |
+
+- On a hit grippo takes 237 to 732 ns, 2.1 to 5.4 times faster than the best other engine, on both builds. It runs 3,105, 4,794 and 8,981 instructions, 3.3, 2.2 and 1.02 times fewer than the unanchored spelling of the same rule.
+- grippo makes no malloc on any anchored row. `captures` makes 1 and `grok` 3 to 4.
+- On a miss the best other engine takes 4 to 31% less time than grippo on all 12 rows, and `captures_read` uses 20 to 26% fewer instructions. A reject costs grippo 430 to 643 instructions where `captures_read` takes 333 to 479. These are the rows grippo loses.
+- `grok` refuses a line in 0.8 to 7.1 us, 24 to 180 times grippo's time.
+- `Grok::explain` prices the hits at 269, 396 and 294 ns at 256 B. The anchored hits take 237 to 250, 442 to 464 and 697 to 732 ns on lines of 123, 117 and 113 B. The unanchored gap closes on syslog and the access log. The firewall rule stays 2.4 to 2.5 times over, and we haven't found why.
+
+## A format as a spec against hand-written code
+
+The same line, three ways, at 256 bytes:
+
+| Line | Hand-written or dissect, ns | Grok on the step plan, ns | Gap | Grok with steps first, ns | Gap |
+| --- | --- | --- | --- | --- | --- |
+| CRI container log | 41 | 597 | 14.5x | 235 | 5.3x |
+| syslog, RFC 5424 | 102 | 651 | 6.4x | 286 | 2.9x |
+| access log | 218 (dissect) | 1,128 | 5.2x | 737 | 3.4x |
+
+Most of the first grok figure was the lazy DFA reading the whole line before the steps run, about 370 ns of the 597. The rest is the step interpreter.
+
+That decided two things. A parser with one pattern tries its steps first, before the DFA (above). And the compiled back end, which writes each format as straight-line Rust at build time, is where the fixed cost goes. Dissect, a delimiter-only spec, reads the access log in 218 ns flat. There's no hand-written access-log parser to set it against.
+
+With steps first, the per-byte cost of a CRI hit fell from 1.47 ns to 0.03, so the line doesn't pay for its length, and what's left is the fixed cost. The access log keeps 0.41 ns a byte, from the quoted user agent its steps walk.
+
+## What a grok parser costs, before you run it
+
+A grok pattern you write has no row in the table, so `Parser::cost` prices it from the steps it lowers to. `Grok::explain` prints the figure beside each pattern. The prices come from five more rows, each a small pattern measured whole (27 Nov 2026):
+
+| Row | What it measures | Hit, ns |
+| --- | --- | --- |
+| `grok.base` | one literal: the call, the first try and the UTF-8 check | 22, plus 0.02 a byte |
+| `grok.steps` | 32 steps, so each step past the first | 9.5 |
+| `grok.settled` less `grok.unsettled` | a field whose end depends on what follows, such as a timestamp before a space | 64 |
+| `grok.run` | a class run, per byte | 1.08 |
+
+A hit costs the base, each further step, each field's scanner, each settled end, and per byte the rate of the pattern's last open-ended step. On most lines that step takes the bytes that make one line longer than another. A miss on a pattern anchored at the start fails at its first step. Any other pays the DFA over the line.
+
+Priced against measured, at 256 bytes:
+
+| Pattern | Priced, ns | Measured, ns | Ratio |
+| --- | --- | --- | --- |
+| CRI container log | 221 | 235 | 0.94 |
+| syslog, RFC 5424 | 279 | 286 | 0.97 |
+| access log | 580 | 737 | 0.79 |
+| `^%{WORD}=%{INT} %{NOTSPACE}$` | 373 | 372 | 1.00 |
+
+A test holds each one inside a 2x band of its measured row. The first try at pricing per byte used the slowest run anywhere in the pattern, and priced CRI at 2.4x, because its one-byte `[FP]` isn't what grows. Two things to read from the rows: a step costs about as much as a fast field scanner, and settling an end costs as much as six steps.
+
+## How close the price gets
+
+Over a wider set the price ranks well and misses in both directions. For 753 corpus patterns, on 32 ASCII lines each drawn from the pattern's own regex (27 Nov 2026, bench host), 75% were priced within 2x of their measured time. The median price was 0.68 of measured, and the price put two patterns in the right order 89% of the time. The worst misses ran the other way: an unanchored pattern on a long line such as `File does not exist: %{URIPATH}` took 2.5 us against a price of 74 ns, because lines the steps hand to the regex aren't priced. Lines drawn across all of Unicode did far worse, 14% within 2x, for the same reason: a non-ASCII byte where a class decides sends the line to the regex.
+
+So we timed the regex itself: each corpus pattern's expansion on regex-automata's meta engine, on lines drawn from it with any Unicode allowed (28 Nov 2026, bench host). A hit costs 7-20 ns a byte from the 10th to the 90th percentile, 9.3 at the median. The table's `meta_captures` row, one small regex at 2.8 ns a byte, prices them at a third of that, 9% within 2x. Scaling the row's byte rate by the pattern's capture groups gets 91% within 2x and ranks 94% of pairs right.
+
+That's the price of a pattern on the regex, and `explain` prints it. A line a native pattern hands over pays about the same, but one price per parser can't say which lines those are.
+
+## How much of a rule corpus runs on native steps
+
+The README counts the patterns of a rule corpus that run on the native scanners. The corpus is the distinct grok patterns of one pipeline project's call sites, at its commit 4a4e07dc. It stays with its owner and isn't in this repo. A row is the string literal that opens a `cached_grok!` or `cached_grok_mapped!` call, unescaped, with the first site it appears at, as `pattern<TAB>source`.
+
+Each row builds with `Dialect::Oniguruma`, unknown names read as `.+?`, the default span and grippo's library. A row the linear build refuses builds again through `backtracking_pattern`. The command below prints the counts, and on grippo at ad2caadf (6 Dec 2026) they were:
+
+| Where the row runs | Rows |
+| --- | --- |
+| native steps, `Tier::Field` | 2,415 |
+| the regex tier | 7 |
+| backtracking, once a caller opts in | 20 |
+| no build | 3 |
+
+The 3 that don't build are two with a `%{GREEDYDATA:...\]` reference that never closes, and one whose expansion no engine compiles.
+
+```sh
+env GRIPPO_GROK_CORPUS_FILE=rows.tsv cargo nextest run -p grippo --features backtracking --no-capture lenient_corpus_file_tally
+```
+
+That prints `TALLY rows=2445 native=2415 regex=7 backtracking=20 failed=3`. `GRIPPO_GROK_CORPUS` and `GRIPPO_GROK_WHOLE_CORPUS` hold the rows in the variable itself, and an environment string stops at 128 KiB, under this corpus's 621 KB. The test they feed also fails on a row that doesn't build.
+
+## Long grok lists
+
+A long list was where grok fell over. One parser holding the first 1, 10 and 100 corpus patterns, on the 382 reference lines (27 Nov 2026, bench host), took 32, 63 and 56,948 ns a line. A list of 1,000 didn't build: its combined regex passed the 10 MB limit regex-automata sets on an NFA.
+
+A list doesn't run on native steps unless every pattern starts with `^`, so it goes to the regex. A profile put most of the time in the PikeVM, and taking each match's captures from its pattern's regex changed nothing. The search had dropped to the PikeVM because the lazy DFA's cache, 2 MiB by default, filled: with 4 MiB the same 100-pattern search took 19 ns a line.
+
+Three changes followed, in order:
+
+- A grok parser allows the larger of 2 MiB and 64 KiB per pattern for that cache, and the 100-pattern list takes 102 ns a line.
+- The NFA limit grows with the list, so 400 patterns build and take 1,221 ns a line, and 1,000 take 3,150.
+- The whole corpus, 2,418 patterns, then aborted at its first line: captures on the combined regex ran on its PikeVM, which sizes slots for every pattern's groups and asked for 316 GB. So each match takes its captures from its pattern's regex.
+
+With all three, 100, 1,000 and 2,418 patterns take 66, 74 and 74 ns a line. Every reference line matches the first corpus pattern, which flatters a list, so read these as the cost of the search, not of a typical miss.
+
+## Compiled at build time
+
+`grok!` writes a pattern as Rust when your crate builds. The same lines, three ways, ns (27 Nov 2026, `cargo bench -p grippo --bench macros_compiled --features glob,grok,format-cri,format-syslog`):
+
+| Line | Bytes | `grok!` | Built at run time | Hand-written |
+| --- | --- | --- | --- | --- |
+| CRI container log | 64 | 85 | 202 | 40 |
+| CRI container log | 256 | 108 | 224 | 40 |
+| CRI container log | 1,024 | 125 | 237 | 40 |
+| syslog, RFC 5424 | 64 | 132 | 244 | 90 |
+| syslog, RFC 5424 | 256 | 133 | 234 | 94 |
+| syslog, RFC 5424 | 1,024 | 150 | 253 | 93 |
+
+Compiled code takes 41 to 58% off the run-time path. It's 1.4 to 1.6x the hand-written syslog parser, and 2.1 to 3.1x the hand-written CRI one.
+
+Two changes got it here. The first profile put 70% of a compiled CRI line in one place: working out where the timestamp ends. A space can sit inside an ISO 8601 timestamp or right after one, so that end is settled per line by walking a small DFA over the timestamp. That DFA was built lazily, which costs a cache borrow and a check on every byte.
+
+It's built ahead as a full table where it fits in 1 MB, so each byte is one lookup. That took 18% off the CRI line at 256 bytes.
+
+The second was misses. A miss checked that the whole line was UTF-8 before saying no, so a miss on a 1 KB line cost 52 ns. Bytes after the point where the pattern failed can't change the answer, so it checks the bytes before that point and stops. A miss is 12-24 ns whatever the length, against 18 ns built at run time.
+
+## The stock formats, compiled
+
+The stock formats get the same code, generated ahead. `^%{SYSLOGLINE}$` against itself given a library, which turns the generated code off, two runs each (27 Nov 2026, `grok.stock.syslogline` and `grok.steps.syslogline` in the costs bench), ns:
+
+| Line | Generated | Steps |
+| --- | --- | --- |
+| hit, 64 B | 118 | 215-269 |
+| hit, 256 B | 123 | 220-271 |
+| hit, 1 KB | 146-149 | 238-295 |
+| miss | 28-35 | 17-21 |
+
+Filling 8 capture slots where a pattern needs no more, not all 32, then took another 13-14% off those hits, in both of two back-to-back pairs. Misses moved 5-22%, inside this host's noise. A hit runs about 1.8 times faster than the steps.
+
+A miss cost more at first, 29-36 ns against 17-21, and a profile put 38% of it in settling a timestamp's end on a line with no timestamp. The field's scanner runs first, and a miss takes 17-21 ns, level with the steps.
+
+What the compiler takes grew in four steps:
+
+- A run that can give characters back, which the regex backtracks into, compiles to a loop over its ends from the longest down.
+- A choice or an optional group calls the rest of its sequence after each branch, so a branch with a rest that misses gives way to the next, as in the regex. That brought the access logs in.
+- A named group around a literal, as the nagios lines write, compiles, and so do a repeated group of plain steps and a lazy run with no literal after it, tried from its shortest end: 190 of the 200 formats.
+- Raising the field limit from 32 to 64, with a 32-slot size kept for the patterns that fit, brought in the two HAProxy HTTP formats for 192.
+
+`^%{COMBINEDAPACHELOG}$` at 256 bytes went from 613-733 ns on the steps to 453-463 ns compiled, in two back-to-back pairs. Calling the rest as a function costs SYSLOGLINE about 9% of its compiled hit, against the steps in the same run. Writing each branch inline as a block, to save a call, made it about 10% slower again, and the access log no faster, so branches stay functions.
+
+## Compiled stock formats against PCRE2-JIT
+
+The same bar as above, on `^%{NAME}$` so the compiled code runs (28 Nov 2026, bench host), ns:
+
+| Line | Steps | Compiled | DFA + PCRE2-JIT | PCRE2-JIT alone |
+| --- | --- | --- | --- | --- |
+| access log, hit | 565 | 326 | 621 | 253 |
+| access log, late miss | 185 | 118 | 178 | 3,758 |
+| syslog, hit | 276 | 166 | 554 | 148 |
+| syslog, late miss | 40 | 37 | 33 | 235 |
+| firewall deny, hit | 590 | 491 | 652 | 226 |
+| firewall deny, late miss | 143 | 105 | 135 | 31 |
+
+Compiled hits beat the bar on all three, and syslog sits within 12% of PCRE2 with no DFA in front. Three things got it there.
+
+Compiled code first ran on every line, and a stream of misses that fail late paid for it and then the DFA, 725 ns on the access log. It follows the same first-try score as the steps. A lazy field up to a literal took the first occurrence and gave up on any later miss, so every firewall hit fell back to the steps. It tries each occurrence in turn.
+
+That backtracking then cost more than it saved, 1,591 ns a firewall hit, because each failed try checked the line for UTF-8 up to where it stopped. A profile put 63% of the hit there. A failed try records how far it read, and a miss checks that prefix once.
+
+## Quoted strings
+
+The quoted-string field walked its bytes one at a time, looking for the closing quote or a backslash. It asks `memchr2` for the next of the two, which searches 32 bytes a step.
+
+On the tuned build (28 Nov 2026, bench host, three alternating rounds) the field's hit went from 12.6 to 5.4 ns, and an access-log line through grok from 430 to 369 ns at 256 bytes and from 738 to 373 ns at 1 KB. A miss costs 0.5 ns more, 3.2 against 2.7. The key=value parser's quoted values take the same scan, and its bench lines, which hold none, didn't move.
+
+## A run of a character class
+
+Grok's class runs, `NOTSPACE` and the lazy skip all ask one thing: how many bytes at the start of a slice are in a set. The loop tested each byte with a shift into a 128-bit set. `crates/grippo/benches/class_run.rs` asks it three ways by run length, mid-line (28 Nov 2026, bench host, PGO and BOLT, medians of rounds 2 and 3 of 3, widest spread 0.13), ns a call:
+
+| Run, bytes | Shift test | 256-entry table | Vector steps, tuned build | Vector steps, plain x86-64 build |
+| --- | --- | --- | --- | --- |
+| 1 | 5.8 | 1.2 | 3.1 | 4.0 |
+| 3 | 14.6 | 1.9 | 3.2 | 3.9 |
+| 8 | 26.0 | 3.8 | 3.1 | 4.0 |
+| 16 | 42.1 | 5.4 | 3.1 | 3.9 |
+| 32 | 71.8 | 10.1 | 4.1 | 4.9 |
+| 64 | 134 | 20.0 | 5.2 | 6.1 |
+| 256 | 495 | 80.5 | 11.6 | 12.9 |
+| every token of an access-log line | 385 | 71.0 | 57.7 | 67.1 |
+
+- The table is the large win and it is safe code: 5 times the shift test on the line of tokens. Every caller's byte loop reads it now.
+- A vector step tests 16 or 32 bytes with two nibble lookups, as aho-corasick's Teddy does. It costs about 3 ns at any length, so it loses to the table on a run of 1 to 3 bytes and wins from 8 up: 7 times at 256.
+- On the line of tokens it is 1.23 times the table on the tuned build and 1.07 on a plain build, which finds the CPU's tier at run time.
+- Taking a run's first 4 bytes by table first gave the line's gain back (68.2 ns), and 8 was worse than the table (92.0). So a slice of 16 bytes or more goes to the vector steps and a shorter one to the table.
+- `WORD` stays on the table alone. Words are a few bytes.
+
+What the crate's own callers gained, by the costs bench before and after (same host and method), ns a call by line length:
+
+| Row | 64 B, before / after | 256 B | 1,024 B |
+| --- | --- | --- | --- |
+| `NOTSPACE`, a hit | 53.7 / 6.3 | 176 / 11.6 | 664 / 32.9 |
+| `WORD`, a hit | 96.6 / 23.1 | 347 / 82.0 | 1,340 / 278 |
+| `WINPATH`, a hit | 47.6 / 13.3 | 204 / 21.2 | 834 / 35.3 |
+| grok `^[a-z ]+$`, a hit | 79.7 / 25.4 | 232 / 36.6 | 840 / 89.8 |
+| grok on an access-log line, a hit | 286 / 290 | 299 / 292 | 320 / 334 |
+| `NOTSPACE`, a miss at its first byte | 2.4 / 5.0 | 2.6 / 5.0 | 2.5 / 5.0 |
+| `WINPATH`, a miss at its first byte | 2.1 / 2.7 | 2.0 / 2.7 | 2.1 / 2.7 |
+
+- A long run is where it pays: 20 times on 1 KB of `NOTSPACE`, 9 times on a grok class run.
+- A grok pattern on an access-log line is where it was, inside that row's spread of up to 8%. Its tokens are short, and class runs were never its cost.
+- A `NOTSPACE` that misses at its first byte costs 5.0 ns where it cost 2.4. The vector step runs before the first byte is known to be out.
+- `WINPATH` got there another way: `memchr3` finds the end of each segment.
+
+The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the four files in grippo with `unsafe`, beside `kernel/base64.rs`, `kernel/hex.rs` and `kernel/pool.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
+
+## Java's `$` and the field validators
+
+`crates/grippo/benches/strmatch.rs` runs a Java-mode gsub beside the same pattern with no Java options and beside the engine it wraps. `crates/grippo/benches/validators.rs` runs a field scan with and without its `validator`. These ran on a busier build host than the rest of this page (2 Dec 2026, default release build), where the same row moved up to 8% between runs. ns a call:
+
+| Row | Before | After |
+| --- | --- | --- |
+| `(..)(?!$)` to `$1:` on `001122aabbcc`, every Java option on | 2,900 | 2,280 |
+| the same, no Java options | 2,270 | 2,330 |
+| the same, fancy-regex's own `replace_all` | 2,270 | 2,320 |
+| `IPV4` scan of `10.1.2.3` | 15.1 | 16.1 |
+| `IPV4` scan, then `validator("IPV4")` | 54.9 | 29.9 |
+| `PORT` scan of `8443`, then `validator("PORT")` | 16.9 | 14.6 |
+
+- `java_line_end` was the whole Java cost: the backtracking tier read every `$` through a lookahead for a final line terminator. It builds the pattern a second time without the rewrite and runs that on a line that ends in no terminator, where Java's `$` is the end.
+- The validators read each octet or port as a byte loop, where they built a `&str` and parsed it.
+- `\d+$` to `X` on `connection 12345` stays within the spread with or without the Java options (114 to 138 ns), against 105 to 123 for the regex crate's own `replace_all`.
+
+## Profile-guided builds
+
+[build-optimisation.md](build-optimisation.md#profile-guided-builds-and-bolt) has how a profile-guided build works and what goes in its workload.
+
+`crates/grippo/examples/grok_lines.rs` is a workload and a timer in one: one pattern, a file of lines, a number of passes. We trained it on half of each reference line set and timed it on the other half (28 Nov 2026, bench host, two rounds), ns a line:
+
+| Pattern | Plain | Profile-guided |
+| --- | --- | --- |
+| `%{COMBINEDAPACHELOG}`, native steps | 731-764 | 569-605 |
+| `^%{COMBINEDAPACHELOG}$`, compiled | 587-599 | 526-537 |
+| `%{SYSLOGLINE}` | 1,919-1,984 | 1,758-1,785 |
+| `%{CISCOFW106023}` | 1,451-1,453 | 1,236-1,239 |
+| timestamp, level, message | 208-211 | 150-160 |
+
+8-28% off, most on the step interpreter and least on compiled code, which has its branches in source order. BOLT on top of that wasn't measured.
+
+To do the same on your binary: build with `RUSTFLAGS=-Cprofile-generate=<dir>` (or `cargo pgo build`), feed it a few minutes of real lines, merge with `llvm-profdata merge -o merged.profdata <dir>/*.profraw`, and build again with `-Cprofile-use=merged.profdata`. Stop the instrumented binary so it exits normally, or it writes no profile.
+
+## JSON: why sonic-rs lost, and why it shouldn't have
+
+Dropped into the NDJSON parser in place of serde_json, sonic-rs came out slower on every build we tried. The table shows sonic-rs time over serde_json time (28 Nov 2026, bench host, 5 alternating rounds, per-round spread under 0.15):
+
+| Lines | Default build | x86-64-v3 + pclmulqdq, fat LTO | Plus PGO and BOLT |
+| --- | --- | --- | --- |
+| 300 real lines, mean 885 B | 1.16 | 1.07 | 1.18 |
+| 2,000 records as one array | 1.27 | 1.20 | 1.34 |
+| nested, 256 B | 1.38 | 1.24 | 1.60 |
+| flat, 4 KB | 0.95 | 0.83 | 0.75 |
+
+That's at odds with the published results we found, so we ran the published case in the same harness. sonic-rs then won every case, ours included:
+
+| Same 300 lines, tuned build | serde_json | sonic-rs | ratio |
+| --- | --- | --- | --- |
+| 631 KB document to a value tree | 1,718 us | 298 us | 0.17 |
+| a value tree per line | 1,340 us | 252 us | 0.19 |
+| top-level walk per line | 400 us | 231 us | 0.58 |
+| our walk, nested values parsed again | 870 us | 749 us | 0.86 |
+
+So the loss was the parser around it. A profile of the nested 256 B case put 16.5% in a byte-at-a-time depth check run before the parse, 18% in sonic-rs validating each nested object that the walk then parsed a second time, and twice serde_json's share in malloc and free. So the parser was rebuilt to read each line once (next section).
+
+The rule we took from it: when a well-known library loses, run its published case in our harness on our build before blaming it. If it wins there, the loss is ours to explain.
+
+## JSON, read once
+
+The NDJSON parser walks a record once: a serde visitor writes each field as sonic-rs reaches it, with no value tree and no second parse of nested text. Against the parser it replaced (serde_json raw values, nested text parsed again), us per pass of 100 lines unless the row says otherwise, both built on the tuned path and again with PGO and BOLT trained on the real lines (28 Nov 2026, bench host, 5 alternating rounds, medians of rounds 2 to 5, widest spread 0.09):
+
+| `cargo bench --bench lines` | old, tuned | new, tuned | old, PGO + BOLT | new, PGO + BOLT | new / old |
+| --- | --- | --- | --- | --- | --- |
+| 300 real lines, mean 885 B | 1,237 | 321 | 1,069 | 268.5 | 0.25 |
+| nested, 4 KB | 132.8 | 60.3 | 117.6 | 56.9 | 0.48 |
+| nested, 256 B | 72.9 | 36.7 | 44.7 | 31.5 | 0.70 |
+| flat, 4 KB | 84.5 | 41.5 | 87.5 | 39.5 | 0.45 |
+| flat, 256 B | 23.8 | 17.0 | 16.3 | 15.4 | 0.94 |
+| flat, 64 B | 20.3 | 16.1 | 12.2 | 13.3 | 1.09 |
+| 2,000 records as one array | 1,873 | 1,122 | 1,270 | 960 | 0.76 |
+| 256 B lines cut short | 29.0 | 83.3 | 18.2 | 67.1 | 3.69 |
+
+The old and new columns come from two runs of the same bench on the same day. The parser as first rebuilt ran in both, and its real-line figure agreed to 0.2% (292.5 and 293.1 us).
+
+Real lines parse 4 times faster, 895 ns a line. Two cases lost. A flat 64-byte line costs 11 ns more on the PGO build, where sonic-rs's fixed cost per record shows. A 192-byte cut line cost 671 ns, 3.7 times what it did, until [the end check](#a-record-cut-short).
+
+The first rebuild scanned past every string a second time to keep its own position, which a profile put at 10.7% of real-line time. A string sonic-rs borrowed from the record has a known length, so the parser now steps by it and checks the closing quote. With that change real lines went from 292.5 to 268.5 us.
+
+This path doesn't need the target CPU flags to keep its lead. It never calls the sonic-rs routine that the AVX2 and PCLMULQDQ module serves, and a prototype of the same walk measured 326 us on a build with no target flags against 311 us tuned.
+
+## A record cut short
+
+A cut line failed late. The walk wrote every field up to the cut and took them back, then sonic-rs checked the whole line's UTF-8 and built its error text. sonic-rs alone takes 5,292 instructions to fail on the bench's cut lines against 3,490 to read the whole ones.
+
+A record whose last byte other than white space isn't `}` gets one scan of its brackets outside strings, `json::brackets`, on the 64-byte classifier `json::depth_within` runs. A root that never closes is `Incomplete` with no walk. A root that closes, a container past the nesting bound, or enough values to pass the name budget goes to the walk, which reports where it breaks or the limit. `crates/grippo/examples/instr_lines.rs` counts the bench's lines through the parser, instructions a line (build host, 7 Dec 2026, 3 repeats, spread under 0.04%):
+
+| Arm | Before | After | Change |
+| --- | --- | --- | --- |
+| 256 B lines cut short | 13,415 | 458 | -96.6% |
+| nested, 256 B | 7,807 | 7,820 | +0.17% |
+| nested, 4 KB | 12,547 | 12,560 | +0.10% |
+| flat, 64 B | 3,439 | 3,455 | +0.47% |
+| flat, 4 KB | 8,416 | 8,431 | +0.17% |
+| measures, 180 B | 6,057 | 6,070 | +0.22% |
+
+The check costs 13 to 16 instructions on a line that parses. `depth_within` counts the same on both builds, 303 on a cut line. A walk that fails as malformed runs the bracket scan once more, so a record cut just past a `}`, or with more commas than the early check can rule out, is still `Incomplete` when its root never closes.
+
+## XML, read once
+
+The `xml` parser walks a document's events once and writes each field as it reaches it. The other way to get fields from XML was `xml::to_json` and then the JSON parser over those bytes, which builds a tree and copies every value. Event documents made the same way every run, us per pass of 100, built with PGO and BOLT trained on the bench (28 Nov 2026, bench host, 3 runs, medians of runs 2 and 3, widest spread 0.13, `cargo bench --bench xml_walk`):
+
+| Document | `to_json`, then the JSON parser | `xml` parser | quick-xml's events alone |
+| --- | --- | --- | --- |
+| 500 B | 651 | 120 | 92 |
+| 1 KB | 1,293 | 233 | 187 |
+| 4 KB | 5,041 | 918 | 769 |
+
+The parser costs about 2.3 us for a 1 KB document, 5.5 times less than the path through JSON, and reads about 445 MB a second. The last column only counts the bytes of each event, so it is the least any parser on quick-xml could cost. Naming, the element stack and the checks add 20 to 30% to it.
+
+The `to_json` arm writes three `_xml` fields a record that the parser doesn't.
+
+### XML readers compared
+
+Seven XML crates and a memchr scanner of ours, each counting every document's elements, attributes and text bytes. Element and attribute counts agree across all of them. us per pass, PGO and BOLT, pinned to one core (30 Nov 2026, bench host, 3 runs, medians of runs 2 and 3, widest spread 5.5%). The bench sits outside the repo, because it pulls in all seven crates.
+
+| Reader | 500 B | 1 KB | 4 KB | 42 real event documents |
+| --- | --- | --- | --- | --- |
+| memchr scanner | 36.4 | 82.1 | 339.1 | 24.6 |
+| quick-xml 0.42.0 events | 96.0 | 187.0 | 740.2 | 58.7 |
+| xmlparser 0.13.6 | 98.3 | 210.7 | 869.2 | 65.1 |
+| grippo `xml` parser, fields written | 129.6 | 252.0 | 982.6 | 77.8 |
+| simdxml 0.2.1 | 139.2 | 224.2 | 642.9 | 79.5 |
+| roxmltree 0.21.2 | 178.8 | 355.0 | 1,419.1 | 102.4 |
+| xmloxide 0.6.0 | 427.4 | 935.4 | 3,738.9 | 250.8 |
+| rxml 0.14.0 | 753.6 | 1,589.9 | 6,811.9 | 473.5 |
+| xml-rs (crate `xml` 1.4.0) | 866.1 | 1,617.2 | 6,156.1 | 534.2 |
+
+The scanner is 2.2 to 2.6 times as fast as quick-xml at every size. It's a floor: it checks no UTF-8, decodes no entities and compares no names. A path reader that skips what it doesn't want can get close to it, so `xml::Paths` is built on a scanner of our own, the way `json::Paths` is. simdxml passes quick-xml only at 4 KB, where its index pays for itself. quick-xml stays under the full parser.
+
+## Three paths from an XML document
+
+`xml::Paths` reads three fields and stops: `EventID`, `Provider@Name` and the first `Data` by its `Name` near the start, or `Computer`, `TimeCreated@SystemTime` and the last `Data` at the end. Each slot is checked and decoded. Same event documents, us per pass of 100, PGO and BOLT, pinned to one core (30 Nov 2026, bench host, 3 runs, medians of runs 2 and 3, widest spread 7.2%, `cargo bench --bench xml_paths --features xml,format-xml`):
+
+| Document | Three paths, early | Three paths, last at the end | `xml` parser | quick-xml's events alone |
+| --- | --- | --- | --- | --- |
+| 500 B | 55.4 | 90.8 | 129.0 | 106.1 |
+| 1 KB | 53.7 | 159.5 | 255.9 | 207.0 |
+| 4 KB | 53.9 | 604.8 | 1,018.4 | 834.7 |
+
+An early read costs the same at every size, because the walk stops once it has its three. A read that has to reach the end still takes 28% less time than quick-xml's bare events (605 against 835 us at 4 KB), because the subtrees no path wants are skipped by depth with no names, attributes or text read.
+
+## CEL filters
+
+A filter runs whole, field reads included, three ways: grippo's lowered checks, cel 0.16.1's interpreter on a context built from the record's roots, and a sonic-rs path read plus a string compare, the fast path a caller writes by hand for one `==`. A small record is about 200 B, and `large_late` puts 60 filler fields ahead of `event`. ns a record, PGO and BOLT, pinned to one core (6 Dec 2026, grippo at ad2caadf, bench host, 3 runs, medians of runs 2 and 3, `cargo bench --bench expr --features expr`):
+
+| Filter | Record | Lowered | Interpreter | Hand-written `==` |
+| --- | --- | --- | --- | --- |
+| `event.dns.type == "query"` | small, hit | 128 | 19,095 | 107 |
+| | small, miss | 116 | 18,374 | 98 |
+| | large, late | 1,044 | 18,654 | 920 |
+| `a == "x" && b == "y"` | small, hit | 239 | 19,261 | |
+| `event.system.event_id == 5158` | small, hit | 176 | 17,197 | |
+| `has(event.dns)` | small, hit | 265 | 17,496 | |
+| four forms: `==`, `startsWith`, `contains`, `>` | small, hit | 398 | 19,280 | |
+| | large, late | 1,387 | 20,636 | |
+
+Lowered filters run 48 to 158 times as fast as the interpreter on small records. On the large record they run 15 to 18 times as fast, because finding `event` past 60 fields costs the same whichever runs the compare. In time a lowered `==` costs 1.1 to 1.2 times the hand-written one. Against the 30 Nov table on cel 0.14.5, the interpreter rows cost 1.7 to 2.0 times as much and the lowered rows 2 to 38% less.
+
+986 filters as one `ProgramSet` answer in 623 to 647 ns a record. Run one by one they take 67 to 73 us when the match comes last or never, and 70 ns when the first filter matches.
+
+Raw JSON is now read in one pass for every path a filter reads, and a root key absent from the record's bytes is ruled out with no read. Two unpinned runs on a shared host, each against main in the same session (1 Dec 2026, indicative only, ns a record): the four-form filter on the large record went from 3,587-3,633 to 2,557-2,596, a `has()` or `==` on a root the 176-byte record lacks from 1,025 to 72, five `has()` rules run in turn until the third matches from 2,355 to 444-473, and the same five as a set from 4,370-4,439 to 872-894. The root-key scan costs a hit: a single `==` went from 248 to 307-320 on the small record and from 1,548-1,593 to 1,687-1,694 on the large one, and the 986-row set from 1,108-1,160 to 1,338. The table above is a pinned run after the change.
+
+Reading fields through the `record` trait costs nothing this bench can see. Against the same filters read straight from JSON, the lowered rows moved by a median of +2%, and the interpreter rows, whose code didn't change, moved by a median of -2.6% between the same two builds.
+
+## First match and one `==`, in instructions
+
+One lowered `==` on a string costs 1.34 times the hand-written sonic-rs read and compare: 1,134 instructions against 849 on a 64-byte record, down from 1,458 (`eq/lowered` and `eq/hand` below).
+
+The 986 rows above on three 55 to 64 byte records, in instructions a record (`scripts/bench_optimised.py instr_set --instructions --features expr`, build host, 6 Dec 2026, 3 repeats):
+
+| Record | `matching` | `first` | Hand-written: two sonic-rs reads, two `HashMap` lookups |
+| --- | --- | --- | --- |
+| row 0 matches | 4,848 | 4,486 | 2,523 |
+| the last row matches | 4,595 | 4,568 | 2,631 |
+| no row matches | 4,524 | 4,555 | 2,694 |
+
+`matching` took 10,517 to 10,609 before the set stopped walking a slot for every indexed row. Both still lose to the hand-written loop by 1.7 to 1.9 times. `first` reads raw JSON in the one pass `matching` reads, so it gives the same row on a broken record, and that pass costs more than two sonic-rs reads.
+
+## The driver
+
+`ParsePlan` runs a chain: it picks each hop's parser, hands bodies and values on, and keeps fields in order. Its cost on top of the parsers, ns a record, built with PGO and BOLT trained on the bench (28 Nov 2026, bench host, 3 alternating rounds, medians of rounds 2 and 3, widest spread 0.10, `cargo bench --bench driver`):
+
+| Record | Parsers called bare | Named chain | `auto` | `auto*` |
+| --- | --- | --- | --- | --- |
+| syslog, text message | 54 | `syslog` 85 | `syslog > auto` 116, `auto` 108 | 239 |
+| syslog, JSON message | 360 | `syslog > ndjson` 417 | `syslog > auto` 466 | 857 |
+| JSON with a CEF event in one of twelve values | 364 | `ndjson > field("event"):cef` 521, `ndjson > each:cef` 639 | - | 827 |
+| syslog, CEF, LEEF and GELF, the four in turn | 364 | - | `auto` 655 | 1,177 |
+| 1 KB of text nothing claims | - | - | 28 | 28 |
+
+- A named hop adds about 30 ns to its parser, and a second hop about 25 more.
+- `auto` adds one signature pass over its input: 25 to 30 ns on a syslog line, about 50 on a 240-byte JSON message, where one format's two keys are searched for through the whole body.
+- `auto*` looks at every value a parser writes, about 13 ns each on a syslog line, which writes ten. Name the parsers on a hot path, and keep `auto*` for nesting you don't know.
+
+Against the layered driver this replaced, run as a pair at the swap, so the chain column is that day's build and sits a few ns off the table above. That driver took a parser's hint about its body and remembered each source's last format:
+
+| Case, ns | layered | chain |
+| --- | --- | --- |
+| steady syslog, detected | 119 | `auto` 107 |
+| four formats in turn, detected | 956, or 1,153 with nothing remembered | `auto` 673 |
+| syslog then JSON, named | 387 | 416 |
+| syslog then JSON, detected | 399 | `syslog > auto` 484 |
+| a JSON value parsed as CEF | 653 | 519 |
+| 1 KB of text nothing claims | 99.8 | 33.1 |
+
+Detection of a JSON message under syslog costs 85 ns more than it did. The old driver skipped the scan on the syslog parser's hint, which is also why it read a GELF message there as plain JSON. A record now parses the same way whatever came before it, so a stream that changes format every line no longer pays for a wrong guess.
+
+The first build of the chain driver had that case at 769 ns. A signature anchored on `{` that then searched for two keys sent the whole body through the literal automaton, about 1.2 ns a byte. A set now searches for each literal on its own, with SIMD, when the signatures still possible hold 8 literals or fewer. That took the case to 484 ns and a 1 KB line nothing claims from 103 to 33.
+
+`auto*` then cost about 45 ns a value, because every value a parser wrote was kept and scanned. It now keeps a value only when a signature could fire on it: one anchored on its first byte, or any once it is long enough. As a pair with the build before:
+
+| `auto*`, ns | before | after |
+| --- | --- | --- |
+| syslog, text message | 533 | 239 |
+| syslog, JSON message | 1,398 | 857 |
+| JSON with a CEF event in one of twelve values | 1,411 | 827 |
+| the four formats in turn | 2,110 | 1,177 |
+| `ndjson > each:cef` | 736 | 639 |
+
+`ndjson > field("event"):cef` went the other way, 496 to 521. The older build lacks later driver changes too, so the 25 ns isn't pinned on this one.
+
+## Detecting a format
+
+A record no format claims used to pay for its length: every marker was searched across the whole line. The detector tests the start of the line against the anchored markers first, and searches for the others only for the formats still possible and only as far as they can sit. Same bench, built with PGO and BOLT, the build before that change against the build with it:
+
+| A line nothing claims, ns | before | after |
+| --- | --- | --- |
+| text, 64 B | 98.5 | 98.8 |
+| text, 1 KB | 1,611 | 95.7 |
+| text under a syslog header, 1 KB | 1,666 | 186 |
+| the four-format stream, the last format remembered | 1,103 | 926 |
+| text, 1 KB, with 16 grok formats registered beside the stock parsers | 2,573 | 2,524 |
+
+The last row was the limit of that change: a grok parser's marker was searched for anywhere in the line. A pattern that can only match from the start of the line now anchors its marker there, and the same row, against the build before (3 alternating rounds, medians of rounds 2 and 3):
+
+| A line nothing claims, ns | before | after |
+| --- | --- | --- |
+| text, 1 KB, 16 grok formats registered | 2,532 | 95.7 |
+| text, 1 KB, 64 grok formats registered | 2,596 | 95.7 |
+| text under a syslog header, 1 KB, 64 grok formats registered | 2,633 | 187.5 |
+
+A grok pattern with no `^` is still searched for across the line.
+
+Two builds disagreed on one case, measured on the layered driver. Without PGO the change cost a steady syslog source 26 ns a record (141 to 167), because the smaller search automaton turns on a prefilter that stops at every space. With PGO the cost was gone (110.6 before, 109.8 after). Turning the prefilter off gave back the mixed-stream gain on the PGO build (1,081 against 926), so it stays on.
+
+Before it runs a named parser, the driver checks the parser's signature, unless the cost table says the parser rejects a line more cheaply on its own. The GELF parser is the case: its signature searches the line for two keys, about 28 ns at 256 bytes, where the parser refuses a line that doesn't start with `{` in about 8 ns. That saves about 23 ns per GELF attempt by the table. It's too small to see on its own under this host's run-to-run noise.
+
+## Framing JSON
+
+The JSON splits find where a value closes by its brackets and quotes. They read a container 64 bytes a step on the masks `depth_within` uses, and only a block with a backslash outside a string, and the bytes after the last whole block, are read a byte at a time. A proptest over random bytes, cut anywhere, checks the two give the same record ends and the same state.
+
+`instr_json_frame` frames each JSON object of the corpus in one call, in instructions a record. The byte scan against the block scan (6 Dec 2026, build host, 3 repeats, spread 0.00%):
+
+| Split | byte scan | block scan | change |
+| --- | --- | --- | --- |
+| `json_concat` | 9,228.5 | 2,840.0 | -69% |
+| `json_seq` | 9,609.7 | 3,128.5 | -67% |
+| `json_array` | 9,341.3 | 2,943.8 | -68% |
+
+The Lf and NUL splits don't use it.
+
+## key=value delimiters of several bytes
+
+`KvConfig`'s pair delimiter and separator are strings, so a source can write `a::1 | b::2`. The key=value parser reads every byte of a line, so each step on the way there was benched against the parser before it (27 Nov 2026, `parser.kv` in the costs bench, the old and new binaries run back to back), ns:
+
+| Version | Hit, 256 B | Hit, 1 KB | Miss, 256 B | Miss, 1 KB |
+| --- | --- | --- | --- | --- |
+| one-byte delimiters, before | 169 | 580 | 254 | 969 |
+| `starts_with` at each byte | 275 | 965 | 320 | 1,236 |
+| a table of bytes that can start a delimiter | 234 | 814 | 226 | 873 |
+| a scan of its own for one-byte delimiters | 180 | 594 | 184 | 666 |
+
+Checking each byte for a multi-byte delimiter made the parser 1.3 to 1.7 times slower. A 256-entry table of the bytes a delimiter can start with means most bytes cost one lookup. One-byte delimiters, which nearly every source uses, get a scan of their own on the same tables. Misses ended up 28-31% faster than before, and hits within 7%.
+
+## Against ripgrep
+
+ripgrep is the fastest line search we know of, so it sets the floor for rejecting lines. The same 207 MB file of 332,500 reference lines, warm in the page cache, with the regex each grok pattern expands to given to `rg -c` (27 Nov 2026):
+
+| Pattern | Lines that match | grippo, parse every line | `rg -c` |
+| --- | --- | --- | --- |
+| `^%{TIMESTAMP_ISO8601} %{LOGLEVEL} %{GREEDYDATA}` | 2,000 | 0.010 s, 30 ns a line | 0.28 s |
+| `%{SYSLOGTIMESTAMP} %{SYSLOGHOST} %{DATA}...: %{GREEDYDATA}`, unanchored | 13,440 | 0.097 s, 291 ns a line | 0.09-0.11 s |
+
+The two aren't doing quite the same job. grippo's figure is parsing lines already split in memory, fields included, and rg's includes reading the file and finding the line ends. Even so, for a pattern anchored at the start grippo rejects a line from its first few bytes, where rg runs the regex over all 207 MB. For an unanchored pattern grippo is level with rg while also writing every field.
+
+## Scrubbing a line
+
+A 256-byte log line with nothing to redact cost 5.9 us through `Scrubber::gitleaks()`. A profile put 40% of that in the PII layer, which ran six regexes over every line, and 15% in the text layer comparing each `key=value` name with all 97 credential terms.
+
+One search over all the PII patterns now says which checks have a candidate, and only those run. A name is compared only with the terms that end in its last letter. Both give the answers the old code gave: the gate against each check's own pattern on the fixtures, the term index against trying every term on 2,600 names.
+
+Built with PGO trained on the bench (28 Nov 2026, bench host, 3 alternating rounds, medians of rounds 2 and 3, widest spread 0.03), a line with nothing to redact went from 5.91 to 3.41 us and a line with a token from 7.51 to 4.81.
+
+What a line costs depends on which rules its words wake. A rule runs its regex when one of its keywords is in the line, and the generic key rule's keywords are everyday words: access, api, auth, key, credential, creds, passwd, password, secret and token. Of 16,834 real lines, 7,241 name some rule's keyword and 5,302 name one of those ten.
+
+The lines below differ by a word or two (29 Nov 2026, bench host, PGO and BOLT, one core, `cargo bench --bench scrub`, medians of 3 rounds, widest spread 0.08), us a line:
+
+| 256-byte line | before | keys from separators | keywords on a DFA |
+| --- | --- | --- | --- |
+| no rule's keyword | 3.66 | 2.12 | 1.83 |
+| a token rule's prefix with no token after it | 3.74 | 2.24 | 2.00 |
+| a word the generic key rule looks for | 4.13 | 2.59 | 2.36 |
+| that word with a value, which the rule's entropy floor drops | 4.85 | 3.50 | 3.32 |
+| a token to redact | 4.40 | 3.09 | 2.86 |
+
+Two changes, each its own pair. The text layer masks the value after a credential's `key:` or `key=`. It read every word of the line and looked past it for a separator, twice, and it finds each separator and reads the key back from it. The search for the rules' 244 keywords ran on aho-corasick's default automaton for a set that size, which takes several steps a byte. It runs on a DFA, 337 KB where the default took 48.
+
+- A token rule that finds nothing costs 0.17 us: its regex starts at the prefix.
+- The generic rule's regex reads the whole line, 0.53 us here, and 1.5 us when it matches and the match is dropped.
+- A token line took 4.72 us when the scrubber ran each rule's regex a second time over its match to read the secret's group. A rule with no group skips that run, and the others try it from the match's start first.
+- Of the 1.83 us, a profile puts 29% in the search that picks the PII checks and 25% in the keyword search. Both read every byte of the line.
+
+### Real lines
+
+Real lines cost more than the generated ones: they are longer, name more rules and hold more numbers. 16,834 of them, 623 bytes on average, through `GRIPPO_SCRUB_LINES` (29 Nov 2026, bench host, PGO and BOLT, one core, medians of 3 rounds, widest spread 0.06), us a line:
+
+| Layers | first | email from at signs | PII search past ASCII | rule DFA cache 8 MiB |
+| --- | --- | --- | --- | --- |
+| every layer | 15.8 | 14.4 | 12.6 | 10.0 |
+| without the PII checks | 8.25 | 8.23 | 8.24 | 5.62 |
+| the secret rules alone | 5.62 | 5.65 | 5.88 | 3.13 |
+
+So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4.
+
+- The email check tried every word of a line that held an at sign, and a JSON log holds one in `@timestamp`. It reads back from each at sign to the words that run up to it.
+- The search that picks which PII checks run had to read a whole line on a much slower engine when the line held a character past ASCII, because its patterns hold word boundaries. 139 of the 16,834 lines do, and they cost 600 us each. Past ASCII it searches the same patterns with the boundaries left out, which matches wherever they do and a little more, and each check still runs its own pattern.
+- The 101 generic rules, a keyword then up to 50 loose characters, an operator and a value, were 97% of the secret rules' time. Their counted runs build many DFA states, and at the regex library's 2 MiB a rule's cache filled, cleared and built again on the same line. At 8 MiB they run at DFA speed. On the real lines it costs about 2.3 MiB more memory a thread.
+- 84 of those rules now search from each occurrence of their keywords, held to start at the run that ends there, where they searched the whole line: the secret rules on the real lines take 2.86 us where they took 3.27. A rule qualifies when every match of what follows its leading run starts with one of its keywords, checked from its regex. On a 256-byte line that names a keyword with no value after it, the extra keyword pass costs 5%.
+
+## Whole workloads, in instructions
+
+The benches above time one primitive. Five examples, `crates/grippo/examples/instr_w1.rs` to `instr_w5.rs`, count the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each takes `MODE N` and runs one iteration of an arm `N` times. `scripts/bench_optimised.py --instructions` runs it under `perf stat -e instructions:u` at `N` and at 0, and reports (the count at `N` less the count at 0) / `N`. The corpus read and the plan builds drop out. The script sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096` on every measured run, because glibc's per-thread malloc cache state moves a run's counts by about 3%.
+
+```sh
+python3 scripts/bench_optimised.py instr_w1 --instructions --control \
+    --n 20000 --features format-ndjson,convert,time
+```
+
+The tables are from a 32-core x86_64 build host, on 2 Dec 2026. The build is the release profile, so the CPU flags and fat LTO, with no PGO or BOLT. Each count ran three times, and the spread is the widest repeat's distance from the others as a percent of their mean.
+
+`--control` builds the tree a second time and reads it against the first. They must agree within the spread, or 0.01% where the repeats agree exactly, or the run is void.
+
+| Workload | Largest change | The spread it was read against |
+| --- | --- | --- |
+| W1 | 0.020% | 0.060% |
+| W2 | 0.000% | 0.010% |
+| W3 | 0.277% | 0.418% |
+| W4 | 0.054% | 0.068% |
+| W5 | 0.001% | 0.016% |
+
+W3 is the noisy one. Its `has` arm moves 4.8% between runs of one binary on the build host. [Why a count moves between runs](#why-a-count-moves-between-runs) has the cause and the setting that stops it.
+
+The gates: an always-on change adds at most 2% instructions a record on W1 and W5, and a default-on one needs 5% fewer on two of W2 to W4. A change from 2% to 5% is the owner's call. [Elapsed time on a quiet host](#elapsed-time-on-a-quiet-host) times the same loop, and [the scrub hot path against main](#the-scrub-hot-path) holds each scrub change to those gates.
+
+## W1, a loader
+
+JSON records of the logtriage, azure-activity-examples and cloudevents-audit sources, by field count and nested or flat. `typed` is a `serde_json` map a record, as a column loader holds a row, flushed every 10,000. `store` copies each record into the last 10,000.
+
+| Arm | Instructions a record, build host | Spread | Elapsed a record, quiet desktop | Spread |
+| --- | --- | --- | --- | --- |
+| flat15-count | 12,827 | 0.00% | 707.6 ns | 0.30% |
+| flat15-fields | 20,172 | 0.00% | 1,201.9 ns | 2.99% |
+| flat15-typed | 43,382 | 0.01% | 3,459.6 ns | 0.40% |
+| flat15-store | 31,484 | 0.00% | 2,344.8 ns | 0.40% |
+| flat30-count | 22,795 | 0.00% | 1,219.9 ns | 1.88% |
+| flat30-fields | 34,853 | 0.00% | 2,094.0 ns | 0.58% |
+| flat30-typed | 80,295 | 0.00% | 6,309.6 ns | 3.85% |
+| flat30-store | 57,906 | 0.00% | 4,416.8 ns | 0.41% |
+| nested15-count | 21,703 | 0.00% | 1,193.4 ns | 0.88% |
+| nested15-fields | 31,724 | 0.00% | 1,942.3 ns | 1.28% |
+| nested15-typed | 59,152 | 0.00% | 4,484.8 ns | 0.60% |
+| nested15-store | 38,701 | 0.00% | 3,185.7 ns | 0.42% |
+
+The parser is 64% of a flat15 `fields` record's instructions and 59% of its time. Typing and building the row costs more than parsing: the parser is 30% of the instructions of a `typed` record and 20% of its time.
+
+## W2, a transform
+
+Access log lines the common log format reads, from the apache-http-logs and nasa-http sources. Each arm adds one step to the grok parse of `COMMONAPACHELOG`: two substitutions on the request, three converts, a date read as `%d/%b/%Y:%H:%M:%S %z` and written as RFC 3339, and two CEL conditions.
+
+| Arm | Instructions a line, build host | Spread | Elapsed a line, quiet desktop | Spread |
+| --- | --- | --- | --- | --- |
+| grok | 5,008 | 0.00% | 371.3 ns | 1.23% |
+| gsub | 7,195 | 0.00% | 595.6 ns | 0.62% |
+| convert | 5,956 | 0.00% | 460.0 ns | 0.39% |
+| date | 7,793 | 0.00% | 609.4 ns | 2.89% |
+| conditions | 9,258 | 0.00% | 653.0 ns | 1.64% |
+| all | 15,175 | 0.00% | 1,246.3 ns | 1.63% |
+
+The steps add 10,167 instructions over the grok, twice its own cost, and 875 ns, 2.4 times. The two conditions are the dearest at 4,250 instructions and 282 ns, and the date step costs 238 ns.
+
+## W3, a receiver
+
+Syslog lines from the logtriage and jc sources, each arm adding a step to the last: the line cut from a stream at its LF, the `syslog` parser, the message against 1,008 literals, five `has()` rules, and `Scrubber::gitleaks()` over the fields. The literals are words of other corpus sources, so a hit is the exception.
+
+| Arm | Instructions a line, build host | Spread | Elapsed a line, quiet desktop | Spread |
+| --- | --- | --- | --- | --- |
+| frame | 385 | 0.00% | 25.2 ns | 0.48% |
+| parse | 7,723 | 0.00% | 521.0 ns | 1.13% |
+| literals | 9,557 | 0.14% | 685.1 ns | 1.99% |
+| has | 16,712 | 4.82% | 1,108.0 ns | 2.20% |
+| scrub | 64,469 | 0.23% | 5,942.2 ns | 0.79% |
+
+Scrubbing adds 74% of the line's instructions and 81% of its time, so its instructions run slower than the rest. The framing is 0.6% of the instructions and 0.4% of the time.
+
+## W4, an agent
+
+Sysmon events from the attack-data source, each a Windows event as one line of XML of about 1.8 KB. `copy` is the event copied into a reused buffer, which every arm pays. `filters` is twelve CEL `when` filters as one set over the XML record. `mask` is a scrubber with one rule, masking the host name. `scrub` is `Scrubber::gitleaks()`.
+
+| Arm | Instructions an event, build host | Spread | Elapsed an event, quiet desktop | Spread |
+| --- | --- | --- | --- | --- |
+| copy | 259 | 0.08% | 46.6 ns | 1.91% |
+| filters | 100,700 | 0.00% | 7,395.0 ns | 0.71% |
+| mask | 244,648 | 0.00% | 18,020.1 ns | 0.66% |
+| scrub | 253,405 | 0.06% | 18,277.1 ns | 0.51% |
+| all | 596,946 | 0.06% | 45,561.5 ns | 0.66% |
+
+A one-rule scrubber costs 97% of the default one's instructions on XML and 99% of its time, so the walk of the record is the cost and the rules are not.
+
+## W5, hostile records
+
+The worst JSON records of the corpus, by shape. `numbers` are the 16 with the most numbers for their bytes, into a byte count and into typed rows. `wide` are the 16 with the most fields, at least 100: `wide-fields` parses one into `Fields` and asks the kind of one value, an object, and `wide-json` asks the same of the raw JSON. `held-store` copies each into the last 10,000.
+
+| Arm | Instructions a record, build host | Spread | Elapsed a record, quiet desktop | Spread |
+| --- | --- | --- | --- | --- |
+| numbers-count | 67,082 | 0.00% | 3,710.4 ns | 1.10% |
+| numbers-typed | 190,176 | 0.02% | 20,388.1 ns | 0.51% |
+| wide-fields | 192,454 | 0.00% | 13,296.6 ns | 1.38% |
+| wide-json | 44,816 | 0.00% | 3,219.1 ns | 3.25% |
+| held-store | 277,838 | 0.00% | 25,172.2 ns | 0.22% |
+
+Reading one value from a wide record costs 4.3 times the instructions through `Fields` as from the raw JSON, and 4.1 times the time, since the parse writes every field first.
+
+## Checking a record whole
+
+A read of a raw JSON record stops at the value it finds. `Json::is_valid` checks the whole record, which a CEL filter runs under `Options::whole_record` and a layer cache runs from `LayerCache::checked`. `instr_open` puts the check beside the read: `json-wide` is the 16 widest W5 records, `json-mid` the widest of 12 to 18 fields as W1's flat15 reads them, and `xml` the W4 Sysmon events, read at one value and walked whole.
+
+| Arm | Instructions a record, build host | Spread |
+| --- | --- | --- |
+| json-wide-find | 44,793 | 0.00% |
+| json-wide-valid | 136,853 | 0.00% |
+| json-mid-find | 4,928 | 0.00% |
+| json-mid-valid | 18,910 | 0.00% |
+| xml-find | 2,457 | 0.00% |
+| xml-walk | 56,869 | 0.00% |
+
+The check costs 3 to 4 times a read of one key, so it is off by default. A record that opens as an object is still checked to end as one, which reads the two ends only. No W3 to W5 arm opens a layer or checks a record, so the checks move none of their rows. XML has no check short of the walk, which is why a mounted XML document is still read in place.
+
+## Elapsed time on a quiet host
+
+`scripts/bench_optimised.py --elapsed` times the same loop as the instruction counts: (the time at `N` less the time at 0) / `N`, with `N` sized so an arm runs for 2 s. The elapsed columns above are from the quiet desktop, a desktop with a hybrid CPU, on 2 Dec 2026. Each run was pinned to its first core, a fast one, with `taskset -c 0`, after a 45 s warm-up. The kernel was 7.0.0-44 and glibc 2.43. The examples were built on the host, release profile with the CPU flags and fat LTO, no PGO or BOLT.
+
+Each arm ran nine times, with the two builds taking turns in each repeat. The figure is the median, and the spread is the middle half of the repeats over the median, because the host stalls for a repeat or two and adds up to 40% to it. The load average before W1 was 0.49. Before each later workload it was 1.00 to 1.04, which is the harness's own pinned process, and a desktop session was also logged in.
+
+`--control` read the tree built a second time against the first. Every example built twice has the same checksum on this host, so the control measures the host and the harness and not the build.
+
+| Workload | Largest change | The spread it was read against | Arms within the spread |
+| --- | --- | --- | --- |
+| W1 | 0.872%, flat15-fields | 3.026% | 12 of 12 |
+| W2 | 2.632%, date | 3.190% | 6 of 6 |
+| W3, 15 repeats | 0.178%, has | 2.351% | 5 of 5 |
+| W4 | 1.170%, copy | 2.934% | 5 of 5 |
+| W5 | 1.154%, wide-json | 3.246% | 5 of 5 |
+
+W3 ran twice. At nine repeats its `frame` arm read -0.667% against a 0.477% spread, 0.17 ns on a 25 ns arm, so it ran again at 15, which is the row above. The W3 table is the nine-repeat run.
+
+## Why a count moves between runs
+
+W3's `parse`, `has` and `scrub` arms count differently from one process to the next, in a few steady values. On the build host `has` moved 4.8% between runs of one binary. On the quiet desktop, at `N` of 100,000, `parse` counted from 823.8 to 844.0 million in twelve runs, 2.4% apart, and `has` 0.6%. The setup alone counted the same every run (0.002%), and so did `frame`, which allocates nothing per record.
+
+These settings were tried on `parse`, pinned to one core with address randomisation off, twelve runs each:
+
+| Setting | Range of the twelve counts |
+| --- | --- |
+| none | 2.379% |
+| `GLIBC_TUNABLES=glibc.malloc.tcache_count=0` | 0.000% |
+| `MALLOC_ARENA_MAX=1` | 2.251% |
+| the `rep movsb` copy path off | 2.409% |
+| the `rep stosb` fill path off | 2.375% |
+| both off | 2.238% |
+| `MALLOC_PERTURB_=165` | 2.923% |
+| trim threshold and top pad raised | 2.414% |
+
+Address randomisation off changed nothing (`has` ranged 0.679% either way), and neither did moving the start of the stack by 0 to 128 bytes. Only turning off glibc's per-thread malloc cache stopped it. Then ten runs of `has` counted 1,117,647,995 to 1,117,648,249, and W3's instruction arms ranged at most 0.015% over five runs, except `scrub`, which still ranges 0.11%.
+
+The cost is the slow malloc path. `parse` takes 10,472 instructions a line with the cache off against 7,600 to 7,800 with it on. What differs between processes inside the cache wasn't found. For an A/B of allocation-heavy code, run `env GLIBC_TUNABLES=glibc.malloc.tcache_count=0 python3 scripts/bench_optimised.py ...`, or read many runs of each build.
+
+## The scrub hot path
+
+`crates/grippo/examples/instr_scrub.rs` runs `Scrubber::gitleaks()` over a clean 200 B and 1 KB JSON line, a 200 B line with one token, `scrub_text_with` on a plain 256 B line, and `Fields` scrubbing, clean and with a token. `fields-clone` is the copy `fields-secret` pays, and no scrub change touches it, so it shows what a binary's layout alone is worth. A scrub change is measured against main with the two binaries taking turns: instructions at 20,000 iterations, five repeats, then elapsed time, nine repeats after a 45 s warm-up. The always-on gate is 2% of main's instructions on every arm.
+
+`crates/grippo/examples/instr_syslog.rs` reads syslog headers, one arm each: plain RFC 3164 and RFC 5424 with a PRI, the Cisco forms, Cisco-shaped headers with no Cisco evidence, PRI lines with no timestamp, and the no-PRI reader. A header change is measured against main with the two binaries taking turns, instructions at 300,000 iterations, five repeats. Against a reader without the Cisco forms, the default reader takes 4.8% fewer instructions on plain RFC 3164, 1.8% more on Cisco-shaped lines with no evidence and 1.7% more on lines with no timestamp. With `cisco: true` the same shaped lines take 7.1% more and the Cisco forms 48% more, because they read forms the other skips, so the Cisco forms are off by default (build host, 7 Dec 2026).
+
+Main at 00fc73c, on the quiet desktop, 2 Dec 2026:
+
+| Arm | Instructions a call | Elapsed, ns a call |
+| --- | --- | --- |
+| json200-clean | 19,550 | 1,166 |
+| json1k-clean | 89,309 | 4,890 |
+| json200-secret | 32,595 | 2,557 |
+| text-plain | 28,022 | 1,743 |
+| fields-clean | 25,305 | 1,676 |
+| fields-secret | 39,835 | 3,207 |
+| fields-clone | 997 | 68.8 |
+
+`fields-clone` moved between -2.1% and +6.7% in elapsed time across builds of identical code, so elapsed differences of a few points between trees are layout. Gate on instructions.
+
+## Baselines for the foundation placements
+
+The foundation work places typed values and field locations in several crates. Each placement is held to the owner's gate: 5% or less of `instructions:u` on a row that never reads a typed value is always on, the always-on placements together stay within 5% on each such row, and none may make a row lose to its alternative. `cycles:u` and `branch-misses:u` sit beside the instruction count, and where cycles move the other way past their spread, both go to the owner.
+
+These are the figures every placement is read against: grippo at 07e00bcf, the tip of `ga/integration` on 6 Dec 2026, with this change's `instr_w6`, `instr_w7` and `bench_optimised.py` added, on the 32-core build host, the release profile with the CPU flags and fat LTO, no PGO or BOLT. Each workload ran as
+
+```sh
+hyperi-ai remote run -- python3 scripts/bench_optimised.py instr_w1 --instructions --control --side --n 50000 --repeats 5 --features format-ndjson,convert,time
+```
+
+`--control` builds the tree twice and reads the second build against the first. The widest change was 0.046%, and 2 of 69 arms moved past a spread of 0.01% to 0.15%, all by under 0.04%. `--side` counts `cycles:u` and `branch-misses:u` of the first build. N grows until an arm runs for 2 s, the figure is the median of 5 repeats, and the spread is the middle half over the median. The host runs other builds, so cycles move more than instructions do. These counts differ from the tables of 2 Dec above, and they are the ones to gate on.
+
+The features for each workload are in `Cargo.toml`: W1 `format-ndjson,convert,time`, W2 `grok,convert,time,expr`, W3 `format-syslog,framing,expr,scrub`, W4 `xml,expr,scrub`, W5 `format-ndjson,convert,time,record`, W6 `format-ndjson,format-msgpack,format-otlp,framing,convert,time,expr`, W7 `format-ndjson,format-syslog,decode-gzip,xml,expr,convert,time`, `instr_scrub` `scrub,record,parse`, `instr_syslog` `format-syslog,parse`.
+
+## Baselines: W1 and W2
+
+| Workload, arm | Instructions | Cycles | Cycles spread | Branch misses | Cycles an instruction |
+| --- | --- | --- | --- | --- | --- |
+| W1 flat15-count | 12,691 | 4,460 | 2.42% | 1.6 | 0.351 |
+| W1 flat15-fields | 19,066 | 8,106 | 2.02% | 6.5 | 0.425 |
+| W1 flat15-typed | 42,927 | 26,843 | 9.90% | 57.5 | 0.625 |
+| W1 flat15-store | 22,311 | 10,689 | 1.61% | 7.3 | 0.479 |
+| W1 flat30-count | 22,672 | 8,414 | 4.00% | 4.6 | 0.371 |
+| W1 flat30-fields | 31,918 | 12,575 | 4.25% | 6.3 | 0.394 |
+| W1 flat30-typed | 77,536 | 44,666 | 4.85% | 75.2 | 0.576 |
+| W1 flat30-store | 39,703 | 19,062 | 1.24% | 11.4 | 0.480 |
+| W1 nested15-count | 21,488 | 7,517 | 5.71% | 7.0 | 0.350 |
+| W1 nested15-fields | 31,574 | 13,181 | 11.72% | 14.4 | 0.417 |
+| W1 nested15-typed | 58,534 | 36,060 | 5.70% | 85.5 | 0.616 |
+| W1 nested15-store | 36,267 | 20,253 | 3.82% | 22.3 | 0.558 |
+| W2 grok | 5,036 | 2,879 | 3.85% | 4.6 | 0.572 |
+| W2 gsub | 7,093 | 4,026 | 15.52% | 10.7 | 0.568 |
+| W2 convert | 5,990 | 3,303 | 3.12% | 8.0 | 0.551 |
+| W2 date | 7,811 | 4,206 | 9.71% | 5.6 | 0.538 |
+| W2 conditions | 9,574 | 4,432 | 2.73% | 6.9 | 0.463 |
+| W2 all | 15,364 | 8,101 | 4.46% | 18.8 | 0.527 |
+
+## Baselines: W3, W4 and W5
+
+| Workload, arm | Instructions | Cycles | Cycles spread | Branch misses | Cycles an instruction |
+| --- | --- | --- | --- | --- | --- |
+| W3 frame | 449 | 286 | 8.50% | 0.8 | 0.638 |
+| W3 parse | 5,799 | 3,365 | 5.99% | 2.6 | 0.580 |
+| W3 literals | 8,962 | 5,707 | 3.93% | 21.4 | 0.637 |
+| W3 has | 18,140 | 8,925 | 1.68% | 31.6 | 0.492 |
+| W3 scrub | 62,785 | 39,470 | 10.12% | 142.5 | 0.629 |
+| W4 copy | 258 | 221 | 2.67% | 0.3 | 0.858 |
+| W4 filters | 101,535 | 46,562 | 0.64% | 100.2 | 0.459 |
+| W4 mask | 320,964 | 171,287 | 3.37% | 593.7 | 0.534 |
+| W4 scrub | 325,889 | 169,961 | 7.13% | 540.9 | 0.522 |
+| W4 all | 747,149 | 395,908 | 2.33% | 1,665.4 | 0.530 |
+| W5 numbers-count | 4,832 | 1,936 | 9.98% | 2.7 | 0.401 |
+| W5 numbers-typed | 16,084 | 8,895 | 5.01% | 11.2 | 0.553 |
+| W5 wide-fields | 165,673 | 68,970 | 1.99% | 165.1 | 0.416 |
+| W5 wide-json | 44,791 | 14,358 | 6.88% | 30.1 | 0.321 |
+| W5 held-store | 181,822 | 88,771 | 6.02% | 219.4 | 0.488 |
+
+## Baselines: the scrub hot path
+
+| Workload, arm | Instructions | Cycles | Cycles spread | Branch misses | Cycles an instruction |
+| --- | --- | --- | --- | --- | --- |
+| json200-clean | 19,279 | 7,297 | 1.53% | 2.5 | 0.379 |
+| json1k-clean | 90,817 | 30,750 | 2.49% | 24.2 | 0.339 |
+| json200-secret | 32,375 | 15,479 | 3.24% | 13.6 | 0.478 |
+| text-plain | 23,494 | 8,642 | 7.38% | 5.5 | 0.368 |
+| fields-clean | 24,277 | 11,823 | 3.53% | 6.1 | 0.487 |
+| fields-secret | 38,754 | 21,970 | 7.52% | 16.3 | 0.567 |
+| fields-clone | 995 | 404 | 1.46% | 0.0 | 0.406 |
+
+## W6, binary records
+
+W6 reads a record as a loader and as a filter do, from MessagePack and from OTLP protobuf. The corpus holds neither as records: `msgpack-test-suite` is one JSON file of single-value vectors, and `otlp-examples` is four OTLP/JSON exports. The built-in OTLP schema holds logs alone, so trace and metrics can't be read as protobuf. W6 builds its records at setup:
+
+- `msgpack`: each flat JSON record W1 reads, written as MessagePack with `rmpv`.
+- `otlp`: each log record of the OTLP logs and events examples, written as protobuf with its hex ids as bytes, and cut out of its export by the OTLP framer.
+
+Each source runs a `typed` arm, into the loader's typed row from a schema read off the records, and a `fields` arm, into `Fields` and then one numeric filter, `int(column)` above the column's median, on the first integer column that reads as a path.
+
+| Workload, arm | Instructions | Cycles | Cycles spread | Branch misses | Cycles an instruction |
+| --- | --- | --- | --- | --- | --- |
+| W6 msgpack-typed | 48,351 | 31,600 | 5.91% | 58.1 | 0.654 |
+| W6 msgpack-fields | 27,690 | 12,397 | 4.36% | 7.8 | 0.448 |
+| W6 otlp-typed | 84,253 | 49,197 | 4.27% | 99.7 | 0.584 |
+| W6 otlp-fields | 70,878 | 35,634 | 0.83% | 84.3 | 0.503 |
+
+## W7, the arms the placements add: filters
+
+`firstset-X` is a twelve-filter set whose first filter is true, run as one `ProgramSet`, which runs every filter. `firstloop-X` is the same twelve as separate programs run in order until one takes the record, which is the first-match call the set doesn't have yet. `numeric12-X` is twelve `int(column) >` filters on one integer column as one set. `sepN-X` is N of those filters, each its own program, so each reads the column for itself. X is raw JSON, `xml` or `Fields`, the record held outside the loop.
+
+| Workload, arm | Instructions | Cycles | Cycles spread | Branch misses | Cycles an instruction |
+| --- | --- | --- | --- | --- | --- |
+| firstset-json | 15,702 | 5,698 | 3.28% | 6.4 | 0.363 |
+| firstset-xml | 134,418 | 58,446 | 5.78% | 183.0 | 0.435 |
+| firstset-fields | 41,772 | 12,535 | 1.72% | 6.6 | 0.300 |
+| firstloop-json | 867 | 320 | 9.84% | 0.0 | 0.370 |
+| firstloop-xml | 3,026 | 1,395 | 2.31% | 0.8 | 0.461 |
+| firstloop-fields | 3,625 | 1,212 | 11.75% | 0.1 | 0.334 |
+| numeric12-json | 7,454 | 3,428 | 2.88% | 1.3 | 0.460 |
+| numeric12-xml | 11,232 | 5,556 | 6.24% | 2.5 | 0.495 |
+| numeric12-fields | 9,785 | 4,566 | 2.78% | 1.5 | 0.467 |
+| sep1-json | 2,415 | 985 | 2.36% | 0.1 | 0.408 |
+| sep1-xml | 3,089 | 1,325 | 5.80% | 0.8 | 0.429 |
+| sep1-fields | 4,030 | 1,336 | 8.58% | 0.1 | 0.331 |
+| sep2-json | 4,791 | 1,968 | 7.94% | 1.4 | 0.411 |
+| sep2-xml | 6,142 | 2,727 | 3.90% | 3.5 | 0.444 |
+| sep2-fields | 8,021 | 2,916 | 18.15% | 2.0 | 0.364 |
+| sep4-json | 9,543 | 3,618 | 1.66% | 1.3 | 0.379 |
+| sep4-xml | 12,242 | 5,426 | 10.77% | 5.2 | 0.443 |
+| sep4-fields | 16,004 | 5,796 | 4.62% | 1.8 | 0.362 |
+| sep8-json | 19,047 | 8,030 | 5.74% | 1.9 | 0.422 |
+| sep8-xml | 24,445 | 10,962 | 6.42% | 8.5 | 0.448 |
+| sep8-fields | 31,970 | 10,854 | 5.03% | 3.1 | 0.339 |
+
+## W7, the arms the placements add: sizes
+
+`big-syslog` is a syslog line whose message runs to 64 KB, parsed into `Fields`. `gzip-ndjson30` is a gzipped JSON record of 30 fields through `gzip > ndjson`. `short-count` and `short-fields` read the 64 shortest flat JSON lines of the corpus, because none runs to 64 bytes.
+
+| Workload, arm | Instructions | Cycles | Cycles spread | Branch misses | Cycles an instruction |
+| --- | --- | --- | --- | --- | --- |
+| big-syslog | 4,684 | 1,968 | 4.51% | 0.3 | 0.420 |
+| gzip-ndjson30 | 98,931 | 46,250 | 6.30% | 53.2 | 0.467 |
+| short-count | 5,356 | 2,225 | 6.19% | 3.5 | 0.415 |
+| short-fields | 7,900 | 3,660 | 2.95% | 4.2 | 0.463 |
+
+The arms that need what the foundation work adds aren't here: the same calls through plain forms, a stage shared by the consumers of one record, and the threads bench's plain arms. They land with their placements, each with its control.
+
+## Metrics
+
+With the `metrics` feature, `grippo_parse_tier_total{parser, tier}` counts each record a grok parser handled, by what decided it: `field` for the native steps, `regex` or `backtracking` for the regex. A pattern you expected to be native that shows up under `regex` is the one to look at: `Grok::explain` says why it stayed on the regex and what rewrite would lower it.
+
+`GrokBuilder::shadow(n)` runs every `n`th line on the regex as well as the steps. `grippo_parse_shadow_disagree_total{parser}` counts a line where they disagree, which should never happen. Each sampled line is also timed both ways, and while the steps take more than twice the regex's time, averaged over 16 samples or more, the parser runs the regex first. The price can't see a line that hands over to the regex, and the shadow can.
+
+[parse.md](parse.md) lists the driver's counters, and [strmatch.md](strmatch.md) the matcher's.

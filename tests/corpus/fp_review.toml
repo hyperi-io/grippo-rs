@@ -1,0 +1,11 @@
+# Project:   grippo
+# File:      tests/corpus/fp_review.toml
+# Purpose:   A reviewer's verdict on each sampled find of a false-positive count
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+# "<source>/<file>:<line> <rule>" = true, false, or "unsure" (counted as wrong),
+# judged on the whole record against the rule's own description. The verdicts
+# are a model review.

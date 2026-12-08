@@ -1,0 +1,118 @@
+# Project:   grippo
+# File:      Cargo.toml
+# Purpose:   Workspace manifest
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[workspace]
+members = ["crates/grippo", "crates/grippo-macros", "crates/grippo-testkit"]
+# Built by maturin with its own lockfile, so a cargo build of grippo never links libpython.
+exclude = ["grippo-py", "fuzz", "tests/cel-chrono"]
+resolver = "3"
+
+[workspace.package]
+# hyperi-ci seeds the first release from this version, then stamps each release here and in [workspace.dependencies].
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+repository = "https://github.com/hyperi-io/grippo-rs"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+thiserror = { version = ">=2.0.21, <3" }
+serde = { version = ">=1.0.229, <2" }
+# float_roundtrip makes serde_json read a decimal as `f64::from_str` does, the one
+# conversion every grippo number reading and validity check uses.
+serde_json = { version = ">=1.0.157, <2", features = ["float_roundtrip"] }
+schemars = { version = ">=1.2.3, <2" }
+globset = { version = ">=0.4.22, <0.5", default-features = false }
+toml = { version = ">=1.2.3, <2", default-features = false }
+hmac = { version = ">=0.13.0, <0.14" }
+zeroize = { version = ">=1.9.1, <2" }
+sha2 = { version = ">=0.11.1, <0.12", default-features = false }
+quick-xml = { version = ">=0.42.0, <0.43" }
+encoding_rs = { version = ">=0.8.44, <0.9" }
+iban_validate = { version = ">=5.0.1, <6" }
+rlibphonenumber = { version = ">=2.2.17, <3", default-features = false }
+jiff = { version = ">=1.0.3, <2", default-features = false }
+jiff-core = { version = ">=1.0.2, <2", default-features = false }
+jiff-tzdb = { version = ">=1.0.0, <2" }
+flate2 = { version = ">=1.1.11, <2", default-features = false }
+zstd = { version = ">=0.14.5, <0.15", default-features = false }
+snap = { version = ">=1.1.2, <2" }
+aho-corasick = { version = ">=1.1.5, <2" }
+memchr = { version = ">=2.8.3, <3" }
+xxhash-rust = { version = ">=0.8.21, <0.9", features = ["const_xxh3"] }
+regex-automata = { version = ">=0.4.19, <0.5" }
+regex-syntax = { version = ">=0.8.12, <0.9" }
+unicode-security = { version = ">=0.1.3, <0.2" }
+fancy-regex = { version = ">=0.20.2, <0.21", default-features = false }
+tracing = { version = ">=0.1.44, <0.2", default-features = false }
+metrics = { version = ">=0.24.6, <0.25" }
+wide = { version = ">=1.7.1, <2" }
+configparser = { version = ">=3.3.0, <4", default-features = false }
+noyalib = { version = ">=0.0.64, <0.0.65", default-features = false }
+httparse = { version = ">=1.10.1, <2" }
+rmpv = { version = ">=1.3.1, <2" }
+prost = { version = ">=0.14.6, <0.15" }
+prost-reflect = { version = ">=0.16.5, <0.17" }
+psl = { version = ">=2.1.261, <2.2" }
+tokio = { version = ">=1.54.1, <2", default-features = false }
+tokio-util = { version = ">=0.7.20, <0.8", default-features = false }
+bytes = { version = ">=1.12.2, <2" }
+futures-core = { version = ">=0.3.34, <0.4", default-features = false }
+futures-sink = { version = ">=0.3.34, <0.4", default-features = false }
+base64 = { version = ">=0.23.1, <0.24" }
+criterion = { version = ">=0.8.2, <0.9" }
+proptest = { version = ">=1.12.0, <2" }
+regex = { version = ">=1.13.2, <2" }
+cel = { version = ">=0.16.1, <0.17", default-features = false }
+glob03 = { version = ">=0.3.4, <0.4", package = "glob" }
+grok_crate = { version = ">=2.4.1, <3", package = "grok" }
+csv-core = { version = ">=0.1.13, <0.2" }
+ua-parser = { version = ">=0.2.2, <0.3" }
+serde-saphyr = { version = ">=2.1.1, <3", default-features = false }
+percent-encoding = { version = "=2.3.2" }
+form_urlencoded = { version = "=1.2.3" }
+protox = { version = ">=0.10.0, <0.11" }
+saphyr-parser = { version = ">=0.4.1, <0.5" }
+roxmltree = { version = ">=0.21.2, <0.22" }
+chrono = { version = ">=0.4.45, <0.5", default-features = false }
+sonic-rs = { version = ">=0.5.12, <0.6" }
+proc-macro2 = { version = ">=1.0.107, <2" }
+quote = { version = ">=1.0.47, <2" }
+syn = { version = ">=3.0.10, <4" }
+trybuild = { version = ">=1.0.125, <2" }
+prettyplease = { version = ">=0.3.0, <0.4" }
+# grippo-macros pins grippo exactly, so a mismatched pair never resolves. hyperi-ci stamps this too.
+grippo = { path = "crates/grippo", version = "=0.1.0", default-features = false }
+# A dev-dependency alone, so it carries no version and cargo publish drops it.
+grippo-testkit = { path = "crates/grippo-testkit" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+undocumented_unsafe_blocks = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+
+# The release path every bench and example builds on, and bench inherits it.
+# docs/build-optimisation.md covers the target flags and PGO on top.
+[profile.release]
+lto = "fat"
+codegen-units = 1

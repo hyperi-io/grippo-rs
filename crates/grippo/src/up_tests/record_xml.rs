@@ -1,0 +1,326 @@
+// Project:   grippo
+// File:      crates/grippo/src/up_tests/record_xml.rs
+// Purpose:   XML records through cel and scrub
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+#[cfg(feature = "scrub")]
+use proptest::prelude::*;
+#[cfg(feature = "scrub")]
+use roxmltree::Document;
+
+#[cfg(feature = "scrub")]
+use crate::Value;
+#[cfg(feature = "scrub")]
+use crate::record::{Kind, Miss, Record, Walk, Xml, XmlAt};
+#[cfg(feature = "scrub")]
+use grippo_testkit::xml_docs::{document, write_element};
+
+/// What a read gives, with a container's text read as JSON.
+#[cfg(feature = "scrub")]
+#[derive(Debug, Clone, PartialEq)]
+enum Want {
+    Str(String),
+    Map(serde_json::Value),
+}
+
+/// A path read in full: its kind, its value and its text, or the miss.
+#[cfg(feature = "scrub")]
+fn read(record: Xml<'_>, path: &[&str]) -> Result<Want, Miss> {
+    let at = record.find(path)?;
+    let text = record.text(at)?;
+    match (record.kind(at)?, record.value(at)?) {
+        (Kind::Str, Value::Str(s)) => {
+            assert_eq!(s, text, "{path:?}");
+            Ok(Want::Str(s.into_owned()))
+        }
+        (Kind::Map, Value::Map(json)) => {
+            assert_eq!(json, text, "{path:?}");
+            Ok(Want::Map(serde_json::from_str(&json).unwrap()))
+        }
+        other => panic!("{path:?}: {other:?}"),
+    }
+}
+
+#[cfg(feature = "expr")]
+mod cel {
+    use crate::expr::{EvalError, Options, Outcome, Program, Value, ValueProgram};
+    use crate::record::{Json, Xml};
+
+    const EVENT_XML: &str = r#"<Event xmlns="urn:e"><System><Provider Name="Security"/><EventID>4624</EventID><Computer>dc1.example.com</Computer><Level>0</Level></System><EventData><Data Name="TargetUserName">bob</Data><Data Name="LogonType">3</Data></EventData></Event>"#;
+
+    /// The same record as JSON, keyed by the steps an XML path takes.
+    const EVENT_JSON: &str = r#"{"Event":{"System":{"Provider":{"@Name":"Security"},"EventID":"4624","Computer":"dc1.example.com","Level":"0"},"EventData":{"Data":"bob","Data[1]":"3","Data[@Name=\"TargetUserName\"]":"bob","Data[@Name='LogonType']":"3"}}}"#;
+
+    const ERR_FIELD: Outcome = Outcome::Error(EvalError::MissingField);
+
+    #[test]
+    fn cel_reads_an_xml_record_as_it_reads_the_equal_json() {
+        let rows: &[(&str, Outcome)] = &[
+            (r#"Event.System.EventID == "4624""#, Outcome::True),
+            ("Event.System.EventID == 4624", Outcome::False),
+            (
+                "Event.System.EventID > 4000",
+                Outcome::Error(EvalError::TypeMismatch),
+            ),
+            (
+                r#"Event.System.Provider["@Name"] == "Security""#,
+                Outcome::True,
+            ),
+            (
+                r#"Event.System.Computer.endsWith(".example.com")"#,
+                Outcome::True,
+            ),
+            (r#"Event.System.Computer.contains("dc1")"#, Outcome::True),
+            (
+                r#"Event.System.Computer.matches("^dc[0-9]")"#,
+                Outcome::True,
+            ),
+            (
+                r#"Event.EventData['Data[@Name="TargetUserName"]'] == "bob""#,
+                Outcome::True,
+            ),
+            (
+                r#"Event.EventData["Data[@Name='LogonType']"] in ["3", "10"]"#,
+                Outcome::True,
+            ),
+            (r#"Event.EventData["Data[1]"] == "3""#, Outcome::True),
+            (r#"Event.EventData.Data == "bob""#, Outcome::True),
+            ("has(Event.System.Level)", Outcome::True),
+            ("has(Event.System.Nope)", Outcome::False),
+            (
+                "has(Event.System.EventID.x)",
+                Outcome::Error(EvalError::TypeMismatch),
+            ),
+            (r#"Event.Nope == "x""#, ERR_FIELD),
+            (r#"Event.System.EventID.x == "1""#, ERR_FIELD),
+            (r#"Nope.x == "1""#, Outcome::Error(EvalError::MissingRoot)),
+            ("has(Event)", Outcome::True),
+            ("has(Other)", Outcome::False),
+            (r#"Event.System == "x""#, Outcome::False),
+            (
+                r#"!(Event.System.Level == "0") || Event.System.EventID.startsWith("46")"#,
+                Outcome::True,
+            ),
+            (
+                r#"Event.System.Level == "1" && Event.Nope == "x""#,
+                Outcome::False,
+            ),
+        ];
+        let xml = Xml::new(EVENT_XML.as_bytes());
+        let json = Json::new(EVENT_JSON.as_bytes());
+        let options = Options::default().allow_regex(true).root_presence(true);
+        for (text, want) in rows {
+            let program = Program::compile_with(text, &options).unwrap();
+            assert_eq!(program.eval_record(xml), *want, "xml: {text}");
+            assert_eq!(program.eval_record(json), *want, "json: {text}");
+        }
+        let value = ValueProgram::compile("Event.System").unwrap();
+        let parse = |v: Result<Value<'_>, EvalError>| match v {
+            Ok(Value::Map(text)) => serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            parse(value.eval_record(xml)),
+            parse(value.eval_record(json))
+        );
+    }
+}
+
+#[cfg(feature = "scrub")]
+mod scrub {
+    use super::{Want, read};
+    use crate::record::{Json, Miss, Record, Xml};
+    use crate::scrub::{RuleConfig, Scrubber};
+
+    const DOC: &str = r#"<r xmlns:p="urn:p"><user name="bob" p:secret="s3cr3t-value-0123456789"/><password>hunter2</password><creds><token>token-placeholder</token></creds><note>mail bob@example.com today</note><vault><password kind="x"><hash alg="sha">abc</hash></password></vault><keep>plain</keep><Data Name="Password">kept-value</Data></r>"#;
+
+    const EQUAL_JSON: &str = r##"{"r":{"user":{"@name":"bob","@secret":"s3cr3t-value-0123456789"},"password":"hunter2","creds":{"token":"token-placeholder"},"note":"mail bob@example.com today","vault":{"password":{"@kind":"x","hash":{"@alg":"sha","#text":"abc"}}},"keep":"plain","Data":{"@Name":"Password","#text":"kept-value"}}}"##;
+
+    #[test]
+    fn scrub_masks_an_xml_record_as_it_masks_the_equal_json() {
+        let s = Scrubber::new(&RuleConfig::default()).unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let xml_out = s
+            .scrub_xml_with(DOC.as_bytes(), &mut scratch, &mut report)
+            .unwrap();
+        let xml_counts = super::counts(&report);
+        report.clear();
+        let json_out = s
+            .scrub_json_with(EQUAL_JSON.as_bytes(), &mut scratch, &mut report)
+            .unwrap();
+        assert_eq!(xml_counts, super::counts(&report));
+        let text = std::str::from_utf8(&xml_out).unwrap();
+        roxmltree::Document::parse(text).unwrap();
+        for kept in [
+            "hunter2",
+            "s3cr3t",
+            "token-placeholder",
+            "bob@example.com",
+            "abc<",
+        ] {
+            assert!(!text.contains(kept), "{kept} left in the output");
+        }
+        let xml = Xml::new(&xml_out);
+        let json = Json::new(&json_out);
+        let paths: &[&[&str]] = &[
+            &["r", "user", "@secret"],
+            &["r", "user", "@name"],
+            &["r", "password"],
+            &["r", "creds", "token"],
+            &["r", "note"],
+            &["r", "vault", "password"],
+            &["r", "keep"],
+        ];
+        for path in paths {
+            let want = json.find(path).and_then(|at| json.text(at));
+            let want = want.map(|t| Want::Str(t.into_owned()));
+            assert_eq!(read(xml, path), want, "{path:?}");
+        }
+        assert_eq!(
+            xml.find(&["r", "vault", "password", "@kind"]),
+            Err(Miss::MissingField)
+        );
+        // An attribute naming a credential doesn't make its element's text one.
+        assert_eq!(
+            read(xml, &["r", "Data"]),
+            Ok(Want::Str("kept-value".to_owned()))
+        );
+        report.clear();
+        let clean = b"<r><keep>plain</keep></r>";
+        assert_eq!(s.scrub_xml_with(clean, &mut scratch, &mut report), None);
+        assert!(report.is_empty());
+        let m = "[CREDENTIAL_FIELD_REDACTED]";
+        assert_eq!(
+            s.scrub_xml_with(b"<r><a></r>", &mut scratch, &mut report),
+            Some(format!("<{m}><{m}></{m}>").into_bytes())
+        );
+    }
+
+    /// Each value a scrub masks, with its new bytes, in document order.
+    fn masked<'a, R: crate::record::Walk<'a>>(
+        s: &Scrubber,
+        record: R,
+        report: &mut crate::scrub::Report,
+    ) -> Vec<(R::At, Vec<u8>)> {
+        let mut scratch = s.scratch();
+        let mut out = Vec::new();
+        s.scrub_record_with(record, &mut scratch, report, |at, b| out.push((at, b)))
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_keyed_element_scrubs_as_the_equal_json_member() {
+        let s = Scrubber::new(&RuleConfig::default()).unwrap();
+        let rules = [crate::xml::Keyed::new("Event.EventData.Data", "Name")];
+        // Name, text, and whether the keyed walk masks it.
+        let rows: &[(&str, &str, bool)] = &[
+            ("Password", "kept-value", true),
+            ("TargetUserName", "bob", false),
+            ("LogonType", "3", false),
+            ("client_secret", "kept-value", true),
+            ("Note", "mail bob@example.com today", true),
+        ];
+        for &(name, value, hit) in rows {
+            let doc = format!(
+                r#"<Event><EventData><Data Name="{name}">{value}</Data></EventData></Event>"#
+            );
+            let json = format!(r#"{{"Event":{{"EventData":{{"{name}":"{value}"}}}}}}"#);
+            let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+            let json_record = Json::new(json.as_bytes());
+            let mut report = s.report();
+            let from_xml = masked(&s, xml, &mut report);
+            let xml_counts = super::counts(&report);
+            report.clear();
+            let from_json = masked(&s, json_record, &mut report);
+            assert_eq!(xml_counts, super::counts(&report), "{name}");
+            let xml_bytes: Vec<&[u8]> = from_xml.iter().map(|(_, b)| b.as_slice()).collect();
+            let json_bytes: Vec<&[u8]> = from_json.iter().map(|(_, b)| b.as_slice()).collect();
+            assert_eq!(xml_bytes, json_bytes, "{name}");
+            assert_eq!(!from_xml.is_empty(), hit, "{name}");
+            let mut out = Vec::new();
+            xml.splice_text(&from_xml, &mut out).unwrap();
+            let mut json_out = Vec::new();
+            json_record
+                .splice_strings(&from_json, &mut json_out)
+                .unwrap();
+            let path = ["Event", "EventData", name];
+            let scrubbed = Xml::new(&out).with_keyed(&rules);
+            let want = Json::new(&json_out)
+                .find(&path)
+                .and_then(|at| Json::new(&json_out).text(at));
+            let want = want.map(|t| Want::Str(t.into_owned()));
+            assert_eq!(read(scrubbed, &path), want, "{name}");
+        }
+        // Unkeyed, the name is an attribute, and only the text is read.
+        let doc =
+            br#"<Event><EventData><Data Name="Password">kept-value</Data></EventData></Event>"#;
+        let mut report = s.report();
+        assert_eq!(masked(&s, Xml::new(doc), &mut report).len(), 0);
+    }
+}
+
+/// A report's counts, in an order that doesn't depend on the walk's.
+#[cfg(feature = "scrub")]
+fn counts(report: &crate::scrub::Report) -> Vec<String> {
+    let mut rows: Vec<String> = report
+        .entries()
+        .map(|e| format!("{} {:?} {:?} {}", e.rule, e.layer, e.kind, e.count))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// One scrubber for every generated document: building one compiles every rule.
+#[cfg(feature = "scrub")]
+static SCRUBBER: std::sync::LazyLock<crate::scrub::Scrubber> = std::sync::LazyLock::new(|| {
+    crate::scrub::Scrubber::new(&crate::scrub::RuleConfig::default()).unwrap()
+});
+
+#[cfg(feature = "scrub")]
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    #[test]
+    fn scrubbed_xml_reparses_with_unmasked_bytes_as_they_were(root in document()) {
+        let mut source = String::new();
+        write_element(&root, true, &mut source);
+        prop_assume!(Document::parse(&source).is_ok());
+        let doc = source.as_bytes();
+        let s = &*SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let xml = Xml::new(doc);
+        let mut edits: Vec<(XmlAt, Vec<u8>)> = Vec::new();
+        s.scrub_record_with(xml, &mut scratch, &mut report, |at, out| edits.push((at, out))).unwrap();
+        let mut out = Vec::new();
+        xml.splice_text(&edits, &mut out).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        prop_assert!(Document::parse(text).is_ok(), "{}", text);
+        prop_assert!(Xml::new(&out).walk(|_| {}).is_ok(), "{}", text);
+        // The whole output is each edit's own write-back between the bytes
+        // no edit touched, as they were.
+        let mut spans: Vec<_> = edits
+            .iter()
+            .map(|(at, value)| {
+                let span = xml.plan_span(*at).unwrap();
+                let mut alone = Vec::new();
+                xml.splice_text(&[(*at, value)], &mut alone).unwrap();
+                let written = alone[span.start..alone.len() - (doc.len() - span.end)].to_vec();
+                (span, written)
+            })
+            .collect();
+        spans.sort_by_key(|(span, _)| span.start);
+        let mut want = Vec::new();
+        let mut copied = 0;
+        for (span, written) in spans {
+            want.extend_from_slice(&doc[copied..span.start]);
+            want.extend_from_slice(&written);
+            copied = span.end;
+        }
+        want.extend_from_slice(&doc[copied..]);
+        prop_assert_eq!(out, want);
+    }
+}

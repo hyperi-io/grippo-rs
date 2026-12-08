@@ -1,0 +1,523 @@
+// Project:   grippo
+// File:      crates/grippo/examples/instr_w7.rs
+// Purpose:   W7, the arms the foundation bench matrix adds: first-match, numeric filters, consumers, size
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! Arms the other workloads lack, on corpus records.
+//!
+//! The filter arms run a record's reads alone, with the record held parsed or raw
+//! outside the loop. Each runs on raw JSON, on `xml` and on `Fields`:
+//!
+//! - `firstset-X`: a twelve-filter set whose first filter is true, run as one `ProgramSet`.
+//! - `firstcall-X`: the same set's `first`, which stops at the first filter true.
+//! - `firstloop-X`: the same twelve as separate programs, run in order until one takes the record.
+//! - `numeric12-X`: twelve `int(column) >` filters on one integer column, as one set.
+//! - `sepN-X`: N of those filters, 1, 2, 4 and 8, each its own program, so each
+//!   reads the column for itself.
+//! - `rowsfirst-X`: eight `==` rows on the first field, then two filters on the
+//!   column, on one stage. `rowslast-X` puts the rows on the last field. Raw JSON
+//!   and `Fields` only.
+//!
+//! The size arms:
+//!
+//! - `big-syslog`: a syslog line whose message runs to 64 KB, parsed into `Fields`.
+//! - `gzip-ndjson30`: a gzipped JSON record of 30 fields, through `gzip > ndjson`.
+//! - `short-count` and `short-fields`: the 64 shortest flat JSON lines of the
+//!   corpus, which stand in for a 64 B line because none runs that short.
+//!
+//! Run `instr_w7 first-json 200000` under `perf stat -e instructions:u`, or
+//! `scripts/bench_optimised.py --instructions instr_w7`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a workload that fails to build is a bench bug"
+)]
+
+use grippo_testkit::corpus;
+#[path = "common/instr.rs"]
+mod instr;
+#[path = "../benches/common/sinks.rs"]
+mod sinks;
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::process::ExitCode;
+
+use grippo::convert;
+use grippo::expr::{Options, Outcome, Program, ProgramSet};
+use grippo::format::{self, ndjson::Ndjson};
+use grippo::json::Compare;
+use grippo::parse::{Fields, ParsePlan, ParseStatus, Parser};
+use grippo::path::Path;
+use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
+use instr::{Arm, Iteration};
+use sinks::{Count, Kind, Schema};
+
+/// The flat JSON records of the corpus that share the most common first field, and
+/// the integer column they all hold.
+struct Flat {
+    raw: Vec<&'static [u8]>,
+    parsed: Vec<Fields<'static>>,
+    first: String,
+    column: String,
+    thresholds: Vec<i64>,
+}
+
+/// Whether `name` reads as a CEL identifier.
+fn is_ident(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn flat() -> Flat {
+    let ndjson = Ndjson::new();
+    let mut by_first: BTreeMap<String, Vec<&'static [u8]>> = BTreeMap::new();
+    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        let mut fields = Fields::new();
+        if ndjson.parse(r.bytes, &mut fields).is_err() {
+            return;
+        }
+        if fields.iter().any(|(name, _)| name.contains('.')) || !(12..=20).contains(&fields.len()) {
+            return;
+        }
+        let first = fields.name_at(0).unwrap_or_default().to_owned();
+        if !is_ident(&first) {
+            return;
+        }
+        by_first
+            .entry(first)
+            .or_default()
+            .push(Vec::leak(r.bytes.to_vec()));
+    });
+    let (first, raw) = by_first
+        .into_iter()
+        .max_by_key(|(_, records)| records.len())
+        .expect("the corpus has flat JSON records");
+    let parsed: Vec<Fields<'static>> = raw
+        .iter()
+        .map(|bytes| {
+            let mut f = Fields::new();
+            ndjson.parse(bytes, &mut f).unwrap();
+            f
+        })
+        .collect();
+    let schema = Schema::infer(parsed.iter());
+    let column = parsed[0]
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| is_ident(name) && schema.kind(name) == Kind::Int)
+        .find(|name| parsed.iter().all(|f| f.get(name).is_some()))
+        .expect("the records share an integer column")
+        .to_owned();
+    let mut values: Vec<i64> = parsed
+        .iter()
+        .filter_map(|f| f.get(&column))
+        .filter_map(|v| convert::parse_int(std::str::from_utf8(&v.bytes).ok()?).ok())
+        .collect();
+    values.sort_unstable();
+    let thresholds = (1..=12).map(|i| values[values.len() * i / 13]).collect();
+    Flat {
+        raw,
+        parsed,
+        first,
+        column,
+        thresholds,
+    }
+}
+
+/// Each Sysmon event of the corpus whose `EventID` is 1.
+fn xml_events() -> Vec<&'static [u8]> {
+    let is_one = Program::compile(r#"Event.System.EventID == "1""#).unwrap();
+    let mut out = Vec::new();
+    corpus::for_each_record("xml-lines", |r| {
+        if r.bytes.starts_with(b"<Event") && is_one.matches_record(Xml::new(r.bytes)) {
+            out.push(Vec::leak(r.bytes.to_vec()) as &'static [u8]);
+        }
+    });
+    assert!(!out.is_empty(), "the corpus has no Sysmon event 1");
+    out
+}
+
+/// The eleven filters of W4's twelve that follow its first.
+const XML_REST: [&str; 11] = [
+    r#"Event.System.EventID == "10""#,
+    r#"Event.System.EventID == "3""#,
+    r#"Event.System.EventID in ["11", "13", "22"]"#,
+    r#"Event.EventData['Data[@Name="Image"]'].endsWith("powershell.exe")"#,
+    r#"Event.EventData['Data[@Name="CommandLine"]'].contains("-enc")"#,
+    r#"Event.EventData['Data[@Name="ParentImage"]'].endsWith("cmd.exe")"#,
+    r#"Event.EventData['Data[@Name="TargetImage"]'].endsWith("lsass.exe")"#,
+    r#"Event.EventData['Data[@Name="GrantedAccess"]'] == "0x1fffff""#,
+    r#"Event.EventData['Data[@Name="User"]'].startsWith("NT AUTHORITY")"#,
+    r#"Event.System.Computer.startsWith("win-dc")"#,
+    r#"has(Event.EventData) && Event.System.Channel.contains("Sysmon")"#,
+];
+
+/// Which record a filter arm reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kindof {
+    Json,
+    Xml,
+    Fields,
+}
+
+impl Kindof {
+    const ALL: [Self; 3] = [Self::Json, Self::Xml, Self::Fields];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Xml => "xml",
+            Self::Fields => "fields",
+        }
+    }
+}
+
+/// The filter texts of one arm family on one record kind.
+fn texts(family: &str, kind: Kindof, flat: &Flat) -> Vec<String> {
+    let numeric = |n: usize| -> Vec<String> {
+        (0..n)
+            .map(|i| match kind {
+                Kindof::Xml => format!("int(Event.System.EventID) > {i}"),
+                _ => format!("int({}) > {}", flat.column, flat.thresholds[i]),
+            })
+            .collect()
+    };
+    match family {
+        "firstset" | "firstcall" | "firstloop" if kind == Kindof::Xml => {
+            std::iter::once(r#"Event.System.EventID == "1""#)
+                .chain(XML_REST)
+                .map(str::to_owned)
+                .collect()
+        }
+        "firstset" | "firstcall" | "firstloop" => std::iter::once(format!("has({})", flat.first))
+            .chain((1..12).map(|i| format!("has(zz_absent_{i})")))
+            .collect(),
+        "numeric12" => numeric(12),
+        _ => numeric(family.strip_prefix("sep").unwrap().parse().unwrap()),
+    }
+}
+
+/// The records one filter arm reads, held outside the loop.
+struct Source {
+    kind: Kindof,
+    flat: Flat,
+    xml: Option<Vec<&'static [u8]>>,
+}
+
+impl Source {
+    fn new(kind: Kindof) -> Self {
+        Self {
+            kind,
+            flat: flat(),
+            xml: (kind == Kindof::Xml).then(xml_events),
+        }
+    }
+
+    const fn len(&self) -> usize {
+        match self.kind {
+            Kindof::Json => self.flat.raw.len(),
+            Kindof::Xml => self.xml.as_ref().unwrap().len(),
+            Kindof::Fields => self.flat.parsed.len(),
+        }
+    }
+
+    /// Whether `program` takes record `i`.
+    fn program(&self, program: &Program, i: usize) -> bool {
+        let i = i % self.len();
+        match self.kind {
+            Kindof::Json => program.matches(self.flat.raw[i]),
+            Kindof::Xml => program.matches_record(Xml::new(self.xml.as_ref().unwrap()[i])),
+            Kindof::Fields => program.matches_record(&self.flat.parsed[i]),
+        }
+    }
+
+    /// The first filter of `set` that takes record `i`.
+    fn first(&self, set: &ProgramSet, i: usize) -> Option<usize> {
+        let i = i % self.len();
+        match self.kind {
+            Kindof::Json => set.first(self.flat.raw[i]),
+            Kindof::Xml => set.first_record(Xml::new(self.xml.as_ref().unwrap()[i])),
+            Kindof::Fields => set.first_record(&self.flat.parsed[i]),
+        }
+    }
+
+    /// The filters of `set` that take record `i`, into `out`.
+    fn set(&self, set: &ProgramSet, i: usize, out: &mut Vec<usize>) {
+        let i = i % self.len();
+        match self.kind {
+            Kindof::Json => set.matching(self.flat.raw[i], out),
+            Kindof::Xml => set.matching_record(Xml::new(self.xml.as_ref().unwrap()[i]), out),
+            Kindof::Fields => set.matching_record(&self.flat.parsed[i], out),
+        }
+    }
+}
+
+/// `firstset`: the twelve filters as one `ProgramSet`, which runs every filter.
+/// `firstcall`: the same set's `first`, which stops at the first that takes the
+/// record. `firstloop`: the same twelve as separate programs run in order,
+/// stopping at the first that takes the record.
+fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
+    Arm::new(format!("{family}-{}", kind.name()), move || {
+        let source = Source::new(kind);
+        let texts = texts(family, kind, &source.flat);
+        let first = family.starts_with("first");
+        let mut options = Options::default();
+        // A bare `has(name)` is refused without it.
+        options.root_presence = kind == Kindof::Fields || first;
+        let looped = family == "firstloop";
+        let separate = family.starts_with("sep") || looped;
+        let set = (!separate).then(|| {
+            let set = ProgramSet::compile(&texts, &options).unwrap();
+            assert!(
+                set.refused().is_empty(),
+                "{family}-{}: filters refused: {:?}",
+                kind.name(),
+                set.refused()
+            );
+            set
+        });
+        let programs: Vec<Program> = if separate {
+            texts
+                .iter()
+                .map(|t| Program::compile_with(t, &options).unwrap())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut matched = Vec::new();
+        if first {
+            for i in 0..source.len() {
+                let takes = set.as_ref().map_or_else(
+                    || source.program(&programs[0], i),
+                    |set| {
+                        source.set(set, i, &mut matched);
+                        matched.contains(&0)
+                    },
+                );
+                assert!(
+                    takes,
+                    "{family}-{}: the first filter misses record {i}",
+                    kind.name()
+                );
+            }
+        }
+        let called = family == "firstcall";
+        let iteration: Iteration = Box::new(move |i: usize| {
+            if let (true, Some(set)) = (called, &set) {
+                return source.first(set, i).map_or(0, |at| at as u64 + 1);
+            }
+            if let Some(set) = &set {
+                source.set(set, i, &mut matched);
+                return matched.len() as u64;
+            }
+            if looped {
+                return programs
+                    .iter()
+                    .position(|p| source.program(p, i))
+                    .map_or(0, |at| at as u64 + 1);
+            }
+            programs
+                .iter()
+                .map(|p| u64::from(source.program(p, i)))
+                .sum()
+        });
+        iteration
+    })
+}
+
+/// The rows that take `record`, then how many of `programs` take it, all read
+/// through one stage of `reads` with the rows read first.
+fn rows_then_programs<'a, R: Record<'a>>(
+    rows: &LiteralRows,
+    programs: &[Program],
+    reads: &Reads,
+    record: R,
+    out: &mut Vec<usize>,
+) -> u64 {
+    let mut frame: [Found<R::At>; 4] = std::array::from_fn(|_| None);
+    let mut stage = reads.stage(record, &mut frame);
+    rows.matching_in(&mut stage, out);
+    let held = programs
+        .iter()
+        .filter(|p| p.eval_in(&mut stage) == Outcome::True)
+        .count();
+    (out.len() + held) as u64
+}
+
+/// `rowsfirst`: eight `==` rows on the first field and two filters on the
+/// integer column, on one stage, with the rows read first. `rowslast`: the
+/// rows on the first record's last field.
+fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
+    Arm::new(format!("{family}-{}", kind.name()), move || {
+        let source = Source::new(kind);
+        let flat = &source.flat;
+        let field = if family == "rowslast" {
+            flat.parsed[0].iter().last().unwrap().0.to_owned()
+        } else {
+            flat.first.clone()
+        };
+        let seen = flat.parsed[0].get(&field).expect("the field");
+        let seen = String::from_utf8_lossy(&seen.bytes).into_owned();
+        let path = Path::from_keys([field]).expect("a path");
+        let literals = std::iter::once(seen).chain((1..8).map(|i| format!("zz_{i}")));
+        let mut builder = Reads::builder();
+        let rows = LiteralRows::new_in(
+            literals.map(|l| (path.clone(), l, Compare::Str)),
+            &mut builder,
+        );
+        let options = Options::default().root_presence(true);
+        let programs: Vec<Program> = [
+            format!(
+                "has({}) && int({}) > {}",
+                flat.first, flat.column, flat.thresholds[3]
+            ),
+            format!("int({}) > {}", flat.column, flat.thresholds[8]),
+        ]
+        .iter()
+        .map(|t| Program::compile_in(t, &options, &mut builder).unwrap())
+        .collect();
+        let reads = builder.build();
+        let mut out = Vec::new();
+        let iteration: Iteration = Box::new(move |i: usize| {
+            let i = i % source.len();
+            if kind == Kindof::Json {
+                let record = Json::new(source.flat.raw[i]);
+                rows_then_programs(&rows, &programs, &reads, record, &mut out)
+            } else {
+                let record = &source.flat.parsed[i];
+                rows_then_programs(&rows, &programs, &reads, record, &mut out)
+            }
+        });
+        iteration
+    })
+}
+
+/// Bytes gzipped.
+fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// A syslog line from the corpus, repeated until its message runs to 64 KB.
+fn big_syslog() -> Vec<u8> {
+    let plan = ParsePlan::from_chain("syslog", &format::Formats::stock()).unwrap();
+    let mut line = None;
+    corpus::for_each_record("syslog", |r| {
+        let mut fields = Fields::new();
+        if line.is_none() && plan.parse(r.bytes, &mut fields).status == ParseStatus::Parsed {
+            line = Some(r.bytes.to_vec());
+        }
+    });
+    let mut out = line.expect("the corpus has a syslog line");
+    let chunk = out.clone();
+    while out.len() < 64 * 1024 {
+        out.push(b' ');
+        out.extend_from_slice(&chunk);
+    }
+    out
+}
+
+/// Each flat JSON record of the corpus with `fields` fields.
+fn records_with(fields: std::ops::RangeInclusive<usize>, longest: usize) -> Vec<Vec<u8>> {
+    let ndjson = Ndjson::new();
+    let mut out = Vec::new();
+    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        let mut parsed = Fields::new();
+        if r.bytes.len() <= longest
+            && ndjson.parse(r.bytes, &mut parsed).is_ok()
+            && fields.contains(&parsed.len())
+            && !parsed.iter().any(|(name, _)| name.contains('.'))
+        {
+            out.push(r.bytes.to_vec());
+        }
+    });
+    assert!(!out.is_empty(), "the corpus has no such record");
+    out
+}
+
+/// The 64 shortest flat JSON records of the corpus with 3 to 8 fields. None runs
+/// to 64 bytes: they are the closest the corpus has.
+fn shortest_flat() -> Vec<Vec<u8>> {
+    let mut all = records_with(3..=8, usize::MAX);
+    all.sort_by_key(Vec::len);
+    all.truncate(64);
+    all
+}
+
+fn size_arm(name: &'static str) -> Arm {
+    Arm::new(name, move || {
+        let ndjson = Ndjson::new();
+        let iteration: Iteration = match name {
+            "big-syslog" => {
+                let plan = ParsePlan::from_chain("syslog", &format::Formats::stock()).unwrap();
+                let line = big_syslog();
+                let mut scratch = plan.scratch();
+                Box::new(move |_| {
+                    let mut fields = Fields::new();
+                    plan.parse_with(&line, &mut scratch, &mut fields);
+                    fields.len() as u64
+                })
+            }
+            "gzip-ndjson30" => {
+                let plan =
+                    ParsePlan::from_chain("gzip > ndjson", &format::Formats::stock()).unwrap();
+                let zipped: Vec<Vec<u8>> = records_with(28..=36, usize::MAX)
+                    .iter()
+                    .map(|r| gzip(r))
+                    .collect();
+                let mut scratch = plan.scratch();
+                Box::new(move |i| {
+                    let mut fields = Fields::new();
+                    plan.parse_with(&zipped[i % zipped.len()], &mut scratch, &mut fields);
+                    fields.len() as u64
+                })
+            }
+            "short-count" => {
+                let lines = shortest_flat();
+                Box::new(move |i| {
+                    let mut out = Count::default();
+                    ndjson.parse(&lines[i % lines.len()], &mut out).unwrap();
+                    out.0
+                })
+            }
+            _ => {
+                let lines = shortest_flat();
+                Box::new(move |i| {
+                    let mut out = Fields::new();
+                    ndjson.parse(&lines[i % lines.len()], &mut out).unwrap();
+                    out.len() as u64
+                })
+            }
+        };
+        iteration
+    })
+}
+
+fn main() -> ExitCode {
+    let mut arms: Vec<Arm> = Vec::new();
+    for family in [
+        "firstset",
+        "firstcall",
+        "firstloop",
+        "numeric12",
+        "sep1",
+        "sep2",
+        "sep4",
+        "sep8",
+    ] {
+        arms.extend(Kindof::ALL.map(|kind| filter_arm(family, kind)));
+    }
+    for family in ["rowsfirst", "rowslast"] {
+        arms.extend([Kindof::Json, Kindof::Fields].map(|kind| rows_first_arm(family, kind)));
+    }
+    arms.extend(["big-syslog", "gzip-ndjson30", "short-count", "short-fields"].map(size_arm));
+    instr::run("instr_w7", &arms)
+}

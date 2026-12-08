@@ -1,0 +1,6 @@
+error: glob "[a" does not parse: check the glob syntax: `*`, `?`, `[...]`, `{a,b}`
+         reason: error parsing glob '[a': unclosed character class; missing ']'
+ --> tests/ui/fail/bad_glob.rs:2:34
+  |
+2 |     let _ = grippo_macros::glob!("[a");
+  |                                  ^^^^

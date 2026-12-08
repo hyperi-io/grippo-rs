@@ -1,0 +1,166 @@
+<38>1 2026-12-02T02:32:56.942674+00:00 mail.example.com sshd 15 - -  Server listening on :: port 22.
+<38>1 2026-12-02T02:32:56.942736+00:00 mail.example.com sshd 15 - -  Server listening on 0.0.0.0 port 22.
+<38>1 2026-12-02T02:35:05.856717+00:00 mail.example.com sshd-session 261 - -  Connection from 192.0.2.11 port 58905 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:06.078552+00:00 mail.example.com sshd-session 261 - -  Accepted password for alice from 192.0.2.11 port 58905 ssh2
+<86>1 2026-12-02T02:35:06.081118+00:00 mail.example.com sshd-session 261 - -  pam_unix(sshd:session): session opened for user alice(uid=1000) by alice(uid=0)
+<83>1 2026-12-02T02:35:06.095538+00:00 mail.example.com sshd-session 261 - -  pam_env(sshd:session): Unable to open env file: /etc/default/locale
+<38>1 2026-12-02T02:35:06.096342+00:00 mail.example.com sshd-session 261 - -  User child is on pid 269
+<38>1 2026-12-02T02:35:06.097815+00:00 mail.example.com sshd-session 269 - -  Starting session: command for alice from 192.0.2.11 port 58905 id 0
+<38>1 2026-12-02T02:35:06.105584+00:00 mail.example.com sshd-session 269 - -  Received disconnect from 192.0.2.11 port 58905:11: disconnected by user
+<38>1 2026-12-02T02:35:06.105786+00:00 mail.example.com sshd-session 269 - -  Disconnected from user alice 192.0.2.11 port 58905
+<86>1 2026-12-02T02:35:06.108163+00:00 mail.example.com sshd-session 261 - -  pam_unix(sshd:session): session closed for user alice
+<38>1 2026-12-02T02:35:06.128772+00:00 mail.example.com sshd-session 271 - -  Connection from 198.51.100.11 port 45687 on 198.51.100.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:06.274706+00:00 mail.example.com sshd-session 271 - -  Accepted password for bob from 198.51.100.11 port 45687 ssh2
+<86>1 2026-12-02T02:35:06.277048+00:00 mail.example.com sshd-session 271 - -  pam_unix(sshd:session): session opened for user bob(uid=1001) by bob(uid=0)
+<83>1 2026-12-02T02:35:06.287968+00:00 mail.example.com sshd-session 271 - -  pam_env(sshd:session): Unable to open env file: /etc/default/locale
+<38>1 2026-12-02T02:35:06.288663+00:00 mail.example.com sshd-session 271 - -  User child is on pid 279
+<38>1 2026-12-02T02:35:06.290635+00:00 mail.example.com sshd-session 279 - -  Starting session: command for bob from 198.51.100.11 port 45687 id 0
+<38>1 2026-12-02T02:35:06.300656+00:00 mail.example.com sshd-session 279 - -  Close session: user bob from 198.51.100.11 port 45687 id 0
+<38>1 2026-12-02T02:35:06.301989+00:00 mail.example.com sshd-session 279 - -  Received disconnect from 198.51.100.11 port 45687:11: disconnected by user
+<38>1 2026-12-02T02:35:06.302188+00:00 mail.example.com sshd-session 279 - -  Disconnected from user bob 198.51.100.11 port 45687
+<86>1 2026-12-02T02:35:06.304610+00:00 mail.example.com sshd-session 271 - -  pam_unix(sshd:session): session closed for user bob
+<38>1 2026-12-02T02:35:06.325931+00:00 mail.example.com sshd-session 281 - -  Connection from 203.0.113.11 port 52503 on 203.0.113.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:06.453777+00:00 mail.example.com sshd-session 281 - -  Accepted password for carol from 203.0.113.11 port 52503 ssh2
+<86>1 2026-12-02T02:35:06.455590+00:00 mail.example.com sshd-session 281 - -  pam_unix(sshd:session): session opened for user carol(uid=1002) by carol(uid=0)
+<83>1 2026-12-02T02:35:06.464924+00:00 mail.example.com sshd-session 281 - -  pam_env(sshd:session): Unable to open env file: /etc/default/locale
+<38>1 2026-12-02T02:35:06.466074+00:00 mail.example.com sshd-session 281 - -  User child is on pid 289
+<38>1 2026-12-02T02:35:06.468353+00:00 mail.example.com sshd-session 289 - -  Starting session: command for carol from 203.0.113.11 port 52503 id 0
+<38>1 2026-12-02T02:35:06.474083+00:00 mail.example.com sshd-session 289 - -  Received disconnect from 203.0.113.11 port 52503:11: disconnected by user
+<38>1 2026-12-02T02:35:06.474247+00:00 mail.example.com sshd-session 289 - -  Disconnected from user carol 203.0.113.11 port 52503
+<86>1 2026-12-02T02:35:06.475202+00:00 mail.example.com sshd-session 281 - -  pam_unix(sshd:session): session closed for user carol
+<38>1 2026-12-02T02:35:06.499471+00:00 mail.example.com sshd-session 291 - -  Connection from 2001:db8:a::11 port 58085 on 2001:db8:a::2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:06.654210+00:00 mail.example.com sshd-session 291 - -  Accepted password for alice from 2001:db8:a::11 port 58085 ssh2
+<86>1 2026-12-02T02:35:06.654973+00:00 mail.example.com sshd-session 291 - -  pam_unix(sshd:session): session opened for user alice(uid=1000) by alice(uid=0)
+<83>1 2026-12-02T02:35:06.664179+00:00 mail.example.com sshd-session 291 - -  pam_env(sshd:session): Unable to open env file: /etc/default/locale
+<38>1 2026-12-02T02:35:06.665313+00:00 mail.example.com sshd-session 291 - -  User child is on pid 299
+<38>1 2026-12-02T02:35:06.667286+00:00 mail.example.com sshd-session 299 - -  Starting session: command for alice from 2001:db8:a::11 port 58085 id 0
+<38>1 2026-12-02T02:35:06.675846+00:00 mail.example.com sshd-session 299 - -  Received disconnect from 2001:db8:a::11 port 58085:11: disconnected by user
+<38>1 2026-12-02T02:35:06.676127+00:00 mail.example.com sshd-session 299 - -  Disconnected from user alice 2001:db8:a::11 port 58085
+<86>1 2026-12-02T02:35:06.677164+00:00 mail.example.com sshd-session 291 - -  pam_unix(sshd:session): session closed for user alice
+<38>1 2026-12-02T02:35:06.696599+00:00 mail.example.com sshd-session 301 - -  Connection from 192.0.2.12 port 33237 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:06.781338+00:00 mail.example.com sshd-session 301 - -  Accepted key ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs found at /home/alice/.ssh/authorized_keys:1
+<38>1 2026-12-02T02:35:06.786537+00:00 mail.example.com sshd-session 301 - -  Postponed publickey for alice from 192.0.2.12 port 33237 ssh2 [preauth]
+<38>1 2026-12-02T02:35:06.788826+00:00 mail.example.com sshd-session 301 - -  Accepted key ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs found at /home/alice/.ssh/authorized_keys:1
+<38>1 2026-12-02T02:35:06.819503+00:00 mail.example.com sshd-session 301 - -  Accepted publickey for alice from 192.0.2.12 port 33237 ssh2: ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs
+<86>1 2026-12-02T02:35:06.820193+00:00 mail.example.com sshd-session 301 - -  pam_unix(sshd:session): session opened for user alice(uid=1000) by alice(uid=0)
+<83>1 2026-12-02T02:35:06.853530+00:00 mail.example.com sshd-session 301 - -  pam_env(sshd:session): Unable to open env file: /etc/default/locale
+<38>1 2026-12-02T02:35:06.854170+00:00 mail.example.com sshd-session 301 - -  User child is on pid 308
+<38>1 2026-12-02T02:35:06.855830+00:00 mail.example.com sshd-session 308 - -  Starting session: command for alice from 192.0.2.12 port 33237 id 0
+<38>1 2026-12-02T02:35:06.872974+00:00 mail.example.com sshd-session 308 - -  Received disconnect from 192.0.2.12 port 33237:11: disconnected by user
+<38>1 2026-12-02T02:35:06.873173+00:00 mail.example.com sshd-session 308 - -  Disconnected from user alice 192.0.2.12 port 33237
+<86>1 2026-12-02T02:35:06.874594+00:00 mail.example.com sshd-session 301 - -  pam_unix(sshd:session): session closed for user alice
+<38>1 2026-12-02T02:35:06.894894+00:00 mail.example.com sshd-session 310 - -  Connection from 2001:db8:a::12 port 36753 on 2001:db8:a::2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:06.965918+00:00 mail.example.com sshd-session 310 - -  Accepted key ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs found at /home/alice/.ssh/authorized_keys:1
+<38>1 2026-12-02T02:35:06.971930+00:00 mail.example.com sshd-session 310 - -  Postponed publickey for alice from 2001:db8:a::12 port 36753 ssh2 [preauth]
+<38>1 2026-12-02T02:35:06.972231+00:00 mail.example.com sshd-session 310 - -  Accepted key ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs found at /home/alice/.ssh/authorized_keys:1
+<38>1 2026-12-02T02:35:06.982890+00:00 mail.example.com sshd-session 310 - -  Accepted publickey for alice from 2001:db8:a::12 port 36753 ssh2: ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs
+<86>1 2026-12-02T02:35:06.985593+00:00 mail.example.com sshd-session 310 - -  pam_unix(sshd:session): session opened for user alice(uid=1000) by alice(uid=0)
+<83>1 2026-12-02T02:35:06.991878+00:00 mail.example.com sshd-session 310 - -  pam_env(sshd:session): Unable to open env file: /etc/default/locale
+<38>1 2026-12-02T02:35:06.992726+00:00 mail.example.com sshd-session 310 - -  User child is on pid 317
+<38>1 2026-12-02T02:35:06.994845+00:00 mail.example.com sshd-session 317 - -  Starting session: command for alice from 2001:db8:a::12 port 36753 id 0
+<38>1 2026-12-02T02:35:07.001085+00:00 mail.example.com sshd-session 317 - -  Received disconnect from 2001:db8:a::12 port 36753:11: disconnected by user
+<38>1 2026-12-02T02:35:07.001282+00:00 mail.example.com sshd-session 317 - -  Disconnected from user alice 2001:db8:a::12 port 36753
+<86>1 2026-12-02T02:35:07.005149+00:00 mail.example.com sshd-session 310 - -  pam_unix(sshd:session): session closed for user alice
+<38>1 2026-12-02T02:35:07.033519+00:00 mail.example.com sshd-session 319 - -  Connection from 192.0.2.13 port 34259 on 192.0.2.2 port 22 rdomain ""
+<85>1 2026-12-02T02:35:07.173494+00:00 mail.example.com sshd-session 319 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.0.2.13  user=alice
+<38>1 2026-12-02T02:35:08.865191+00:00 mail.example.com sshd-session 319 - -  Failed password for alice from 192.0.2.13 port 34259 ssh2
+<38>1 2026-12-02T02:35:10.565006+00:00 mail.example.com sshd-session 319 - -  Connection closed by authenticating user alice 192.0.2.13 port 34259 [preauth]
+<38>1 2026-12-02T02:35:10.566580+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.13/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:10.585147+00:00 mail.example.com sshd-session 322 - -  Connection from 198.51.100.13 port 37291 on 198.51.100.2 port 22 rdomain ""
+<85>1 2026-12-02T02:35:10.707756+00:00 mail.example.com sshd-session 322 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.13  user=bob
+<38>1 2026-12-02T02:35:12.577197+00:00 mail.example.com sshd-session 322 - -  Failed password for bob from 198.51.100.13 port 37291 ssh2
+<38>1 2026-12-02T02:35:12.910790+00:00 mail.example.com sshd-session 322 - -  Connection closed by authenticating user bob 198.51.100.13 port 37291 [preauth]
+<38>1 2026-12-02T02:35:12.912343+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 198.51.100.13/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:12.936444+00:00 mail.example.com sshd-session 325 - -  Connection from 203.0.113.13 port 60965 on 203.0.113.2 port 22 rdomain ""
+<85>1 2026-12-02T02:35:13.092610+00:00 mail.example.com sshd-session 325 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=203.0.113.13  user=carol
+<38>1 2026-12-02T02:35:15.286319+00:00 mail.example.com sshd-session 325 - -  Failed password for carol from 203.0.113.13 port 60965 ssh2
+<38>1 2026-12-02T02:35:16.600114+00:00 mail.example.com sshd-session 325 - -  Connection closed by authenticating user carol 203.0.113.13 port 60965 [preauth]
+<38>1 2026-12-02T02:35:16.627909+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 203.0.113.13/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:16.640800+00:00 mail.example.com sshd-session 328 - -  Connection from 192.0.2.13 port 40161 on 192.0.2.2 port 22 rdomain ""
+<85>1 2026-12-02T02:35:16.792247+00:00 mail.example.com sshd-session 328 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.0.2.13  user=root
+<38>1 2026-12-02T02:35:18.589163+00:00 mail.example.com sshd-session 328 - -  Failed password for root from 192.0.2.13 port 40161 ssh2
+<38>1 2026-12-02T02:35:19.662510+00:00 mail.example.com sshd-session 328 - -  Connection closed by authenticating user root 192.0.2.13 port 40161 [preauth]
+<38>1 2026-12-02T02:35:19.666960+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.13/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:19.698180+00:00 mail.example.com sshd-session 331 - -  Connection from 192.0.2.14 port 50541 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:19.773812+00:00 mail.example.com sshd-session 331 - -  Invalid user oracle from 192.0.2.14 port 50541
+<85>1 2026-12-02T02:35:19.778658+00:00 mail.example.com sshd-session 331 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:19.778724+00:00 mail.example.com sshd-session 331 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.0.2.14 
+<38>1 2026-12-02T02:35:22.025750+00:00 mail.example.com sshd-session 331 - -  Failed password for invalid user oracle from 192.0.2.14 port 50541 ssh2
+<38>1 2026-12-02T02:35:23.698300+00:00 mail.example.com sshd-session 331 - -  Connection closed by invalid user oracle 192.0.2.14 port 50541 [preauth]
+<38>1 2026-12-02T02:35:23.699805+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.14/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:23.726261+00:00 mail.example.com sshd-session 333 - -  Connection from 198.51.100.15 port 43581 on 198.51.100.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:23.797221+00:00 mail.example.com sshd-session 333 - -  Invalid user admin from 198.51.100.15 port 43581
+<85>1 2026-12-02T02:35:23.802470+00:00 mail.example.com sshd-session 333 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:23.802511+00:00 mail.example.com sshd-session 333 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.15 
+<38>1 2026-12-02T02:35:25.892153+00:00 mail.example.com sshd-session 333 - -  Failed password for invalid user admin from 198.51.100.15 port 43581 ssh2
+<38>1 2026-12-02T02:35:26.898251+00:00 mail.example.com sshd-session 333 - -  Connection closed by invalid user admin 198.51.100.15 port 43581 [preauth]
+<38>1 2026-12-02T02:35:26.899805+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 198.51.100.15/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:26.919464+00:00 mail.example.com sshd-session 335 - -  Connection from 203.0.113.16 port 42121 on 203.0.113.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:26.983471+00:00 mail.example.com sshd-session 335 - -  Invalid user test from 203.0.113.16 port 42121
+<85>1 2026-12-02T02:35:26.986533+00:00 mail.example.com sshd-session 335 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:26.986620+00:00 mail.example.com sshd-session 335 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=203.0.113.16 
+<38>1 2026-12-02T02:35:29.098111+00:00 mail.example.com sshd-session 335 - -  Failed password for invalid user test from 203.0.113.16 port 42121 ssh2
+<38>1 2026-12-02T02:35:30.165707+00:00 mail.example.com sshd-session 335 - -  Connection closed by invalid user test 203.0.113.16 port 42121 [preauth]
+<38>1 2026-12-02T02:35:30.170328+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 203.0.113.16/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:30.189057+00:00 mail.example.com sshd-session 337 - -  Connection from 2001:db8:a::14 port 38133 on 2001:db8:a::2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:30.256557+00:00 mail.example.com sshd-session 337 - -  Invalid user ubuntu from 2001:db8:a::14 port 38133
+<85>1 2026-12-02T02:35:30.260335+00:00 mail.example.com sshd-session 337 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:30.260391+00:00 mail.example.com sshd-session 337 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=2001:db8:a::14 
+<38>1 2026-12-02T02:35:31.731493+00:00 mail.example.com sshd-session 337 - -  Failed password for invalid user ubuntu from 2001:db8:a::14 port 38133 ssh2
+<38>1 2026-12-02T02:35:32.029656+00:00 mail.example.com sshd-session 337 - -  Connection closed by invalid user ubuntu 2001:db8:a::14 port 38133 [preauth]
+<38>1 2026-12-02T02:35:32.031189+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv6: new 2001:db8:a::14/128 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:32.061467+00:00 mail.example.com sshd-session 339 - -  Connection from 192.0.2.15 port 47107 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:32.127303+00:00 mail.example.com sshd-session 339 - -  Invalid user postgres from 192.0.2.15 port 47107
+<85>1 2026-12-02T02:35:32.130707+00:00 mail.example.com sshd-session 339 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:32.130743+00:00 mail.example.com sshd-session 339 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=192.0.2.15 
+<38>1 2026-12-02T02:35:34.168124+00:00 mail.example.com sshd-session 339 - -  Failed password for invalid user postgres from 192.0.2.15 port 47107 ssh2
+<38>1 2026-12-02T02:35:35.066298+00:00 mail.example.com sshd-session 339 - -  Connection closed by invalid user postgres 192.0.2.15 port 47107 [preauth]
+<38>1 2026-12-02T02:35:35.069480+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.15/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:35.090154+00:00 mail.example.com sshd-session 341 - -  Connection from 198.51.100.16 port 47381 on 198.51.100.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:35.155549+00:00 mail.example.com sshd-session 341 - -  Invalid user git from 198.51.100.16 port 47381
+<85>1 2026-12-02T02:35:35.160792+00:00 mail.example.com sshd-session 341 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:35.160934+00:00 mail.example.com sshd-session 341 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=198.51.100.16 
+<38>1 2026-12-02T02:35:36.864087+00:00 mail.example.com sshd-session 341 - -  Failed password for invalid user git from 198.51.100.16 port 47381 ssh2
+<38>1 2026-12-02T02:35:37.143733+00:00 mail.example.com sshd-session 341 - -  Connection closed by invalid user git 198.51.100.16 port 47381 [preauth]
+<38>1 2026-12-02T02:35:37.146564+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 198.51.100.16/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:37.238461+00:00 mail.example.com sshd-session 343 - -  Connection from 203.0.113.14 port 34313 on 203.0.113.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:37.312300+00:00 mail.example.com sshd-session 343 - -  Invalid user pi from 203.0.113.14 port 34313
+<85>1 2026-12-02T02:35:37.324971+00:00 mail.example.com sshd-session 343 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:37.325089+00:00 mail.example.com sshd-session 343 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=203.0.113.14 
+<38>1 2026-12-02T02:35:39.643770+00:00 mail.example.com sshd-session 343 - -  Failed password for invalid user pi from 203.0.113.14 port 34313 ssh2
+<38>1 2026-12-02T02:35:41.784358+00:00 mail.example.com sshd-session 343 - -  Connection closed by invalid user pi 203.0.113.14 port 34313 [preauth]
+<38>1 2026-12-02T02:35:41.786916+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 203.0.113.14/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:41.810062+00:00 mail.example.com sshd-session 345 - -  Connection from 2001:db8:a::15 port 42435 on 2001:db8:a::2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:41.869742+00:00 mail.example.com sshd-session 345 - -  Invalid user user from 2001:db8:a::15 port 42435
+<85>1 2026-12-02T02:35:41.872390+00:00 mail.example.com sshd-session 345 - -  pam_unix(sshd:auth): check pass; user unknown
+<85>1 2026-12-02T02:35:41.872421+00:00 mail.example.com sshd-session 345 - -  pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=2001:db8:a::15 
+<38>1 2026-12-02T02:35:43.814167+00:00 mail.example.com sshd-session 345 - -  Failed password for invalid user user from 2001:db8:a::15 port 42435 ssh2
+<38>1 2026-12-02T02:35:43.846159+00:00 mail.example.com sshd-session 345 - -  Connection closed by invalid user user 2001:db8:a::15 port 42435 [preauth]
+<38>1 2026-12-02T02:35:43.849246+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv6: new 2001:db8:a::15/128 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:43.866515+00:00 mail.example.com sshd-session 347 - -  Connection from 192.0.2.17 port 45817 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:43.934751+00:00 mail.example.com sshd-session 347 - -  Invalid user admin from 192.0.2.17 port 45817
+<38>1 2026-12-02T02:35:43.943212+00:00 mail.example.com sshd-session 347 - -  Connection closed by invalid user admin 192.0.2.17 port 45817 [preauth]
+<38>1 2026-12-02T02:35:43.946433+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.17/32 deferred penalty of 1 seconds for penalty: connections without attempting authentication
+<38>1 2026-12-02T02:35:43.985929+00:00 mail.example.com sshd-session 349 - -  Connection from 198.51.100.17 port 51915 on 198.51.100.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:44.075286+00:00 mail.example.com sshd-session 349 - -  Failed publickey for carol from 198.51.100.17 port 51915 ssh2: ED25519 SHA256:9q2FlxRdyn8UOpufqUGrELM8r7PtGiUW6a/1f9yfCRs
+<38>1 2026-12-02T02:35:44.085144+00:00 mail.example.com sshd-session 349 - -  Connection closed by authenticating user carol 198.51.100.17 port 51915 [preauth]
+<38>1 2026-12-02T02:35:44.090735+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 198.51.100.17/32 deferred penalty of 5 seconds for penalty: failed authentication
+<38>1 2026-12-02T02:35:44.105822+00:00 mail.example.com sshd-session 351 - -  Connection from 192.0.2.18 port 48549 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:44.246796+00:00 mail.example.com sshd-session 351 - -  kex_exchange_identification: Connection closed by remote host
+<38>1 2026-12-02T02:35:44.246884+00:00 mail.example.com sshd-session 351 - -  Connection closed by 192.0.2.18 port 48549
+<38>1 2026-12-02T02:35:44.248234+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.18/32 deferred penalty of 1 seconds for penalty: connections without attempting authentication
+<38>1 2026-12-02T02:35:44.254640+00:00 mail.example.com sshd-session 352 - -  Connection from 198.51.100.18 port 40611 on 198.51.100.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:44.391369+00:00 mail.example.com sshd-session 352 - -  kex_exchange_identification: client sent invalid protocol identifier "GET / HTTP/1.0"
+<38>1 2026-12-02T02:35:44.391475+00:00 mail.example.com sshd-session 352 - -  banner exchange: Connection from 198.51.100.18 port 40611: invalid format
+<38>1 2026-12-02T02:35:44.392777+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 198.51.100.18/32 deferred penalty of 1 seconds for penalty: connections without attempting authentication
+<38>1 2026-12-02T02:35:44.703362+00:00 mail.example.com sshd-session 353 - -  Connection from 203.0.113.18 port 56631 on 203.0.113.2 port 22 rdomain ""
+<35>1 2026-12-02T02:35:44.842567+00:00 mail.example.com sshd-session 353 - -  error: Protocol major versions differ: 2 vs. 1
+<38>1 2026-12-02T02:35:44.842739+00:00 mail.example.com sshd-session 353 - -  banner exchange: Connection from 203.0.113.18 port 56631: could not read protocol version
+<38>1 2026-12-02T02:35:44.844419+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 203.0.113.18/32 deferred penalty of 1 seconds for penalty: connections without attempting authentication
+<38>1 2026-12-02T02:35:45.015667+00:00 mail.example.com sshd-session 354 - -  Connection from 192.0.2.19 port 53279 on 192.0.2.2 port 22 rdomain ""
+<38>1 2026-12-02T02:35:56.604019+00:00 mail.example.com sshd 15 - -  Timeout before authentication for connection from 192.0.2.19 to 192.0.2.2, pid = 354
+<38>1 2026-12-02T02:35:56.604143+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 192.0.2.19/32 deferred penalty of 10 seconds for penalty: exceeded LoginGraceTime
+<38>1 2026-12-02T02:35:57.005364+00:00 mail.example.com sshd-session 355 - -  Connection from 198.51.100.19 port 43951 on 198.51.100.2 port 22 rdomain ""
+<38>1 2026-12-02T02:36:09.000792+00:00 mail.example.com sshd-session 355 - -  kex_exchange_identification: Connection closed by remote host
+<38>1 2026-12-02T02:36:09.000847+00:00 mail.example.com sshd-session 355 - -  Connection closed by 198.51.100.19 port 43951
+<38>1 2026-12-02T02:36:09.002442+00:00 mail.example.com sshd 15 - -  srclimit_penalise: ipv4: new 198.51.100.19/32 deferred penalty of 1 seconds for penalty: connections without attempting authentication

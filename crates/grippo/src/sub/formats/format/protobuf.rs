@@ -1,0 +1,684 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/formats/format/protobuf.rs
+// Purpose:   The protobuf parser: one message an input, read by a descriptor set
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! One protobuf message an input, read by a descriptor set from config.
+//!
+//! Fields are named by their field names as `ndjson` names a JSON record's: a
+//! nested message joins its parent with `.`, and a repeated field writes each
+//! element under its name.
+//!
+//! Protobuf is binary, so it goes through prost-reflect rather than a walker
+//! of grippo's own. The descriptor set is the bytes `protoc
+//! --descriptor_set_out` writes, given in config. Every value is copied: a
+//! string, bytes as their raw bytes, an enum as its value's name or, when the
+//! descriptor has none, its number. A map field writes `<field>.<key>` in key
+//! order. A field the input leaves at its default writes nothing, and a field
+//! the descriptor doesn't know is dropped. Nesting past 64 containers, the
+//! root counted, is `ParseError::Limit`.
+//!
+//! With `parse-otlp`, [`Protobuf::otlp`] reads an OTLP logs message by the
+//! OTLP schema built in, compiled from opentelemetry-proto v1.11.1. It writes
+//! the names and values OTLP/JSON gives: `body.stringValue`, `traceId` in
+//! hex, `severityNumber` as its number.
+
+use std::borrow::Cow;
+
+use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MapKey, MessageDescriptor, Value};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::tree::Tree;
+use crate::sub::core::number::Number;
+use crate::sub::core::tier::Tier;
+#[cfg(feature = "format-otlp")]
+use crate::sub::framing::frame::otlp_pool;
+use crate::sub::kernel::kernel::base64;
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
+use crate::sub::signature::signature::Signature;
+
+/// A protobuf parser's settings, as a chain's `settings` holds them. The name
+/// picks the schema: `protobuf` reads by `descriptors`, `otlp` by the OTLP
+/// logs schema built in.
+///
+/// ```yaml
+/// protobuf:events:
+///   descriptors: CpYBCgthY21lLnByb3Rv...
+///   message: acme.v1.Event
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct ProtobufConfig {
+    /// `protobuf` alone: the encoded `FileDescriptorSet` as standard base64,
+    /// line breaks allowed. `otlp` takes none.
+    pub descriptors: String,
+    /// The full name of the message each input holds, such as
+    /// `acme.v1.Event`.
+    pub message: String,
+}
+
+/// Why a [`Protobuf`] parser could not be built.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ProtobufError {
+    /// The descriptor set doesn't decode, or its files don't link.
+    #[error("a descriptor set that doesn't decode: {0}")]
+    Descriptor(String),
+    /// The descriptor set has no message of this full name.
+    #[error("no message {0:?} in the descriptor set")]
+    NoMessage(String),
+    /// The name's format isn't `protobuf`, or `otlp` where this build has it.
+    #[error("parser name {0:?} is not a protobuf format this build has")]
+    Name(String),
+    /// Descriptors for `otlp`, which has its schema built in.
+    #[error("{0:?} reads the OTLP schema built in and takes no descriptors")]
+    BuiltIn(String),
+}
+
+/// The protobuf parser, registered as `protobuf`, or `otlp` for the OTLP
+/// schema built in.
+#[derive(Debug, Clone)]
+pub struct Protobuf {
+    message: MessageDescriptor,
+    naming: Naming,
+    signature: Signature,
+}
+
+/// How field names and values are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Naming {
+    /// Field names as declared, bytes raw, an enum by its value's name.
+    Declared,
+    /// As OTLP/JSON writes them: JSON names, bytes in hex, an enum by number.
+    OtlpJson,
+}
+
+impl Protobuf {
+    /// A parser for the message `message`, a full name such as
+    /// `acme.v1.Event`, from the encoded `FileDescriptorSet` `descriptors`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtobufError`] when the set doesn't decode or holds no such message.
+    ///
+    /// # Panics
+    ///
+    /// Never: an empty signature always builds.
+    pub fn new(descriptors: &[u8], message: &str) -> Result<Self, ProtobufError> {
+        let pool = DescriptorPool::decode(descriptors)
+            .map_err(|e| ProtobufError::Descriptor(e.to_string()))?;
+        let message = pool
+            .get_message_by_name(message)
+            .ok_or_else(|| ProtobufError::NoMessage(message.to_owned()))?;
+        Ok(Self::of(message, Naming::Declared))
+    }
+
+    /// A parser for the OTLP message `message`, such as
+    /// `opentelemetry.proto.logs.v1.LogRecord`, writing OTLP/JSON's names and
+    /// values. It is registered as `otlp`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtobufError::NoMessage`] for a message the OTLP logs schema lacks.
+    #[cfg(feature = "format-otlp")]
+    pub fn otlp(message: &str) -> Result<Self, ProtobufError> {
+        let found = otlp_pool()
+            .get_message_by_name(message)
+            .ok_or_else(|| ProtobufError::NoMessage(message.to_owned()))?;
+        Ok(Self::of(found, Naming::OtlpJson))
+    }
+
+    /// The parser for `name`, such as `protobuf:events`, its format picking
+    /// the schema.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtobufError::Name`] for a name of another format,
+    /// [`ProtobufError::Descriptor`] for descriptors that aren't base64 or
+    /// don't decode, [`ProtobufError::BuiltIn`] for descriptors given to
+    /// `otlp`, and [`ProtobufError::NoMessage`].
+    pub fn from_config(name: &str, config: &ProtobufConfig) -> Result<Self, ProtobufError> {
+        match crate::sub::parser::parse::format_of(name) {
+            "protobuf" => {
+                let text = config.descriptors.as_bytes();
+                let mut set = Vec::with_capacity(text.len() / 4 * 3);
+                base64::decode(&base64::STANDARD, text, true, &mut set, text.len()).map_err(
+                    |_| ProtobufError::Descriptor("descriptors that aren't base64".to_owned()),
+                )?;
+                Self::new(&set, &config.message)
+            }
+            #[cfg(feature = "format-otlp")]
+            "otlp" if !config.descriptors.is_empty() => {
+                Err(ProtobufError::BuiltIn(name.to_owned()))
+            }
+            #[cfg(feature = "format-otlp")]
+            "otlp" => Self::otlp(&config.message),
+            _ => Err(ProtobufError::Name(name.to_owned())),
+        }
+    }
+
+    fn of(message: MessageDescriptor, naming: Naming) -> Self {
+        let signature = super::empty_signature();
+        Self {
+            message,
+            naming,
+            signature,
+        }
+    }
+
+    /// The full name of the message it reads.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        self.message.full_name()
+    }
+}
+
+const fn owned(text: String, hint: Hint) -> FieldValue<'static> {
+    FieldValue::owned(text.into_bytes(), hint)
+}
+
+/// A float as a number, or an infinity or NaN as text.
+fn float(tree: &mut Tree<'_, '_>, f: f64) -> Result<(), ParseError> {
+    if f.is_finite() {
+        tree.number(Number::Float(f))
+    } else {
+        tree.scalar(owned(f.to_string(), Hint::Text))
+    }
+}
+
+fn map_key(key: &MapKey) -> String {
+    match key {
+        MapKey::Bool(b) => b.to_string(),
+        MapKey::I32(n) => n.to_string(),
+        MapKey::I64(n) => n.to_string(),
+        MapKey::U32(n) => n.to_string(),
+        MapKey::U64(n) => n.to_string(),
+        MapKey::String(s) => s.clone(),
+    }
+}
+
+/// `bytes` as lower-case hex.
+fn hex(bytes: &[u8]) -> Vec<u8> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]])
+        .collect()
+}
+
+/// `bytes` as standard base64, padded: how OTLP/JSON writes a bytes value.
+fn base64_text(bytes: &[u8]) -> Vec<u8> {
+    use ::base64::Engine as _;
+    ::base64::engine::general_purpose::STANDARD
+        .encode(bytes)
+        .into_bytes()
+}
+
+/// Whether OTLP/JSON writes the bytes field `name` as hex: the ids of a
+/// trace, a span and a span's parent. Every other bytes field is base64.
+fn is_id(name: &str) -> bool {
+    matches!(name, "trace_id" | "span_id" | "parent_span_id")
+}
+
+/// Write `value`, of a field of kind `kind`, as the next value. `id` when the
+/// field is one of the ids OTLP/JSON writes as hex.
+fn walk(
+    tree: &mut Tree<'_, '_>,
+    value: &Value,
+    kind: &Kind,
+    naming: Naming,
+    id: bool,
+) -> Result<(), ParseError> {
+    match value {
+        Value::Bool(b) => {
+            let text: &'static [u8] = if *b { b"true" } else { b"false" };
+            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+        }
+        Value::I32(n) => tree.number(Number::Int(i64::from(*n)))?,
+        Value::I64(n) => tree.number(Number::Int(*n))?,
+        Value::U32(n) => tree.number(Number::Int(i64::from(*n)))?,
+        Value::U64(n) => tree.number(Number::from_u64(*n))?,
+        Value::F32(f) => float(tree, f64::from(*f))?,
+        Value::F64(f) => float(tree, *f)?,
+        Value::String(s) => tree.copy(s.as_bytes(), Hint::Text)?,
+        Value::Bytes(b) if naming == Naming::OtlpJson && id => {
+            tree.scalar(FieldValue::owned(hex(b), Hint::Text))?;
+        }
+        Value::Bytes(b) if naming == Naming::OtlpJson => {
+            tree.scalar(FieldValue::owned(base64_text(b), Hint::Text))?;
+        }
+        Value::Bytes(b) => tree.copy(b, Hint::Text)?,
+        Value::EnumNumber(n) => {
+            let name = match kind {
+                Kind::Enum(e) if naming == Naming::Declared => {
+                    e.get_value(*n).map(|v| v.name().to_owned())
+                }
+                _ => None,
+            };
+            match name {
+                Some(name) => tree.scalar(owned(name, Hint::Text))?,
+                None => tree.number(Number::Int(i64::from(*n)))?,
+            }
+        }
+        Value::Message(m) => {
+            tree.open_map()?;
+            message(tree, m, naming)?;
+            tree.close();
+        }
+        Value::List(items) => {
+            tree.open_list()?;
+            for item in items {
+                walk(tree, item, kind, naming, id)?;
+            }
+            tree.close();
+        }
+        Value::Map(entries) => {
+            let value_kind = match kind {
+                Kind::Message(entry) => entry.map_entry_value_field().kind(),
+                other => other.clone(),
+            };
+            let mut sorted: Vec<(&MapKey, &Value)> = entries.iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            tree.open_map()?;
+            for (key, item) in sorted {
+                tree.key(Cow::Owned(map_key(key)));
+                walk(tree, item, &value_kind, naming, false)?;
+            }
+            tree.close();
+        }
+    }
+    Ok(())
+}
+
+fn message(tree: &mut Tree<'_, '_>, m: &DynamicMessage, naming: Naming) -> Result<(), ParseError> {
+    for (field, value) in m.fields() {
+        let name = match naming {
+            Naming::Declared => field.name(),
+            Naming::OtlpJson => field.json_name(),
+        };
+        tree.key(Cow::Borrowed(name));
+        let id = naming == Naming::OtlpJson && is_id(field.name());
+        walk(tree, value, &field.kind(), naming, id)?;
+    }
+    Ok(())
+}
+
+impl Parser for Protobuf {
+    fn hands_on_body(&self) -> bool {
+        false
+    }
+
+    fn name(&self) -> &'static str {
+        match self.naming {
+            Naming::Declared => "protobuf",
+            Naming::OtlpJson => "otlp",
+        }
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Field
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn parse<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        let m = DynamicMessage::decode(self.message.clone(), input).map_err(|_| {
+            ParseError::Malformed {
+                offset: 0,
+                reason: "protobuf that doesn't decode as the configured message",
+            }
+        })?;
+        let mut tree = Tree::new(out, input.len());
+        let walked = tree
+            .open_map()
+            .and_then(|()| message(&mut tree, &m, self.naming));
+        tree.finish(walked)?;
+        Ok(Parsed::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use prost_reflect::prost::Message;
+    use prost_reflect::prost_types::field_descriptor_proto::{Label, Type};
+    use prost_reflect::prost_types::{
+        DescriptorProto, EnumDescriptorProto, EnumValueDescriptorProto, FieldDescriptorProto,
+        FileDescriptorProto, FileDescriptorSet, MessageOptions,
+    };
+
+    use super::*;
+    use crate::sub::parser::parse::Fields;
+
+    fn field(
+        name: &str,
+        number: i32,
+        ty: Type,
+        label: Label,
+        type_name: &str,
+    ) -> FieldDescriptorProto {
+        FieldDescriptorProto {
+            name: Some(name.to_owned()),
+            number: Some(number),
+            r#type: Some(ty as i32),
+            label: Some(label as i32),
+            type_name: (!type_name.is_empty()).then(|| type_name.to_owned()),
+            ..FieldDescriptorProto::default()
+        }
+    }
+
+    /// `acme.Event` and the types it uses, as an encoded descriptor set.
+    fn descriptors() -> Vec<u8> {
+        use Label::{Optional, Repeated};
+        let entry = DescriptorProto {
+            name: Some("CountsEntry".to_owned()),
+            field: vec![
+                field("key", 1, Type::String, Optional, ""),
+                field("value", 2, Type::Int32, Optional, ""),
+            ],
+            options: Some(MessageOptions {
+                map_entry: Some(true),
+                ..MessageOptions::default()
+            }),
+            ..DescriptorProto::default()
+        };
+        let event = DescriptorProto {
+            name: Some("Event".to_owned()),
+            field: vec![
+                field("host", 1, Type::String, Optional, ""),
+                field("n", 2, Type::Int64, Optional, ""),
+                field("tags", 3, Type::String, Repeated, ""),
+                field("inner", 4, Type::Message, Optional, ".acme.Inner"),
+                field(
+                    "counts",
+                    5,
+                    Type::Message,
+                    Repeated,
+                    ".acme.Event.CountsEntry",
+                ),
+                field("level", 6, Type::Enum, Optional, ".acme.Level"),
+                field("raw", 7, Type::Bytes, Optional, ""),
+                field("ratio", 8, Type::Double, Optional, ""),
+                field("ok", 9, Type::Bool, Optional, ""),
+                field("levels", 10, Type::Enum, Repeated, ".acme.Level"),
+            ],
+            nested_type: vec![entry],
+            ..DescriptorProto::default()
+        };
+        let inner = DescriptorProto {
+            name: Some("Inner".to_owned()),
+            field: vec![
+                field("a_b", 1, Type::String, Optional, ""),
+                field("child", 2, Type::Message, Optional, ".acme.Inner"),
+            ],
+            ..DescriptorProto::default()
+        };
+        let level = EnumDescriptorProto {
+            name: Some("Level".to_owned()),
+            value: ["UNSET", "INFO", "WARN"]
+                .iter()
+                .zip(0..)
+                .map(|(name, number)| EnumValueDescriptorProto {
+                    name: Some((*name).to_owned()),
+                    number: Some(number),
+                    ..EnumValueDescriptorProto::default()
+                })
+                .collect(),
+            ..EnumDescriptorProto::default()
+        };
+        let file = FileDescriptorProto {
+            name: Some("acme.proto".to_owned()),
+            package: Some("acme".to_owned()),
+            message_type: vec![event, inner],
+            enum_type: vec![level],
+            syntax: Some("proto3".to_owned()),
+            ..FileDescriptorProto::default()
+        };
+        FileDescriptorSet { file: vec![file] }.encode_to_vec()
+    }
+
+    fn parser() -> Protobuf {
+        Protobuf::new(&descriptors(), "acme.Event").unwrap()
+    }
+
+    fn event(set: &[(&str, Value)]) -> Vec<u8> {
+        let desc = parser().message;
+        let mut m = DynamicMessage::new(desc);
+        for (name, value) in set {
+            m.set_field_by_name(name, value.clone());
+        }
+        m.encode_to_vec()
+    }
+
+    fn nested(levels: usize) -> Vec<u8> {
+        let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
+        let inner = pool.get_message_by_name("acme.Inner").unwrap();
+        let mut m = DynamicMessage::new(inner.clone());
+        m.set_field_by_name("a_b", Value::String("leaf".to_owned()));
+        for _ in 0..levels {
+            let mut up = DynamicMessage::new(inner.clone());
+            up.set_field_by_name("child", Value::Message(m));
+            m = up;
+        }
+        event(&[("inner", Value::Message(m))])
+    }
+
+    /// The fields an input writes, or the error it gives.
+    type Want<'a> = Result<Vec<(&'a str, &'a [u8], Hint)>, &'a str>;
+
+    /// A number reaches the sink as a number, a bool as static text, and the
+    /// text is the one a plain sink holds.
+    #[test]
+    fn numbers_are_written_natively() {
+        let counts =
+            Value::Map(std::iter::once((MapKey::String("a".to_owned()), Value::I32(1))).collect());
+        let full = event(&[
+            ("host", Value::String("web01".to_owned())),
+            ("n", Value::I64(-7)),
+            ("counts", counts),
+            ("level", Value::EnumNumber(5)),
+            ("raw", Value::Bytes(vec![0, 255].into())),
+            ("ratio", Value::F64(0.5)),
+            ("ok", Value::Bool(true)),
+            ("levels", Value::List(vec![Value::EnumNumber(1)])),
+        ]);
+        let numbers = crate::sub::formats::format::native_sink::agree(&parser(), &full);
+        assert_eq!(
+            numbers,
+            [
+                Number::Int(-7),
+                Number::Int(1),
+                Number::Int(5),
+                Number::Float(0.5),
+            ]
+        );
+        let bool_is_static = {
+            let mut out = Fields::new();
+            parser().parse(&full, &mut out).unwrap();
+            (0..out.len()).any(|i| out.name_at(i) == Some("ok") && out.lent_at(i))
+        };
+        assert!(bool_is_static);
+    }
+
+    #[test]
+    fn messages_read_into_fields_or_fail_whole() {
+        use Hint::{Bool, Float, Int, Text};
+        let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
+        let inner_desc = pool.get_message_by_name("acme.Inner").unwrap();
+        let mut inner = DynamicMessage::new(inner_desc);
+        inner.set_field_by_name("a_b", Value::String("x".to_owned()));
+        let counts = Value::Map(
+            [("b", 2), ("x.y", 3), ("a", 1)]
+                .into_iter()
+                .map(|(k, v)| (MapKey::String(k.to_owned()), Value::I32(v)))
+                .collect(),
+        );
+        let full = event(&[
+            ("host", Value::String("web01".to_owned())),
+            ("n", Value::I64(-7)),
+            (
+                "tags",
+                Value::List(vec![
+                    Value::String("a".to_owned()),
+                    Value::String("b".to_owned()),
+                ]),
+            ),
+            ("inner", Value::Message(inner)),
+            ("counts", counts),
+            ("level", Value::EnumNumber(2)),
+            ("raw", Value::Bytes(vec![0, 255].into())),
+            ("ratio", Value::F64(0.5)),
+            ("ok", Value::Bool(true)),
+            (
+                "levels",
+                Value::List(vec![Value::EnumNumber(1), Value::EnumNumber(9)]),
+            ),
+        ]);
+        let mut truncated = full.clone();
+        truncated.truncate(full.len() - 3);
+        let cases: Vec<(Vec<u8>, Want<'_>)> = vec![
+            (
+                full,
+                Ok(vec![
+                    ("outer.host", b"web01", Text),
+                    ("outer.n", b"-7", Int),
+                    ("outer.tags", b"a", Text),
+                    ("outer.tags", b"b", Text),
+                    ("outer.inner.a_b", b"x", Text),
+                    ("outer.counts.a", b"1", Int),
+                    ("outer.counts.b", b"2", Int),
+                    ("outer.counts[\"x.y\"]", b"3", Int),
+                    ("outer.level", b"WARN", Text),
+                    ("outer.raw", &[0, 255], Text),
+                    ("outer.ratio", b"0.5", Float),
+                    ("outer.ok", b"true", Bool),
+                    ("outer.levels", b"INFO", Text),
+                    ("outer.levels", b"9", Int),
+                ]),
+            ),
+            (event(&[("n", Value::I64(0))]), Ok(vec![])),
+            (Vec::new(), Ok(vec![])),
+            (truncated, Err("malformed")),
+            (vec![0xff, 0xff, 0xff], Err("malformed")),
+            (nested(70), Err("limit")),
+        ];
+        for (input, want) in cases {
+            let mut out = Fields::new();
+            out.push_prefix("outer.");
+            let got = parser().parse(&input, &mut out);
+            out.pop_prefix();
+            out.field("after", FieldValue::borrowed(b"1", Hint::Int));
+            let mut rows: Vec<(String, Vec<u8>, Hint)> = out
+                .iter()
+                .map(|(n, v)| (n.to_owned(), v.bytes.to_vec(), v.hint))
+                .collect();
+            assert_eq!(rows.pop().map(|r| r.0), Some("after".to_owned()));
+            match (got, want) {
+                (Ok(Parsed::Done), Ok(want)) => {
+                    let want: Vec<(String, Vec<u8>, Hint)> = want
+                        .into_iter()
+                        .map(|(n, v, h)| (n.to_owned(), v.to_vec(), h))
+                        .collect();
+                    assert_eq!(rows, want);
+                }
+                (Err(ParseError::Malformed { .. }), Err("malformed"))
+                | (Err(ParseError::Limit { .. }), Err("limit")) => {
+                    assert!(rows.is_empty(), "{rows:?}");
+                }
+                (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
+            }
+        }
+        let deep = nested(60);
+        let mut out = Fields::new();
+        assert!(matches!(parser().parse(&deep, &mut out), Ok(Parsed::Done)));
+        assert_eq!(out.len(), 1);
+    }
+
+    /// The checked-in OTLP descriptor set is what protox compiles from the
+    /// pinned .proto files. `GRIPPO_WRITE_OTLP=1` rewrites it.
+    #[cfg(feature = "format-otlp")]
+    #[test]
+    fn the_otlp_schema_compiles_from_the_pinned_protos() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let protos = root.join("../../proto/opentelemetry-proto");
+        let files = [
+            "common/v1/common.proto",
+            "resource/v1/resource.proto",
+            "logs/v1/logs.proto",
+        ]
+        .map(|f| format!("opentelemetry/proto/{f}"));
+        let built = protox::Compiler::new([&protos])
+            .unwrap()
+            .include_imports(true)
+            .include_source_info(false)
+            .open_files(files)
+            .unwrap()
+            .encode_file_descriptor_set();
+        if std::env::var_os("GRIPPO_WRITE_OTLP").is_some() {
+            std::fs::write(root.join("src/sub/framing/frame/otlp_logs.binpb"), &built).unwrap();
+        }
+        assert!(
+            built == crate::sub::framing::frame::OTLP_LOGS,
+            "regenerate with GRIPPO_WRITE_OTLP=1"
+        );
+        let record = Protobuf::otlp("opentelemetry.proto.logs.v1.LogRecord").unwrap();
+        assert_eq!(record.name(), "otlp");
+        assert!(matches!(
+            Protobuf::otlp("acme.Event"),
+            Err(ProtobufError::NoMessage(_))
+        ));
+    }
+
+    #[test]
+    fn bad_config_is_refused() {
+        use ::base64::Engine;
+        assert!(matches!(
+            Protobuf::new(b"\xff\xff", "acme.Event"),
+            Err(ProtobufError::Descriptor(_))
+        ));
+        assert!(matches!(
+            Protobuf::new(&descriptors(), "acme.Nope"),
+            Err(ProtobufError::NoMessage(_))
+        ));
+        assert_eq!(parser().message(), "acme.Event");
+
+        // The same through config: name, descriptors in base64, message.
+        let encoded = ::base64::engine::general_purpose::STANDARD.encode(descriptors());
+        let lines: Vec<u8> = encoded
+            .as_bytes()
+            .chunks(76)
+            .flat_map(|line| [line, &b"\n"[..]].concat())
+            .collect();
+        let wrapped = String::from_utf8_lossy(&lines).into_owned();
+        let config = |descriptors: &str, message: &str| ProtobufConfig {
+            descriptors: descriptors.to_owned(),
+            message: message.to_owned(),
+        };
+        for text in [&encoded, &wrapped] {
+            let built = Protobuf::from_config("protobuf:acme", &config(text, "acme.Event"));
+            assert_eq!(built.unwrap().message(), "acme.Event");
+        }
+        let refused = [
+            ("protobuf", config("%%%", "acme.Event"), "Descriptor"),
+            ("protobuf", config(&encoded, "acme.Nope"), "NoMessage"),
+            ("protobuff:x", config(&encoded, "acme.Event"), "Name"),
+            #[cfg(feature = "format-otlp")]
+            ("otlp", config(&encoded, "acme.Event"), "BuiltIn"),
+        ];
+        for (name, config, want) in refused {
+            let got = Protobuf::from_config(name, &config).unwrap_err();
+            assert!(format!("{got:?}").starts_with(want), "{name}: {got:?}");
+        }
+    }
+}

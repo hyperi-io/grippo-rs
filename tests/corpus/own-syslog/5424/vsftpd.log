@@ -1,0 +1,14 @@
+<94>1 2026-12-02T02:36:52.569184+00:00 mail.example.com vsftpd 433 - -  [alice] OK LOGIN: Client "::ffff:192.0.2.16"
+<94>1 2026-12-02T02:36:52.722576+00:00 mail.example.com vsftpd 439 - -  [alice] OK LOGIN: Client "::ffff:192.0.2.16"
+<94>1 2026-12-02T02:36:52.730763+00:00 mail.example.com vsftpd 444 - -  [alice] OK UPLOAD: Client "::ffff:192.0.2.16", "/upload.txt", 19 bytes, 31.77Kbyte/sec
+<94>1 2026-12-02T02:36:52.876780+00:00 mail.example.com vsftpd 445 - -  [bob] OK LOGIN: Client "2001:db8:a::16"
+<94>1 2026-12-02T02:36:53.038470+00:00 mail.example.com vsftpd 451 - -  [bob] OK LOGIN: Client "2001:db8:a::16"
+<94>1 2026-12-02T02:36:53.044285+00:00 mail.example.com vsftpd 456 - -  [bob] OK UPLOAD: Client "2001:db8:a::16", "/upload.txt", 19 bytes, 11.57Kbyte/sec
+<85>1 2026-12-02T02:36:53.463310+00:00 mail.example.com vsftpd 457 - -  pam_unix(vsftpd:auth): authentication failure; logname= uid=0 euid=0 tty=ftp ruser=alice rhost=::ffff:198.51.100.16  user=alice
+<92>1 2026-12-02T02:36:54.541401+00:00 mail.example.com vsftpd 457 - -  [alice] FAIL LOGIN: Client "::ffff:198.51.100.16"
+<85>1 2026-12-02T02:36:54.756351+00:00 mail.example.com vsftpd 463 - -  pam_listfile(vsftpd:auth): Refused user root for service vsftpd
+<85>1 2026-12-02T02:36:54.762123+00:00 mail.example.com vsftpd 463 - -  pam_unix(vsftpd:auth): authentication failure; logname= uid=0 euid=0 tty=ftp ruser=root rhost=::ffff:203.0.113.16  user=root
+<85>1 2026-12-02T02:36:56.162452+00:00 mail.example.com vsftpd 467 - -  pam_unix(vsftpd:auth): check pass; user unknown
+<85>1 2026-12-02T02:36:56.162495+00:00 mail.example.com vsftpd 467 - -  pam_unix(vsftpd:auth): authentication failure; logname= uid=0 euid=0 tty=ftp ruser=anonymous rhost=::ffff:192.0.2.17 
+<92>1 2026-12-02T02:36:57.065331+00:00 mail.example.com vsftpd 463 - -  [root] FAIL LOGIN: Client "::ffff:203.0.113.16"
+<92>1 2026-12-02T02:36:58.091357+00:00 mail.example.com vsftpd 467 - -  [anonymous] FAIL LOGIN: Client "::ffff:192.0.2.17"

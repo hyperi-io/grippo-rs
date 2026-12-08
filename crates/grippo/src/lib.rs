@@ -1,0 +1,412 @@
+// Project:   grippo
+// File:      crates/grippo/src/lib.rs
+// Purpose:   Crate root
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! Grok, regex, CEL and scrubbing on typed primitives.
+//! Up to 9 times faster than the stock Rust regex.
+//!
+//! Grok and regex are how a pattern is written, not how it runs. Every
+//! matcher and parser reports the [`Tier`] it runs on, and the regex
+//! engine runs only when no native route covers the pattern.
+//!
+//! # Sync by default, tokio when you ask
+//!
+//! grippo is sync. It takes `&[u8]` and `&str`, loads no files and opens no
+//! sockets, so parsing, matching and scrubbing have no async form: call them
+//! on each record wherever it is. Bytes meet I/O only in `grippo::framing`
+//! (the `framing` feature), where a stream is framed into records and records
+//! into a stream. `framing::Scanner` and `framing::Writer` do that with no I/O
+//! at all, and `framing::frames` and `framing::write_frames` run them over
+//! `BufRead` and `Write`. The `tokio` feature adds `framing::tokio`, with the
+//! same two helpers over `AsyncRead` and `AsyncWrite` and the tokio-util codec
+//! under them. It never changes a sync item, and nothing else in grippo needs
+//! it.
+//!
+//! On a tokio runtime, parse or scrub a record inline in the task that read
+//! it. The `tokio` feature's [`tokio`] module covers the rest:
+//! `tokio::sized` runs a big record through `tokio::off_worker`, which on a
+//! multi-thread runtime's worker hands its other tasks to another thread
+//! where tokio allows it (its docs give the limits and a panic), and
+//! `tokio::build` builds an
+//! engine on the blocking pool. A batch goes to your pool, such as rayon. A
+//! `frames()` loop calls `consume_budget().await` a record. docs/async.md has
+//! the costs and the sizes.
+
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(unsafe_code)]
+
+// Generated code names this crate `::grippo`, as it would from outside.
+extern crate self as grippo;
+
+#[allow(
+    dead_code,
+    unused_imports,
+    clippy::redundant_pub_crate,
+    clippy::module_inception,
+    reason = "each feature set reaches its own part of the tree, and each module keeps its crate's layout"
+)]
+mod sub;
+
+/// What a primitive costs, beside the [`Tier`] it runs on.
+pub mod cost {
+    pub use crate::sub::core::cost::{Cost, Linear, REFERENCE_BYTES, of, primitives};
+}
+/// How often a check is wrong when it accepts, beside what it costs.
+pub mod fp {
+    pub use crate::sub::core::fp::{
+        Basis, FpEstimate, Method, NO_THRESHOLD, all, definition_hash, of, of_in,
+    };
+}
+pub use crate::sub::core::{Classify, Dialect, ErrorClass, Hint, Kind, Tier, TierCounts, Value};
+
+/// Regex patterns, run on the cheapest engine that gives the same answer.
+#[cfg(feature = "strmatch")]
+pub mod strmatch {
+    pub use crate::sub::strmatch::strmatch::{
+        BacktrackLimit, BuildError, Captures, Dialect, MAX_ALL_OF, MAX_VERIFY, Match, OnBelowMin,
+        ReplaceError, ReplaceSyntax, Replacement, SetMatch, Signature, SignatureBuilder,
+        SignatureError, SignatureMatch, SignatureScratch, SignatureSet, Specificity, StrMatcher,
+        StrMatcherBuilder, StrMatcherSet, Tier, Verify,
+    };
+    #[cfg(feature = "glob")]
+    pub use crate::sub::strmatch::strmatch::{GlobBuilder, GlobMatcher};
+}
+
+#[cfg(feature = "parse")]
+pub mod parse;
+
+/// Field parsers for the common grok patterns.
+#[cfg(feature = "field")]
+pub mod field {
+    pub use crate::sub::field::field::{Edge, FIELDS, Field, Scan, checked, field, validator};
+}
+
+/// IP networks in CIDR notation, and whether one holds an address.
+#[cfg(feature = "field")]
+pub mod ip {
+    pub use crate::sub::field::ip::{IpNetwork, IpNetworkError};
+}
+
+/// Turn a matched timestamp into an instant, and write an instant out.
+#[cfg(feature = "time")]
+pub mod time {
+    pub use crate::sub::field::time::{
+        ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
+        Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
+        TimeFormat, YearRule, parse, parse_any, parse_value, render, render_into,
+    };
+}
+
+/// Grok: a regex written with named sub-patterns.
+#[cfg(feature = "grok")]
+pub mod grok {
+    #[cfg(feature = "time")]
+    pub use crate::sub::grok::grok::chrono_date_pattern;
+    pub use crate::sub::grok::grok::{
+        Capture, Compiled, Dialect, Expanded, Filter, Grok, GrokBuildError, GrokBuilder,
+        GrokConfig, GrokError, Library, MAX_CAPTURES, Span, date_pattern, expand,
+    };
+}
+
+/// Typed primitives composed into a parser, with no pattern text.
+#[cfg(feature = "compose")]
+pub mod compose {
+    pub use crate::sub::grok::compose::{
+        Chars, ComposeError, Part, end, field, literal, one_of, run, start, until, until_next,
+    };
+}
+
+/// The formats grippo reads, each a [`parse::Parser`], and the lookup that
+/// names the feature a format needs.
+#[cfg(feature = "parse")]
+pub mod format {
+    #[cfg(feature = "format-access")]
+    pub use crate::sub::formats::format::access;
+    #[cfg(feature = "format-cef")]
+    pub use crate::sub::formats::format::cef;
+    #[cfg(feature = "format-cloud")]
+    pub use crate::sub::formats::format::cloud;
+    #[cfg(feature = "format-cri")]
+    pub use crate::sub::formats::format::cri;
+    #[cfg(feature = "format-csv")]
+    pub use crate::sub::formats::format::csv;
+    #[cfg(feature = "format-dissect")]
+    pub use crate::sub::formats::format::dissect;
+    #[cfg(feature = "format-gelf")]
+    pub use crate::sub::formats::format::gelf;
+    #[cfg(feature = "format-http")]
+    pub use crate::sub::formats::format::http;
+    #[cfg(feature = "format-ini")]
+    pub use crate::sub::formats::format::ini;
+    #[cfg(feature = "format-kv")]
+    pub use crate::sub::formats::format::kv;
+    #[cfg(feature = "format-leef")]
+    pub use crate::sub::formats::format::leef;
+    #[cfg(feature = "format-msgpack")]
+    pub use crate::sub::formats::format::msgpack;
+    #[cfg(feature = "format-ndjson")]
+    pub use crate::sub::formats::format::ndjson;
+    #[cfg(feature = "format-prometheus")]
+    pub use crate::sub::formats::format::prometheus;
+    #[cfg(feature = "format-protobuf")]
+    pub use crate::sub::formats::format::protobuf;
+    #[cfg(feature = "format-query")]
+    pub use crate::sub::formats::format::query;
+    #[cfg(feature = "format-syslog")]
+    pub use crate::sub::formats::format::syslog;
+    #[cfg(feature = "format-toml")]
+    pub use crate::sub::formats::format::toml;
+    #[cfg(feature = "format-uri")]
+    pub use crate::sub::formats::format::uri;
+    #[cfg(feature = "format-w3c")]
+    pub use crate::sub::formats::format::w3c;
+    #[cfg(feature = "format-xml")]
+    pub use crate::sub::formats::format::xml;
+    #[cfg(feature = "format-yaml")]
+    pub use crate::sub::formats::format::yaml;
+    pub use crate::sub::registry::{Factory, Formats, missing_feature, resolve_error};
+}
+
+/// What the code `pattern!`, `glob!` and `grok!` write names. Not the contract.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "field")]
+    pub use crate::sub::field::field::ByteClass;
+    #[cfg(feature = "grok")]
+    pub use crate::sub::grok::__private::{
+        Class, Compiled, FIELDS, Op, Scan, Steps, UNSET, Walk, find, fuel, memchr, memmem, ops,
+        pair, pay_read, scan, settle,
+    };
+    #[cfg(feature = "meter")]
+    pub use crate::sub::grok::__private::{meter_matched, meter_read, meter_reset};
+    #[cfg(feature = "grok")]
+    pub use crate::sub::grok::grok::spec::{Gate, MAX_PASSES, STEP};
+    #[cfg(feature = "glob")]
+    pub use crate::sub::strmatch::strmatch::GlobMatcher;
+    #[cfg(feature = "strmatch")]
+    pub use crate::sub::strmatch::strmatch::StrMatcher;
+}
+
+/// A regex checked while your crate compiles, as `&'static strmatch::StrMatcher`.
+/// It expands through `grippo-macros`, which your crate depends on beside `grippo`.
+#[cfg(all(feature = "macros", feature = "strmatch"))]
+#[macro_export]
+macro_rules! pattern {
+    ($($input:tt)*) => {
+        ::grippo_macros::pattern!($($input)*)
+    };
+}
+
+/// A glob checked while your crate compiles, as `&'static strmatch::GlobMatcher`.
+/// It expands through `grippo-macros`, which your crate depends on beside `grippo`.
+#[cfg(all(feature = "macros", feature = "glob"))]
+#[macro_export]
+macro_rules! glob {
+    ($($input:tt)*) => {
+        ::grippo_macros::glob!($($input)*)
+    };
+}
+
+/// A grok pattern compiled to Rust while your crate compiles, as
+/// `&'static grok::Compiled`. It expands through `grippo-macros`, which your
+/// crate depends on beside `grippo`.
+#[cfg(all(feature = "macros", feature = "grok"))]
+#[macro_export]
+macro_rules! grok {
+    ($($input:tt)*) => {
+        ::grippo_macros::grok!($($input)*)
+    };
+}
+
+/// UTF-16 and legacy code pages read as UTF-8.
+#[cfg(feature = "charset")]
+pub mod charset {
+    pub use crate::sub::text::charset::{Charset, OnMalformed, TranscodeError, Transcoder};
+}
+
+/// Records cut from a byte stream, and records written back as one.
+#[cfg(feature = "parse")]
+pub mod framing {
+    #[cfg(feature = "framing")]
+    pub use crate::sub::framing::frame::{
+        CarriageReturns, ContainerConfig, ContainerFormat, JsonPointer, JsonPointerConfig,
+        PointerError, StreamConfig, StreamEncoding, StreamSplit,
+    };
+    pub use crate::sub::framing::frame::{
+        Frame, FrameError, FrameState, FramingConfig, FramingConfigError, FramingPlan,
+        MultiLineConfig, Shared,
+    };
+    #[cfg(feature = "format-otlp")]
+    #[doc(hidden)]
+    pub use crate::sub::framing::frame::{OTLP_LOGS, otlp_pool};
+    #[cfg(feature = "tokio")]
+    pub use crate::sub::framing::io::tokio;
+    #[cfg(feature = "framing")]
+    pub use crate::sub::framing::io::{
+        Frames, ScanStep, Scanner, StreamFrame, WriteRefused, Writer, frames, write_error_class,
+        write_frames,
+    };
+}
+
+/// Parsers that decode their input and hand on the bytes, so a chain reads
+/// `field("payload"):base64 > gzip > ndjson`.
+#[cfg(any(
+    feature = "decode-base64",
+    feature = "decode-hex",
+    feature = "decode-gzip",
+    feature = "decode-zlib",
+    feature = "decode-zstd",
+    feature = "decode-snappy",
+    feature = "decode-text",
+    feature = "decode-rsyslog"
+))]
+pub mod decode {
+    #[cfg(feature = "decode-rsyslog")]
+    pub use crate::sub::formats::decode::Escaped;
+    pub use crate::sub::formats::decode::{
+        Codec, Decoder, DecoderConfig, DecoderConfigError, stock,
+    };
+}
+
+/// Secret detection and redaction with gitleaks' rules and gitleaks' answers.
+#[cfg(feature = "scrub")]
+pub mod scrub {
+    #[cfg(feature = "record")]
+    pub use crate::sub::scrub::scrub::JsonBytes;
+    #[cfg(all(feature = "record", feature = "parse"))]
+    pub use crate::sub::scrub::scrub::LayeredBytes;
+    #[cfg(all(feature = "record", feature = "xml"))]
+    pub use crate::sub::scrub::scrub::XmlBytes;
+    pub use crate::sub::scrub::scrub::{
+        AllowMarker, AllowlistConfig, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
+        HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_RULES, PolicyBuilder,
+        Redaction, Report, RuleConfig, RuleId, RuleList, RuleSpec, Scrub, ScrubError, ScrubRules,
+        ScrubRulesBuilder, ScrubScratch, Scrubber, SkipReason, SkipTarget, Skipped, Strictness,
+        TextBytes, UnknownLogFp, UnknownRule, field, known_rules, rule_token,
+    };
+}
+
+/// A number's text read as a value, by one of two stated readings.
+#[cfg(any(feature = "parse", feature = "record"))]
+pub mod number {
+    pub use crate::sub::core::number::{Number, NumberReading, NumberText, number_from_hint};
+}
+/// Field paths, and the field names grippo's parsers write in the same
+/// grammar.
+#[cfg(any(
+    feature = "parse",
+    feature = "record",
+    feature = "scrub",
+    feature = "xml",
+    feature = "json"
+))]
+pub mod path {
+    pub use crate::sub::core::path::{
+        MAX_DOTTED_PARTS, Path, PathError, after_key, below, canonical, first_key, key_part, keys,
+        needs_quotes, push_key,
+    };
+}
+/// CEL filter expressions lowered to prefix, suffix, substring, exact and
+/// number checks over a [`crate::record::Record`], with no interpreter.
+#[cfg(feature = "expr")]
+pub mod expr {
+    pub use crate::sub::expr::expr::{
+        Call, Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Names, Options, Outcome,
+        Program, ProgramSet, Refusal, SetError, Value, ValueProgram, names,
+    };
+}
+/// Raw JSON bytes read with no value tree: many field paths in one pass,
+/// top-level key edits, a literal index and a depth guard for untrusted JSON.
+#[cfg(feature = "json")]
+pub mod json {
+    pub use crate::sub::json::json::{
+        Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
+        Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,
+        depth_within, read_keys,
+    };
+}
+/// A record read by field path, whatever holds it: raw JSON bytes, a raw text
+/// line, the fields a parser chain wrote, or raw XML bytes with `xml`.
+#[cfg(feature = "record")]
+pub mod record {
+    #[doc(hidden)]
+    pub use crate::sub::record::record::ReadPlan;
+    #[cfg(feature = "parse")]
+    pub use crate::sub::record::record::{
+        FieldsAt, LayerCache, LayerError, LayerPlan, Layered, LayeredAt, MAX_LAYERS, Source,
+        SourceAt,
+    };
+    pub use crate::sub::record::record::{
+        Found, Json, Kind, Line, LiteralRows, Miss, Node, Reads, ReadsBuilder, Record, Slot, Stage,
+        Walk,
+    };
+    #[cfg(feature = "xml")]
+    pub use crate::sub::record::record::{Xml, XmlAt};
+}
+/// Field text converted to a typed value: an integer, a float at single or
+/// double precision, a boolean or an IP address.
+#[cfg(feature = "convert")]
+pub mod convert {
+    pub use crate::sub::text::convert::{
+        ConvertError, IpText, Width, bool, float, int, ip, java, narrow, parse_bool, parse_float,
+        parse_int, parse_ip, truncate,
+    };
+}
+/// A host name split at its public suffix from the list psl compiles in:
+/// the suffix, the registrable domain one label above it, and the
+/// subdomain below that, each a span of the name as written.
+#[cfg(feature = "domain")]
+pub mod domain {
+    pub use crate::sub::text::domain::{Case, DomainSplit, SuffixKind, split};
+}
+/// URI references split into borrowed parts.
+#[cfg(feature = "uri")]
+pub mod uri {
+    pub use crate::sub::text::uri::{UriRef, extension, java, percent, split};
+}
+/// A Windows command line split into arguments as the Microsoft C runtime
+/// reads it, each argument a span of the line.
+#[cfg(feature = "windows")]
+pub mod windows {
+    pub use crate::sub::text::windows::{
+        Arg, Argv, ArgvRule, Crt, Normalized, PairCloses, argv, argv_as, normalized, normalized_as,
+        powershell,
+    };
+}
+/// User agent strings read with a uap-core style rule table: the first rule
+/// whose regex matches names the browser, the operating system or the
+/// device, and its replacement fields fill in the answer.
+#[cfg(feature = "ua")]
+pub mod ua {
+    pub use crate::sub::ua::ua::{
+        Client, Device, DeviceRule, Domain, Os, OsRule, RegexFlag, Rules, UaError, UaParser,
+        UaScratch, UserAgent, UserAgentRule,
+    };
+}
+/// XML to JSON records, mechanically: one input always gives the same output,
+/// with no per-source branches.
+#[cfg(feature = "xml")]
+pub mod xml {
+    pub use crate::sub::xml::xml::{
+        Arrays, EnvelopeError, EnvelopeSpec, Envelopes, FaultPaths, Keyed, Namespaces, Paths, Raw,
+        RecordSpec, Slot, Slots, SoapFault, Values, XmlConfig, XmlError, XmlKind, XmlLimits,
+        XmlPath, XmlPathError, XmlRecords, is_xml_media_type, to_json, to_records,
+    };
+}
+
+#[cfg(feature = "tokio")]
+pub mod tokio;
+
+#[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod shared_tests;
+#[cfg(test)]
+#[cfg(feature = "tokio")]
+mod tokio_tests;
+#[cfg(test)]
+mod up_tests;

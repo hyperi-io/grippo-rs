@@ -1,0 +1,14 @@
+NASA-HTTP, the NASA Kennedy Space Center WWW server log of July 1995
+https://ita.ee.lbl.gov/html/contrib/NASA-HTTP.html
+
+The page names no licence. Its terms, quoted from the page:
+
+Restrictions
+
+The traces may be freely redistributed.
+
+Acknowledgements
+
+The logs was collected by Jim Dumoulin of the Kennedy Space Center, and
+contributed by Martin Arlitt (mfa126@cs.usask.ca) and Carey Williamson
+(carey@cs.usask.ca) of the University of Saskatchewan.

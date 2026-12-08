@@ -1,0 +1,193 @@
+# Project:   grippo
+# File:      .github/workflows/dialect-oracle.yml
+# Purpose:   Hold each regex dialect and replacement form to its engine run live
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+name: dialect-oracle
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/grippo/src/sub/strmatch/strmatch/dialect.rs"
+      - "crates/grippo/src/sub/strmatch/strmatch/charset.rs"
+      - "crates/grippo/src/sub/strmatch/strmatch/pcre.rs"
+      - "crates/grippo/src/sub/strmatch/strmatch/js.rs"
+      - "crates/grippo/src/sub/strmatch/strmatch/py.rs"
+      - "crates/grippo/src/sub/strmatch/strmatch/python_tables.rs"
+      - "crates/grippo/src/sub/strmatch/strmatch/replace.rs"
+      - "crates/grippo/src/sub/core/dialect.rs"
+      - "scripts/dialect_oracle.py"
+      - "scripts/python_tables.py"
+      - "tests/fixtures/dialect/**"
+      - ".github/workflows/dialect-oracle.yml"
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # A push or pull request draws the same random patterns each time, so a change
+  # fails only on a case it caused. The nightly run and a manual one draw new ones.
+  SEED: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_number || 11 }}
+
+concurrency:
+  group: dialect-oracle-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  java:
+    # Namespace runners have docker. The runner image's tools are not assumed.
+    runs-on: namespace-profile-hyperi-amd64-8x16
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.4"
+      - name: Committed fixture matches the JDK
+        run: python3 scripts/dialect_oracle.py java corpus --check
+      - name: JDK answers for random patterns
+        run: >-
+          python3 scripts/dialect_oracle.py java random --count 2000
+          --seed $SEED --out "$RUNNER_TEMP/java-random.jsonl"
+      # The dialect's own feature, so no feature needing protoc or a C toolchain builds.
+      - name: Dialect reads the random patterns as the JDK does
+        run: cargo test -p grippo --features backtracking --lib -- java_oracle::random_patterns --nocapture
+        env:
+          GRIPPO_DIALECT_JAVA_FIXTURE: ${{ runner.temp }}/java-random.jsonl
+
+  pcre2:
+    runs-on: namespace-profile-hyperi-amd64-8x16
+    timeout-minutes: 30
+    env:
+      PCRE2_VERSION: "10.49"
+      PCRE2_SHA256: "929f0b20e62879252a15886b06c89f1edef61a363cbd5826fb041080a5e557ae"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.4"
+      - name: Install a C toolchain
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends build-essential
+      # The release tarball, checked against its digest, so the engine is the one the fixture names.
+      - name: Build pcre2test
+        run: |
+          curl -fsSL -o pcre2.tar.gz "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz"
+          echo "${PCRE2_SHA256}  pcre2.tar.gz" | sha256sum -c -
+          tar xzf pcre2.tar.gz
+          cd "pcre2-${PCRE2_VERSION}"
+          ./configure --prefix="$RUNNER_TEMP/pcre2" --enable-pcre2-8 --enable-pcre2-16 --enable-pcre2-32 --disable-shared
+          make -j"$(nproc)"
+          make install
+          echo "$RUNNER_TEMP/pcre2/bin" >> "$GITHUB_PATH"
+      - name: Committed fixture matches pcre2test
+        run: python3 scripts/dialect_oracle.py pcre2 corpus --check
+      - name: pcre2test answers for random patterns
+        run: >-
+          python3 scripts/dialect_oracle.py pcre2 random --count 2000
+          --seed $SEED --out "$RUNNER_TEMP/pcre2-random.jsonl"
+      - name: Dialect reads the random patterns as pcre2test does
+        run: cargo test -p grippo --features backtracking --lib -- pcre2_oracle --nocapture
+        env:
+          GRIPPO_DIALECT_PCRE2_FIXTURE: ${{ runner.temp }}/pcre2-random.jsonl
+
+  javascript:
+    runs-on: namespace-profile-hyperi-amd64-8x16
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.3"
+      - name: Committed fixture matches node
+        run: python3 scripts/dialect_oracle.py js corpus --check
+      - name: node answers for random patterns
+        run: >-
+          python3 scripts/dialect_oracle.py js random --count 2000
+          --seed $SEED --out "$RUNNER_TEMP/js-random.jsonl"
+      - name: Dialect reads the random patterns as node does
+        run: cargo test -p grippo --features backtracking --lib -- js_oracle --nocapture
+        env:
+          GRIPPO_DIALECT_JS_FIXTURE: ${{ runner.temp }}/js-random.jsonl
+
+  python:
+    runs-on: namespace-profile-hyperi-amd64-8x16
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.4"
+      - name: Character tables match CPython
+        run: python3 scripts/python_tables.py --check
+      - name: Committed fixture matches CPython
+        run: python3 scripts/dialect_oracle.py python corpus --check
+      - name: CPython answers for random patterns
+        run: >-
+          python3 scripts/dialect_oracle.py python random --count 2000
+          --seed $SEED --out "$RUNNER_TEMP/python-random.jsonl"
+      - name: Dialect reads the random patterns as CPython does
+        run: cargo test -p grippo --features backtracking --lib -- python_oracle --nocapture
+        env:
+          GRIPPO_DIALECT_PYTHON_FIXTURE: ${{ runner.temp }}/python-random.jsonl
+
+  replace:
+    runs-on: namespace-profile-hyperi-amd64-8x16
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.3"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.4"
+      - name: Committed fixtures match node, CPython and GNU sed
+        run: |
+          python3 scripts/dialect_oracle.py replace-js corpus --check
+          python3 scripts/dialect_oracle.py replace-python corpus --check
+          python3 scripts/dialect_oracle.py replace-sed corpus --check
+      - name: Answers for random templates
+        run: |
+          for engine in js python sed; do
+            python3 scripts/dialect_oracle.py "replace-$engine" random --count 1000 \
+              --seed $SEED --out "$RUNNER_TEMP/replace-$engine.jsonl"
+          done
+      - name: Replacements read as each engine reads them
+        run: cargo test -p grippo --features backtracking --lib -- replace_oracle --nocapture
+        env:
+          GRIPPO_DIALECT_REPLACE_JS_FIXTURE: ${{ runner.temp }}/replace-js.jsonl
+          GRIPPO_DIALECT_REPLACE_PYTHON_FIXTURE: ${{ runner.temp }}/replace-python.jsonl
+          GRIPPO_DIALECT_REPLACE_SED_FIXTURE: ${{ runner.temp }}/replace-sed.jsonl

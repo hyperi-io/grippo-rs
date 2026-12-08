@@ -1,0 +1,82 @@
+2026/12/02 02:33:36 [notice] 1#1: using the "epoll" event method
+2026/12/02 02:33:36 [notice] 1#1: nginx/1.30.8
+2026/12/02 02:33:36 [notice] 1#1: built by gcc 14.2.0 (Debian 14.2.0-19) 
+2026/12/02 02:33:36 [notice] 1#1: OS: Linux 7.0.0-43-generic
+2026/12/02 02:33:36 [notice] 1#1: getrlimit(RLIMIT_NOFILE): 1024:524288
+2026/12/02 02:33:36 [notice] 1#1: start worker processes
+2026/12/02 02:33:36 [notice] 1#1: start worker process 19
+2026/12/02 02:37:07 [info] 19#19: *1 client 192.0.2.11 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *2 client 198.51.100.12 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *3 client 198.51.100.12 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *4 client 203.0.113.13 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *5 client 203.0.113.13 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *6 client 2001:db8:a::14 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *7 client 2001:db8:a::14 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *8 client 192.0.2.15 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *9 client 192.0.2.15 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *10 client 198.51.100.11 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *11 client 198.51.100.11 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *12 client 203.0.113.12 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *13 client 203.0.113.12 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *14 client 2001:db8:a::13 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *15 client 2001:db8:a::13 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *16 client 192.0.2.14 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *17 client 192.0.2.14 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *18 client 198.51.100.15 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *19 client 198.51.100.15 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *20 client 203.0.113.11 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *21 client 203.0.113.11 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *22 client 2001:db8:a::12 closed keepalive connection
+2026/12/02 02:37:07 [info] 19#19: *23 no user/password was provided for basic authentication, client: 2001:db8:a::12, server: web2.example.com, request: "GET /admin/ HTTP/1.1", host: "[2001:db8:a::4]", referrer: "https://search.example.net/?q=example"
+2026/12/02 02:37:07 [info] 19#19: *23 client 2001:db8:a::12 closed keepalive connection
+2026/12/02 02:37:08 [info] 19#19: *24 no user/password was provided for basic authentication, client: 192.0.2.13, server: web2.example.com, request: "GET /admin/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:08 [info] 19#19: *24 client 192.0.2.13 closed keepalive connection
+2026/12/02 02:37:08 [info] 19#19: *25 client 192.0.2.13 closed keepalive connection
+2026/12/02 02:37:08 [info] 19#19: *26 client 198.51.100.14 closed keepalive connection
+2026/12/02 02:37:08 [info] 19#19: *27 client sent invalid request while reading client request line, client: 192.0.2.16, server: web2.example.com, request: "GET /../../etc/passwd HTTP/1.1"
+2026/12/02 02:37:08 [info] 19#19: *28 client sent invalid request while reading client request line, client: 198.51.100.16, server: web2.example.com, request: "GET /%2e%2e/%2e%2e/etc/passwd HTTP/1.1"
+2026/12/02 02:37:18 [info] 19#19: *29 client 203.0.113.16 closed keepalive connection
+2026/12/02 02:37:18 [info] 19#19: *30 client 2001:db8:a::16 closed keepalive connection
+2026/12/02 02:37:18 [info] 19#19: *31 client 192.0.2.16 closed keepalive connection
+2026/12/02 02:37:18 [info] 19#19: *32 client 198.51.100.16 closed keepalive connection
+2026/12/02 02:37:18 [info] 19#19: *33 client 203.0.113.16 closed keepalive connection
+2026/12/02 02:37:18 [info] 19#19: *34 no user/password was provided for basic authentication, client: 192.0.2.17, server: web2.example.com, request: "GET /admin/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:18 [info] 19#19: *34 client 192.0.2.17 closed keepalive connection
+2026/12/02 02:37:18 [error] 19#19: *35 user "alice": password mismatch, client: 198.51.100.17, server: web2.example.com, request: "GET /admin/ HTTP/1.1", host: "198.51.100.4"
+2026/12/02 02:37:18 [info] 19#19: *35 client 198.51.100.17 closed keepalive connection
+2026/12/02 02:37:18 [info] 19#19: *36 client 203.0.113.17 closed keepalive connection
+2026/12/02 02:37:18 [error] 19#19: *37 access forbidden by rule, client: 192.0.2.18, server: web2.example.com, request: "GET /secret/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:18 [info] 19#19: *37 client 192.0.2.18 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *38 upstream timed out (110: Connection timed out) while connecting to upstream, client: 198.51.100.18, server: web2.example.com, request: "GET /api/orders HTTP/1.1", upstream: "http://203.0.113.99:9000/api/orders", host: "198.51.100.4"
+2026/12/02 02:37:20 [info] 19#19: *38 client 198.51.100.18 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *40 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.18, server: web2.example.com, request: "GET /dead/orders HTTP/1.1", upstream: "http://127.0.0.1:9/dead/orders", host: "203.0.113.4"
+2026/12/02 02:37:20 [info] 19#19: *40 client 203.0.113.18 closed keepalive connection
+2026/12/02 02:37:20 [info] 19#19: *42 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [info] 19#19: *43 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [info] 19#19: *44 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *45 limiting requests, excess: 2.957 by zone "perip", client: 192.0.2.19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:20 [info] 19#19: *45 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *46 limiting requests, excess: 2.943 by zone "perip", client: 192.0.2.19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:20 [info] 19#19: *46 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *47 limiting requests, excess: 2.931 by zone "perip", client: 192.0.2.19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:20 [info] 19#19: *47 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *48 limiting requests, excess: 2.918 by zone "perip", client: 192.0.2.19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:20 [info] 19#19: *48 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *49 limiting requests, excess: 2.905 by zone "perip", client: 192.0.2.19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "192.0.2.4"
+2026/12/02 02:37:20 [info] 19#19: *49 client 192.0.2.19 closed keepalive connection
+2026/12/02 02:37:20 [info] 19#19: *50 client 2001:db8:a::19 closed keepalive connection
+2026/12/02 02:37:20 [info] 19#19: *51 client 2001:db8:a::19 closed keepalive connection
+2026/12/02 02:37:20 [info] 19#19: *52 client 2001:db8:a::19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *53 limiting requests, excess: 2.960 by zone "perip", client: 2001:db8:a::19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "[2001:db8:a::4]"
+2026/12/02 02:37:20 [info] 19#19: *53 client 2001:db8:a::19 closed keepalive connection
+2026/12/02 02:37:20 [error] 19#19: *54 limiting requests, excess: 2.945 by zone "perip", client: 2001:db8:a::19, server: web2.example.com, request: "GET /limited/ HTTP/1.1", host: "[2001:db8:a::4]"
+2026/12/02 02:37:20 [info] 19#19: *54 client 2001:db8:a::19 closed keepalive connection
+2026/12/02 02:37:28 [info] 19#19: *55 client sent invalid method while reading client request line, client: 192.0.2.15, server: web2.example.com, request: "  ü"
+2026/12/02 02:37:29 [info] 19#19: *56 client sent invalid version while reading client request line, client: 198.51.100.15, server: web2.example.com, request: "GET / HTTP/9.9"
+2026/12/02 02:37:30 [info] 19#19: *57 client 203.0.113.15 closed keepalive connection
+2026/12/02 02:37:31 [info] 19#19: *59 client sent CONNECT method while reading client request headers, client: 192.0.2.15, server: web2.example.com, request: "CONNECT example.com:443 HTTP/1.1", host: "example.com:443"
+2026/12/02 02:37:32 [info] 19#19: *60 client 198.51.100.15 closed keepalive connection
+2026/12/02 02:37:33 [info] 19#19: *61 client sent invalid header line: "Bad\x20..." while reading client request headers, client: 203.0.113.15, server: web2.example.com, request: "GET / HTTP/1.1"
+2026/12/02 02:37:33 [info] 19#19: *62 client sent invalid request while reading client request line, client: 2001:db8:a::15, server: web2.example.com, request: "GET /%00 HTTP/1.1"
+2026/12/02 02:37:35 [info] 19#19: *63 client prematurely closed connection while reading client request headers, client: 192.0.2.15, server: web2.example.com, request: "GET / HTTP/1.1", host: "web.example.com"
+2026/12/02 02:37:35 [info] 19#19: *64 client sent too long URI while reading client request line, client: 198.51.100.15, server: web2.example.com, request: "GET /AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA

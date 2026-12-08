@@ -1,0 +1,3 @@
+# Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
+# Maven versions: up to three dot-separated numbers or a `*` last, then an optional RELEASE or SNAPSHOT qualifier.
+MAVEN_VERSION (?:[0-9]+\.){0,2}(?:\*|[0-9]+)(?:[.-](?:RELEASE|SNAPSHOT))?

@@ -1,0 +1,7 @@
+cel.bind(t, true, t)
+cel.bind(msg, "hello", msg + msg + msg)
+cel.bind(t1, true, cel.bind(t2, true, t1 && t2))
+cel.bind(valid_elems, [1, 2, 3], [3, 4, 5].exists(e, e in valid_elems))
+cel.bind(valid_elems, [1, 2, 3], ![4, 5].exists(e, e in valid_elems))
+cel.bind(x, 0, x == 0)
+cel.bind(x, {'y': 0}, x.y == 0)

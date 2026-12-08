@@ -1,0 +1,5 @@
+# Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
+# MCollective logs through Ruby's Logger: `I, [timestamp #pid]  INFO -- : message`, where the first letter is the severity. An event can span lines.
+MCOLLECTIVE [DIWEFA], \[%{TIMESTAMP_ISO8601:timestamp} #%{POSINT:pid}\]%{SPACE}%{LOGLEVEL:event_level}
+
+MCOLLECTIVEAUDIT %{TIMESTAMP_ISO8601:timestamp}:

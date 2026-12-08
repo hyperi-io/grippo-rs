@@ -1,0 +1,86 @@
+<29>1 2026-12-02T02:32:57.125139+00:00 mail.example.com named 17 - -  starting BIND 9.20.30-1~deb13u1-Debian (Stable Release) <id:>
+<29>1 2026-12-02T02:32:57.127369+00:00 mail.example.com named 17 - -  running on Linux x86_64 7.0.0-43-generic #43-Ubuntu SMP PREEMPT_DYNAMIC Fri Oct 23 13:25:25 UTC 2026 (Debian GNU/Linux 13 (trixie))
+<29>1 2026-12-02T02:32:57.127434+00:00 mail.example.com named 17 - -  built with  '--build=x86_64-linux-gnu' '--prefix=/usr' '--includedir=${prefix}/include' '--mandir=${prefix}/share/man' '--infodir=${prefix}/share/info' '--sysconfdir=/etc' '--localstatedir=/var' '--disable-option-checking' '--disable-silent-rules' '--libdir=${prefix}/lib/x86_64-linux-gnu' '--runstatedir=/run' '--disable-maintainer-mode' '--disable-dependency-tracking' '--libdir=/usr/lib/x86_64-linux-gnu' '--sysconfdir=/etc/bind' '--with-python=python3' '--localstatedir=/' '--enable-threads' '--enable-largefile' '--with-libtool' '--enable-shared' '--disable-static' '--with-gost=no' '--with-openssl=/usr' '--with-gssapi=yes' '--with-libidn2' '--with-json-c' '--with-lmdb=/usr' '--with-gnu-ld' '--with-maxminddb' '--with-atf=no' '--enable-ipv6' '--enable-rrl' '--enable-filter-aaaa' '--disable-native-pkcs11' '--enable-dnstap' 'build_alias=x86_64-linux-gnu' 'CFLAGS=-g -O2 -Werror=implicit-function-declaration -ffile-prefix-map=/build/reproducible-path/bind9-9.20.30=. -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fno-strict-aliasing -fno-delete-null-pointer-checks -DNO_VERSION_DATE -DDIG_SIGCHASE' 'LDFLAGS=-Wl,-z,relro -Wl,-z,now' 'CPPFLAGS=-Wdate-time -D_FORTIFY_SOURCE=2'
+<29>1 2026-12-02T02:32:57.127460+00:00 mail.example.com named 17 - -  running as: named -u bind
+<29>1 2026-12-02T02:32:57.127474+00:00 mail.example.com named 17 - -  compiled by GCC 14.2.0
+<29>1 2026-12-02T02:32:57.127490+00:00 mail.example.com named 17 - -  compiled with OpenSSL version: OpenSSL 3.5.7 9 Jun 2026
+<29>1 2026-12-02T02:32:57.127531+00:00 mail.example.com named 17 - -  linked to OpenSSL version: OpenSSL 3.5.9 29 Sep 2026
+<29>1 2026-12-02T02:32:57.127549+00:00 mail.example.com named 17 - -  compiled with libuv version: 1.50.0
+<29>1 2026-12-02T02:32:57.127581+00:00 mail.example.com named 17 - -  linked to libuv version: 1.50.0
+<29>1 2026-12-02T02:32:57.127610+00:00 mail.example.com named 17 - -  compiled with liburcu version: 0.15.2
+<29>1 2026-12-02T02:32:57.127624+00:00 mail.example.com named 17 - -  compiled with jemalloc version: 5.3.0
+<29>1 2026-12-02T02:32:57.127640+00:00 mail.example.com named 17 - -  compiled with libnghttp2 version: 1.64.0
+<29>1 2026-12-02T02:32:57.127667+00:00 mail.example.com named 17 - -  linked to libnghttp2 version: 1.64.0
+<29>1 2026-12-02T02:32:57.127693+00:00 mail.example.com named 17 - -  compiled with libxml2 version: 2.9.14
+<29>1 2026-12-02T02:32:57.127728+00:00 mail.example.com named 17 - -  linked to libxml2 version: 20914
+<29>1 2026-12-02T02:32:57.127752+00:00 mail.example.com named 17 - -  compiled with json-c version: 0.18
+<29>1 2026-12-02T02:32:57.127766+00:00 mail.example.com named 17 - -  linked to json-c version: 0.18
+<29>1 2026-12-02T02:32:57.127771+00:00 mail.example.com named 17 - -  compiled with zlib version: 1.3.1
+<29>1 2026-12-02T02:32:57.127798+00:00 mail.example.com named 17 - -  linked to zlib version: 1.3.1
+<29>1 2026-12-02T02:32:57.127808+00:00 mail.example.com named 17 - -  linked to maxminddb version: 1.12.2
+<29>1 2026-12-02T02:32:57.127813+00:00 mail.example.com named 17 - -  compiled with protobuf-c version: 1.5.1
+<29>1 2026-12-02T02:32:57.127824+00:00 mail.example.com named 17 - -  linked to protobuf-c version: 1.5.1
+<29>1 2026-12-02T02:32:57.127831+00:00 mail.example.com named 17 - -  ----------------------------------------------------
+<29>1 2026-12-02T02:32:57.127839+00:00 mail.example.com named 17 - -  BIND 9 is maintained by Internet Systems Consortium,
+<29>1 2026-12-02T02:32:57.127844+00:00 mail.example.com named 17 - -  Inc. (ISC), a non-profit 501(c)(3) public-benefit 
+<29>1 2026-12-02T02:32:57.127848+00:00 mail.example.com named 17 - -  corporation.  Support and training for BIND 9 are 
+<29>1 2026-12-02T02:32:57.127917+00:00 mail.example.com named 17 - -  available at https://www.isc.org/support
+<29>1 2026-12-02T02:32:57.128030+00:00 mail.example.com named 17 - -  ----------------------------------------------------
+<29>1 2026-12-02T02:32:57.128082+00:00 mail.example.com named 17 - -  adjusted limit on open files from 1024 to 524288
+<30>1 2026-12-02T02:32:57.128147+00:00 mail.example.com named 17 - -  found 32 CPUs, using 32 worker threads
+<29>1 2026-12-02T02:32:57.145753+00:00 mail.example.com named 17 - -  DNSSEC algorithms: RSASHA1 NSEC3RSASHA1 RSASHA256 RSASHA512 ECDSAP256SHA256 ECDSAP384SHA384 ED25519 ED448
+<29>1 2026-12-02T02:32:57.145778+00:00 mail.example.com named 17 - -  DS algorithms: SHA-1 SHA-256 SHA-384
+<29>1 2026-12-02T02:32:57.145787+00:00 mail.example.com named 17 - -  HMAC algorithms: HMAC-MD5 HMAC-SHA1 HMAC-SHA224 HMAC-SHA256 HMAC-SHA384 HMAC-SHA512
+<29>1 2026-12-02T02:32:57.145796+00:00 mail.example.com named 17 - -  TKEY mode 2 support (Diffie-Hellman): no
+<29>1 2026-12-02T02:32:57.145803+00:00 mail.example.com named 17 - -  TKEY mode 3 support (GSS-API): yes
+<30>1 2026-12-02T02:32:57.176505+00:00 mail.example.com named 17 - -  the initial working directory is '/'
+<30>1 2026-12-02T02:32:57.176682+00:00 mail.example.com named 17 - -  loading configuration from '/etc/bind/named.conf'
+<30>1 2026-12-02T02:32:57.178067+00:00 mail.example.com named 17 - -  the working directory is now '/var/cache/bind'
+<30>1 2026-12-02T02:32:57.180468+00:00 mail.example.com named 17 - -  looking for GeoIP2 databases in '/usr/share/GeoIP'
+<30>1 2026-12-02T02:32:57.181026+00:00 mail.example.com named 17 - -  using default UDP/IPv4 port range: [32768, 60999]
+<30>1 2026-12-02T02:32:57.181235+00:00 mail.example.com named 17 - -  using default UDP/IPv6 port range: [32768, 60999]
+<30>1 2026-12-02T02:32:57.185165+00:00 mail.example.com named 17 - -  listening on IPv4 interface lo, 127.0.0.1#53
+<30>1 2026-12-02T02:32:57.197901+00:00 mail.example.com named 17 - -  listening on IPv4 interface eth0, 203.0.113.2#53
+<30>1 2026-12-02T02:32:57.212846+00:00 mail.example.com named 17 - -  listening on IPv4 interface eth1, 192.0.2.2#53
+<30>1 2026-12-02T02:32:57.228518+00:00 mail.example.com named 17 - -  listening on IPv4 interface eth2, 198.51.100.2#53
+<30>1 2026-12-02T02:32:57.236619+00:00 mail.example.com named 17 - -  listening on IPv6 interface lo, ::1#53
+<30>1 2026-12-02T02:32:57.239291+00:00 mail.example.com named 17 - -  listening on IPv6 interface eth1, 2001:db8:a::2#53
+<30>1 2026-12-02T02:32:57.265262+00:00 mail.example.com named 17 - -  listening on IPv6 interface eth1, fe80::cc35:55ff:fe42:cd48%3#53
+<30>1 2026-12-02T02:32:57.273864+00:00 mail.example.com named 17 - -  Disabling periodic interface re-scans timer
+<30>1 2026-12-02T02:32:57.274411+00:00 mail.example.com named 17 - -  generating session key for dynamic DNS
+<30>1 2026-12-02T02:32:57.280271+00:00 mail.example.com named 17 - -  configuring command channel from '/etc/bind/rndc.key'
+<29>1 2026-12-02T02:32:57.281486+00:00 mail.example.com named 17 - -  command channel listening on 127.0.0.1#953
+<30>1 2026-12-02T02:32:57.281692+00:00 mail.example.com named 17 - -  configuring command channel from '/etc/bind/rndc.key'
+<29>1 2026-12-02T02:32:57.281824+00:00 mail.example.com named 17 - -  command channel listening on ::1#953
+<30>1 2026-12-02T02:32:57.287552+00:00 mail.example.com named 17 - -  zone example.com/IN: loaded serial 2026120201
+<29>1 2026-12-02T02:32:57.288385+00:00 mail.example.com named 17 - -  all zones loaded
+<29>1 2026-12-02T02:32:57.288435+00:00 mail.example.com named 17 - -  FIPS mode is disabled
+<29>1 2026-12-02T02:32:57.288442+00:00 mail.example.com named 17 - -  running
+<30>1 2026-12-02T02:36:52.024060+00:00 mail.example.com named 17 - -  client @0x7afa6d83b000 192.0.2.11#55628 (example.com): query: example.com IN A +E(0)K (192.0.2.2)
+<30>1 2026-12-02T02:36:52.056293+00:00 mail.example.com named 17 - -  client @0x7afa2c84e000 198.51.100.11#42526 (mail.example.com): query: mail.example.com IN AAAA +E(0)K (198.51.100.2)
+<30>1 2026-12-02T02:36:52.056338+00:00 mail.example.com named 17 - -  client @0x7afa2c84e000 198.51.100.11#42526 (mail.example.com): query 'mail.example.com/AAAA/IN' denied
+<30>1 2026-12-02T02:36:52.056355+00:00 mail.example.com named 17 - -  client @0x7afa2c84e000 198.51.100.11#42526 (mail.example.com): query failed (REFUSED) for mail.example.com/IN/AAAA at query.c:5745
+<30>1 2026-12-02T02:36:52.085603+00:00 mail.example.com named 17 - -  client @0x7afa3e03b000 203.0.113.11#39841 (example.com): query: example.com IN MX +E(0)K (203.0.113.2)
+<30>1 2026-12-02T02:36:52.085646+00:00 mail.example.com named 17 - -  client @0x7afa3e03b000 203.0.113.11#39841 (example.com): query 'example.com/MX/IN' denied
+<30>1 2026-12-02T02:36:52.085660+00:00 mail.example.com named 17 - -  client @0x7afa3e03b000 203.0.113.11#39841 (example.com): query failed (REFUSED) for example.com/IN/MX at query.c:5745
+<30>1 2026-12-02T02:36:52.109973+00:00 mail.example.com named 17 - -  client @0x7afa3763b000 2001:db8:a::11#51055 (example.com): query: example.com IN TXT +E(0)K (2001:db8:a::2)
+<30>1 2026-12-02T02:36:52.137592+00:00 mail.example.com named 17 - -  client @0x7afa3763cc00 192.0.2.11#41716 (www.example.com): query: www.example.com IN A +E(0)K (192.0.2.2)
+<30>1 2026-12-02T02:36:52.171785+00:00 mail.example.com named 17 - -  client @0x7afa4b63b000 198.51.100.11#49624 (missing.example.com): query: missing.example.com IN A +E(0)K (198.51.100.2)
+<30>1 2026-12-02T02:36:52.174227+00:00 mail.example.com named 17 - -  client @0x7afa4b63b000 198.51.100.11#49624 (missing.example.com): query 'missing.example.com/A/IN' denied
+<30>1 2026-12-02T02:36:52.179467+00:00 mail.example.com named 17 - -  client @0x7afa4b63b000 198.51.100.11#49624 (missing.example.com): query failed (REFUSED) for missing.example.com/IN/A at query.c:5745
+<30>1 2026-12-02T02:36:52.216835+00:00 mail.example.com named 17 - -  client @0x7afa62a3b000 203.0.113.11#51643 (example.org): query: example.org IN A +E(0)K (203.0.113.2)
+<30>1 2026-12-02T02:36:52.216882+00:00 mail.example.com named 17 - -  client @0x7afa62a3b000 203.0.113.11#51643 (example.org): query failed (REFUSED) for example.org/IN/A at query.c:5745
+<30>1 2026-12-02T02:36:52.241290+00:00 mail.example.com named 17 - -  client @0x7afa3e03cc00 2001:db8:a::11#42946 (example.net): query: example.net IN MX +E(0)K (2001:db8:a::2)
+<30>1 2026-12-02T02:36:52.241333+00:00 mail.example.com named 17 - -  client @0x7afa3e03cc00 2001:db8:a::11#42946 (example.net): query failed (REFUSED) for example.net/IN/MX at query.c:5745
+<30>1 2026-12-02T02:36:52.272318+00:00 mail.example.com named 17 - -  client @0x7afa5ca41000 192.0.2.11#44005 (example.com): query: example.com IN ANY +E(0)TK (192.0.2.2)
+<30>1 2026-12-02T02:36:52.296109+00:00 mail.example.com named 17 - -  client @0x7afa45c3b000 198.51.100.12#45876 (example.com): query: example.com IN A +E(0)K (198.51.100.2)
+<30>1 2026-12-02T02:36:52.296149+00:00 mail.example.com named 17 - -  client @0x7afa45c3b000 198.51.100.12#45876 (example.com): query 'example.com/A/IN' denied
+<30>1 2026-12-02T02:36:52.296161+00:00 mail.example.com named 17 - -  client @0x7afa45c3b000 198.51.100.12#45876 (example.com): query failed (REFUSED) for example.com/IN/A at query.c:5745
+<30>1 2026-12-02T02:36:52.316169+00:00 mail.example.com named 17 - -  client @0x7afa3763e800 203.0.113.12#59730 (example.com): query: example.com IN SOA +E(0)K (203.0.113.2)
+<30>1 2026-12-02T02:36:52.316255+00:00 mail.example.com named 17 - -  client @0x7afa3763e800 203.0.113.12#59730 (example.com): query 'example.com/SOA/IN' denied
+<30>1 2026-12-02T02:36:52.316275+00:00 mail.example.com named 17 - -  client @0x7afa3763e800 203.0.113.12#59730 (example.com): query failed (REFUSED) for example.com/IN/SOA at query.c:5745
+<30>1 2026-12-02T02:36:52.333475+00:00 mail.example.com named 17 - -  client @0x7afa62a3cc00 192.0.2.12#38228 (version.bind): query: version.bind CH TXT +E(0)K (192.0.2.2)
+<30>1 2026-12-02T02:36:52.353281+00:00 mail.example.com named 17 - -  client @0x7afa5ca41000 192.0.2.13#47888 (example.com): query: example.com IN AXFR -E(0)TK (192.0.2.2)
+<27>1 2026-12-02T02:36:52.353316+00:00 mail.example.com named 17 - -  client @0x7afa5ca41000 192.0.2.13#47888 (example.com): zone transfer 'example.com/AXFR/IN' denied
+<30>1 2026-12-02T02:36:52.374285+00:00 mail.example.com named 17 - -  client @0x7afa4163b000 2001:db8:a::12#33589 (2.2.0.192.in-addr.arpa): query: 2.2.0.192.in-addr.arpa IN PTR +E(0)K (2001:db8:a::2)
+<30>1 2026-12-02T02:36:52.375195+00:00 mail.example.com named 17 - -  client @0x7afa4163b000 2001:db8:a::12#33589 (2.2.0.192.in-addr.arpa): query failed (REFUSED) for 2.2.0.192.in-addr.arpa/IN/PTR at query.c:5745

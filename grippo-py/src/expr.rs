@@ -1,0 +1,557 @@
+// Project:   grippo
+// File:      grippo-py/src/expr.rs
+// Purpose:   CEL filters lowered to grippo's checks over raw JSON, or the form that refused
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! `Program`, `ValueProgram` and `ProgramSet`: a CEL filter, value expression
+//! or set of filters run as grippo's own checks over raw JSON, or on cel with
+//! `fallback`. A text outside what grippo runs raises `Refusal`.
+
+use std::borrow::Cow;
+use std::fmt;
+
+use grippo::expr::{
+    Engine, EvalError, Fallback, Options, Outcome as RustOutcome, Program as RustProgram,
+    ProgramSet as RustProgramSet, Refusal as RustRefusal, Value, ValueProgram as RustValueProgram,
+    names as rust_names,
+};
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::types::{
+    PyAnyMethods, PyBool, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat, PyList,
+    PyListMethods, PyModule, PyModuleMethods, PyString, PyTypeMethods,
+};
+use pyo3::{
+    Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods,
+    wrap_pyfunction,
+};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
+use crate::errors::{Refusal, guarded};
+use crate::fields::readable;
+
+/// Add `Program`, `ValueProgram`, `ProgramSet` and `Outcome` to the module.
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<Program>()?;
+    m.add_class::<ValueProgram>()?;
+    m.add_class::<ProgramSet>()?;
+    m.add_class::<Outcome>()?;
+    m.add_class::<Names>()?;
+    m.add_class::<Call>()?;
+    m.add_function(wrap_pyfunction!(names, m)?)?;
+    Ok(())
+}
+
+/// A CEL filter lowered to grippo's checks over raw JSON, or run on cel.
+#[pyclass(frozen, module = "grippo")]
+struct Program {
+    inner: RustProgram,
+}
+
+/// A CEL expression that gives a value, lowered or run on cel.
+#[pyclass(frozen, module = "grippo")]
+struct ValueProgram {
+    inner: RustValueProgram,
+}
+
+/// Many CEL filters lowered together, each field they read found once a
+/// record.
+#[pyclass(frozen, module = "grippo")]
+struct ProgramSet {
+    inner: RustProgramSet,
+    /// Each refused filter's place in the texts, and its `Refusal`'s parts.
+    refused: Vec<(usize, RefusalParts)>,
+}
+
+/// What a filter gives for one record: true, false, or the error cel would
+/// raise.
+#[pyclass(frozen, eq, hash, module = "grippo")]
+#[derive(PartialEq, Eq, Hash)]
+struct Outcome {
+    holds: bool,
+    /// The error's name, `None` for true or false.
+    error: Option<&'static str>,
+}
+
+impl From<RustOutcome> for Outcome {
+    fn from(outcome: RustOutcome) -> Self {
+        match outcome {
+            RustOutcome::True => Self {
+                holds: true,
+                error: None,
+            },
+            RustOutcome::False => Self {
+                holds: false,
+                error: None,
+            },
+            RustOutcome::Error(kind) => Self {
+                holds: false,
+                error: Some(error_name(kind)),
+            },
+        }
+    }
+}
+
+/// Python's `Refusal(why, span, error_class, index)`, its span in `str`
+/// indices and `index` the text's place in a set's texts.
+type RefusalParts = (String, (usize, usize), &'static str, Option<usize>);
+
+/// The parts of `refusal`, a refusal of `text`, the text at `index` of a set.
+fn refusal_parts(text: &str, refusal: &RustRefusal, index: Option<usize>) -> RefusalParts {
+    (
+        refusal.why.to_string(),
+        char_span(text, &refusal.span),
+        refusal.class.as_str(),
+        index,
+    )
+}
+
+/// `refusal`, a refusal of `text`, raised as Python's `Refusal`.
+fn refusal_error(text: &str, refusal: &RustRefusal, index: Option<usize>) -> PyErr {
+    Refusal::new_err(refusal_parts(text, refusal, index))
+}
+
+/// The compile keywords every program type takes.
+fn options(
+    allow_regex: bool,
+    root_presence: bool,
+    missing_parent_false: bool,
+    dotted_root_keys: bool,
+    fallback: bool,
+) -> Options {
+    let mut options = Options::default();
+    options.allow_regex = allow_regex;
+    options.root_presence = root_presence;
+    options.missing_parent_false = missing_parent_false;
+    options.dotted_root_keys = dotted_root_keys;
+    options.fallback = if fallback {
+        Fallback::Cel
+    } else {
+        Fallback::Refuse
+    };
+    options
+}
+
+/// `"lowered"` or `"cel"`.
+const fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Lowered => "lowered",
+        Engine::Cel => "cel",
+        _ => "other",
+    }
+}
+
+/// The field paths and calls in a CEL text.
+#[pyclass(frozen, module = "grippo")]
+struct Names {
+    #[pyo3(get)]
+    fields: Vec<String>,
+    #[pyo3(get)]
+    calls: Vec<Call>,
+}
+
+/// A function or method call in a CEL text.
+#[pyclass(frozen, module = "grippo")]
+#[derive(Clone)]
+struct Call {
+    #[pyo3(get)]
+    name: String,
+    /// The function the call resolves to, `optional.of` for `optional.of(1)`.
+    #[pyo3(get)]
+    function: String,
+    /// `str` indices into the text, end exclusive.
+    #[pyo3(get)]
+    span: (usize, usize),
+    #[pyo3(get)]
+    method: bool,
+}
+
+/// The field paths `text` reads and the calls it makes. Text cel's lexer
+/// rejects, which neither engine compiles, raises `Refusal`, its span in
+/// `str` indices.
+#[pyfunction]
+fn names(text: &str) -> PyResult<Names> {
+    guarded(|| {
+        let found = rust_names(text).map_err(|refusal| refusal_error(text, &refusal, None))?;
+        Ok(Names {
+            fields: found.fields.iter().map(ToString::to_string).collect(),
+            calls: found
+                .calls
+                .iter()
+                .map(|call| Call {
+                    name: call.name.to_owned(),
+                    function: call.function.clone(),
+                    span: char_span(text, &call.span),
+                    method: call.method,
+                })
+                .collect(),
+        })
+    })
+}
+
+#[pymethods]
+impl Program {
+    /// The lowered `text`. `matches()` lowers only with `allow_regex`,
+    /// `has(name)` on a bare name reads as root presence with
+    /// `root_presence`, `missing_parent_false` reads `has(a.b)` as false when
+    /// `a` is absent, and `dotted_root_keys` reads `a.b` as a root key `a.b`
+    /// first, as cel does. `fallback` runs text outside the lowered subset on
+    /// cel-rust instead of refusing it. Raises `Refusal` naming the first
+    /// form it can't run.
+    #[staticmethod]
+    #[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+    fn compile(
+        py: Python<'_>,
+        text: &str,
+        allow_regex: bool,
+        root_presence: bool,
+        missing_parent_false: bool,
+        dotted_root_keys: bool,
+        fallback: bool,
+    ) -> PyResult<Self> {
+        guarded(|| {
+            let options = options(
+                allow_regex,
+                root_presence,
+                missing_parent_false,
+                dotted_root_keys,
+                fallback,
+            );
+            py.detach(|| RustProgram::compile_with(text, &options))
+                .map(|inner| Self { inner })
+                .map_err(|refusal| refusal_error(text, &refusal, None))
+        })
+    }
+
+    /// The filter's `Outcome` on the JSON record.
+    fn eval(&self, record: &Bound<'_, PyAny>) -> PyResult<Outcome> {
+        guarded(|| {
+            let bytes = json_bytes(record)?;
+            Ok(record.py().detach(|| self.inner.eval(&bytes)).into())
+        })
+    }
+
+    /// `True` only when the filter holds on the JSON record. An error counts as false.
+    fn matches(&self, record: &Bound<'_, PyAny>) -> PyResult<bool> {
+        guarded(|| {
+            let bytes = json_bytes(record)?;
+            Ok(record.py().detach(|| self.inner.matches(&bytes)))
+        })
+    }
+
+    /// One line naming each check the filter runs, as
+    /// `and(Eq(a, Str("x")), prefix(b, "y"))`, or `cel(...)` around the text
+    /// cel runs.
+    fn explain(&self) -> PyResult<String> {
+        guarded(|| Ok(self.inner.to_string()))
+    }
+
+    /// `"lowered"` for grippo's own checks, `"cel"` for the fallback.
+    #[getter]
+    const fn engine(&self) -> &'static str {
+        engine_name(self.inner.engine())
+    }
+
+    fn __repr__(&self) -> PyResult<String> {
+        guarded(|| Ok(format!("Program({})", self.inner)))
+    }
+}
+
+#[pymethods]
+impl ValueProgram {
+    /// The lowered `text`, with the keywords `Program.compile` takes.
+    /// Lowered, `text` is a ternary over a filter, `+` over fields and
+    /// literals, a field or a literal. `fallback` runs any other text on
+    /// cel-rust. Raises `Refusal` naming the first form it can't run.
+    #[staticmethod]
+    #[pyo3(signature = (text, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+    fn compile(
+        py: Python<'_>,
+        text: &str,
+        allow_regex: bool,
+        root_presence: bool,
+        missing_parent_false: bool,
+        dotted_root_keys: bool,
+        fallback: bool,
+    ) -> PyResult<Self> {
+        guarded(|| {
+            let options = options(
+                allow_regex,
+                root_presence,
+                missing_parent_false,
+                dotted_root_keys,
+                fallback,
+            );
+            py.detach(|| RustValueProgram::compile_with(text, &options))
+                .map(|inner| Self { inner })
+                .map_err(|refusal| refusal_error(text, &refusal, None))
+        })
+    }
+
+    /// The expression's value on the JSON record: `str`, `int`, `float`,
+    /// `bool`, `None`, or a `list` or `dict` for an array or object.
+    ///
+    /// Raises `ValueError` with the name of the error cel would raise, the
+    /// names `Outcome.error` gives, and `TypeError` for a record that is
+    /// neither `bytes` nor `str`.
+    fn eval<'py>(&self, record: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        guarded(|| {
+            let py = record.py();
+            let bytes = json_bytes(record)?;
+            match py.detach(|| self.inner.eval(&bytes)) {
+                Ok(value) => to_python(py, value),
+                Err(kind) => Err(PyValueError::new_err(error_name(kind))),
+            }
+        })
+    }
+
+    /// `"lowered"` for grippo's own checks, `"cel"` for the fallback.
+    #[getter]
+    const fn engine(&self) -> &'static str {
+        engine_name(self.inner.engine())
+    }
+
+    fn __repr__(&self) -> String {
+        format!("ValueProgram(engine={})", engine_name(self.inner.engine()))
+    }
+}
+
+#[pymethods]
+impl ProgramSet {
+    /// Each of `texts` lowered into one set, with the keywords
+    /// `Program.compile` takes. A text that refuses is left out and listed
+    /// by `refused()`. Raises `Refusal`, its `index` the text's place, for
+    /// the text that needs a field path past the 64 one set holds.
+    #[staticmethod]
+    #[pyo3(signature = (texts, *, allow_regex=false, root_presence=false, missing_parent_false=false, dotted_root_keys=false, fallback=false))]
+    fn compile(
+        py: Python<'_>,
+        texts: Vec<String>,
+        allow_regex: bool,
+        root_presence: bool,
+        missing_parent_false: bool,
+        dotted_root_keys: bool,
+        fallback: bool,
+    ) -> PyResult<Self> {
+        guarded(|| {
+            let options = options(
+                allow_regex,
+                root_presence,
+                missing_parent_false,
+                dotted_root_keys,
+                fallback,
+            );
+            let compiled = py.detach(|| RustProgramSet::compile(&texts, &options));
+            let inner = compiled.map_err(|error| {
+                let text = texts.get(error.index).map_or("", String::as_str);
+                refusal_error(text, &error.refusal, Some(error.index))
+            })?;
+            let refused = inner
+                .refused()
+                .iter()
+                .map(|(at, refusal)| (*at, refusal_parts(&texts[*at], refusal, Some(*at))))
+                .collect();
+            Ok(Self { inner, refused })
+        })
+    }
+
+    /// `(index, Refusal)` for each text left out, by its place in the texts.
+    fn refused<'py>(&self, py: Python<'py>) -> PyResult<Vec<(usize, Bound<'py, PyAny>)>> {
+        guarded(|| {
+            let class = py.get_type::<Refusal>();
+            self.refused
+                .iter()
+                .map(|(at, parts)| Ok((*at, class.call1(parts.clone())?)))
+                .collect()
+        })
+    }
+
+    /// The place of every filter true on the JSON record, in order. A
+    /// refused filter is never listed.
+    fn matching(&self, record: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
+        guarded(|| {
+            let bytes = json_bytes(record)?;
+            let mut out = Vec::new();
+            record.py().detach(|| self.inner.matching(&bytes, &mut out));
+            Ok(out)
+        })
+    }
+}
+
+#[pymethods]
+impl Outcome {
+    /// The name of the error cel would raise, `None` for true or false.
+    #[getter]
+    const fn error(&self) -> Option<&'static str> {
+        self.error
+    }
+
+    /// `True` only when the filter holds.
+    const fn __bool__(&self) -> bool {
+        self.holds
+    }
+
+    fn __repr__(&self) -> String {
+        match self.error {
+            Some(name) => format!("Outcome(error='{name}')"),
+            None if self.holds => "Outcome(True)".to_owned(),
+            None => "Outcome(False)".to_owned(),
+        }
+    }
+}
+
+/// A value as Python has it: a uint past `i64` is still an `int`, a NaN or an
+/// infinity a `float`, and an array or object is read from its JSON text by
+/// [`PyJson`], the first of two equal keys kept. One nested past 128 levels,
+/// `serde_json`'s recursion limit, is a `ValueError`.
+fn to_python<'py>(py: Python<'py>, value: Value<'_>) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match value {
+        Value::Str(s) => PyString::new(py, &s).into_any(),
+        Value::Int(n) => n.into_pyobject(py)?.into_any(),
+        Value::UInt(n) => n.into_pyobject(py)?.into_any(),
+        Value::Float(n) => PyFloat::new(py, n).into_any(),
+        Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
+        Value::Null => py.None().into_bound(py),
+        Value::List(text) | Value::Map(text) => {
+            let mut json = serde_json::Deserializer::from_str(&text);
+            let value = PyJson(py).deserialize(&mut json);
+            value.and_then(|v| json.end().map(|()| v)).map_err(|e| {
+                PyValueError::new_err(format!(
+                    "an array or object that isn't JSON or nests past 128 levels: {e}"
+                ))
+            })?
+        }
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "a value of a kind this binding can't convert: {other:?}"
+            )));
+        }
+    })
+}
+
+/// JSON read into Python objects as grippo reads a record: the first of two
+/// equal keys kept, and a number an int when it fits 64 bits, else a float.
+struct PyJson<'py>(Python<'py>);
+
+impl<'de, 'py> DeserializeSeed<'de> for PyJson<'py> {
+    type Value = Bound<'py, PyAny>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de, 'py> Visitor<'de> for PyJson<'py> {
+    type Value = Bound<'py, PyAny>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(PyBool::new(self.0, v).to_owned().into_any())
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(v.into_pyobject(self.0).map_err(E::custom)?.into_any())
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(v.into_pyobject(self.0).map_err(E::custom)?.into_any())
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(PyFloat::new(self.0, v).into_any())
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(PyString::new(self.0, v).into_any())
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(self.0.None().into_bound(self.0))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let list = PyList::empty(self.0);
+        while let Some(item) = seq.next_element_seed(PyJson(self.0))? {
+            list.append(item).map_err(de::Error::custom)?;
+        }
+        Ok(list.into_any())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let dict = PyDict::new(self.0);
+        while let Some(key) = map.next_key::<String>()? {
+            let value = map.next_value_seed(PyJson(self.0))?;
+            if !dict.contains(&key).map_err(de::Error::custom)? {
+                dict.set_item(key, value).map_err(de::Error::custom)?;
+            }
+        }
+        Ok(dict.into_any())
+    }
+}
+
+/// The record's bytes: `bytes` as given, a `str` as UTF-8.
+fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+    if let Ok(bytes) = record.cast::<PyBytes>() {
+        return Ok(Cow::Borrowed(bytes.as_bytes()));
+    }
+    if let Ok(text) = record.cast::<PyString>() {
+        return Ok(match readable(text)? {
+            Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
+            Cow::Owned(s) => Cow::Owned(s.into_bytes()),
+        });
+    }
+    Err(PyTypeError::new_err(format!(
+        "a record is bytes or str, not {}",
+        record.get_type().name()?
+    )))
+}
+
+/// The name Python sees for an error cel would raise.
+const fn error_name(kind: EvalError) -> &'static str {
+    match kind {
+        EvalError::MissingRoot => "missing_root",
+        EvalError::MissingField => "missing_field",
+        EvalError::TypeMismatch => "type_mismatch",
+        EvalError::Malformed => "malformed",
+        EvalError::Overflow => "overflow",
+        EvalError::Conversion => "conversion",
+        EvalError::OutOfRange => "out_of_range",
+        EvalError::DuplicateKey => "duplicate_key",
+        EvalError::Undeclared => "undeclared",
+        EvalError::Function => "function",
+        _ => "other",
+    }
+}
+
+/// Which way a byte offset inside a character moves to reach its edge.
+#[derive(Clone, Copy)]
+enum Round {
+    Down,
+    Up,
+}
+
+/// The `str` indices of a byte range of `text`, widened to character edges.
+fn char_span(text: &str, bytes: &std::ops::Range<usize>) -> (usize, usize) {
+    (
+        char_index(text, bytes.start, Round::Down),
+        char_index(text, bytes.end, Round::Up),
+    )
+}
+
+/// The `str` index of byte `byte` of `text`, moved to a character's edge
+/// when it falls inside one.
+fn char_index(text: &str, byte: usize, round: Round) -> usize {
+    let mut at = byte.min(text.len());
+    while !text.is_char_boundary(at) {
+        match round {
+            Round::Down => at -= 1,
+            Round::Up => at += 1,
+        }
+    }
+    text[..at].chars().count()
+}

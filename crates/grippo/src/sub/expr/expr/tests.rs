@@ -1,0 +1,888 @@
+use std::borrow::Cow;
+
+use crate::sub::core::ErrorClass;
+
+use super::lex::{self, Tok};
+use super::parse::{Ast, Cmp, Func, Lit, Method, Path, parse};
+
+fn path(p: &str) -> Path {
+    let segs: Vec<String> = p.split('.').map(str::to_owned).collect();
+    let named = segs.len();
+    Path(segs, named)
+}
+
+/// The tokens of valid `text`.
+fn kinds(text: &str) -> Vec<Tok<'_>> {
+    lex::tokens(text)
+        .expect(text)
+        .into_iter()
+        .map(|t| t.tok)
+        .collect()
+}
+
+fn eq(p: &str, v: &str) -> Ast {
+    Ast::Cmp(path(p), Cmp::Eq, Lit::Str(v.to_owned()))
+}
+
+#[test]
+fn the_subset_parses_to_its_tree() {
+    let cases: Vec<(&str, Ast)> = vec![
+        ("has(r._table)", Ast::Has(path("r._table"), 0..3)),
+        ("has(_table)", Ast::Has(path("_table"), 0..3)),
+        (
+            "!has(_table)",
+            Ast::Not(Box::new(Ast::Has(path("_table"), 1..4))),
+        ),
+        ("!has(a.b)", Ast::Not(Box::new(Ast::Has(path("a.b"), 1..4)))),
+        (r#"status == "poison""#, eq("status", "poison")),
+        (r#""poison" == status"#, eq("status", "poison")),
+        (
+            "3 < severity",
+            Ast::Cmp(path("severity"), Cmp::Gt, Lit::Int(3)),
+        ),
+        (
+            "event.system.event_id == 5158",
+            Ast::Cmp(path("event.system.event_id"), Cmp::Eq, Lit::Int(5158)),
+        ),
+        (
+            "x >= -1.5e2",
+            Ast::Cmp(path("x"), Cmp::Ge, Lit::Double(-150.0)),
+        ),
+        ("x != 7u", Ast::Cmp(path("x"), Cmp::Ne, Lit::Uint(7))),
+        ("x == null", Ast::Cmp(path("x"), Cmp::Eq, Lit::Null)),
+        ("x == true", Ast::Cmp(path("x"), Cmp::Eq, Lit::Bool(true))),
+        ("true", Ast::Const(true)),
+        (
+            "size(a) > 3",
+            Ast::Call(Func::Size, path("a"), Cmp::Gt, Lit::Int(3)),
+        ),
+        (
+            "a.b.size() == 0u",
+            Ast::Call(Func::SizeMethod, path("a.b"), Cmp::Eq, Lit::Uint(0)),
+        ),
+        (
+            "2 == x.size()",
+            Ast::Call(Func::SizeMethod, path("x"), Cmp::Eq, Lit::Int(2)),
+        ),
+        (
+            "3 <= int(a)",
+            Ast::Call(Func::Int, path("a"), Cmp::Ge, Lit::Int(3)),
+        ),
+        ("size == 1", Ast::Cmp(path("size"), Cmp::Eq, Lit::Int(1))),
+        (
+            r#"event.network.direction == "outbound" && event.dns.type == "query""#,
+            Ast::And(vec![
+                eq("event.network.direction", "outbound"),
+                eq("event.dns.type", "query"),
+            ]),
+        ),
+        (
+            r#"event.dns.type == "query" || event.dns.type == "answer""#,
+            Ast::Or(vec![
+                eq("event.dns.type", "query"),
+                eq("event.dns.type", "answer"),
+            ]),
+        ),
+        (
+            r#"!(a == "x" && b == "y") || c == "z""#,
+            Ast::Or(vec![
+                Ast::Not(Box::new(Ast::And(vec![eq("a", "x"), eq("b", "y")]))),
+                eq("c", "z"),
+            ]),
+        ),
+        (
+            r#"host.matches("^prod-.*$")"#,
+            Ast::Method(path("host"), Method::Matches, "^prod-.*$".to_owned()),
+        ),
+        (
+            r#"a["b-c"].contains('x')"#,
+            Ast::Method(
+                Path(vec!["a".to_owned(), "b-c".to_owned()], 1),
+                Method::Contains,
+                "x".to_owned(),
+            ),
+        ),
+        (
+            r#"t in ["query", "answer",]"#,
+            Ast::In(
+                path("t"),
+                vec![Lit::Str("query".to_owned()), Lit::Str("answer".to_owned())],
+            ),
+        ),
+        (
+            "a.`b-c` == 'x' // trailing comment",
+            Ast::Cmp(
+                Path(vec!["a".to_owned(), "b-c".to_owned()], 2),
+                Cmp::Eq,
+                Lit::Str("x".to_owned()),
+            ),
+        ),
+        (
+            r#"m.startsWith(r"\d")"#,
+            Ast::Method(path("m"), Method::StartsWith, r"\d".to_owned()),
+        ),
+        (
+            r#"m.endsWith("a\x41é\101\n")"#,
+            Ast::Method(path("m"), Method::EndsWith, "aA\u{e9}A\n".to_owned()),
+        ),
+        (
+            "m == '''two\nlines'''",
+            Ast::Cmp(path("m"), Cmp::Eq, Lit::Str("two\nlines".to_owned())),
+        ),
+    ];
+    for (text, want) in cases {
+        assert_eq!(parse(text).as_ref(), Ok(&want), "{text}");
+    }
+}
+
+#[test]
+fn forms_outside_the_subset_are_refused_where_they_start() {
+    let cases: &[(&str, &str)] = &[
+        ("size(a) + 1 > 3", "size"),
+        ("a.size() + 1 > 3", "a"),
+        ("size('x') == 1", "'x'"),
+        ("size(a, b) == 1", ","),
+        ("a.size(1) == 1", "size"),
+        ("int(a) == b", "b"),
+        ("int(a) in [1]", "int"),
+        ("uint(a) > 1", "uint"),
+        ("a + 1 == 3", "+"),
+        ("a == b", "b"),
+        ("a ? b : c", "?"),
+        ("a.exists(x, x == 1)", "exists"),
+        ("a == b'x'", "b'x'"),
+        ("a", "a"),
+        ("(a == 'x'", ""),
+        (r#""x".contains(a)"#, "\"x\""),
+        ("a.contains(b)", "b"),
+        ("a == 'x' b", "b"),
+        ("in == 'x'", "in"),
+        ("has(a[\"b\"])", "has"),
+    ];
+    for &(text, at) in cases {
+        let refusal = parse(text).expect_err(text);
+        assert_eq!(&text[refusal.span.clone()], at, "{text}: {refusal}");
+    }
+}
+
+#[test]
+fn text_cel_rejects_is_a_lexing_refusal() {
+    for text in [
+        "a == 'open",
+        "a == 'line\nbreak'",
+        r"a == '\q'",
+        "a == `",
+        "a == 99999999999999999999",
+        // A character cel's grammar has no token for.
+        "a\x0b==1",
+        "a\u{a0}== 1",
+        "a\0== 1",
+        "a = 1",
+        "a == 1 # note",
+        "a & b",
+        "h\u{e9} == 1",
+    ] {
+        assert!(lex::tokens(text).is_err(), "{text:?}");
+        let refusal = parse(text).expect_err(text);
+        assert_eq!(refusal.class, ErrorClass::Malformed, "{text:?}");
+    }
+    // A bad escape's span ends after the escaped character, whatever its width.
+    for (text, escape) in [(r"a == '\q'", r"\q"), ("a == 'x\\\u{e9}'", "\\\u{e9}")] {
+        let refusal = parse(text).expect_err(text);
+        assert_eq!(
+            text.get(refusal.span.clone()),
+            Some(escape),
+            "{text}: {refusal}"
+        );
+    }
+    // cel's own reading: a form feed is whitespace, `rb` is a name and not a
+    // prefix, and an unclosed `"""` is an empty literal.
+    assert_eq!(
+        kinds("a\x0c==\x0c1"),
+        [Tok::Ident("a"), Tok::EqEq, Tok::Int(1)]
+    );
+    assert_eq!(
+        kinds("a * b / c % d {}"),
+        [
+            Tok::Ident("a"),
+            Tok::Other,
+            Tok::Ident("b"),
+            Tok::Other,
+            Tok::Ident("c"),
+            Tok::Other,
+            Tok::Ident("d"),
+            Tok::Other,
+            Tok::Other
+        ]
+    );
+    assert_eq!(
+        kinds(r#"rb"x""#),
+        [Tok::Ident("rb"), Tok::Str(Cow::Borrowed("x"))]
+    );
+    assert_eq!(kinds(r#"br"x""#), [Tok::Bytes]);
+    assert_eq!(
+        kinds(r#""""a""#),
+        [Tok::Str(Cow::Borrowed("")), Tok::Str(Cow::Borrowed("a"))]
+    );
+    let toks: Vec<Tok<'_>> = lex::tokens("1 0x1F 2u 0x2u .5 1e3 1.5")
+        .expect("numbers")
+        .into_iter()
+        .map(|t| t.tok)
+        .collect();
+    assert_eq!(
+        toks,
+        [
+            Tok::Int(1),
+            Tok::Int(31),
+            Tok::Uint(2),
+            Tok::Uint(2),
+            Tok::Double(0.5),
+            Tok::Double(1000.0),
+            Tok::Double(1.5)
+        ]
+    );
+}
+
+/// Every escape, a line break in a triple-quoted literal, and a raw or bytes
+/// prefix read to the value cel's parser gives, or fail where it fails. Only
+/// grippo takes a bytes literal with an escape cel rejects, a literal no
+/// lowered form reads.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn string_literals_read_as_cel_reads_them() {
+    use cel::common::ast::{Expr, LiteralValue};
+
+    let cel = |text: &str| match super::fallback::parse(text).ok()?.expr {
+        Expr::Literal(LiteralValue::String(s)) => Some(Some(s.inner().to_owned())),
+        Expr::Literal(LiteralValue::Bytes(_)) => Some(None),
+        _ => None,
+    };
+    let ours = |text: &str| match lex::tokens(text).ok()?.as_slice() {
+        [t] => match &t.tok {
+            Tok::Str(s) => Some(Some(s.to_string())),
+            Tok::Bytes => Some(None),
+            _ => None,
+        },
+        _ => None,
+    };
+    let tails = [
+        "", "0", "00", "8", "7", "77", "0041", "d800", "ffff", "00000041", "0000d800", "00110000",
+        "0010ffff", "+1", "+041", "+0000041",
+    ];
+    let mut texts = Vec::new();
+    for c in (b' '..=b'~').map(char::from) {
+        for tail in tails {
+            for prefix in ["", "r", "b", "br"] {
+                texts.push(format!("{prefix}\"\\{c}{tail}\""));
+            }
+        }
+    }
+    for body in [
+        "a\r\nb",
+        "a\rb",
+        "a\nb",
+        "a\r\r\nb",
+        "\r",
+        "\u{e9}\r\n\u{1f600}",
+        "a\r\n\\tb",
+    ] {
+        for prefix in ["", "r", "R", "b", "rb"] {
+            texts.push(format!("{prefix}\"\"\"{body}\"\"\""));
+            texts.push(format!("{prefix}'''{body}'''"));
+        }
+    }
+    let (mut differ, mut bytes) = (Vec::new(), Vec::new());
+    for text in &texts {
+        match (ours(text), cel(text)) {
+            (ours, cel) if ours == cel => {}
+            (Some(None), None) => bytes.push(text.as_str()),
+            _ => differ.push(text.as_str()),
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
+    let prefix = |t: &str| t.split(['"', '\'']).next().unwrap_or_default().to_owned();
+    assert!(bytes.iter().all(|t| prefix(t).contains('b')), "{bytes:#?}");
+    assert!(bytes.contains(&r#"b"\q""#), "{bytes:#?}");
+}
+
+#[test]
+fn an_absent_parent_reads_as_false_only_when_asked() {
+    use super::{EvalError, Options, Outcome, Program};
+    let lenient = Options {
+        missing_parent_false: true,
+        ..Options::default()
+    };
+    let cases: &[(&str, &[u8], Outcome, Outcome)] = &[
+        (
+            "has(event.message)",
+            br#"{"x":1}"#,
+            Outcome::Error(EvalError::MissingRoot),
+            Outcome::False,
+        ),
+        (
+            "!has(event.message)",
+            br#"{"x":1}"#,
+            Outcome::Error(EvalError::MissingRoot),
+            Outcome::True,
+        ),
+        (
+            "has(a.b.c)",
+            br#"{"a":{}}"#,
+            Outcome::Error(EvalError::MissingField),
+            Outcome::False,
+        ),
+        (
+            "has(a.b)",
+            br#"{"a":{"b":1}}"#,
+            Outcome::True,
+            Outcome::True,
+        ),
+        ("has(a.b)", br#"{"a":{}}"#, Outcome::False, Outcome::False),
+        (
+            "has(a.b)",
+            br#"{"a":"#,
+            Outcome::Error(EvalError::Malformed),
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "has(a.b)",
+            br#"{"a":"s","c":1}"#,
+            Outcome::Error(EvalError::TypeMismatch),
+            Outcome::Error(EvalError::TypeMismatch),
+        ),
+        (
+            "has(a.b)",
+            br#"{"a":[{"b":1}]}"#,
+            Outcome::Error(EvalError::TypeMismatch),
+            Outcome::Error(EvalError::TypeMismatch),
+        ),
+        (
+            "has(a.b)",
+            br#"{"c":1,"a":{"c":2},"d":3}"#,
+            Outcome::False,
+            Outcome::False,
+        ),
+        // `has(a.b)` reads `a.b` as `a.b == 1` does, up to `b`'s value.
+        (
+            "has(a.b)",
+            br#"{"a":{"b":1,"c":x}}"#,
+            Outcome::True,
+            Outcome::True,
+        ),
+        (
+            "a.b == 1",
+            br#"{"a":{"b":1,"c":x}}"#,
+            Outcome::True,
+            Outcome::True,
+        ),
+        (
+            "has(a.b)",
+            br#"{"a":1,"a":{"b":1}}"#,
+            Outcome::Error(EvalError::TypeMismatch),
+            Outcome::Error(EvalError::TypeMismatch),
+        ),
+    ];
+    for &(text, record, strict, loose) in cases {
+        let p = Program::compile(text).expect(text);
+        assert_eq!(p.eval(record), strict, "{text} on {record:?}");
+        let p = Program::compile_with(text, &lenient).expect(text);
+        assert_eq!(p.eval(record), loose, "{text} on {record:?}, lenient");
+    }
+}
+
+#[test]
+fn raw_json_spellings_read_as_their_values() {
+    use super::{EvalError, Outcome};
+    raw_json_cases(&[
+        (r#"f == "aa""#, br#"{"f":"aa"}"#, Outcome::True),
+        (r#"f == "aa""#, br#"{"f":"\u0061a"}"#, Outcome::True),
+        (r#"f == "x""#, br#"{"\u0066":"x"}"#, Outcome::True),
+        (r#"a.b == "x""#, br#"{"a":{"\u0062":"x"}}"#, Outcome::True),
+        (r#"f == "a\"b""#, br#"{"f":"a\"b"}"#, Outcome::True),
+        (
+            r#"f.startsWith("a")"#,
+            br#"{ "f" : "abc" , "g" : 1 }"#,
+            Outcome::True,
+        ),
+        ("has(a.b)", br#"{"a" : { "b" : null } }"#, Outcome::True),
+        ("has(_table)", br#"{"_table":null}"#, Outcome::True),
+        ("has(_table)", br#"{"_tables":1}"#, Outcome::False),
+        ("!has(_table)", br#"{"a":1}"#, Outcome::True),
+        (
+            "has(_table) && t == 1",
+            br#"{"_table":"x","t":1}"#,
+            Outcome::True,
+        ),
+        ("has(_table)", b"[1]", Outcome::False),
+        (
+            "has(_table)",
+            br#"{"_table":}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        ("f == 1", b"[1]", Outcome::Error(EvalError::MissingRoot)),
+        ("f == 1", b"", Outcome::Error(EvalError::MissingRoot)),
+        ("f == 1", br#"{"f":}"#, Outcome::Error(EvalError::Malformed)),
+        (
+            "a.b == 1",
+            br#"{"a":{"c":1}}"#,
+            Outcome::Error(EvalError::MissingField),
+        ),
+        (
+            r#"a.startsWith("x")"#,
+            br#"{"a":1}"#,
+            Outcome::Error(EvalError::TypeMismatch),
+        ),
+        ("f == 1 || g == 2", br#"{"g":2}"#, Outcome::True),
+        ("f == 1 && g == 2", br#"{"g":3}"#, Outcome::False),
+    ]);
+}
+
+/// The one-pass read: the first of two equal keys, keys at the end, the root
+/// key prefilter, and faults before, inside and after what's read.
+#[test]
+fn raw_json_faults_read_the_same_either_way() {
+    use super::{EvalError, Outcome};
+    raw_json_cases(&[
+        (r#"f == "a""#, br#"{"f":"a","f":"b"}"#, Outcome::True),
+        (
+            r#"a.b == "x""#,
+            br#"{"a":{"b":"x","b":"y"},"a":{"b":"z"}}"#,
+            Outcome::True,
+        ),
+        (
+            r#"h == "1" && e.t == "q" && e.n > 3"#,
+            br#"{"x":"y","z":[1,{"h":"0"}],"w":{"h":2},"h":"1","e":{"n":4,"t":"q"}}"#,
+            Outcome::True,
+        ),
+        (
+            r#"has(e.t) && e.t.endsWith("q")"#,
+            br#"{"x":1,"e":{"t":"q"}}"#,
+            Outcome::True,
+        ),
+        // A record cut short is a fault wherever the value read sits.
+        (
+            r#"f == "x""#,
+            br#"{"f":"x","g":"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            r#"f == "x""#,
+            br#"{"g":,"f":"x"}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            r#"f == "x""#,
+            br#"{"f":"x\q"}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "f == 1",
+            br#"{"f":tru}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "f == 1",
+            br#"{"f":1,"g":1"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        // A number with nothing after it may be cut short, so one path and
+        // two read it alike.
+        (
+            "f == 1",
+            br#"{"g":1,"f":1"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "f == 1 && g == 1",
+            br#"{"g":1,"f":1"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        // A root key whose quoted spelling is nowhere in a record with no
+        // `\u` is missing, with no read and whatever else the record holds,
+        // unless the record is cut short.
+        ("f == 1", br#"{"g":1"#, Outcome::Error(EvalError::Malformed)),
+        (
+            "f == 1",
+            br#"{"g":"f","h":1}"#,
+            Outcome::Error(EvalError::MissingRoot),
+        ),
+        (
+            "f == 1",
+            br#"{"g":"\u0041","h":1}"#,
+            Outcome::Error(EvalError::MissingRoot),
+        ),
+        (
+            "f == 1",
+            br#"{"g":"\u0041","h":"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "f == 1",
+            b"{\"g\":\"\xff\",\"f\":1}",
+            Outcome::Error(EvalError::Malformed),
+        ),
+        ("f == 1", b"{\"f\":1,\"g\":\"\xff\"}", Outcome::True),
+        (
+            "f == 1",
+            b"{\"\xff\":1}",
+            Outcome::Error(EvalError::MissingRoot),
+        ),
+        (
+            "f == 1",
+            b"{\"f\":\"\xff\"}",
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "has(_table)",
+            b"{\"g\":\"\xff\",\"_table\":1}",
+            Outcome::Error(EvalError::Malformed),
+        ),
+        ("has(_table) || f == 1", br#"{"g":1,"f":1}"#, Outcome::True),
+        (
+            "f == 1",
+            br#"{"g":1}"#,
+            Outcome::Error(EvalError::MissingRoot),
+        ),
+        ("f == 1", b"x", Outcome::Error(EvalError::MissingRoot)),
+        ("f == 1", b"  ", Outcome::Error(EvalError::MissingRoot)),
+        (
+            "a.b.c == 1",
+            br#"{"a":{"b":"s"}}"#,
+            Outcome::Error(EvalError::MissingField),
+        ),
+        (
+            "a.b == 1",
+            br#"{"a":[{"b":1}]}"#,
+            Outcome::Error(EvalError::MissingField),
+        ),
+        (
+            "a.b.c == 1 || a.b == null",
+            br#"{"a":{"b":null}}"#,
+            Outcome::True,
+        ),
+        (
+            "e.n == 9007199254740993",
+            br#"{"e":{"n":9007199254740993}}"#,
+            Outcome::True,
+        ),
+        ("e.n == 1.5", br#"{"e":{"n":15e-1}}"#, Outcome::True),
+    ]);
+}
+
+/// One root key: the scan of root members, and where it hands over to a
+/// lookup.
+#[test]
+fn a_lone_root_key_is_read_by_its_root_members() {
+    use super::{EvalError, Outcome};
+    // A key past the scan's first 256 bytes goes to the lookup.
+    let late = format!(r#"{{"a":"{}","b":1,"s":"p"}}"#, "x".repeat(300));
+    raw_json_cases(&[
+        (r#"s == "p""#, late.as_bytes(), Outcome::True),
+        (r#"s == "p""#, br#"{"a":"s","s":"p"}"#, Outcome::True),
+        (
+            r#"s == "p""#,
+            br#"{"a":"x \"s\" y","s":"p"}"#,
+            Outcome::True,
+        ),
+        (r#"s == "p""#, br#"{"a":{"s":"x"},"s":"p"}"#, Outcome::True),
+        (r#"s == "a""#, br#"{"s":"a","s":"b"}"#, Outcome::True),
+        (
+            r#"s == "p""#,
+            br#" { "a" : 1.5e3 , "b" : true , "s" : "p" } "#,
+            Outcome::True,
+        ),
+        (
+            "s == 1",
+            "{\"a\":\"\u{e9}\",\"s\":1}".as_bytes(),
+            Outcome::True,
+        ),
+        (
+            "s == 1",
+            br#"{"a":"\q","s":1}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "s == 1",
+            br#"{"a":"\"s\"","b":1}"#,
+            Outcome::Error(EvalError::MissingRoot),
+        ),
+        (
+            "s == 1",
+            br#"{"a":"\u0041"}"#,
+            Outcome::Error(EvalError::MissingRoot),
+        ),
+        (
+            "s == 1",
+            br#"{"a":1 "s":1}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "s == 1",
+            br#"{"a":01,"s":1}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        // Handed to the lookup, which stops at the number, and `x` isn't what
+        // ends one.
+        (
+            "s == 1",
+            br#"{"s":1x}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        ("s == 1", br#"{"s":"#, Outcome::Error(EvalError::Malformed)),
+        ("has(s)", br#"{"a":[1],"s":{"b":2}}"#, Outcome::True),
+        ("has(s)", br#"{"s" :null}"#, Outcome::True),
+        (
+            "has(s)",
+            br#"{"s":nul}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "has(s)",
+            b"{\"s\":\"\xff\"}",
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            "has(s)",
+            b"{\"s\":\"a\x01\"}",
+            Outcome::Error(EvalError::Malformed),
+        ),
+        // Past 32 bytes a string is searched for its closing quote.
+        (
+            r#"s == "p""#,
+            br#"{"a":"0123456789012345678901234567890123456789 \"s\" \n","s":"p"}"#,
+            Outcome::True,
+        ),
+        (
+            r#"s == "p""#,
+            br#"{"a":"0123456789012345678901234567890123456789 \"s\" \q","s":"p"}"#,
+            Outcome::Error(EvalError::Malformed),
+        ),
+        (
+            r#"s.endsWith("9\"")"#,
+            br#"{"s":"0123456789012345678901234567890123456789\""}"#,
+            Outcome::True,
+        ),
+        (
+            "has(s)",
+            b"{\"s\":\"0123456789012345678901234567890123456789\x01\"}",
+            Outcome::Error(EvalError::Malformed),
+        ),
+    ]);
+}
+
+/// Each case through `eval` and through `eval_record` on a `record::Json`,
+/// and the whole table as one set both ways.
+fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
+    use super::{Options, Program, ProgramSet};
+    use crate::sub::expr::record::Json;
+    let presence = Options {
+        root_presence: true,
+        ..Options::default()
+    };
+    for (text, json, want) in cases {
+        let p = Program::compile_with(text, &presence).expect(text);
+        let on = String::from_utf8_lossy(json);
+        assert_eq!(p.eval(json), *want, "{text} on {on}");
+        assert_eq!(
+            p.eval_record(Json::new(json)),
+            *want,
+            "{text} lazily on {on}"
+        );
+        #[cfg(feature = "expr-cel")]
+        {
+            let cel = Program::compile_cel(text, &presence).expect(text);
+            assert_eq!(cel.eval(json), *want, "{text} on cel's fallback on {on}");
+            assert_eq!(
+                cel.eval_record(Json::new(json)),
+                *want,
+                "{text} lazily on cel's fallback on {on}"
+            );
+        }
+    }
+    let texts: Vec<&str> = cases.iter().map(|&(t, _, _)| t).collect();
+    let set = ProgramSet::compile(&texts, &presence).expect("the set compiles");
+    let (mut one_pass, mut lazy) = (Vec::new(), Vec::new());
+    for (_, json, _) in cases {
+        set.matching(json, &mut one_pass);
+        set.matching_record(Json::new(json), &mut lazy);
+        assert_eq!(one_pass, lazy, "{}", String::from_utf8_lossy(json));
+    }
+}
+
+/// A set fails only for the text that needs a field path past the
+/// `MAX_SET_FIELDS` it holds. Behind filters that fill them, any other text
+/// lowers or is listed as it would be in an empty set.
+#[test]
+fn a_full_set_fails_only_for_a_new_field_path() {
+    use super::{Fallback, MAX_SET_FIELDS, Options, Program, ProgramSet};
+    let full: Vec<String> = (0..MAX_SET_FIELDS)
+        .map(|i| format!(r#"f{i} == "v""#))
+        .collect();
+    let deep = format!("f0{} == 1", ".y".repeat(MAX_SET_FIELDS + 5));
+    // Each row: the text, and the class it's listed under, `None` when it lowers.
+    let rows = [
+        (r#"f0 == "w" || f1 == "v""#, None),
+        ("f0 < f1", Some(ErrorClass::Refused)),
+        ("f0 ==", Some(ErrorClass::Malformed)),
+        (r#"f0 == "\q""#, Some(ErrorClass::Malformed)),
+        (deep.as_str(), Some(ErrorClass::Refused)),
+    ];
+    let members: Vec<String> = (0..MAX_SET_FIELDS)
+        .map(|i| format!(r#""f{i}":"v""#))
+        .collect();
+    let record = format!("{{{}}}", members.join(","));
+    let options = Options::default();
+    for (text, listed) in rows {
+        for lead in [&[][..], &full[..]] {
+            let at = lead.len();
+            let texts: Vec<&str> = lead.iter().map(String::as_str).chain([text]).collect();
+            let set = ProgramSet::compile(&texts, &options).expect(text);
+            let refused: Vec<(usize, ErrorClass)> =
+                set.refused().iter().map(|(i, r)| (*i, r.class)).collect();
+            assert_eq!(
+                refused,
+                listed.map(|c| (at, c)).into_iter().collect::<Vec<_>>()
+            );
+            let mut out = Vec::new();
+            set.matching(record.as_bytes(), &mut out);
+            let alone = Program::compile(text).is_ok_and(|p| p.matches(record.as_bytes()));
+            let want: Vec<usize> = (0..at).chain(alone.then_some(at)).collect();
+            assert_eq!(out, want, "{text} behind {at}");
+        }
+    }
+    let new_field = ["g == 1".to_owned()];
+    let malformed = ["f0 ==".to_owned()];
+    let after = ["g == 1".to_owned(), "f0 == 1".to_owned()];
+    let past = [
+        ([&full[..], &new_field[..]].concat(), 64),
+        ([&malformed[..], &full[..], &new_field[..]].concat(), 65),
+        ([&full[..], &after[..]].concat(), 64),
+    ];
+    let cel = Options {
+        fallback: Fallback::Cel,
+        ..Options::default()
+    };
+    for (texts, index) in past {
+        for options in [&options, &cel] {
+            let error = ProgramSet::compile(&texts, options).expect_err("past the limit");
+            assert_eq!(error.index, index);
+            assert_eq!(error.refusal.why, "more field paths than one program holds");
+            assert_eq!(error.refusal.span, 0..texts[index].len());
+            assert_eq!(error.refusal.class, ErrorClass::Refused);
+            assert_eq!(error.to_string(), error.refusal.to_string());
+        }
+    }
+}
+
+#[test]
+fn lowering_refuses_what_it_cant_run() {
+    use super::{MAX_FIELDS, Program};
+    let wide = (0..=MAX_FIELDS)
+        .map(|i| format!("f{i} == 1"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    // A path past MAX_FIELDS steps is refused before it recurses a step at a time.
+    let long = format!("a{} == 1", ".b".repeat(30_000));
+    let long_has = format!("has(a{})", ".b".repeat(30_000));
+    for text in [
+        r#"host.matches("^prod-")"#,
+        "a < true",
+        "a >= null",
+        "size(a) < true",
+        "int(a) >= null",
+        "has(_table)",
+        "!has(a.b) || has(c)",
+        wide.as_str(),
+        long.as_str(),
+        long_has.as_str(),
+    ] {
+        assert!(Program::compile(text).is_err(), "{text}");
+    }
+    #[cfg(not(feature = "expr-cel"))]
+    {
+        use super::{Fallback, Options, ProgramSet, ValueProgram};
+
+        let options = Options {
+            fallback: Fallback::Cel,
+            ..Options::default()
+        };
+        let why = "Fallback::Cel, which runs only with the expr-cel feature";
+        let refused = Program::compile_with("a == b", &options).expect_err("needs cel");
+        assert_eq!(refused.why, why);
+        let refused = ValueProgram::compile_with("a * b", &options).expect_err("needs cel");
+        assert_eq!(refused.why, why);
+        let set = ProgramSet::compile(&["a == b"], &options).expect("compiles");
+        assert_eq!(set.refused()[0].1.why, why);
+        assert!(Program::compile_with(r#"a == "x""#, &options).is_ok());
+    }
+    for text in ["has(_table)", "! has(  _table  )", "!has(a.b) || has(c)"] {
+        let refusal = Program::compile(text).expect_err(text);
+        assert_eq!(&text[refusal.span.clone()], "has", "{text}: {refusal:?}");
+    }
+    let p = Program::compile(r#"!(a.b == "x" && c.contains("yz")) || d.startsWith("q")"#)
+        .expect("compiles");
+    assert_eq!(
+        p.to_string(),
+        r#"or(not(and(Eq(a.b, Str("x")), memmem(c, "yz"))), prefix(d, "q"))"#
+    );
+    let p = Program::compile("size(a.x) > 3 || 1 == int(b)").expect("compiles");
+    assert_eq!(
+        p.to_string(),
+        "or(Gt(size(a.x), Int(3)), Eq(int(b), Int(1)))"
+    );
+    let v = super::ValueProgram::compile(r#"a.b > 80 ? c + "_x" : a.b == 1"#).expect("compiles");
+    assert_eq!(
+        v.to_string(),
+        r#"cond(Gt(a.b, Int(80)), add(c, Str("_x")), Eq(a.b, Int(1)))"#
+    );
+}
+
+/// A filter refuses a raw object whose last byte but white space isn't `}`,
+/// after the byte order mark the byte entry points skip. Two objects in a row,
+/// a stray comma and any other fault past the next `,`, `}` or `]` are errors
+/// under `Options::whole_record` only, and a read up to the value otherwise.
+/// A value with any other byte after it is an error either way.
+#[test]
+fn a_record_a_parser_rejects_is_an_error_not_a_pass() {
+    use super::{EvalError, Options, Outcome, Program, ProgramSet, ValueProgram};
+
+    let text = r#"a == "x""#;
+    let ends = Program::compile(text).expect(text);
+    let whole = Program::compile_with(text, &Options::default().whole_record(true)).expect(text);
+    let torn = Outcome::Error(EvalError::Malformed);
+    let (yes, missing) = (Outcome::True, Outcome::Error(EvalError::MissingRoot));
+    // The record, what a read to the closing brace gives, and what a whole check gives.
+    let rows: &[(&[u8], Outcome, Outcome)] = &[
+        (br#"{"a":"x"}"#, yes, yes),
+        (b" {\"a\":\"x\"}\r\n", yes, yes),
+        (b"\xEF\xBB\xBF{\"a\":\"x\"}", yes, yes),
+        (br#"{"a":"x",}"#, yes, torn),
+        (br#"{"a":"x" "b":1}"#, torn, torn),
+        (br#"{"a":"x""#, torn, torn),
+        (br#"{"a":"x","#, torn, torn),
+        (br#"{"a":"x"} trailing"#, torn, torn),
+        (br#"{"a":"x"}{"a":"x"}"#, yes, torn),
+        (b"\0{\"a\":\"x\"}", missing, torn),
+        (b"{\"a\":\"x\",\"b\":\"\xff\"}", yes, torn),
+    ];
+    for (record, by_ends, by_whole) in rows {
+        let shown = String::from_utf8_lossy(record);
+        assert_eq!(&ends.eval(record), by_ends, "{shown}");
+        assert_eq!(&whole.eval(record), by_whole, "whole {shown}");
+        assert_eq!(ends.matches(record), *by_ends == yes, "{shown}");
+    }
+
+    let set = ProgramSet::compile(&[text, r#"a != "y""#], &Options::default()).expect("set");
+    let mut out = Vec::new();
+    set.matching(br#"{"a":"x"}"#, &mut out);
+    assert_eq!(out, [0, 1]);
+    set.matching(br#"{"a":"x""#, &mut out);
+    assert!(out.is_empty(), "{out:?}");
+
+    let value = ValueProgram::compile("a").expect("a");
+    assert_eq!(
+        value.eval(br#"{"a":"x"}"#),
+        Ok(crate::sub::core::Value::Str("x".into()))
+    );
+    assert_eq!(value.eval(br#"{"a":"x""#), Err(EvalError::Malformed));
+}

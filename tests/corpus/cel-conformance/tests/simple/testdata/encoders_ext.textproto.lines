@@ -1,0 +1,4 @@
+base64.encode(b'hello')
+base64.decode('aGVsbG8=')
+base64.decode('aGVsbG8')
+base64.decode(base64.encode(b'Hello World!'))

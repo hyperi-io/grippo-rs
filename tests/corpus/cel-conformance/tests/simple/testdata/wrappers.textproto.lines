@@ -1,0 +1,51 @@
+TestAllTypes{single_any: google.protobuf.BoolValue{value: true}}.single_any
+TestAllTypes{single_value: google.protobuf.BoolValue{value: true}}.single_value
+TestAllTypes{single_bool_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.Int32Value{value: 1}}.single_any
+TestAllTypes{single_value: google.protobuf.Int32Value{value: 1}}.single_value
+TestAllTypes{single_int32_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.Int64Value{value: 1}}.single_any
+TestAllTypes{single_value: google.protobuf.Int64Value{value: 1}}.single_value
+TestAllTypes{single_value: google.protobuf.Int64Value{value: 9223372036854775807}}.single_value
+TestAllTypes{single_int64_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.UInt32Value{value: 1u}}.single_any
+TestAllTypes{single_value: google.protobuf.UInt32Value{value: 1u}}.single_value
+TestAllTypes{single_uint32_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.UInt64Value{value: 1u}}.single_any
+TestAllTypes{single_value: google.protobuf.UInt64Value{value: 1u}}.single_value
+TestAllTypes{single_value: google.protobuf.UInt64Value{value: 18446744073709551615u}}.single_value
+TestAllTypes{single_uint64_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.FloatValue{value: 1.0}}.single_any
+TestAllTypes{single_value: google.protobuf.FloatValue{value: 1.0}}.single_value
+TestAllTypes{single_float_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.DoubleValue{value: 1.0}}.single_any
+TestAllTypes{single_value: google.protobuf.DoubleValue{value: 1.0}}.single_value
+TestAllTypes{single_double_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.BytesValue{value: b'foo'}}.single_any
+TestAllTypes{single_value: google.protobuf.BytesValue{value: b'foo'}}.single_value
+TestAllTypes{single_bytes_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: google.protobuf.StringValue{value: 'foo'}}.single_any
+TestAllTypes{single_value: google.protobuf.StringValue{value: 'foo'}}.single_value
+TestAllTypes{single_string_wrapper: null} == TestAllTypes{}
+TestAllTypes{single_any: TestAllTypes{}.single_value}.single_any
+TestAllTypes{single_any: []}.single_any
+TestAllTypes{single_any: {}}.single_any
+TestAllTypes{single_value: google.protobuf.FieldMask{paths: ['foo', 'bar']}}.single_value
+TestAllTypes{single_value: duration('1000000s')}.single_value
+google.protobuf.Duration{seconds: 315576000000, nanos: 999999999}
+google.protobuf.Duration{seconds: -315576000000, nanos: -999999999}
+google.protobuf.Duration{seconds: 315576000001}
+google.protobuf.Duration{seconds: -315576000001}
+google.protobuf.Duration{nanos: 1000000000}
+google.protobuf.Duration{nanos: -1000000000}
+google.protobuf.Duration{seconds: 1, nanos: -1}
+google.protobuf.Duration{seconds: -1, nanos: 1}
+TestAllTypes{single_value: timestamp('9999-12-31T23:59:59.999999999Z')}.single_value
+google.protobuf.Timestamp{seconds: 253402300799, nanos: 999999999}
+google.protobuf.Timestamp{seconds: -62135596800, nanos: 0}
+google.protobuf.Timestamp{seconds: 253402300800}
+google.protobuf.Timestamp{seconds: -62135596801}
+google.protobuf.Timestamp{nanos: 1000000000}
+google.protobuf.Timestamp{nanos: -1}
+google.protobuf.Timestamp{seconds: -1, nanos: -1}
+TestAllTypes{single_value: google.protobuf.Empty{}}.single_value

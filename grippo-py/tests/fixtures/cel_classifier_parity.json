@@ -1,0 +1,33 @@
+{
+  "_comment": "Shared test corpus for the CEL classifier. The Python classifier in dfe_engine.cel.classify and the Rust classifier in scalo-rs src/transport/filter/classify.rs MUST agree on every entry. A copy of this file lives in dfe-engine at tests/fixtures/cel_classifier_parity.json — keep them identical.",
+  "_columns": "expression: input. tier: 1 when grippo lowers the expression, else 2, or 3 for a restricted call. fields: sorted field references for Tier 2/3.",
+  "cases": [
+    { "expression": "has(_table)", "tier": 1 },
+    { "expression": "has(metadata.source)", "tier": 1 },
+    { "expression": "  has( _internal )  ", "tier": 1 },
+    { "expression": "!has(_internal)", "tier": 1 },
+    { "expression": "! has(  _table  )", "tier": 1 },
+    { "expression": "source == \"internal\"", "tier": 1 },
+    { "expression": "source != \"external\"", "tier": 1 },
+    { "expression": "host.startsWith(\"prod-\")", "tier": 1 },
+    { "expression": "host.endsWith(\".internal\")", "tier": 1 },
+    { "expression": "message.contains(\"error\")", "tier": 1 },
+    { "expression": "metadata.host.startsWith(\"db-\")", "tier": 1 },
+    { "expression": "path == \"C:\\\\temp\"", "tier": 1 },
+    { "expression": "msg == \"a\\\"b\"", "tier": 1 },
+
+    { "expression": "severity > 3", "tier": 1 },
+    { "expression": "severity > 3 && source != \"internal\"", "tier": 1 },
+    { "expression": "size(tags) > 0", "tier": 1 },
+    { "expression": "user.role == admin_role", "tier": 2, "fields": ["user.role", "admin_role"] },
+    { "expression": "count >= 10 || count <= 1", "tier": 1 },
+    { "expression": "field == \"value with == in it\"", "tier": 1 },
+
+    { "expression": "host.matches(\"^prod-.*$\")", "tier": 3, "fields": ["host"] },
+    { "expression": "tags.exists(t, t == \"hot\")", "tier": 3, "fields": ["tags"] },
+    { "expression": "items.all(i, i.size > 0)", "tier": 3, "fields": ["items"] },
+    { "expression": "tags.filter(t, t.startsWith(\"prod\")).size() > 0", "tier": 3, "fields": ["tags"] },
+    { "expression": "timestamp(created_at) > timestamp(\"2026-01-01\")", "tier": 3, "fields": ["created_at"] },
+    { "expression": "duration(\"5m\") > duration(\"1m\")", "tier": 3, "fields": [] }
+  ]
+}

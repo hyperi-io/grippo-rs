@@ -1,0 +1,151 @@
+google.protobuf.Int32Value{value: -123}
+google.protobuf.Int32Value{value: -123}.value
+google.protobuf.Int32Value{}
+x
+TestAllTypes{single_int32_wrapper: 432}
+TestAllTypes{single_int32_wrapper: 0}
+TestAllTypes{single_int32_wrapper: 2147483647}
+TestAllTypes{single_int32_wrapper: -2147483648}
+TestAllTypes{single_int32_wrapper: 12345678900}
+TestAllTypes{single_int32_wrapper: 642}.single_int32_wrapper
+TestAllTypes{single_int32_wrapper: 0}.single_int32_wrapper
+TestAllTypes{}.single_int32_wrapper
+TestAllTypes{single_int32_wrapper: -975}
+TestAllTypes{single_int32_wrapper: -998877665544332211}
+google.protobuf.Int64Value{value: -123}
+google.protobuf.Int64Value{value: -123}.value
+google.protobuf.Int64Value{}
+TestAllTypes{single_int64_wrapper: 432}
+TestAllTypes{single_int64_wrapper: 0}
+TestAllTypes{single_int64_wrapper: -975}
+google.protobuf.UInt32Value{value: 123u}
+google.protobuf.UInt32Value{value: 123u}.value
+google.protobuf.UInt32Value{}
+TestAllTypes{single_uint32_wrapper: 432u}
+TestAllTypes{single_uint32_wrapper: 0u}
+TestAllTypes{single_uint32_wrapper: 4294967295u}
+TestAllTypes{single_uint32_wrapper: 6111222333u}
+TestAllTypes{single_uint32_wrapper: 975u}
+TestAllTypes{single_uint32_wrapper: 258u}.single_uint32_wrapper
+TestAllTypes{single_uint32_wrapper: 0u}.single_uint32_wrapper
+TestAllTypes{}.single_uint32_wrapper
+google.protobuf.UInt64Value{value: 123u}
+google.protobuf.UInt64Value{value: 123u}.value
+google.protobuf.UInt64Value{}
+TestAllTypes{single_uint64_wrapper: 432u}
+TestAllTypes{single_uint64_wrapper: 0u}
+TestAllTypes{single_uint64_wrapper: 975u}
+TestAllTypes{single_uint64_wrapper: 5123123123u}.single_uint64_wrapper
+TestAllTypes{single_uint64_wrapper: 0u}.single_uint64_wrapper
+TestAllTypes{}.single_uint64_wrapper
+google.protobuf.FloatValue{value: -1.5e3}
+google.protobuf.FloatValue{value: 1.333} == 1.333
+google.protobuf.FloatValue{value: 3.1416}.value
+google.protobuf.FloatValue{}
+TestAllTypes{single_float_wrapper: 86.75}
+TestAllTypes{single_float_wrapper: 0.0}
+TestAllTypes{single_float_wrapper: 1e-40}
+TestAllTypes{single_float_wrapper: 1e-50}
+TestAllTypes{single_float_wrapper: 1.4e55}
+TestAllTypes{single_float_wrapper: -12.375}.single_float_wrapper
+TestAllTypes{single_float_wrapper: 0.0}.single_float_wrapper
+TestAllTypes{}.single_float_wrapper
+TestAllTypes{single_float_wrapper: -9.75}
+TestAllTypes{single_float_wrapper: -9.9e-100}
+TestAllTypes{single_float_wrapper: -9.9e100}
+TestAllTypes{single_float_wrapper: 64.25}.single_float_wrapper
+google.protobuf.DoubleValue{value: -1.5e3}
+google.protobuf.DoubleValue{value: 3.1416}.value
+google.protobuf.DoubleValue{}
+TestAllTypes{single_double_wrapper: 86.75}
+TestAllTypes{single_double_wrapper: 0.0}
+TestAllTypes{single_double_wrapper: 1.4e55}
+TestAllTypes{single_double_wrapper: -12.375}.single_double_wrapper
+TestAllTypes{}.single_double_wrapper
+TestAllTypes{single_double_wrapper: -9.75}
+TestAllTypes{single_double_wrapper: -9.9e100}
+TestAllTypes{single_double_wrapper: 64.25}.single_double_wrapper
+TestAllTypes{single_double_wrapper: 0.0}.single_double_wrapper
+google.protobuf.BoolValue{value: true}
+google.protobuf.BoolValue{value: true}.value
+google.protobuf.BoolValue{}
+TestAllTypes{single_bool_wrapper: true}
+TestAllTypes{single_bool_wrapper: false}
+google.protobuf.StringValue{value: 'foo'}
+google.protobuf.StringValue{value: 'foo'}.value
+google.protobuf.StringValue{}
+google.protobuf.StringValue{value: 'flambé'}
+TestAllTypes{single_string_wrapper: 'baz'}
+TestAllTypes{single_string_wrapper: ''}
+TestAllTypes{single_string_wrapper: 'bletch'}
+google.protobuf.BytesValue{value: b'foo\123'}
+google.protobuf.BytesValue{value: b'foo'}.value
+google.protobuf.BytesValue{}
+google.protobuf.BytesValue{value: b'flambé'}
+TestAllTypes{single_bytes_wrapper: b'baz'}
+TestAllTypes{single_bytes_wrapper: b''}
+TestAllTypes{single_bytes_wrapper: b'bletch'}
+google.protobuf.ListValue{values: [3.0, 'foo', null]}
+google.protobuf.ListValue{values: [3.0, 'foo', null]}.values
+google.protobuf.ListValue{values: []}
+TestAllTypes{list_value: [1.0, 'one']}
+TestAllTypes{list_value: []}
+TestAllTypes{list_value: [1.0, 'one']}.list_value
+TestAllTypes{list_value: []}.list_value
+TestAllTypes{}.list_value
+google.protobuf.Struct{fields: {'uno': 1.0, 'dos': 2.0}}
+google.protobuf.Struct{fields: {'uno': 1.0, 'dos': 2.0}}.fields
+google.protobuf.Struct{fields: {}}
+TestAllTypes{single_struct: {'un': 1.0, 'deux': 2.0}}
+TestAllTypes{single_struct: {}}
+TestAllTypes{single_struct: {1: 'uno'}}
+TestAllTypes{single_struct: {'one': 1.0}}.single_struct
+TestAllTypes{single_struct: {}}.single_struct
+TestAllTypes{}.single_struct
+Value{null_value: NullValue.NULL_VALUE}
+Value{null_value: NullValue.NULL_VALUE}.null_value
+google.protobuf.Value{}
+TestAllTypes{single_value: null}
+TestAllTypes{single_value: null}.single_value
+TestAllTypes{}.single_value
+google.protobuf.Value{number_value: 12.5}
+google.protobuf.Value{number_value: 12.5}.number_value
+google.protobuf.Value{number_value: 0.0}
+TestAllTypes{single_value: 7e23}
+TestAllTypes{single_value: 0.0}
+TestAllTypes{single_value: 7e23}.single_value
+TestAllTypes{single_value: 0.0}.single_value
+google.protobuf.Value{string_value: 'foo'}
+google.protobuf.Value{string_value: 'foo'}.string_value
+google.protobuf.Value{string_value: ''}
+TestAllTypes{single_value: 'baz'}
+TestAllTypes{single_value: ''}
+TestAllTypes{single_value: 'bletch'}.single_value
+TestAllTypes{single_value: ''}.single_value
+google.protobuf.Value{bool_value: true}
+google.protobuf.Value{bool_value: true}.bool_value
+google.protobuf.Value{bool_value: false}
+TestAllTypes{single_value: true}
+TestAllTypes{single_value: false}
+TestAllTypes{single_value: true}.single_value
+TestAllTypes{single_value: false}.single_value
+google.protobuf.Value{struct_value: {'a': 1.0, 'b': 'two'}}
+google.protobuf.Value{struct_value: {'a': 1.0, 'b': 'two'}}.struct_value
+google.protobuf.Value{struct_value: {}}
+TestAllTypes{single_value: {'un': 1.0, 'deux': 2.0}}
+TestAllTypes{single_value: {}}
+TestAllTypes{single_value: {'i': true}}.single_value
+TestAllTypes{single_value: {}}.single_value
+google.protobuf.Value{list_value: ['a', 3.0]}
+google.protobuf.Value{list_value: []}.list_value
+google.protobuf.Value{list_value: []}
+TestAllTypes{single_value: ['un', 1.0]}
+TestAllTypes{single_value: []}
+TestAllTypes{single_value: ['i', true]}.single_value
+TestAllTypes{single_value: []}.single_value
+google.protobuf.Any{type_url: 'type.googleapis.com/cel.expr.conformance.proto2.TestAllTypes', value: b'\x08\x96\x01'}
+google.protobuf.Any{type_url: 'type.googleapis.com/cel.expr.conformance.proto2.TestAllTypes', value: b'\x08\x96\x01'}.type_url
+google.protobuf.Any{}
+TestAllTypes{single_any: TestAllTypes{single_int32: 150}}
+TestAllTypes{single_any: TestAllTypes{single_int32: 150}}.single_any
+TestAllTypes{single_any: [{'almost': 'done'}]}.single_any

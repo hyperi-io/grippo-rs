@@ -1,0 +1,479 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/set.rs
+// Purpose:   Many CEL filters over one record, sharing field reads
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! Many lowered filters run over one record at once: each field the set reads
+//! is read once, and every `field == "literal"` on one field is one hash
+//! lookup.
+
+use std::fmt;
+
+#[cfg(feature = "expr-cel")]
+use crate::sub::core::ErrorClass;
+use crate::sub::core::{Classify, Value};
+
+use crate::sub::expr::json::{Compare, LiteralIndex, Path as JsonPath, Scalar};
+use crate::sub::expr::record::{Json, ReadsBuilder, Record, Stage};
+
+#[cfg(feature = "expr-cel")]
+use super::fallback::CelProgram;
+use super::parse::{self, Cmp, Lit, Refusal};
+#[cfg(not(feature = "expr-cel"))]
+use super::program::no_cel;
+use super::program::{
+    At, Fallback, Frame, Leaf, Lower, Node, Options, Outcome, Program, Roots, with_parse_errors,
+};
+
+/// The most distinct field paths, prefixes included, one set reads.
+pub const MAX_SET_FIELDS: usize = 64;
+
+/// The text that took a [`ProgramSet`] past [`MAX_SET_FIELDS`] field paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetError {
+    /// The text's place in the texts.
+    pub index: usize,
+    /// The refusal, its span in that text.
+    pub refusal: Refusal,
+}
+
+impl Classify for SetError {
+    fn class(&self) -> crate::sub::core::ErrorClass {
+        self.refusal.class
+    }
+}
+
+impl fmt::Display for SetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.refusal.fmt(f)
+    }
+}
+
+impl std::error::Error for SetError {}
+
+/// Many CEL filters lowered together over one table of field reads.
+#[derive(Debug)]
+pub struct ProgramSet {
+    filter: Program,
+    /// The filters no index answers, by position, in order.
+    residual: Vec<(usize, Node)>,
+    /// The slot each path of `literals` is read from, in its order.
+    index: Vec<usize>,
+    /// The `field == "literal"` filters, a row each in position order.
+    literals: LiteralIndex,
+    /// The filter each row of `literals` stands for, ascending.
+    row_filter: Vec<usize>,
+    /// Every index and filter [`ProgramSet::first`] may ask, lowest
+    /// position first, each with the lowest filter it can give.
+    sources: Vec<(usize, Source)>,
+    /// The index each path of the one-pass read feeds, where every filter
+    /// is an index row and the frame adds nothing to the read.
+    plain: Option<Box<[(usize, usize)]>>,
+    /// The filters that refused, by position, and why.
+    refused: Vec<(usize, Refusal)>,
+    /// The filters cel runs, by position.
+    #[cfg(feature = "expr-cel")]
+    cel: Vec<(usize, CelProgram)>,
+}
+
+/// Where [`ProgramSet::first`] takes a filter's answer from.
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Index(usize),
+    Residual(usize),
+    #[cfg(feature = "expr-cel")]
+    Cel(usize),
+}
+
+impl ProgramSet {
+    /// Lowers each of `texts` into one set. A text that refuses is left out
+    /// and listed by [`ProgramSet::refused`], so the caller runs its
+    /// interpreter for that one. Under [`Fallback::Cel`] cel runs it
+    /// instead, and only a text cel can't compile is listed.
+    ///
+    /// # Errors
+    ///
+    /// A [`SetError`] naming the text that took the set past
+    /// [`MAX_SET_FIELDS`] paths.
+    pub fn compile<S: AsRef<str>>(texts: &[S], options: &Options) -> Result<Self, SetError> {
+        let mut lower = Lower::new(options, 0, MAX_SET_FIELDS);
+        let mut roots = Vec::with_capacity(texts.len());
+        let mut refused = Vec::new();
+        #[cfg(feature = "expr-cel")]
+        let mut cel = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let text = text.as_ref();
+            lower.len = text.len();
+            let slots_before = lower.slots.len();
+            let reads_before = lower.read.len();
+            let probes_before = lower.probes.len();
+            let unprobed_before = lower.unprobed.len();
+            match parse::parse(text).and_then(|ast| lower.node(ast)) {
+                Ok(node) => roots.push(Some(node)),
+                Err(refusal) if lower.full => return Err(SetError { index: i, refusal }),
+                Err(r) => {
+                    lower.slots.truncate(slots_before);
+                    lower.read.truncate(reads_before);
+                    lower.probes.truncate(probes_before);
+                    lower.unprobed.truncate(unprobed_before);
+                    roots.push(None);
+                    #[cfg(feature = "expr-cel")]
+                    let r = match options.fallback {
+                        Fallback::Cel if r.class == ErrorClass::Refused => {
+                            match CelProgram::compile(text, options) {
+                                Ok(program) => {
+                                    cel.push((i, program));
+                                    continue;
+                                }
+                                Err(r) => r,
+                            }
+                        }
+                        _ => with_parse_errors(text, options, r),
+                    };
+                    #[cfg(not(feature = "expr-cel"))]
+                    let r = match options.fallback {
+                        Fallback::Cel => no_cel(text, r),
+                        _ => with_parse_errors(text, options, r),
+                    };
+                    refused.push((i, r));
+                }
+            }
+        }
+        let filter = Program::from_lower(lower);
+        let mut index: Vec<usize> = Vec::new();
+        let mut rows: Vec<(JsonPath, String, Compare)> = Vec::new();
+        let mut row_filter = Vec::new();
+        let mut residual = Vec::new();
+        let mut sources = Vec::new();
+        for (id, root) in roots.into_iter().enumerate() {
+            match root {
+                // The index finds rows by key path, so it holds one slot a path:
+                // a second slot of that path, `a["b"]` beside a dotted `a.b`,
+                // is residual.
+                Some(Node::Leaf(Leaf::Cmp {
+                    slot,
+                    op: Cmp::Eq,
+                    lit: Lit::Str(want),
+                    ..
+                })) if let Ok(path) = JsonPath::from_keys(filter.keys(slot).iter().cloned())
+                    && index
+                        .iter()
+                        .all(|&s| s == slot || filter.keys(s) != filter.keys(slot)) =>
+                {
+                    if !index.contains(&slot) {
+                        sources.push((id, Source::Index(index.len())));
+                        index.push(slot);
+                    }
+                    rows.push((path, want, Compare::Str));
+                    row_filter.push(id);
+                }
+                Some(node) => {
+                    sources.push((id, Source::Residual(residual.len())));
+                    residual.push((id, node));
+                }
+                None => {}
+            }
+        }
+        #[cfg(feature = "expr-cel")]
+        sources.extend(
+            cel.iter()
+                .enumerate()
+                .map(|(i, (id, _))| (*id, Source::Cel(i))),
+        );
+        sources.sort_by_key(|&(low, _)| low);
+        #[cfg(feature = "expr-cel")]
+        let no_cel = cel.is_empty();
+        #[cfg(not(feature = "expr-cel"))]
+        let no_cel = true;
+        let plain = filter
+            .plain_places()
+            .filter(|places| residual.is_empty() && no_cel && places.len() == index.len())
+            .and_then(|places| {
+                places
+                    .iter()
+                    .map(|slot| {
+                        let at = index.iter().position(|s| s == slot)?;
+                        let low = sources.iter().find_map(|&(low, source)| {
+                            matches!(source, Source::Index(i) if i == at).then_some(low)
+                        })?;
+                        Some((at, low))
+                    })
+                    .collect::<Option<Box<[(usize, usize)]>>>()
+            });
+        Ok(Self {
+            plain,
+            filter,
+            residual,
+            index,
+            literals: LiteralIndex::new(rows),
+            row_filter,
+            sources,
+            refused,
+            #[cfg(feature = "expr-cel")]
+            cel,
+        })
+    }
+
+    /// The filters that refused, by their position in the texts, and why.
+    #[must_use]
+    pub fn refused(&self) -> &[(usize, Refusal)] {
+        &self.refused
+    }
+
+    /// Whether raw JSON is read for the indexes with no frame.
+    #[cfg(all(test, feature = "expr-cel"))]
+    pub(super) const fn reads_plain(&self) -> bool {
+        self.plain.is_some()
+    }
+
+    /// Every filter true on `json`, by position, in order, into `out`.
+    /// `out` is cleared first. A refused filter is never listed. Every field
+    /// the set reads is found in one pass.
+    pub fn matching(&self, json: &[u8], out: &mut Vec<usize>) {
+        self.matching_record(Json::new(Json::without_bom(json)), out);
+    }
+
+    /// [`ProgramSet::matching`] over `record`: raw JSON, a raw line or the
+    /// fields a parser chain wrote.
+    pub fn matching_record<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<usize>) {
+        if self.filter.torn(record) {
+            out.clear();
+            return;
+        }
+        if let Some(index_of) = &self.plain
+            && Program::reads_at_once(record)
+        {
+            return self.matching_plain(record, index_of, out);
+        }
+        self.filter.in_frame::<R, _>(|frame| {
+            self.filter.prefill(record, frame);
+            self.collect(&mut { record }, frame, out);
+        });
+    }
+
+    /// [`ProgramSet::matching_record`] with each index asked from the
+    /// one-pass read, `index_of` giving each path's index.
+    fn matching_plain<'a, R: Record<'a>>(
+        &self,
+        record: R,
+        index_of: &[(usize, usize)],
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        let mut lists = 0;
+        self.filter.read_all(record, |p, got| {
+            if let Ok(at) = got
+                && let Ok(Some(Value::Str(s))) = record.scalar(at)
+            {
+                self.literals
+                    .rows_for(index_of[p].0, Scalar::Str(&s), |rows| {
+                        if let [row] = *rows {
+                            out.push(self.row_filter[row]);
+                        } else {
+                            out.extend(rows.iter().map(|&row| self.row_filter[row]));
+                        }
+                        lists += 1;
+                    });
+            }
+        });
+        match (lists, &mut out[..]) {
+            (0 | 1, _) => {}
+            (_, [a, b]) => {
+                if *a > *b {
+                    std::mem::swap(a, b);
+                }
+            }
+            _ => out.sort_unstable(),
+        }
+    }
+
+    /// [`ProgramSet::compile`], with every path the set reads added to
+    /// `builder`, so a [`Stage`] of the set it builds serves
+    /// [`ProgramSet::matching_in`] and reads each path once for every
+    /// consumer compiled into it.
+    ///
+    /// # Errors
+    ///
+    /// As [`ProgramSet::compile`].
+    pub fn compile_in<S: AsRef<str>>(
+        texts: &[S],
+        options: &Options,
+        builder: &mut ReadsBuilder,
+    ) -> Result<Self, SetError> {
+        let mut set = Self::compile(texts, options)?;
+        set.filter.share(builder);
+        Ok(set)
+    }
+
+    /// [`ProgramSet::matching`] over the record `stage` reads, its fields
+    /// read through the stage. A stage of a set this one wasn't compiled into
+    /// with [`ProgramSet::compile_in`] reads the record as
+    /// [`ProgramSet::matching_record`] does.
+    pub fn matching_in<'a, R: Record<'a>>(
+        &self,
+        stage: &mut Stage<'_, 'a, R>,
+        out: &mut Vec<usize>,
+    ) {
+        let record = stage.record();
+        if self.filter.torn(record) {
+            out.clear();
+            return;
+        }
+        self.filter.in_frame::<R, _>(|frame| {
+            if let Some(mut stage) = self.filter.staged(stage) {
+                self.filter.fill_staged(&mut stage, frame);
+                self.collect(&mut stage, frame, out);
+            } else {
+                self.filter.prefill(record, frame);
+                self.collect(&mut { record }, frame, out);
+            }
+        });
+    }
+
+    fn collect<'a, S: Roots<'a>>(
+        &self,
+        record: &mut S,
+        frame: &mut Frame<At<'a, S>>,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        // Each list below is ascending, so one list alone needs no sort.
+        let mut lists = 0;
+        for at in 0..self.index.len() {
+            self.hits(at, record, frame, |rows| {
+                out.extend(rows.iter().map(|&row| self.row_filter[row]));
+                lists += 1;
+            });
+        }
+        let before = out.len();
+        for (id, node) in &self.residual {
+            if self.filter.node(node, record, frame) == Outcome::True {
+                out.push(*id);
+            }
+        }
+        lists += usize::from(out.len() > before);
+        #[cfg(feature = "expr-cel")]
+        {
+            let before = out.len();
+            for (id, program) in &self.cel {
+                if program.outcome(record.record()) == Outcome::True {
+                    out.push(*id);
+                }
+            }
+            lists += usize::from(out.len() > before);
+        }
+        if lists > 1 {
+            out.sort_unstable();
+        }
+    }
+
+    /// The filters `index` gives for the value in its slot, if any.
+    fn hits<'a, 's, S: Roots<'a>>(
+        &'s self,
+        at: usize,
+        record: &mut S,
+        frame: &mut Frame<At<'a, S>>,
+        rows: impl FnMut(&'s [usize]),
+    ) {
+        if let Ok(Some(Value::Str(s))) = self.filter.scalar(self.index[at], record, frame) {
+            self.literals.rows_for(at, Scalar::Str(&s), rows);
+        }
+    }
+
+    /// The first filter true on `json`, by position: what
+    /// [`ProgramSet::matching`] lists first, `None` when it lists none.
+    ///
+    /// The indexes and filters run lowest position first, and the run stops
+    /// once no later one can give a lower position. That saves filter work,
+    /// not reads: raw JSON has every field the set reads filled in one pass
+    /// before the first filter runs. A record read a field at a time reads
+    /// only the fields the run reaches.
+    #[must_use]
+    pub fn first(&self, json: &[u8]) -> Option<usize> {
+        self.first_record(Json::new(Json::without_bom(json)))
+    }
+
+    /// [`ProgramSet::first`] over `record`: raw JSON, a raw line or the
+    /// fields a parser chain wrote.
+    #[must_use]
+    pub fn first_record<'a, R: Record<'a>>(&self, record: R) -> Option<usize> {
+        if self.filter.torn(record) {
+            return None;
+        }
+        if let Some(index_of) = &self.plain
+            && Program::reads_at_once(record)
+        {
+            return self.first_plain(record, index_of);
+        }
+        self.filter.in_frame::<R, _>(|frame| {
+            // Raw JSON is read in the one pass `matching` reads, since a
+            // field read alone can differ from it on a broken record.
+            self.filter.prefill(record, frame);
+            self.first_in(&mut { record }, frame)
+        })
+    }
+
+    /// [`ProgramSet::first_record`] with each index asked from the one-pass
+    /// read, `index_of` giving each path's index and its lowest filter.
+    fn first_plain<'a, R: Record<'a>>(
+        &self,
+        record: R,
+        index_of: &[(usize, usize)],
+    ) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        self.filter.read_all(record, |p, got| {
+            let (index, low) = index_of[p];
+            // An index whose lowest filter can't beat the best so far isn't asked.
+            if best.is_none_or(|b| b > low)
+                && let Ok(at) = got
+                && let Ok(Some(Value::Str(s))) = record.scalar(at)
+            {
+                self.literals.rows_for(index, Scalar::Str(&s), |rows| {
+                    if let Some(&row) = rows.first() {
+                        let id = self.row_filter[row];
+                        best = Some(best.map_or(id, |b| b.min(id)));
+                    }
+                });
+            }
+        });
+        best
+    }
+
+    fn first_in<'a, S: Roots<'a>>(
+        &self,
+        record: &mut S,
+        frame: &mut Frame<At<'a, S>>,
+    ) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for &(low, source) in &self.sources {
+            if best.is_some_and(|b| b <= low) {
+                break;
+            }
+            // A filter run on its own is `low`, the lowest any later source
+            // gives, so a true one ends the run.
+            match source {
+                Source::Index(i) => self.hits(i, record, frame, |rows| {
+                    if let Some(&row) = rows.first() {
+                        let id = self.row_filter[row];
+                        best = Some(best.map_or(id, |b| b.min(id)));
+                    }
+                }),
+                Source::Residual(i) => {
+                    if self.filter.node(&self.residual[i].1, record, frame) == Outcome::True {
+                        return Some(low);
+                    }
+                }
+                #[cfg(feature = "expr-cel")]
+                Source::Cel(i) => {
+                    if self.cel[i].1.outcome(record.record()) == Outcome::True {
+                        return Some(low);
+                    }
+                }
+            }
+        }
+        best
+    }
+}

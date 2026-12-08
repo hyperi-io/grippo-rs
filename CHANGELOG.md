@@ -1,0 +1,134 @@
+# Changelog
+
+Rendered by CI and committed back at the end of a release -- do not edit by
+hand. Release notes also appear on the GitHub Releases page, one per tag.
+
+## [0.3.1](https://github.com/hyperi-io/grippo-rs/compare/v0.3.0...v0.3.1) (2026-12-04)
+
+### Bug Fixes
+
+* fail closed when a layer path holds multiple values ([605e8df](https://github.com/hyperi-io/grippo-rs/commit/605e8df881902e4e1f1c440b8e922365047f955e))
+
+## [0.3.0](https://github.com/hyperi-io/grippo-rs/compare/v0.2.4...v0.3.0) (2026-12-04)
+
+### Features
+
+* read PCRE2, JavaScript, Python and sed forms ([7b6cf17](https://github.com/hyperi-io/grippo-rs/commit/7b6cf174717c8653805141388d57ca95d6859638))
+* read Python regex patterns ([9f0e88f](https://github.com/hyperi-io/grippo-rs/commit/9f0e88f69af3538e20472d2e05c7f50eb0eda9c3))
+* read regex patterns in Java's dialect ([c9b4098](https://github.com/hyperi-io/grippo-rs/commit/c9b409837fe8cabe20ea2e78e097cdeb7f9f6e66))
+
+### Bug Fixes
+
+* add grok options for a wide IPV6 zone and atomic NUMBER ([18c091e](https://github.com/hyperi-io/grippo-rs/commit/18c091e7ff813bd4ae6b6d43235f092f52488bfe))
+* add server and Windows logs to the corpus ([d60d74f](https://github.com/hyperi-io/grippo-rs/commit/d60d74fc6b16a433fea89d050403fa7c2e779fab))
+* add str forms of find, captures and split ([3283dd6](https://github.com/hyperi-io/grippo-rs/commit/3283dd6e1e582503b14033a481ebcccf75ce24b5))
+* build cost tests on non-x86_64 targets ([fe54b35](https://github.com/hyperi-io/grippo-rs/commit/fe54b3580df9c2ee5850a2760a0df1f03666213e))
+* build grippo-py wheels for Intel Macs ([66efdc8](https://github.com/hyperi-io/grippo-rs/commit/66efdc889b5be9ab6aac3f85ba96fab15477e8bb))
+* compile scrub rules once for multiple policies ([24e0e39](https://github.com/hyperi-io/grippo-rs/commit/24e0e398c6192a8cc92ecbccecc424534514639d))
+* count budget units in the grok cost test ([68dfd19](https://github.com/hyperi-io/grippo-rs/commit/68dfd19e302c4a8ce2d89923f340ce667c729f98))
+* count grok corpus cost in work units ([adfd832](https://github.com/hyperi-io/grippo-rs/commit/adfd8320dbab5e04a2906d84184955b7f3f3e389))
+* count instructions on application workloads ([a736c1f](https://github.com/hyperi-io/grippo-rs/commit/a736c1f7ed3da1ebafe54122dff9fac3a220c5f5))
+* expect no explain price off x86_64 ([e3e3ae5](https://github.com/hyperi-io/grippo-rs/commit/e3e3ae5f191cc716dff0354530a47ab998a16f3c))
+* expose CSV keys, read JSON roots and keep XML text ([7d4494a](https://github.com/hyperi-io/grippo-rs/commit/7d4494aa11472435c8df065b37cd399ef90143ae))
+* frame streams with grippo::io, sync by default and tokio opt-in ([b6df2aa](https://github.com/hyperi-io/grippo-rs/commit/b6df2aaff47ed7b7920c6a059a225d3d21237db5))
+* keep scrubbed text and match non-ASCII text ([874f6d0](https://github.com/hyperi-io/grippo-rs/commit/874f6d0df28885640de32ec70df520e3ab7c9e9a))
+* let Python classify CEL as Rust does ([00fc73c](https://github.com/hyperi-io/grippo-rs/commit/00fc73c245ecd4a7e559369ed6bd08991af7d5f0))
+* let the instruction-count examples pass clippy ([a7a7e2c](https://github.com/hyperi-io/grippo-rs/commit/a7a7e2c138cfaee5a38975a8296e10130b0da0a6))
+* mask credentials with Unicode separators, escapes and colour codes ([4aab0de](https://github.com/hyperi-io/grippo-rs/commit/4aab0de9ef1a745340b9e2b8e493cc4fe6f123dd))
+* mask emails with an apostrophe and document input limits ([7a9c715](https://github.com/hyperi-io/grippo-rs/commit/7a9c7154dc28224d52f2da3ed210abb867f24675))
+* mask malformed XML, layered records and fields ([a2a8174](https://github.com/hyperi-io/grippo-rs/commit/a2a817469d0f64d0f6a52f895aa6755630199156))
+* match cel nesting limits ([c0ce766](https://github.com/hyperi-io/grippo-rs/commit/c0ce76610b87754792dfeaf2a618147af5e90f57))
+* match grok character classes by dialect ([5efa8fe](https://github.com/hyperi-io/grippo-rs/commit/5efa8fe00a6a85932acc6d58c025fdb669df8db3))
+* match look-alike credential names and mask malformed JSON ([3771f9c](https://github.com/hyperi-io/grippo-rs/commit/3771f9c1ba62dd834feeb725abf0617ec379e2b4))
+* match lowered CEL behaviour to cel 0.16.1 ([c384101](https://github.com/hyperi-io/grippo-rs/commit/c384101d9f24c1892b16474c8f25b7ee23e81790))
+* match upstream NUMBER and IPV4 lookarounds ([5eb5222](https://github.com/hyperi-io/grippo-rs/commit/5eb5222fdbc0318eb91d6aea51e8291b607c42d3))
+* preserve kv write-back quotes and lowercase OTLP ids ([6bbd6ea](https://github.com/hyperi-io/grippo-rs/commit/6bbd6ea9b46c456552e8edcade345bc78e993124))
+* quote a kv value so it can't close a key's quote ([c2e5153](https://github.com/hyperi-io/grippo-rs/commit/c2e51534eab22e09f8416c187acdd71ae6aabc38))
+* read CRLF text and Windows time counts ([ae8beb6](https://github.com/hyperi-io/grippo-rs/commit/ae8beb6e870638ec1a4e0eae3bd56b22e66ce8d4))
+* read dotted root keys as cel does, behind an option ([60de08f](https://github.com/hyperi-io/grippo-rs/commit/60de08fe6827a2dab9647482d8652f4c848a6a88))
+* read number text in Exact and Cel modes ([180d69d](https://github.com/hyperi-io/grippo-rs/commit/180d69db2e755532446adecf061b21aff0be3dbd))
+* read strptime formats using chrono's rules ([96a2095](https://github.com/hyperi-io/grippo-rs/commit/96a2095eedc792d6269371845cc8dcb32732e7c5))
+* read UTF-16 streams with StreamConfig::encoding ([4549d07](https://github.com/hyperi-io/grippo-rs/commit/4549d07343c0e4101962add467d4b0e03ea3bfff))
+* read UTF-16, code pages and rsyslog escapes ([eff73d1](https://github.com/hyperi-io/grippo-rs/commit/eff73d1f5a95a81ed998651e48339ad8d2e03a38)), closes [#011](https://github.com/hyperi-io/grippo-rs/issues/011)
+* read Windows command lines as Windows does ([2d1d823](https://github.com/hyperi-io/grippo-rs/commit/2d1d823ead4c39bd086d931e94aa0ba2559e20f0))
+* reject unknown scrub rule ids and add checked syslog PRI helpers ([c05fa89](https://github.com/hyperi-io/grippo-rs/commit/c05fa896ec2fa2abde8116158f81b636f86d0e9b))
+* run rejected CEL on cel-rust ([2b512e8](https://github.com/hyperi-io/grippo-rs/commit/2b512e83bfeeccf77207f8c6598d5a5107346863))
+* run the corpus tier under nextest ([83dcaad](https://github.com/hyperi-io/grippo-rs/commit/83dcaad1ee87b4cbd9c7277d4801c098fb66f4d5))
+* stop grok panicking on non-ASCII pattern text ([d8cfdeb](https://github.com/hyperi-io/grippo-rs/commit/d8cfdeb2bc2dfb8a143c409f9d649d104d47ec82))
+* support IPv6 in validation and syslog ([4a3a4c6](https://github.com/hyperi-io/grippo-rs/commit/4a3a4c63f3310b3d8ef360bcf04edec973d992db))
+* test every corpus by work cost ([d9fa0fc](https://github.com/hyperi-io/grippo-rs/commit/d9fa0fcc2a01d788fea8f7cc75ac42b2bb461949))
+* test grippo-py on Python 3.15 as well as 3.14 ([24712e6](https://github.com/hyperi-io/grippo-rs/commit/24712e6b88bf74c1e09922c431ead343c2a24853))
+* test NaN ordering with a record that holds a double ([7eb0315](https://github.com/hyperi-io/grippo-rs/commit/7eb031597c12881741713e7f85ccb56757c9a397))
+* use HMAC-SHA384 for 32 hex digit redaction tokens ([33467be](https://github.com/hyperi-io/grippo-rs/commit/33467be768a682c6293fc2464adc3710a6a88a93))
+
+### Performance Improvements
+
+* cut captures and per-match replace cost ([6fd6d75](https://github.com/hyperi-io/grippo-rs/commit/6fd6d75b2f4aa725f0f1a678caecca442a578126))
+* cut replace costs for patterns that can't match empty ([eb1b4d5](https://github.com/hyperi-io/grippo-rs/commit/eb1b4d504ae18a8cf8c77c8d5196fb4284971e39))
+* find on the regex tier without the plan call ([0f7788f](https://github.com/hyperi-io/grippo-rs/commit/0f7788f0741e8172cd59d017b9ae79970d392c34))
+
+## [0.2.4](https://github.com/hyperi-io/grippo-rs/compare/v0.2.3...v0.2.4) (2026-12-01)
+
+### Bug Fixes
+
+* add Elasticsearch-compatible parsing for convert ([a67d1c1](https://github.com/hyperi-io/grippo-rs/commit/a67d1c14e4e18427a906114d90af4fefb7f24e48))
+* add optional IPV4 octet range checks to grok ([f8b87e8](https://github.com/hyperi-io/grippo-rs/commit/f8b87e80e2cff5c44de32a937bdfbb4d29b4902e))
+* add str replacements without a UTF-8 pass ([2656c23](https://github.com/hyperi-io/grippo-rs/commit/2656c23b2d967af8aa3b2a5c6edd244245a9d00f))
+* add strict ISO8601 and Java fraction readings ([f9b1bd2](https://github.com/hyperi-io/grippo-rs/commit/f9b1bd290de7e33fe742982111ce57495f3f706d))
+* inline the convert calls and the replace wrappers ([8cc8478](https://github.com/hyperi-io/grippo-rs/commit/8cc84781a90aa9febf90a9cbb4874bc33c9f72f3))
+* read an epoch of up to 18 digits without 128-bit maths ([8ba7919](https://github.com/hyperi-io/grippo-rs/commit/8ba7919146542f70699a1e2b32980055359b5fc8))
+* reject invalid Java replacements ([60d5013](https://github.com/hyperi-io/grippo-rs/commit/60d501369055b1b8363773cdcd97ce38f3e92a25))
+
+### Performance Improvements
+
+* scrub a clean log line 2-3x faster ([ee706d6](https://github.com/hyperi-io/grippo-rs/commit/ee706d6054aa76e6163dd6e68b79e6b7ee7bbccf))
+
+## [0.2.3](https://github.com/hyperi-io/grippo-rs/compare/v0.2.2...v0.2.3) (2026-12-01)
+
+### Bug Fixes
+
+* speed up Java $ on the backtracking tier and the field validators ([4b63370](https://github.com/hyperi-io/grippo-rs/commit/4b63370308a0a5cc76a2acefde1a8f1e577ad0f8))
+
+## [0.2.2](https://github.com/hyperi-io/grippo-rs/compare/v0.2.1...v0.2.2) (2026-12-01)
+
+### Bug Fixes
+
+* leave systemd unit names out of the email rule ([7018fa0](https://github.com/hyperi-io/grippo-rs/commit/7018fa07b14c1e0d02b8eabf0727107493bbdab6))
+
+## [0.2.1](https://github.com/hyperi-io/grippo-rs/compare/v0.2.0...v0.2.1) (2026-12-01)
+
+### Bug Fixes
+
+* borrow LiteralIndex rows for one path and value ([16dbc3e](https://github.com/hyperi-io/grippo-rs/commit/16dbc3ec14a4a0aa7c8b50a19403ee5e92fa28a4))
+* let grippo-py return false from has() for absent parents ([1e31ef1](https://github.com/hyperi-io/grippo-rs/commit/1e31ef1dc310095e43f8a40899963cf8d28a387b))
+* lex CEL as cel 0.14.5 does ([c925881](https://github.com/hyperi-io/grippo-rs/commit/c92588111be1287dd70df021d6f42c5243757dd9))
+* match scalo's stream framing and split JSON arrays ([55dfc16](https://github.com/hyperi-io/grippo-rs/commit/55dfc1617a8656ef13de3198c73bced2e6da5196))
+* read dissect reference keys ([8bc2dca](https://github.com/hyperi-io/grippo-rs/commit/8bc2dcaa0421e0486ff42ca2d5fee20f621dc3cb))
+* report missing Cargo features in chain errors ([97df32f](https://github.com/hyperi-io/grippo-rs/commit/97df32fc52dd3c50fb4a823151ec28a0e8e410ad))
+
+## [0.1.3](https://github.com/hyperi-io/grippo-rs/compare/v0.1.2...v0.1.3) (2026-11-30)
+
+### Bug Fixes
+
+* build without warnings when scrub or xml is off ([0f5ba89](https://github.com/hyperi-io/grippo-rs/commit/0f5ba892ed303bb658a4ae058da00786d6d8c234))
+* lower size() and int() in CEL filters ([722dd62](https://github.com/hyperi-io/grippo-rs/commit/722dd622a6846f1564f982fef963d82759d41733))
+* read a lone root key in CEL filters with one scan ([0a29533](https://github.com/hyperi-io/grippo-rs/commit/0a2953359493e32b1ec75603004c895e4c023dea))
+
+## [0.1.2](https://github.com/hyperi-io/grippo-rs/compare/v0.1.1...v0.1.2) (2026-11-30)
+
+### Bug Fixes
+
+* escape nested scrub masks by parser format ([20df1f0](https://github.com/hyperi-io/grippo-rs/commit/20df1f009eb66a6d4c611cef9f721821bebdabeb))
+* grippo 0.1.2, read CEL fields in one pass and skip missing root keys ([ea18e44](https://github.com/hyperi-io/grippo-rs/commit/ea18e44c48eec4ec8aad1f4bb4838bfae87180aa))
+* quote dotted keys from record data ([a8bffe5](https://github.com/hyperi-io/grippo-rs/commit/a8bffe5c701ccf03ee261107c13ea8d2ed3abbc6))
+* quote field keys to avoid ambiguous names ([5c8f870](https://github.com/hyperi-io/grippo-rs/commit/5c8f870b657e09da06707f3b26428ac26b23153b))
+* read and scrub formats nested inside a record's fields ([a32a69f](https://github.com/hyperi-io/grippo-rs/commit/a32a69f69c66af44d4d341d67c5dc8fd3eb9081d))
+* scrub XML elements using attribute values as field names ([caf5054](https://github.com/hyperi-io/grippo-rs/commit/caf505482670a55e2e905b6d3df86b82bbe71b79))
+
+## [0.1.1](https://github.com/hyperi-io/grippo-rs/compare/v0.1.0...v0.1.1) (2026-11-30)
+
+### Bug Fixes
+
+* grippo 0.1.1, email masking and has() on an absent parent ([da01a41](https://github.com/hyperi-io/grippo-rs/commit/da01a41c26420b0b6b29b734c7f4b3a72f3f9e54))
+* read and scrub XML documents as records ([01440e8](https://github.com/hyperi-io/grippo-rs/commit/01440e8fdf653a4c8c5d9d760111cd58a9f30f14))
+* scrub any record type ([e273360](https://github.com/hyperi-io/grippo-rs/commit/e273360544bc8f52b5a1e203202d214cc0e5c93a))

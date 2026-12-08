@@ -1,0 +1,37 @@
+# Project:   grippo
+# File:      .github/workflows/wasm.yml
+# Purpose:   Build for wasm32-wasip2, so no runtime dependency reaches the default features
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+name: wasm32
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm32-wasip2:
+    # The same rule as hyperi-ci's rust-ci: the org's Rust ARC runner while private, free once public.
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'ubuntu-latest' || vars.GH_RUNNER_RUST || vars.GH_RUNNER_DEFAULT || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: wasm32-wasip2
+      - name: Build, default features
+        run: cargo build -p grippo --target wasm32-wasip2

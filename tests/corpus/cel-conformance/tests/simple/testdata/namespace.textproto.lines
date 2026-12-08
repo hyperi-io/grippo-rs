@@ -1,0 +1,8 @@
+x.y
+y
+.y
+[0].exists(y, y == 0)
+['compre'].exists(y, .y == 'y')
+[{'z': 0}].exists(y, y.z == 0)
+[{'z': 'compre'}].exists(y, .y.z == 'y.z')
+[1].exists(y, [0].exists(y, y == 0))

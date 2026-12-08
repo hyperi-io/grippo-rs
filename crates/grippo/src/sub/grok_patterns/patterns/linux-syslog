@@ -1,0 +1,19 @@
+# Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
+# RFC 5424 section 6: PRIVAL 0-191 and VERSION 1-999, with an optional timestamp, host, app name, procid and msgid, each a NILVALUE or printable US-ASCII.
+SYSLOG5424PRINTASCII [!-~]+
+SYSLOG5424PRI <(?<syslog5424_pri>19[01]|1[0-8][0-9]|[1-9]?[0-9])>
+# RFC 5424 section 6.3: SD-ELEMENTs are `[id name="value" ...]` where a value escapes `"`, `\` and `]` with a backslash.
+SYSLOG5424SD (?:\[[^\s="\]]+(?: [^\s="\]]+="(?:[^"\\]|\\.)*")*\])+
+SYSLOG5424BASE %{SYSLOG5424PRI}(?<syslog5424_ver>[1-9][0-9]{0,2}) +(?:%{TIMESTAMP_ISO8601:syslog5424_ts}|-) +(?<syslog5424_host>[!-~]{1,255}) +(?:-|(?<syslog5424_app>[!-~]{1,48})) +(?:-|(?<syslog5424_proc>[!-~]{1,128})) +(?:-|(?<syslog5424_msgid>[!-~]{1,32})) +(?:%{SYSLOG5424SD:syslog5424_sd}|-)
+SYSLOG5424LINE %{SYSLOG5424BASE} +%{GREEDYDATA:syslog5424_msg}
+
+# RFC 3164 section 4: timestamp, optional kernel facility.priority, host, then an optional TAG.
+SYSLOGBASE2 (?:%{SYSLOGTIMESTAMP:timestamp}|%{TIMESTAMP_ISO8601:timestamp8601}) (?:%{SYSLOGFACILITY} )?%{SYSLOGHOST:logsource}(?: %{SYSLOGPROG}:)?
+SYSLOGLINE %{SYSLOGBASE2} %{GREEDYDATA:message}
+
+# Linux-PAM logs `module(service:type): session opened|closed for user NAME by (uid=N)`.
+SYSLOGPAMSESSION %{SYSLOGBASE} (?<message>%{WORD:pam_module}\(%{DATA:pam_caller}\): session %{WORD:pam_session_state} for user %{USERNAME:username}(?: by %{GREEDYDATA:pam_by})?)
+
+# cron(8) logs `(user) ACTION (detail)`, where the action is a CMD, RELOAD, BEGIN EDIT and the like.
+CRON_ACTION [A-Z]+(?: [A-Z]+)*
+CRONLOG %{SYSLOGBASE} \(%{USER:user}\) %{CRON_ACTION:action} \(%{GREEDYDATA:message}\)

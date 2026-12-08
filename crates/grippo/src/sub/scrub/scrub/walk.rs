@@ -1,0 +1,1460 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/scrub/scrub/walk.rs
+// Purpose:   The structured scrub rules over one walk of a record, whatever holds it
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! The rules a record's structure adds to [`Scrubber::scrub_field_with`], over a
+//! flat list of its values in document order:
+//!
+//! - A number or bool is redacted only under a credential field name.
+//! - A list or object under a credential field name goes whole.
+//! - A list element `[name, value]` whose name is a credential is a pair:
+//!   the value is scrubbed as a field of that name.
+//! - In a list, the item after a flag such as `--password` or `--card` is
+//!   scrubbed as a field of the flag's name.
+//!
+//! A source turns its record into [`Event`]s and reads values through
+//! [`Values`], so a serde `Value`, raw JSON and parser fields get the same
+//! answers. A number's text is read as `serde_json` writes it, and a list or
+//! object is written as canonical JSON from its events, so a hashed token, and
+//! a count under a name such as `max_tokens`, read the same from every source.
+
+use std::borrow::Cow;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+use super::field::CredentialMatcher;
+use super::logfp::{RecordUnit, UnitOf};
+use super::{
+    FieldException, FieldLayer, Layer, Report, Role, Scope, ScrubScratch, Scrubber, role_of,
+};
+
+/// What a value is, as far as the rules care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ValueKind {
+    Str,
+    /// A number or a bool.
+    Scalar,
+    Null,
+    List,
+    Map,
+}
+
+/// One value of a record, in document order.
+#[derive(Debug)]
+pub(super) struct Event<'a, P> {
+    depth: usize,
+    key: Option<Cow<'a, str>>,
+    kind: ValueKind,
+    pos: P,
+    /// The index of the first event after its members.
+    next: usize,
+    /// Whether its key is a value the record holds.
+    key_is_value: bool,
+    /// Where its key is written, when a write-back can replace it.
+    key_at: Option<P>,
+    /// A name a sibling gives the value, read beside its own key.
+    also: Option<Also<'a>>,
+    /// The PII anchor words its object's kind members give it, as `card` is
+    /// in `{"type": "card", "number": ...}`, a bit each from
+    /// [`super::pii::anchor_bits`]. Its PII checks, and those of every value
+    /// a list or object holds, read them as keys above the value's. They
+    /// never make a value a credential.
+    anchors: u16,
+}
+
+/// A name a value of an object is read under, from a sibling, beside its
+/// own key, which stays its key for scope, exceptions and names. A list's or
+/// object's name gives the PII checks of every value below it their context,
+/// never a credential name.
+#[derive(Debug)]
+pub(super) enum Also<'a> {
+    /// The name of a name and value pair, as `password` is in
+    /// `{"name": "password", "value": ...}`, read as the value's key.
+    Named(Cow<'a, str>),
+    /// The name of a two-item list, as `api_hash` is in `["api_hash", ...]`,
+    /// read as a key below the list's.
+    Under(Cow<'a, str>),
+}
+
+impl<'a, P> Event<'a, P> {
+    pub(super) const fn new(
+        depth: usize,
+        key: Option<Cow<'a, str>>,
+        kind: ValueKind,
+        pos: P,
+    ) -> Self {
+        Self {
+            depth,
+            key,
+            kind,
+            pos,
+            next: 0,
+            key_is_value: false,
+            key_at: None,
+            also: None,
+            anchors: 0,
+        }
+    }
+
+    /// The event, its key a value the record holds when `valued`.
+    pub(super) const fn valued(mut self, valued: bool) -> Self {
+        self.key_is_value = valued;
+        self
+    }
+
+    /// The event, its key written at `key_at`.
+    pub(super) fn placed(mut self, key_at: Option<P>) -> Self {
+        self.key_at = key_at;
+        self
+    }
+
+    /// The value's key when it is a value the record holds.
+    pub(super) fn valued_key(&self) -> Option<&str> {
+        self.key.as_deref().filter(|_| self.key_is_value)
+    }
+
+    /// Moves the value to `pos`, for a source that learns a container's
+    /// place only as it closes.
+    pub(super) fn set_pos(&mut self, pos: P) {
+        self.pos = pos;
+    }
+
+    /// The event with `i`, its index, beside its place and its key's.
+    pub(super) fn indexed(self, i: usize) -> Event<'a, (usize, P)> {
+        let key_at = self.key_at.map(|at| (i, at));
+        let mut out = Event::new(self.depth, self.key, self.kind, (i, self.pos))
+            .valued(self.key_is_value)
+            .placed(key_at);
+        out.also = self.also;
+        out.anchors = self.anchors;
+        out
+    }
+}
+
+/// What an edit replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Value,
+    /// A key, at its event's key place.
+    Key,
+}
+
+/// Reads the values the rules need from a source. `None` when the value
+/// can't be read.
+pub(super) trait Values<'a, P> {
+    /// A string's bytes, decoded.
+    fn bytes(&self, pos: P) -> Option<Cow<'a, [u8]>>;
+    /// A number's or bool's text as `serde_json` writes it, into `out`.
+    fn scalar(&self, pos: P, out: &mut String) -> Option<()>;
+}
+
+/// The list or object at `events[at]` as canonical JSON, so it hashes the
+/// same from every source: an object's members by key, each string as
+/// `serde_json` escapes it and each number as it writes it. A value that
+/// can't be read writes `null`.
+fn canonical<'a, P: Copy>(
+    events: &[Event<'a, P>],
+    at: usize,
+    values: &impl Values<'a, P>,
+) -> String {
+    // A container's members, last first, so popping gives an object's in key order.
+    let members = |j: usize| {
+        let mut m = Vec::new();
+        let mut k = j + 1;
+        while k < events[j].next {
+            m.push(k);
+            k = events[k].next.max(k + 1);
+        }
+        if events[j].kind == ValueKind::Map {
+            m.sort_by(|&a, &b| events[a].key.cmp(&events[b].key));
+        }
+        m.reverse();
+        m
+    };
+    let close = |j: usize| {
+        if events[j].kind == ValueKind::Map {
+            '}'
+        } else {
+            ']'
+        }
+    };
+    let mut out = String::from(if events[at].kind == ValueKind::Map {
+        "{"
+    } else {
+        "["
+    });
+    let mut open = vec![(at, members(at), true)];
+    while let Some((j, rest, first)) = open.last_mut() {
+        let j = *j;
+        let Some(k) = rest.pop() else {
+            out.push(close(j));
+            open.pop();
+            continue;
+        };
+        if !std::mem::take(first) {
+            out.push(',');
+        }
+        if events[j].kind == ValueKind::Map {
+            let key = events[k].key.as_deref().unwrap_or_default();
+            out.push_str(&serde_json::to_string(key).unwrap_or_default());
+            out.push(':');
+        }
+        let e = &events[k];
+        match e.kind {
+            ValueKind::Str => match values.bytes(e.pos) {
+                Some(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    out.push_str(&serde_json::to_string(&*text).unwrap_or_default());
+                }
+                None => out.push_str("null"),
+            },
+            ValueKind::Scalar => {
+                let mark = out.len();
+                if values.scalar(e.pos, &mut out).is_none() {
+                    out.truncate(mark);
+                    out.push_str("null");
+                }
+            }
+            ValueKind::Null => out.push_str("null"),
+            ValueKind::List | ValueKind::Map => {
+                out.push(if e.kind == ValueKind::Map { '{' } else { '[' });
+                open.push((k, members(k), true));
+            }
+        }
+    }
+    out
+}
+
+/// A value a source couldn't read.
+#[derive(Debug)]
+pub(super) struct Malformed;
+
+/// The names and other text a record walk holds outside its nodes, kept as
+/// read until a unit asks for them.
+#[derive(Debug, Default)]
+pub(super) struct UnitNames {
+    bytes: Vec<u8>,
+    /// Where each name ends, and whether it's a field's name.
+    ends: Vec<(usize, bool)>,
+}
+
+impl UnitNames {
+    pub(super) fn clear(&mut self) {
+        self.bytes.clear();
+        self.ends.clear();
+    }
+
+    /// Adds `name`, a field's name when `path`.
+    pub(super) fn push(&mut self, name: &[u8], path: bool) {
+        self.bytes.extend_from_slice(name);
+        self.ends.push((self.bytes.len(), path));
+    }
+
+    /// Writes each name to `out` as a line, and after a field's name its
+    /// keys, decoded, a line each.
+    fn write(&self, out: &mut String) {
+        let mut start = 0;
+        for &(end, path) in &self.ends {
+            let name = self.bytes.get(start..end).unwrap_or_default();
+            start = end;
+            let name = String::from_utf8_lossy(name);
+            out.push_str(&name);
+            out.push('\n');
+            if path {
+                for key in crate::sub::scrub::path::keys(&name) {
+                    out.push_str(&key);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+}
+
+impl Scrubber {
+    /// Scrub the values in `events`, and each key a write-back can replace,
+    /// calling `masked` with each one replaced and its new bytes, a string,
+    /// in document order, a key before its value. Only once every value has
+    /// read: `Malformed` when one can't, when a key the edits leave holds a
+    /// secret, or when two keys of one object would read the same that didn't
+    /// before. A key below a list or object replaced whole goes with it,
+    /// unread.
+    pub(super) fn scrub_events<'a, P: Copy>(
+        &self,
+        events: &mut [Event<'a, P>],
+        values: &impl Values<'a, P>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+        mut masked: impl FnMut(P, Vec<u8>, Part),
+    ) -> Result<(), Malformed> {
+        self.own(report);
+        let mut stack = std::mem::take(&mut scratch.stack);
+        let mut path: Vec<&str> = recycle(std::mem::take(&mut scratch.path));
+        link(events, &mut stack);
+        let flags = self.layers.runs(Layer::Field) || self.layers.runs(Layer::Pii);
+        let spellings = &mut scratch.spellings;
+        let mut credential = |name: &str| self.credentials.matches_with(name, "", spellings);
+        mark_objects(
+            events,
+            values,
+            flags.then_some(&self.credentials),
+            &mut credential,
+        );
+        let mut edits: Vec<(usize, P, Vec<u8>)> = Vec::new();
+        let names = std::mem::take(&mut scratch.unit_names);
+        let done = self.scrub_linked(
+            events,
+            (values, &names),
+            scratch,
+            report,
+            |i, at, out| edits.push((i, at, out)),
+            &mut stack,
+            &mut path,
+        );
+        scratch.unit_names = names;
+        scratch.stack = stack;
+        scratch.path = recycle(path);
+        done?;
+        let left = surviving(events, &edits);
+        if self.keys_hold_secret(events, &left, scratch) {
+            return Err(Malformed);
+        }
+        let mut keys = self.key_edits(events, &left, scratch, report)?.into_iter();
+        let mut key = keys.next();
+        for (i, at, out) in edits {
+            while let Some((_, key_at, name)) = key.take_if(|(k, ..)| *k <= i) {
+                masked(key_at, name, Part::Key);
+                key = keys.next();
+            }
+            masked(at, out, Part::Value);
+        }
+        for (_, key_at, name) in key.into_iter().chain(keys) {
+            masked(key_at, name, Part::Key);
+        }
+        Ok(())
+    }
+
+    /// Whether the secret layer finds a secret in a key a write-back can
+    /// replace of the events `left`. A key that is a value the record holds
+    /// is read before the walk.
+    fn keys_hold_secret<P>(
+        &self,
+        events: &[Event<'_, P>],
+        left: &[usize],
+        scratch: &mut ScrubScratch,
+    ) -> bool {
+        let mut names = self.take_names(scratch);
+        for &i in left {
+            let e = &events[i];
+            if let (Some(key), Some(_), false) = (e.key.as_deref(), &e.key_at, e.key_is_value) {
+                names.push(key.as_bytes());
+            }
+        }
+        self.names_hold_secret(names, scratch)
+    }
+
+    /// Each key of the events `left` a write-back can replace that the text
+    /// or PII layers change, by event, with its new text. Every key is read,
+    /// out of scope or excepted too. `Malformed` when two keys of one object
+    /// would read the same that didn't before, as one would hide the other.
+    fn key_edits<P: Copy>(
+        &self,
+        events: &[Event<'_, P>],
+        left: &[usize],
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Result<Vec<(usize, P, Vec<u8>)>, Malformed> {
+        let mut keys = Vec::new();
+        for &i in left {
+            let e = &events[i];
+            if let (Some(key), Some(at)) = (e.key.as_deref(), e.key_at)
+                && let Some(out) = self.mask_name(key.as_bytes(), scratch, report)
+            {
+                keys.push((i, at, out));
+            }
+        }
+        if !keys.is_empty() && collide(events, &keys) {
+            return Err(Malformed);
+        }
+        Ok(keys)
+    }
+
+    /// [`Scrubber::scrub_events`] once `events` are linked and their pairs
+    /// marked, with `lens` and `path` as working space. `masked` gets each
+    /// value replaced by its event's index. `names` are the record's names
+    /// and other text outside its events.
+    #[allow(clippy::too_many_arguments, reason = "the walk's working buffers")]
+    fn scrub_linked<'a, 'e, P: Copy>(
+        &self,
+        events: &'e [Event<'a, P>],
+        (values, names): (&impl Values<'a, P>, &UnitNames),
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+        mut masked: impl FnMut(usize, P, Vec<u8>),
+        lens: &mut Vec<usize>,
+        path: &mut Vec<&'e str>,
+    ) -> Result<(), Malformed> {
+        // The path's length after the event at each depth.
+        lens.clear();
+        let fill = |out: &mut String| {
+            unit_text(events, values, out);
+            names.write(out);
+        };
+        let unit = RecordUnit::new(&fill);
+        // The context of the event and each container above it.
+        let mut context: Vec<InForce<'e>> = Vec::new();
+        // Each credential list or object opened for an exception below it, by
+        // depth, `true`, and each excepted one, `false`, with its renamed path:
+        // every value below the last `true` is masked unless an exception covers it.
+        let mut opened: Vec<(usize, bool, Option<Renamed<'e>>)> = Vec::new();
+        let mut i = 0;
+        while let Some(e) = events.get(i) {
+            let index = i;
+            lens.truncate(e.depth);
+            path.truncate(lens.last().copied().unwrap_or(0));
+            while context.last().is_some_and(|&(depth, ..)| depth >= e.depth) {
+                context.pop();
+            }
+            while opened.last().is_some_and(|&(depth, ..)| depth >= e.depth) {
+                close(&mut opened);
+            }
+            if let Some(k) = e.key.as_deref() {
+                path.push(k);
+                if e.anchors != 0 {
+                    context.push((e.depth, path.len() - 1, Context::Anchors(e.anchors)));
+                }
+            }
+            // A container's name gives every value below it PII context, as a key above them
+            // would, whatever the container's own scope.
+            if matches!(e.kind, ValueKind::List | ValueKind::Map)
+                && let Some(Also::Named(name) | Also::Under(name)) = &e.also
+            {
+                context.push((e.depth, path.len(), Context::Name(name.as_ref())));
+            }
+            lens.push(path.len());
+            i += 1;
+            match self.scope_of(path) {
+                Scope::In => {}
+                Scope::Above => {
+                    self.opened_above(e, path, &mut opened, scratch);
+                    continue;
+                }
+                Scope::Out => {
+                    i = e.next;
+                    continue;
+                }
+            }
+            let out = match e.kind {
+                ValueKind::Null => None,
+                _ if let Some((_, true, renamed)) = opened.last()
+                    && (matches!(e.kind, ValueKind::List | ValueKind::Map)
+                        || !self.excepted_at(path, e.also.as_ref(), renamed.as_ref())) =>
+                {
+                    let renamed = renamed.as_ref();
+                    let at = (&path[..], renamed);
+                    match self.below_opened((events, index), values, at, (scratch, report))? {
+                        Below::Walk(open, renamed) => {
+                            opened.push((e.depth, open, renamed));
+                            continue;
+                        }
+                        Below::Scrubbed(out) => {
+                            if matches!(e.kind, ValueKind::List | ValueKind::Map) {
+                                i = e.next;
+                            }
+                            out
+                        }
+                    }
+                }
+                ValueKind::List | ValueKind::Map => {
+                    if e.key.is_none() && e.also.is_none() {
+                        continue;
+                    }
+                    let by_name = read_under(path, &[], e.also.as_ref());
+                    let read = by_name.as_deref().unwrap_or(path);
+                    let read = match e.also {
+                        Some(_) => self.credential_read(read, path, None, scratch).0,
+                        None => read,
+                    };
+                    if !self.layers.runs(Layer::Field) || !self.credential_at(read, None, scratch) {
+                        self.name_below(e, path, &mut opened);
+                        continue;
+                    }
+                    let renamed = renamed_of(&opened);
+                    let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
+                    let opens = !excepted && self.opens(path, e.also.as_ref(), renamed);
+                    if excepted || opens {
+                        opened.push((e.depth, opens, renamed_at(path, e.also.as_ref(), renamed)));
+                    }
+                    if opens {
+                        continue;
+                    }
+                    let text = canonical(events, index, values);
+                    match self.field_token(text.as_bytes(), excepted, report) {
+                        FieldLayer::Replaced(out) => {
+                            i = e.next;
+                            Some(out)
+                        }
+                        FieldLayer::Kept if !excepted => {
+                            i = e.next;
+                            None
+                        }
+                        FieldLayer::Kept | FieldLayer::NotCredential | FieldLayer::Observed => None,
+                    }
+                }
+                ValueKind::Str => {
+                    let bytes = values.bytes(e.pos).ok_or(Malformed)?;
+                    let (read, keys) = read_and_keys(path, &context, e.also.as_ref());
+                    let read = read.as_deref().unwrap_or(path);
+                    let unit = UnitOf::Record(&unit);
+                    let keys = keys.as_deref().unwrap_or(read);
+                    let (read, excepted) = match e.also {
+                        Some(_) => self.credential_read(read, path, Some(&bytes), scratch),
+                        None => (read, false),
+                    };
+                    if excepted || self.lifted(path, e.also.as_ref(), &opened) {
+                        self.named_excepted((read, keys), &bytes, true, scratch, report)
+                    } else {
+                        self.scrub_field_as(path, (read, keys), &bytes, unit, scratch, report)
+                    }
+                }
+                ValueKind::Scalar => {
+                    let mut text = std::mem::take(&mut scratch.number);
+                    text.clear();
+                    let read = values.scalar(e.pos, &mut text);
+                    let (under, keys) = read_and_keys(path, &context, e.also.as_ref());
+                    let under = under.as_deref().unwrap_or(path);
+                    let keys = keys.as_deref().unwrap_or(under);
+                    let (under, excepted) = match e.also {
+                        Some(_) => {
+                            self.credential_read(under, path, Some(text.as_bytes()), scratch)
+                        }
+                        None => (under, false),
+                    };
+                    let out = read.and_then(|()| {
+                        let unit = UnitOf::Record(&unit);
+                        let num = text.as_bytes();
+                        if excepted || self.lifted(path, e.also.as_ref(), &opened) {
+                            return self.named_excepted((under, keys), num, false, scratch, report);
+                        }
+                        self.scrub_number(path, (under, keys), num, unit, scratch, report)
+                    });
+                    scratch.number = text;
+                    read.ok_or(Malformed)?;
+                    out
+                }
+            };
+            if let Some(out) = out {
+                masked(index, e.pos, out);
+            }
+        }
+        Ok(())
+    }
+
+    /// The path the FIELD layer reads a value a sibling or a flag names under:
+    /// `read`, with that name, unless only the record's `path` reads as a
+    /// credential, as an empty name never does. A name adds credential meaning
+    /// and never takes it away. `true` when an exception covers `read`, as one
+    /// on `path` would.
+    fn credential_read<'r>(
+        &self,
+        read: &'r [&'r str],
+        path: &'r [&'r str],
+        value: Option<&[u8]>,
+        scratch: &mut ScrubScratch,
+    ) -> (&'r [&'r str], bool) {
+        let excepted = self.excepted_at(read, None, None);
+        if !self.field_credential(read, value, scratch)
+            && self.field_credential(path, value, scratch)
+        {
+            (path, excepted)
+        } else {
+            (read, excepted)
+        }
+    }
+
+    /// Puts a credential list or object above the scope on the `opened` stack,
+    /// as the walk does one in scope with an exception below it, so a value
+    /// below it in scope is masked: names are read whatever the scope.
+    #[cold]
+    #[inline(never)]
+    fn opened_above<'e, P: Copy>(
+        &self,
+        e: &'e Event<'_, P>,
+        path: &[&'e str],
+        opened: &mut Vec<(usize, bool, Option<Renamed<'e>>)>,
+        scratch: &mut ScrubScratch,
+    ) {
+        let container = matches!(e.kind, ValueKind::List | ValueKind::Map);
+        if !container || !self.layers.runs(Layer::Field) || (e.key.is_none() && e.also.is_none()) {
+            return;
+        }
+        let by_name = read_under(path, &[], e.also.as_ref());
+        let read = by_name.as_deref().unwrap_or(path);
+        let read = match e.also {
+            Some(_) => self.credential_read(read, path, None, scratch).0,
+            None => read,
+        };
+        if !self.credential_at(read, None, scratch) {
+            return;
+        }
+        let renamed = renamed_of(opened);
+        let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
+        // Observed, a value below is read by the other layers as it would be in scope.
+        if excepted || !self.observes(self.compiled().rules.len()) {
+            opened.push((
+                e.depth,
+                !excepted,
+                renamed_at(path, e.also.as_ref(), renamed),
+            ));
+        }
+    }
+
+    /// Puts the paths the name of a list or object that isn't a credential
+    /// gives it on the `opened` stack, for the exceptions below it to read.
+    #[inline]
+    fn name_below<'e, P: Copy>(
+        &self,
+        e: &'e Event<'_, P>,
+        path: &[&'e str],
+        opened: &mut Vec<(usize, bool, Option<Renamed<'e>>)>,
+    ) {
+        if !self.exceptions.is_empty() && e.also.is_some() {
+            push_named(e, path, opened);
+        }
+    }
+
+    /// Whether an exception keeps a value below an entry on the `opened`
+    /// stack by any path it reads under, so it is scrubbed as excepted.
+    #[inline]
+    fn lifted(
+        &self,
+        path: &[&str],
+        also: Option<&Also<'_>>,
+        opened: &[(usize, bool, Option<Renamed<'_>>)],
+    ) -> bool {
+        !opened.is_empty() && self.excepted_at(path, also, renamed_of(opened))
+    }
+
+    /// Whether an exception covers the value at `path` by any path it reads
+    /// under, as [`Scrubber::on_any_path`] lists them.
+    #[inline]
+    fn excepted_at(
+        &self,
+        path: &[&str],
+        also: Option<&Also<'_>>,
+        renamed: Option<&Renamed<'_>>,
+    ) -> bool {
+        !self.exceptions.is_empty()
+            && self.on_any_path((path, also, renamed), FieldException::covers_in)
+    }
+
+    /// Whether `test` holds for an exception and a path the value at `path`
+    /// reads under: its record path, and each of the list or object
+    /// `renamed` names with the value's keys below it, each with and without
+    /// the name of its sibling or flag, `also`.
+    #[inline(never)]
+    fn on_any_path(
+        &self,
+        (path, also, renamed): (&[&str], Option<&Also<'_>>, Option<&Renamed<'_>>),
+        test: impl Fn(&FieldException, &[&str], &[&str]) -> bool,
+    ) -> bool {
+        let any =
+            |head: &[&str], tail: &[&str]| self.exceptions.iter().any(|x| test(x, head, tail));
+        let named = |head: &[&str]| read_under(head, &[], also).is_some_and(|n| any(&n, &[]));
+        any(path, &[])
+            || named(path)
+            || renamed.is_some_and(|(prefixes, cut)| {
+                let tail = &path[*cut..];
+                prefixes.iter().any(|prefix| {
+                    let full = || prefix.iter().chain(tail).copied().collect::<Vec<_>>();
+                    any(prefix, tail) || also.is_some() && named(&full())
+                })
+            })
+    }
+
+    /// A value an exception on its sibling's or flag's name covers: left as it
+    /// is, with what the FIELD layer finds counted, and with `text` what the
+    /// secret, text and PII layers find, under `keys`, as a string's are.
+    #[cold]
+    #[inline(never)]
+    fn named_excepted(
+        &self,
+        (read, keys): (&[&str], &[&str]),
+        value: &[u8],
+        text: bool,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        let field = self.field_layer(read, value, true, scratch, report);
+        if text && !matches!(field, FieldLayer::Kept) {
+            self.count_excepted(value, keys, scratch, report);
+        }
+        None
+    }
+
+    /// Whether an exception names a value strictly below the list or object
+    /// at `path`, by any path it reads under.
+    fn excepted_below(
+        &self,
+        path: &[&str],
+        also: Option<&Also<'_>>,
+        renamed: Option<&Renamed<'_>>,
+    ) -> bool {
+        !self.exceptions.is_empty()
+            && self.on_any_path((path, also, renamed), FieldException::lies_below_in)
+    }
+
+    /// Whether a credential list or object at `path` is walked into rather
+    /// than masked whole: an exception lies below it, by any path, and the
+    /// FIELD layer masks rather than observes.
+    fn opens(&self, path: &[&str], also: Option<&Also<'_>>, renamed: Option<&Renamed<'_>>) -> bool {
+        self.excepted_below(path, also, renamed) && !self.observes(self.compiled().rules.len())
+    }
+
+    /// A value below a credential list or object the walk went into, one no
+    /// exception covers unless it is a list or object: masked as a credential,
+    /// or a list or object to walk into, as an exception covers it or lies
+    /// below it.
+    #[cold]
+    #[inline(never)]
+    fn below_opened<'a, 'e, P: Copy>(
+        &self,
+        (events, at): (&'e [Event<'a, P>], usize),
+        values: &impl Values<'a, P>,
+        (path, renamed): (&[&'e str], Option<&Renamed<'e>>),
+        (scratch, report): (&mut ScrubScratch, &mut Report),
+    ) -> Result<Below<'e>, Malformed> {
+        let e = &events[at];
+        let mut text = std::mem::take(&mut scratch.number);
+        text.clear();
+        let value = match e.kind {
+            ValueKind::List | ValueKind::Map => {
+                let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
+                if excepted || self.excepted_below(path, e.also.as_ref(), renamed) {
+                    scratch.number = text;
+                    let renamed = renamed_at(path, e.also.as_ref(), renamed);
+                    return Ok(Below::Walk(!excepted, renamed));
+                }
+                Some(Cow::Owned(canonical(events, at, values).into_bytes()))
+            }
+            ValueKind::Str => values.bytes(e.pos),
+            ValueKind::Scalar | ValueKind::Null => values
+                .scalar(e.pos, &mut text)
+                .map(|()| Cow::Borrowed(text.as_bytes())),
+        };
+        let out = value.map(|value| {
+            (!value.is_empty())
+                .then(|| self.field_token(&value, false, report).replaced())
+                .flatten()
+        });
+        scratch.number = text;
+        out.map(Below::Scrubbed).ok_or(Malformed)
+    }
+}
+
+/// Marks the item after each flag of `list` to be read under the flag's name.
+/// A list holding a flag reads as a command line, so a second pass marks the
+/// item after each bare credential word too.
+fn mark_flags<'a, P: Copy>(
+    events: &mut [Event<'a, P>],
+    values: &impl Values<'a, P>,
+    list: usize,
+    credentials: &CredentialMatcher,
+) {
+    let end = events[list].next;
+    let mut command = false;
+    for words in [false, true] {
+        let mut j = list + 1;
+        while j < end {
+            let next = events[j].next;
+            // The first pass reads the last item too, for a flag that ends the line.
+            let open = if next < end {
+                events[next].also.is_none()
+            } else {
+                !words
+            };
+            if open
+                && events[j].kind == ValueKind::Str
+                && let Some(name) = values
+                    .bytes(events[j].pos)
+                    .and_then(|flag| flag_name(flag, credentials, words))
+            {
+                command = true;
+                if next < end {
+                    events[next].also = Some(Also::Under(name));
+                }
+            }
+            j = next;
+        }
+        if !command {
+            return;
+        }
+    }
+}
+
+/// The name an item such as `--password`, `-Passw`, `/password=` or, with
+/// `words`, a bare `password` gives the next item, as [`super::flag_name`]
+/// reads it for [`Scrubber::scrub_argument_with`].
+fn flag_name<'a>(
+    flag: Cow<'a, [u8]>,
+    credentials: &CredentialMatcher,
+    words: bool,
+) -> Option<Cow<'a, str>> {
+    // A dash past ASCII is 3 bytes, led by 0xE2 or 0xEF.
+    let opens = |b: u8| {
+        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (words && (b.is_ascii_alphabetic() || b >= 0x80))
+    };
+    if !flag.first().is_some_and(|&b| opens(b)) {
+        return None;
+    }
+    match utf8(flag)? {
+        Cow::Borrowed(s) => super::flag_name(credentials, s, words),
+        Cow::Owned(s) => {
+            super::flag_name(credentials, &s, words).map(|n| Cow::Owned(n.into_owned()))
+        }
+    }
+}
+
+/// Words a value or a container gives the PII checks of itself and of every
+/// value below it, never its credential name.
+#[derive(Debug, Clone, Copy)]
+enum Context<'p> {
+    /// A kind's anchor set, from [`super::pii::anchor_bits`].
+    Anchors(u16),
+    /// The name a sibling or a flag gives a list or object.
+    Name(&'p str),
+}
+
+/// A [`Context`] in force: the depth of the event that gives it, and the
+/// place in the path its words go before.
+type InForce<'p> = (usize, usize, Context<'p>);
+
+/// The paths names give a list or object, its own sibling's or flag's and
+/// each above it, with and without each, and the length of its record path:
+/// a value below it has each of those paths too, with its own keys after.
+type Renamed<'p> = (Vec<Vec<&'p str>>, usize);
+
+/// The most paths a [`Renamed`] keeps. Past it, a value below many names is
+/// read under the first ones only, so an exception on a later one is missed
+/// and the value is masked.
+const RENAMED_MAX: usize = 16;
+
+/// The [`Renamed`] path of the last entry on the opened stack.
+fn renamed_of<'r, 'p>(opened: &'r [(usize, bool, Option<Renamed<'p>>)]) -> Option<&'r Renamed<'p>> {
+    opened.last().and_then(|(.., renamed)| renamed.as_ref())
+}
+
+/// Pops the last entry of the `opened` stack, its paths freed out of line.
+#[cold]
+#[inline(never)]
+fn close(opened: &mut Vec<(usize, bool, Option<Renamed<'_>>)>) {
+    opened.pop();
+}
+
+/// Pushes the list or object of event `e` at `path` on the `opened` stack as
+/// excepted, with its [`Renamed`] paths.
+#[cold]
+#[inline(never)]
+fn push_named<'e, P: Copy>(
+    e: &'e Event<'_, P>,
+    path: &[&'e str],
+    opened: &mut Vec<(usize, bool, Option<Renamed<'e>>)>,
+) {
+    let renamed = renamed_at(path, e.also.as_ref(), renamed_of(opened));
+    opened.push((e.depth, false, renamed));
+}
+
+/// The [`Renamed`] paths of a list or object at `path`: its record path and
+/// each path of the one `renamed` names with its keys below it, each with
+/// and without its own sibling's or flag's name, `also`, bar the record path
+/// itself. `None` when no name applies.
+fn renamed_at<'p>(
+    path: &[&'p str],
+    also: Option<&'p Also<'_>>,
+    renamed: Option<&Renamed<'p>>,
+) -> Option<Renamed<'p>> {
+    let mut named: Vec<Vec<&'p str>> = Vec::new();
+    let mut add = |p: Vec<&'p str>| {
+        if named.len() < RENAMED_MAX && !named.contains(&p) {
+            named.push(p);
+        }
+    };
+    if let Some(p) = read_under(path, &[], also) {
+        add(p);
+    }
+    if let Some((prefixes, cut)) = renamed {
+        for prefix in prefixes {
+            let base: Vec<&'p str> = prefix.iter().chain(&path[*cut..]).copied().collect();
+            if let Some(p) = read_under(&base, &[], also) {
+                add(p);
+            }
+            add(base);
+        }
+    }
+    (!named.is_empty()).then_some((named, path.len()))
+}
+
+/// What becomes of a value below a credential list or object the walk went into.
+enum Below<'p> {
+    /// A list or object to walk into, with its entry on the opened stack:
+    /// `false` when an exception covers it, so the values below it are
+    /// scrubbed as any other.
+    Walk(bool, Option<Renamed<'p>>),
+    /// The value's token, `None` when it is empty or the token already.
+    Scrubbed(Option<Vec<u8>>),
+}
+
+/// The path a value's credential name is read under, its sibling's name
+/// applied and no context word, then the path its PII checks read, with the
+/// context words too. Either is `None` when it is the one before it, `path`
+/// first.
+fn read_and_keys<'p>(
+    path: &[&'p str],
+    context: &[InForce<'p>],
+    also: Option<&'p Also<'_>>,
+) -> (Option<Vec<&'p str>>, Option<Vec<&'p str>>) {
+    let read = read_under(path, &[], also);
+    let keys = (!context.is_empty())
+        .then(|| read_under(path, context, also))
+        .flatten();
+    (read, keys)
+}
+
+/// The path a value is read under: `path` with the words of each of
+/// `context` at its place, then its own key replaced by a pair's name, or a
+/// list's name set below it. `None` when it is `path`.
+fn read_under<'p>(
+    path: &[&'p str],
+    context: &[InForce<'p>],
+    also: Option<&'p Also<'_>>,
+) -> Option<Vec<&'p str>> {
+    if context.is_empty() && also.is_none() {
+        return None;
+    }
+    let mut out: Vec<&'p str> = Vec::with_capacity(path.len() + 2 * context.len() + 1);
+    let push = |out: &mut Vec<&'p str>, words: Context<'p>| match words {
+        Context::Anchors(bits) => {
+            for word in super::pii::anchor_words(bits) {
+                out.push(word);
+            }
+        }
+        Context::Name(name) => out.push(name),
+    };
+    let mut sets = context.iter().peekable();
+    for (i, key) in path.iter().enumerate() {
+        while let Some(&(_, _, words)) = sets.next_if(|&&(_, at, _)| at == i) {
+            push(&mut out, words);
+        }
+        out.push(*key);
+    }
+    for &(_, _, words) in sets {
+        push(&mut out, words);
+    }
+    match also {
+        Some(Also::Named(name)) => {
+            out.pop()?;
+            out.push(name.as_ref());
+        }
+        Some(Also::Under(name)) => out.push(name.as_ref()),
+        None => {}
+    }
+    Some(out)
+}
+
+/// Marks each value a sibling or a flag names. With `flags`, the item after
+/// each flag in a list, as `--password`, `--card` or, in a list holding a
+/// flag, a bare `password`, is read under the flag's name, so the FIELD
+/// layer and the PII checks read it as they would a key of that name. In an
+/// object of one name and one value, as
+/// `{"name": "password", "value": ...}`, the value is read under the name,
+/// and so is the second item of a list item `[name, value]` that no flag
+/// named. With more than one name or value, every value is read under the
+/// first name `credential` accepts, and under none when it accepts none. A
+/// label member, as CEF's `cs1Label`, names the sibling its key starts with.
+/// Each keeps its own key and path for scope and exceptions.
+/// Beside members naming the object's kind with PII anchor words, as
+/// `"type": "card"` does, every other member's PII checks read all of those
+/// words, whatever the members' order. Each event is visited once as its
+/// parent's member.
+/// A source that gives a root object no event, its members keyed at depth 0,
+/// has them marked as that object's.
+fn mark_objects<'a, P: Copy>(
+    events: &mut [Event<'a, P>],
+    values: &impl Values<'a, P>,
+    flags: Option<&CredentialMatcher>,
+    credential: &mut impl FnMut(&str) -> bool,
+) {
+    if events
+        .first()
+        .is_some_and(|e| e.depth == 0 && e.key.is_some())
+    {
+        mark_members(events, values, (0, events.len()), credential);
+    }
+    for i in 0..events.len() {
+        let end = events[i].next;
+        if let Some(credentials) = flags
+            && events[i].kind == ValueKind::List
+        {
+            mark_flags(events, values, i, credentials);
+        }
+        if events[i].kind == ValueKind::List && events[i].depth > 0 && events[i].key.is_none() {
+            let (first, second) = (i + 1, events.get(i + 1).map_or(end, |e| e.next));
+            if first < end
+                && second < end
+                && events[second].next == end
+                && events[first].kind == ValueKind::Str
+                && events[second].key.is_none()
+                && events[second].also.is_none()
+                && let Some(name) = values.bytes(events[first].pos).and_then(utf8)
+            {
+                events[second].also = Some(Also::Under(name));
+            }
+        }
+        if events[i].kind == ValueKind::Map {
+            mark_members(events, values, (i + 1, end), credential);
+        }
+    }
+}
+
+/// [`mark_objects`] for one object, its members the events from `first` to
+/// `end` at the depth of `first`.
+fn mark_members<'a, P: Copy>(
+    events: &mut [Event<'a, P>],
+    values: &impl Values<'a, P>,
+    (first, end): (usize, usize),
+    credential: &mut impl FnMut(&str) -> bool,
+) {
+    let role = |e: &Event<'a, P>| e.key.as_deref().map_or(Role::Other, role_of);
+    let text = |e: &Event<'a, P>| {
+        (e.kind == ValueKind::Str)
+            .then(|| values.bytes(e.pos).and_then(utf8))
+            .flatten()
+    };
+    // The anchor set a kind member gives, `0` for any other member.
+    let anchor_of = |e: &Event<'a, P>| {
+        (role(e) == Role::Kind)
+            .then(|| text(e))
+            .flatten()
+            .map_or(0, |text| super::pii::anchor_bits(&text))
+    };
+    let (mut name, mut value, mut anchors) = (None, None, 0);
+    let (mut names, mut held, mut labels) = (0, 0, false);
+    // The pair the role words alone make, as `name` and `value` do.
+    let (mut bare_names, mut bare_held, mut bare_name, mut bare_value) = (0, 0, None, None);
+    let bare = |e: &Event<'a, P>| e.key.as_deref().is_some_and(super::is_role_word);
+    let mut j = first;
+    while j < end {
+        let e = &events[j];
+        match role(e) {
+            Role::Name => {
+                names += 1;
+                name = text(e);
+                if bare(e) {
+                    bare_names += 1;
+                    bare_name.clone_from(&name);
+                }
+            }
+            Role::Value => {
+                held += 1;
+                value = Some(j);
+                if bare(e) {
+                    bare_held += 1;
+                    bare_value = Some(j);
+                }
+            }
+            Role::Kind => anchors |= anchor_of(e),
+            Role::Label => labels = true,
+            Role::Other => {}
+        }
+        j = events[j].next;
+    }
+    if labels {
+        mark_labelled(events, values, (first, end));
+    }
+    if (names, held) == (1, 1) {
+        // A label's name stays unless the pair's name is a credential.
+        if let (Some(name), Some(value)) = (name, value)
+            && (events[value].also.is_none() || credential(&name))
+        {
+            events[value].also = Some(Also::Named(name));
+        }
+    } else if names > 0 && held > 0 {
+        // More than one name or value: a name that is a credential's names them all.
+        let mut j = first;
+        let mut credential_name = None;
+        while j < end && credential_name.is_none() {
+            credential_name = (role(&events[j]) == Role::Name)
+                .then(|| text(&events[j]))
+                .flatten()
+                .filter(|name| credential(name));
+            j = events[j].next;
+        }
+        let mut j = first;
+        while let Some(name) = credential_name.as_ref()
+            && j < end
+        {
+            if role(&events[j]) == Role::Value {
+                events[j].also = Some(Also::Named(name.clone()));
+            }
+            j = events[j].next;
+        }
+        // With no credential name, a lone `name` still names a lone `value`,
+        // so `{"name": "card", "displayName": ..., "value": ...}` keeps `card`.
+        if credential_name.is_none()
+            && let (1, 1, Some(name), Some(value)) = (bare_names, bare_held, bare_name, bare_value)
+            && events[value].also.is_none()
+        {
+            events[value].also = Some(Also::Named(name));
+        }
+    }
+    if anchors != 0 {
+        let mut j = first;
+        while j < end {
+            if events[j].key.is_some() && anchor_of(&events[j]) == 0 {
+                events[j].anchors |= anchors;
+            }
+            j = events[j].next;
+        }
+    }
+}
+
+/// Reads each member a label member names under the label's text, as CEF's
+/// `cs1Label=Password` names `cs1`. The named member is the one keyed as the
+/// label's key less its last word and any separator before it.
+#[cold]
+#[inline(never)]
+fn mark_labelled<'a, P: Copy>(
+    events: &mut [Event<'a, P>],
+    values: &impl Values<'a, P>,
+    (first, end): (usize, usize),
+) {
+    let mut j = first;
+    while j < end {
+        let e = &events[j];
+        let named = e
+            .key
+            .as_deref()
+            .filter(|key| e.kind == ValueKind::Str && role_of(key) == Role::Label)
+            .map(|key| key[..key.len() - "label".len()].trim_end_matches(['_', '-', '.']))
+            .filter(|named| !named.is_empty())
+            .and_then(|named| Some((named.to_owned(), values.bytes(e.pos).and_then(utf8)?)));
+        if let Some((named, label)) = named {
+            let mut k = first;
+            while k < end {
+                let sibling = &events[k];
+                if sibling.also.is_none()
+                    && sibling
+                        .key
+                        .as_deref()
+                        .is_some_and(|key| key.eq_ignore_ascii_case(&named))
+                {
+                    events[k].also = Some(Also::Named(label.clone()));
+                }
+                k = events[k].next;
+            }
+        }
+        j = events[j].next;
+    }
+}
+
+/// Writes each name and value of `events` to `out`, a line each: the unit a
+/// [`super::LogFp`] exemption in the record reads.
+pub(super) fn unit_text<'a, P: Copy>(
+    events: &[Event<'a, P>],
+    values: &impl Values<'a, P>,
+    out: &mut String,
+) {
+    let mut number = String::new();
+    for e in events {
+        if let Some(key) = e.key.as_deref() {
+            out.push_str(key);
+            out.push('\n');
+        }
+        match e.kind {
+            ValueKind::Str => {
+                if let Some(bytes) = values.bytes(e.pos) {
+                    out.push_str(&String::from_utf8_lossy(&bytes));
+                    out.push('\n');
+                }
+            }
+            ValueKind::Scalar => {
+                number.clear();
+                if values.scalar(e.pos, &mut number).is_some() {
+                    out.push_str(&number);
+                    out.push('\n');
+                }
+            }
+            ValueKind::Null | ValueKind::List | ValueKind::Map => {}
+        }
+    }
+}
+
+/// Sets each event's `next`: the first event that isn't one of its members.
+fn link<P>(events: &mut [Event<'_, P>], open: &mut Vec<usize>) {
+    open.clear();
+    for i in 0..events.len() {
+        while let Some(&j) = open.last() {
+            if events[j].depth < events[i].depth {
+                break;
+            }
+            events[j].next = i;
+            open.pop();
+        }
+        open.push(i);
+    }
+    for &j in &*open {
+        events[j].next = events.len();
+    }
+}
+
+/// The index of each event the edits leave: a list or object `replaced` whole
+/// stays, its key with it, and its members go.
+fn surviving<P>(events: &[Event<'_, P>], replaced: &[(usize, P, Vec<u8>)]) -> Vec<usize> {
+    let mut whole = replaced
+        .iter()
+        .map(|(j, ..)| *j)
+        .filter(|&j| matches!(events[j].kind, ValueKind::List | ValueKind::Map))
+        .peekable();
+    let mut left = Vec::with_capacity(events.len());
+    let mut i = 0;
+    while let Some(e) = events.get(i) {
+        left.push(i);
+        while whole.next_if(|&j| j < i).is_some() {}
+        i = if whole.next_if_eq(&i).is_some() {
+            e.next
+        } else {
+            i + 1
+        };
+    }
+    left
+}
+
+/// Whether a key `renamed` gives, by event in order, reads as another key of
+/// its object reads once renamed too, where the two read apart before. Keys
+/// alike before, as a duplicate key is, stay alike. One pass over `events`.
+fn collide<P>(events: &[Event<'_, P>], renamed: &[(usize, P, Vec<u8>)]) -> bool {
+    // The list or object each event sits in, `usize::MAX` for the root.
+    let mut parent = vec![usize::MAX; events.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, e) in events.iter().enumerate() {
+        while open.last().is_some_and(|&p| events[p].next <= i) {
+            open.pop();
+        }
+        parent[i] = open.last().copied().unwrap_or(usize::MAX);
+        if matches!(e.kind, ValueKind::List | ValueKind::Map) {
+            open.push(i);
+        }
+    }
+    let touched: HashSet<usize> = renamed.iter().map(|(i, ..)| parent[*i]).collect();
+    let mut new = renamed
+        .iter()
+        .map(|(i, _, n)| (*i, n.as_slice()))
+        .peekable();
+    // Each key as it will read, under its parent, to the key it was.
+    let mut was: HashMap<(usize, &[u8]), &str> = HashMap::new();
+    for (i, e) in events.iter().enumerate() {
+        let renamed_to = new.next_if(|&(k, _)| k == i).map(|(_, n)| n);
+        let Some(key) = e.key.as_deref() else {
+            continue;
+        };
+        if !touched.contains(&parent[i]) {
+            continue;
+        }
+        let reads = renamed_to.unwrap_or(key.as_bytes());
+        match was.entry((parent[i], reads)) {
+            Entry::Occupied(o) if *o.get() != key => return true,
+            Entry::Occupied(_) => {}
+            Entry::Vacant(v) => {
+                v.insert(key);
+            }
+        }
+    }
+    false
+}
+
+/// An empty `Vec<U>` in `v`'s allocation: std's in-place collect keeps it when
+/// `T` and `U` share a size and alignment, as one type at two lifetimes does.
+pub(super) fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().filter_map(|_| None).collect()
+}
+
+/// Bytes as text, `None` when they aren't UTF-8.
+fn utf8(bytes: Cow<'_, [u8]>) -> Option<Cow<'_, str>> {
+    match bytes {
+        Cow::Borrowed(b) => std::str::from_utf8(b).ok().map(Cow::Borrowed),
+        Cow::Owned(b) => String::from_utf8(b).ok().map(Cow::Owned),
+    }
+}
+
+/// A number's text as `serde_json` writes the number it parses to, into `out`.
+/// Text that isn't a JSON number is written as it is.
+pub(super) fn number_text(raw: &str, out: &mut String) {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let plain = raw == "0"
+        || (digits.len() <= 18
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.bytes().next().is_some_and(|b| b != b'0'));
+    if plain {
+        out.push_str(raw);
+        return;
+    }
+    match serde_json::from_str::<serde_json::Number>(raw) {
+        Ok(n) => {
+            // Writing to a String can't fail.
+            let _ = write!(out, "{n}");
+        }
+        _ => out.push_str(raw),
+    }
+}
+
+/// The rules' reads over any record that walks.
+pub(super) struct RecordValues<R>(pub(super) R);
+
+impl<'a, R: crate::sub::scrub::record::Walk<'a>> Values<'a, R::At> for RecordValues<R> {
+    fn bytes(&self, at: R::At) -> Option<Cow<'a, [u8]>> {
+        self.0.bytes(at).ok()
+    }
+
+    fn scalar(&self, at: R::At, out: &mut String) -> Option<()> {
+        number_text(&self.0.text(at).ok()?, out);
+        Some(())
+    }
+}
+
+/// Reads at places tagged with their event's index.
+pub(super) struct Indexed<V>(pub(super) V);
+
+impl<'a, P: Copy, V: Values<'a, P>> Values<'a, (usize, P)> for Indexed<V> {
+    fn bytes(&self, (_, at): (usize, P)) -> Option<Cow<'a, [u8]>> {
+        self.0.bytes(at)
+    }
+
+    fn scalar(&self, (_, at): (usize, P), out: &mut String) -> Option<()> {
+        self.0.scalar(at, out)
+    }
+}
+
+impl Scrubber {
+    /// Whether the character data in `events`, each value as its edit in
+    /// `edits` left it, masks the same read joined in document order as read
+    /// value by value. A value below a list or object that was replaced is
+    /// read as that replacement. `data` says which values are character data,
+    /// and `between` appends what a reader joins between two of them, such as
+    /// white space between elements. A value the scrub leaves alone, out of
+    /// its scope or excepted, ends a run of joined values, as joining across
+    /// it would mask what it keeps. A key is no character data.
+    pub(super) fn joined_alike<'a, P: Copy>(
+        &self,
+        events: &[Event<'a, (usize, P)>],
+        edits: &[(usize, P, Vec<u8>, Part)],
+        data: impl Fn((usize, P)) -> bool,
+        between: impl Fn((usize, P), (usize, P), &mut Vec<u8>),
+        values: &impl Values<'a, (usize, P)>,
+        scratch: &mut ScrubScratch,
+    ) -> bool {
+        let mut edited: Vec<Option<&[u8]>> = vec![None; events.len()];
+        for (i, _, out, part) in edits {
+            if *part == Part::Value
+                && let Some(slot) = edited.get_mut(*i)
+            {
+                *slot = Some(out);
+            }
+        }
+        let mut joined = Vec::new();
+        let mut ends = Vec::new();
+        let mut skip: Option<usize> = None;
+        let mut last = None;
+        let (mut lens, mut path): (Vec<usize>, Vec<&str>) = (Vec::new(), Vec::new());
+        for (e, edit) in events.iter().zip(&edited) {
+            if let Some(depth) = skip {
+                if e.depth > depth {
+                    continue;
+                }
+                skip = None;
+            }
+            lens.truncate(e.depth);
+            path.truncate(lens.last().copied().unwrap_or(0));
+            if let Some(k) = e.key.as_deref() {
+                path.push(k);
+            }
+            lens.push(path.len());
+            let text = match (e.kind, edit) {
+                (ValueKind::List | ValueKind::Map, Some(out)) => {
+                    skip = Some(e.depth);
+                    Some(Cow::Borrowed(*out))
+                }
+                (ValueKind::Str, Some(out)) => Some(Cow::Borrowed(*out)),
+                (ValueKind::Str, None) => values.bytes(e.pos),
+                _ => None,
+            };
+            let Some(text) = text.filter(|_| data(e.pos)) else {
+                continue;
+            };
+            let scrubbed = matches!(self.scope_of(&path), Scope::In)
+                && !self.excepted_at(&path, e.also.as_ref(), None);
+            if !scrubbed {
+                if !self.masks_alike(&joined, &ends, scratch) {
+                    return false;
+                }
+                joined.clear();
+                ends.clear();
+                last = None;
+                continue;
+            }
+            if let Some(before) = last {
+                let gap = joined.len();
+                between(before, e.pos, &mut joined);
+                if joined.len() > gap {
+                    ends.push(joined.len());
+                }
+            }
+            joined.extend_from_slice(&text);
+            ends.push(joined.len());
+            last = Some(e.pos);
+        }
+        self.masks_alike(&joined, &ends, scratch)
+    }
+
+    /// Whether `joined`, values ending at each of `ends`, masks the same as a
+    /// whole as each value does alone, with no [`super::LogFp`] member exempt
+    /// in either, as what one is turns on its neighbours.
+    fn masks_alike(&self, joined: &[u8], ends: &[usize], scratch: &mut ScrubScratch) -> bool {
+        if ends.len() < 2 {
+            return true;
+        }
+        let mut report = self.report();
+        let Some(whole) = self.scrub_text_in(joined, UnitOf::Sensitive, scratch, &mut report)
+        else {
+            return true;
+        };
+        let mut parts = Vec::with_capacity(whole.len());
+        let mut start = 0;
+        for &end in ends {
+            let piece = &joined[start..end];
+            match self.scrub_text_in(piece, UnitOf::Sensitive, scratch, &mut report) {
+                Some(masked) => parts.extend_from_slice(&masked),
+                None => parts.extend_from_slice(piece),
+            }
+            start = end;
+        }
+        whole == parts
+    }
+}
+
+/// What the rules read a record value of `kind` as.
+pub(super) const fn value_kind(kind: crate::sub::scrub::record::Kind) -> ValueKind {
+    use crate::sub::scrub::record::Kind;
+    match kind {
+        Kind::Str => ValueKind::Str,
+        Kind::Null => ValueKind::Null,
+        Kind::List => ValueKind::List,
+        Kind::Map => ValueKind::Map,
+        // Number, Bool, and a kind the record crate adds later.
+        _ => ValueKind::Scalar,
+    }
+}

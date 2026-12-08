@@ -1,0 +1,28 @@
+check	value	method	basis	wrong	counted	corpus	date	definition	note
+parser.cef	36	labelled	format	0	41	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+parser.cri	86	labelled	format	0	17	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+parser.gelf	5	judged	format	0	0	-	2026-12-06	-	any JSON object with `version`, `short_message` and a `host` string with something in it
+parser.kv	82	labelled	format	10401	10479	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 78, most wrong on `xml` lines
+parser.leef	1	judged	format	0	0	-	2026-12-06	-	a line starting `LEEF:` with five `|`-ended header fields, and at version 2.0, attributes or a separator field after them
+parser.ndjson	33	labelled	format	0	104	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+parser.syslog	38	labelled	format	2	1125	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 4, most wrong on `cef` lines
+parser.syslog_nopri	50	labelled	format	35	1182	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 24, most wrong on `cri` lines
+parser.xml	35	labelled	format	0	4000	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+parser.base64	100	judged	format	0	0	-	2026-12-06	-	decodes the base64 alphabet, so a match says nothing of what the bytes were, with padding optional or partial, but not a lone trailing symbol, or bits left over in the last symbol
+parser.base64url	100	judged	format	0	0	-	2026-12-06	-	decodes the URL-safe base64 alphabet
+parser.hex	100	judged	format	0	0	-	2026-12-06	-	decodes any even run of hex digits
+parser.gzip	1	judged	format	0	0	-	2026-12-06	-	one or more gzip members, each opening with the 3-byte magic, each a deflate stream that decodes whole, with nothing after the last, and a CRC-32 and length that must match
+parser.zlib	5	judged	format	0	0	-	2026-12-06	-	a 2-byte header whose check bits hold, a deflate stream that decodes whole with nothing after it, and an Adler-32 that must match
+parser.zstd	1	judged	format	0	0	-	2026-12-06	-	the 4-byte magic, frames that decode whole with nothing after them, and the content checksum checked where a frame carries one
+parser.snappy	1	judged	format	0	0	-	2026-12-06	-	the 10-byte stream identifier, which alone is a whole stream, data chunks whose CRC-32C must match, padding and skippable chunks with their payload unchecked, and every chunk as long as its length says
+parser.snappy_raw	50	judged	format	0	0	-	2026-12-06	-	a length then raw blocks that must decode to exactly that length, with no magic number or checksum, so a changed literal still decodes
+parser.utf8	100	judged	format	0	0	-	2026-12-06	-	takes any bytes, invalid UTF-8 included, up to a cap on the decoded output
+parser.utf16le	100	judged	format	0	0	-	2026-12-06	-	takes any run of bytes, an odd one included, up to a cap on the decoded output
+parser.utf16be	100	judged	format	0	0	-	2026-12-06	-	takes any run of bytes, an odd one included, up to a cap on the decoded output
+parser.charset:windows-1252	100	judged	format	0	0	-	2026-12-06	-	takes any bytes of the code page up to a cap on the decoded output
+parser.rsyslog	100	judged	format	0	0	-	2026-12-06	-	unescapes any text up to a cap on the decoded output
+auto.cef	36	labelled	format	0	41	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+auto.cri	86	labelled	format	0	17	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+auto.ndjson	33	labelled	format	0	104	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0
+auto.syslog	38	labelled	format	2	1125	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 4, most wrong on `cef` lines
+auto.xml	35	labelled	format	0	4000	t1@c61fe66ac513d09865c33b40d4c920179159e166b8636a1887d39ff3fc8780b4	2026-12-06	-	point 0

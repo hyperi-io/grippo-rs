@@ -1,0 +1,118 @@
+cel.expr.conformance.proto2.TestAllTypes{single_int64: 17}
+TestAllTypes{single_int32: -34}
+Int32Value{value: 34} == dyn(UInt64Value{value: 34u})
+Int32Value{value: 34} == dyn(UInt64Value{value: 18446744073709551615u})
+Int32Value{value: 34} == dyn(DoubleValue{value: 34.0})
+Int32Value{value: 34} == dyn(DoubleValue{value: -9223372036854775809.0})
+TestAllTypes{single_int64: 17}
+TestAllTypes{single_uint32: 1u}
+UInt32Value{value: 34u} == dyn(Int64Value{value: 34})
+UInt32Value{value: 34u} == dyn(Int64Value{value: -1})
+UInt32Value{value: 34u} == dyn(DoubleValue{value: 34.0})
+UInt32Value{value: 34u} == dyn(DoubleValue{value: 18446744073709551616.0})
+TestAllTypes{single_uint64: 9999u}
+TestAllTypes{single_sint32: -3}
+TestAllTypes{single_sint64: 255}
+TestAllTypes{single_fixed32: 43u}
+TestAllTypes{single_fixed64: 1880u}
+TestAllTypes{single_sfixed32: -404}
+TestAllTypes{single_sfixed64: -1}
+TestAllTypes{single_float: 3.1416}
+FloatValue{value: 3.0} == dyn(Int64Value{value: 3})
+FloatValue{value: -1.14} == dyn(Int64Value{value: -1})
+FloatValue{value: 34.0} == dyn(UInt64Value{value: 34u})
+FloatValue{value: -1.0} == dyn(UInt64Value{value: 18446744073709551615u})
+TestAllTypes{single_double: 6.022e23}
+TestAllTypes{single_bool: true}
+TestAllTypes{single_string: 'foo'}
+TestAllTypes{single_bytes: b'\377'}
+TestAllTypes{single_any: TestAllTypes{single_int32: 1}}
+TestAllTypes{single_duration: duration('123s')}
+TestAllTypes{single_timestamp: timestamp('2009-02-13T23:31:30Z')}
+TestAllTypes{single_struct: {'one': 1, 'two': 2}}
+TestAllTypes{single_value: 'foo'}
+TestAllTypes{single_int64_wrapper: -321}
+TestAllTypes{single_int32_wrapper: -456}
+TestAllTypes{single_double_wrapper: 2.71828}
+TestAllTypes{single_float_wrapper: 2.99792e8}
+TestAllTypes{single_uint64_wrapper: 8675309u}
+TestAllTypes{single_uint32_wrapper: 987u}
+TestAllTypes{single_string_wrapper: 'hubba'}
+TestAllTypes{single_bool_wrapper: true}
+TestAllTypes{single_bytes_wrapper: b'\301\103'}
+x.single_int32
+x.single_int64
+TestAllTypes{}.single_int32
+TestAllTypes{}.single_fixed32
+TestAllTypes{}.single_nested_message
+TestAllTypes{}.single_nested_message.bb
+TestAllTypes{}.single_int64_wrapper
+TestAllTypes{}.repeated_int64
+TestAllTypes{}.repeated_nested_enum
+TestAllTypes{}.repeated_nested_message
+TestAllTypes{}.map_string_string
+has(TestAllTypes{}.no_such_field)
+has(TestAllTypes{}.repeated_int32)
+has(TestAllTypes{repeated_int32: []}.repeated_int32)
+has(TestAllTypes{repeated_int32: [1]}.repeated_int32)
+has(TestAllTypes{repeated_int32: [1, 2, 3]}.repeated_int32)
+has(TestAllTypes{}.map_string_string)
+has(TestAllTypes{map_string_string: {}}.map_string_string)
+has(TestAllTypes{map_string_string: {'MT': ''}}.map_string_string)
+has(TestAllTypes{map_string_string: {'one': 'uno'}}.map_string_string)
+has(TestAllTypes{map_string_string: {'one': 'uno', 'two': 'dos'}}.map_string_string)
+has(TestRequired{required_int32: 4}.required_int32)
+has(TestAllTypes{}.single_sint32)
+has(TestAllTypes{single_sint32: -4}.single_sint32)
+has(TestAllTypes{}.single_int32)
+has(TestAllTypes{single_int32: 16}.single_int32)
+has(TestAllTypes{single_int32: -32}.single_int32)
+has(TestAllTypes{}.standalone_message)
+has(TestAllTypes{standalone_message: TestAllTypes.NestedMessage{}}.standalone_message)
+has(TestAllTypes{}.standalone_enum)
+has(TestAllTypes{standalone_enum: TestAllTypes.NestedEnum.BAR}.standalone_enum)
+has(TestAllTypes{standalone_enum: TestAllTypes.NestedEnum.FOO}.standalone_enum)
+has(TestAllTypes{}.single_nested_message)
+has(TestAllTypes{single_nested_enum: TestAllTypes.NestedEnum.BAZ}.single_nested_message)
+has(TestAllTypes{single_nested_message: TestAllTypes.NestedMessage{}}.single_nested_message)
+has(TestAllTypes{single_nested_enum: TestAllTypes.NestedEnum.FOO}.single_nested_enum)
+TestAllTypes{single_nested_message: null} == TestAllTypes{}
+TestAllTypes{single_any: null}.single_any
+TestAllTypes{single_value: null}.single_value
+TestAllTypes{single_duration: null} == TestAllTypes{}
+TestAllTypes{single_timestamp: null} == TestAllTypes{}
+TestAllTypes{repeated_timestamp: [timestamp(1), null]}.repeated_timestamp == [timestamp(1)]
+TestAllTypes{repeated_duration: [duration('1s'), null]}.repeated_duration == [duration('1s')]
+TestAllTypes{repeated_int32_wrapper: [1, null]}.repeated_int32_wrapper == [1]
+TestAllTypes{repeated_any: [1, null]}.repeated_any == [1, null]
+TestAllTypes{repeated_value: [google.protobuf.Value{bool_value: true}, null]}.repeated_value == [true, null]
+TestAllTypes{map_bool_timestamp: {true: null, false: timestamp(1)}}.map_bool_timestamp == {false: timestamp(1)}
+TestAllTypes{map_bool_duration: {true: null, false: duration('1s')}}.map_bool_duration == {false: duration('1s')}
+TestAllTypes{map_bool_int32_wrapper: {true: null, false: 1}}.map_bool_int32_wrapper == {false: 1}
+TestAllTypes{map_bool_any: {true: null, false: 1}}.map_bool_any == {true: null, false: 1}
+TestAllTypes{map_bool_value: {true: null, false: google.protobuf.Value{bool_value: true}}}.map_bool_value == {true: null, false: true}
+TestAllTypes{single_bool: null} == TestAllTypes{}
+TestAllTypes{repeated_int32: null} == TestAllTypes{}
+TestAllTypes{map_string_string: null} == TestAllTypes{}
+TestAllTypes{list_value: null} == TestAllTypes{}
+TestAllTypes{single_struct: null} == TestAllTypes{}
+TestAllTypes{`in`: true} == TestAllTypes{}
+TestAllTypes{`in`: true}.`in`
+has(msg.`cel.expr.conformance.proto2.int32_ext`)
+has(msg.`cel.expr.conformance.proto2.nested_ext`)
+has(msg.`cel.expr.conformance.proto2.test_all_types_ext`)
+has(msg.`cel.expr.conformance.proto2.nested_enum_ext`)
+has(msg.`cel.expr.conformance.proto2.repeated_test_all_types`)
+has(msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.int64_ext`)
+has(msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.message_scoped_nested_ext`)
+has(msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.nested_enum_ext`)
+has(msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.message_scoped_repeated_test_all_types`)
+msg.`cel.expr.conformance.proto2.int32_ext` == 42
+msg.`cel.expr.conformance.proto2.nested_ext` == cel.expr.conformance.proto2.TestAllTypes{}
+msg.`cel.expr.conformance.proto2.test_all_types_ext` == cel.expr.conformance.proto2.TestAllTypes{}
+msg.`cel.expr.conformance.proto2.nested_enum_ext` == cel.expr.conformance.proto2.TestAllTypes.NestedEnum.BAR
+msg.`cel.expr.conformance.proto2.repeated_test_all_types` == [cel.expr.conformance.proto2.TestAllTypes{single_int64: 1}, cel.expr.conformance.proto2.TestAllTypes{single_bool: true}]
+msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.int64_ext` == 42
+msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.message_scoped_nested_ext` == cel.expr.conformance.proto2.TestAllTypes{}
+msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.nested_enum_ext` == cel.expr.conformance.proto2.TestAllTypes.NestedEnum.BAR
+msg.`cel.expr.conformance.proto2.Proto2ExtensionScopedMessage.message_scoped_repeated_test_all_types` == [cel.expr.conformance.proto2.TestAllTypes{single_int64: 1}, cel.expr.conformance.proto2.TestAllTypes{single_bool: true}]

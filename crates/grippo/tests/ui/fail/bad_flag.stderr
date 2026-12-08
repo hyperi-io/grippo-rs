@@ -1,0 +1,5 @@
+error: expected `regex_ok` or a string literal
+ --> tests/ui/fail/bad_flag.rs:2:37
+  |
+2 |     let _ = grippo_macros::pattern!(nope, "x");
+  |                                     ^^^^

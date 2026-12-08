@@ -1,0 +1,335 @@
+{
+ "_source": "scalo-py d90018b26d, its L3 validators run on each sample of pii_test_fixtures.toml (sha256 be218e7e). A section no grippo check owns records each sample unchanged.",
+ "au_abn": {
+  "invalid_in_context": [
+   [
+    "ABN: 53 004 085 617",
+    "ABN: 53 004 085 617"
+   ],
+   [
+    "ABN: 12345678901",
+    "ABN: 12345678901"
+   ]
+  ],
+  "should_NOT_match": [
+   [
+    "53 004 085 616",
+    "53 004 085 616"
+   ],
+   [
+    "Request 53004085616 logged",
+    "Request 53004085616 logged"
+   ],
+   [
+    "transaction id 51824753556 completed",
+    "transaction id 51824753556 completed"
+   ]
+  ],
+  "valid_with_context": [
+   [
+    "ABN: 53 004 085 616",
+    "ABN: 53 004 085 616"
+   ],
+   [
+    "abn=53004085616",
+    "abn=53004085616"
+   ],
+   [
+    "Australian Business Number: 53004085616",
+    "Australian Business Number: 53004085616"
+   ],
+   [
+    "Customer ABN 51824753556 invoice",
+    "Customer ABN 51824753556 invoice"
+   ]
+  ]
+ },
+ "au_acn": {
+  "invalid_in_context": [
+   [
+    "ACN: 004 085 617",
+    "ACN: 004 085 617"
+   ]
+  ],
+  "should_NOT_match": [
+   [
+    "004 085 616",
+    "004 085 616"
+   ],
+   [
+    "Reference 004085616 logged",
+    "Reference 004085616 logged"
+   ]
+  ],
+  "valid_with_context": [
+   [
+    "ACN: 004 085 616",
+    "ACN: 004 085 616"
+   ],
+   [
+    "acn=004085616",
+    "acn=004085616"
+   ],
+   [
+    "Australian Company Number 004085616",
+    "Australian Company Number 004085616"
+   ]
+  ]
+ },
+ "au_medicare": {
+  "invalid_in_context": [
+   [
+    "Medicare card 2428 77814 2",
+    "Medicare card 2428 77814 2"
+   ],
+   [
+    "Medicare: 1234567890",
+    "Medicare: 1234567890"
+   ]
+  ],
+  "should_NOT_match": [
+   [
+    "2428778132",
+    "2428778132"
+   ],
+   [
+    "Reference number 2428778132 received",
+    "Reference number 2428778132 received"
+   ]
+  ],
+  "valid_with_context": [
+   [
+    "Medicare card 2428 77813 2",
+    "Medicare card 2428 77813 2"
+   ],
+   [
+    "medicare=2428778132",
+    "medicare=2428778132"
+   ],
+   [
+    "Medicare Number 2428778132",
+    "Medicare Number 2428778132"
+   ]
+  ]
+ },
+ "au_tfn": {
+  "invalid_in_context": [
+   [
+    "TFN: 123 456 783",
+    "TFN: 123 456 783"
+   ],
+   [
+    "TFN: 123 456 784",
+    "TFN: 123 456 784"
+   ]
+  ],
+  "should_NOT_match": [
+   [
+    "123 456 782",
+    "123 456 782"
+   ],
+   [
+    "user id 123456782",
+    "user id 123456782"
+   ]
+  ],
+  "valid_with_context": [
+   [
+    "TFN: 123 456 782",
+    "TFN: 123 456 782"
+   ],
+   [
+    "tfn=123456782",
+    "tfn=123456782"
+   ],
+   [
+    "Tax File Number 123456782 verified",
+    "Tax File Number 123456782 verified"
+   ]
+  ]
+ },
+ "credit_card": {
+  "invalid": [
+   [
+    "4532-1488-0343-6466",
+    "4532-1488-0343-6466"
+   ],
+   [
+    "1234-5678-9012-3456",
+    "1234-5678-9012-3456"
+   ],
+   [
+    "abcd-efgh-ijkl-mnop",
+    "abcd-efgh-ijkl-mnop"
+   ],
+   [
+    "1234",
+    "1234"
+   ]
+  ],
+  "valid": [
+   [
+    "4532-1488-0343-6464",
+    "[CREDIT_CARD_REDACTED]"
+   ],
+   [
+    "4111 1111 1111 1111",
+    "[CREDIT_CARD_REDACTED]"
+   ],
+   [
+    "4111111111111111",
+    "4111111111111111"
+   ],
+   [
+    "5500-0000-0000-0004",
+    "[CREDIT_CARD_REDACTED]"
+   ],
+   [
+    "5555555555554444",
+    "5555555555554444"
+   ],
+   [
+    "378282246310005",
+    "378282246310005"
+   ],
+   [
+    "6011000990139424",
+    "6011000990139424"
+   ]
+  ]
+ },
+ "email": {
+  "invalid": [
+   [
+    "not-an-email",
+    "not-an-email"
+   ],
+   [
+    "@example.com",
+    "@example.com"
+   ],
+   [
+    "user@",
+    "user@"
+   ],
+   [
+    "user@@example.com",
+    "user@@example.com"
+   ],
+   [
+    "user@example",
+    "user@example"
+   ]
+  ],
+  "valid": [
+   [
+    "alice@example.com",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "bob.smith@example.co.uk",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "user+tag@example.com",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "user.name+tag@sub.domain.example.com",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "user-with-hyphen@example-domain.com",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "x@y.z",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "山田@example.jp",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "ünïcödé@example.com",
+    "[EMAIL_REDACTED]"
+   ],
+   [
+    "user@münchen.de",
+    "[EMAIL_REDACTED]"
+   ]
+  ]
+ },
+ "iban": {
+  "invalid": [
+   [
+    "GB82 WEST 1234 5698 7654 33",
+    "GB82 WEST 1234 5698 7654 33"
+   ],
+   [
+    "XX00 1234 5678 9012",
+    "XX00 1234 5678 9012"
+   ],
+   [
+    "GB82",
+    "GB82"
+   ]
+  ],
+  "valid": [
+   [
+    "GB82 WEST 1234 5698 7654 32",
+    "[IBAN_REDACTED]"
+   ],
+   [
+    "DE89370400440532013000",
+    "[IBAN_REDACTED]"
+   ],
+   [
+    "FR1420041010050500013M02606",
+    "[IBAN_REDACTED]"
+   ]
+  ]
+ },
+ "phone": {
+  "should_NOT_match": [
+   [
+    "412 345 678",
+    "412 345 678"
+   ],
+   [
+    "0412 345 678",
+    "0412 345 678"
+   ],
+   [
+    "415-555-2671",
+    "415-555-2671"
+   ],
+   [
+    "1234567890",
+    "1234567890"
+   ]
+  ],
+  "valid": [
+   [
+    "+61 412 345 678",
+    "[PHONE_REDACTED]"
+   ],
+   [
+    "+1 (415) 555-2671",
+    "[PHONE_REDACTED]"
+   ],
+   [
+    "+44 20 7946 0958",
+    "[PHONE_REDACTED]"
+   ],
+   [
+    "+81 3-1234-5678",
+    "[PHONE_REDACTED]"
+   ],
+   [
+    "+33 1 23 45 67 89",
+    "[PHONE_REDACTED]"
+   ]
+  ]
+ }
+}

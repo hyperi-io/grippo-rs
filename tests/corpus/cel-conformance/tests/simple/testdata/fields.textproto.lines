@@ -1,0 +1,56 @@
+{0:1,2:2,5:true}[5]
+{0u:1u,2u:'happy',5u:3u}[2u]
+{'name':100u}['name']
+{true:5}[true]
+{true:1,2:2,5u:3}[true]
+{1u: 1.0, 2: 2.0, 3u: 3.0}[3.0]
+{1u: 1.0, 2: 2.0, 3u: 3.0}[3.1]
+{1u: 1.0, 2: 2.0, 3u: 3.0}[2u]
+{1u: 1.0, 2: 2.0, 3u: 3.0}[1]
+x.name
+{0:1,2:2,5:3}[1]
+dyn({0:1,2:2,5:3}[1]) || false
+dyn({0:1,2:2,5:3}[1]) || true
+dyn({0:1,2:2,5:3}[1]) && false
+dyn({0:1,2:2,5:3}[1]) && true
+{0:1,2:2,5:3}[dyn(b'')]
+dyn({0:1,2:2,5:3}[dyn(b'')]) || false
+dyn({0:1,2:2,5:3}[dyn(b'')]) || true
+dyn({0:1,2:2,5:3}[dyn(b'')]) && false
+dyn({0:1,2:2,5:3}[dyn(b'')]) && true
+dyn(x.name) || false
+dyn(x.name) || true
+dyn(x.name) && false
+dyn(x.name) && true
+{true:null}[true]
+{27:false}[27]
+{'n':'x'}['n']
+{3:15.15}[3]
+{0u:1u,2u:2u,5u:3u}[0u]
+{true:1,false:2}[true]
+{0:b''}[0]
+{0u:[1]}[0u]
+{'map': {'k': 'v'}}['map']
+{'map': {'k': 'v'}, 'list': [1]}['map']
+has({'a': 1, 'b': 2}.a)
+has({'a': 1, 'b': 2}.c)
+has({}.a)
+{'/api/v1': true, '/api/v2': false}.`/api/v1`
+{'content-type': 'application/json', 'content-length': 145}.`content-type` == 'application/json'
+{'foo.txt': 32, 'bar.csv': 1024}.`foo.txt`
+has({'/api/v1': true, '/api/v2': false}.`/api/v3`)
+has({'content-type': 'application/json', 'content-length': 145}.`content-type`)
+has({'foo.txt': 32, 'bar.csv': 1024}.`foo.txt`)
+a.b.c
+a.b.pancakes
+a.pancakes
+{3.3:15.15, 1.0: 5}[1.0]
+{null:false}[null]
+{true:1,false:2,true:3}[true]
+{0: 1, 0u: 2}[0.0]
+7 in {}
+true in {true: 1}
+'George' in {'John': 'smart', 'Paul': 'cute', 'George': 'quiet', 'Ringo': 'funny'}
+'spider' in {'ant': 6, 'fly': 6, 'centipede': 100}
+3.0 in {1: 1, 2: 2, 3u: 3} && 2u in {1u: 1, 2: 2} && 1 in {1u: 1, 2: 2}
+3.1 in {1: 1, 2: 2, 3u: 3}

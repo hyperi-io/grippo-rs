@@ -1,0 +1,213 @@
+'tacocat'.charAt(3)
+'tacocat'.charAt(7)
+'©αT'.charAt(0) == '©' && '©αT'.charAt(1) == 'α' && '©αT'.charAt(2) == 'T'
+'tacocat'.indexOf('')
+'tacocat'.indexOf('ac')
+'tacocat'.indexOf('none') == -1
+'tacocat'.indexOf('', 3) == 3
+'tacocat'.indexOf('a', 3) == 5
+'tacocat'.indexOf('at', 3) == 5
+'ta©o©αT'.indexOf('©') == 2
+'ta©o©αT'.indexOf('©', 3) == 4
+'ta©o©αT'.indexOf('©αT', 3) == 4
+'ta©o©αT'.indexOf('©α', 5) == -1
+'ijk'.indexOf('k') == 2
+'hello wello'.indexOf('hello wello') == 0
+'hello wello'.indexOf('ello', 6) == 7
+'hello wello'.indexOf('elbo room!!') == -1
+''.lastIndexOf('@@') == -1
+'tacocat'.lastIndexOf('') == 7
+'tacocat'.lastIndexOf('at') == 5
+'tacocat'.lastIndexOf('none') == -1
+'tacocat'.lastIndexOf('', 3) == 3
+'tacocat'.lastIndexOf('a', 3) == 1
+'ta©o©αT'.lastIndexOf('©') == 4
+'ta©o©αT'.lastIndexOf('©', 3) == 2
+'ta©o©αT'.lastIndexOf('©α', 4) == 4
+'hello wello'.lastIndexOf('ello', 6) == 1
+'hello wello'.lastIndexOf('low') == -1
+'hello wello'.lastIndexOf('elbo room!!') == -1
+'hello wello'.lastIndexOf('hello wello') == 0
+'bananananana'.lastIndexOf('nana', 7) == 6
+'TacoCat'.lowerAscii() == 'tacocat'
+'TacoCÆt'.lowerAscii() == 'tacocÆt'
+'TacoCÆt Xii'.lowerAscii() == 'tacocÆt xii'
+'tacoCat'.upperAscii() == 'TACOCAT'
+'tacoCαt'.upperAscii() == 'TACOCαT'
+'TacoCÆt Xii'.upperAscii() == 'TACOCÆT XII'
+'12 days 12 hours'.replace('{0}', '2') == '12 days 12 hours'
+'{0} days {0} hours'.replace('{0}', '2') == '2 days 2 hours'
+'{0} days {0} hours'.replace('{0}', '2', 1).replace('{0}', '23') == '2 days 23 hours'
+'1 ©αT taco'.replace('αT', 'o©α') == '1 ©o©α taco'
+'hello world'.split(' ') == ['hello', 'world']
+'hello world events!'.split(' ', 0) == []
+'hello world events!'.split(' ', 1) == ['hello world events!']
+'o©o©o©o'.split('©', -1) == ['o', 'o', 'o', 'o']
+'tacocat'.substring(4) == 'cat'
+'tacocat'.substring(7) == ''
+'tacocat'.substring(0, 4) == 'taco'
+'tacocat'.substring(4, 4) == ''
+'ta©o©αT'.substring(2, 6) == '©o©α'
+'ta©o©αT'.substring(7, 7) == ''
+'\u0085\u00a0\u1680text'.trim() == 'text'
+'text\u2000\u2001\u2002\u2003\u2004\u2004\u2006\u2007\u2008\u2009'.trim() == 'text'
+'\u200atext\u2028\u2029\u202F\u205F\u3000'.trim() == 'text'
+'\u180etext\u200b\u200c\u200d\u2060\ufeff'.trim() == '\u180etext\u200b\u200c\u200d\u2060\ufeff'
+['x', 'y'].join() == 'xy'
+['x', 'y'].join('-') == 'x-y'
+[].join() == ''
+[].join('-') == ''
+strings.quote("bell\a") == "\"bell\\a\""
+strings.quote("\bbackspace") == "\"\\bbackspace\""
+strings.quote("\fform feed") == "\"\\fform feed\""
+strings.quote("carriage \r return") == "\"carriage \\r return\""
+strings.quote("horizontal tab\t") == "\"horizontal tab\\t\""
+strings.quote("vertical \v tab") == "\"vertical \\v tab\""
+strings.quote("double \\\\ slash") == "\"double \\\\\\\\ slash\""
+strings.quote("verbatim") == "\"verbatim\""
+strings.quote("ends with \\") == "\"ends with \\\\\""
+strings.quote("\\ starts with") == "\"\\\\ starts with\""
+strings.quote("printable unicode😀") == "\"printable unicode😀\""
+strings.quote("mid string \" quote") == "\"mid string \\\" quote\""
+strings.quote('single-quote with "double quote"') == "\"single-quote with \\\"double quote\\\"\""
+strings.quote("size('ÿ')") == "\"size('ÿ')\""
+strings.quote("size('πέντε')") == "\"size('πέντε')\""
+strings.quote("завтра") == "\"завтра\""
+strings.quote("\U0001F431\U0001F600\U0001F61B")
+strings.quote("ta©o©αT") == "\"ta©o©αT\""
+strings.quote("")
+"no substitution".format([])
+"str is %s and some more".format(["filler"])
+"%% and also %%".format([])
+"%%%s%%".format(["text"])
+"%s%%".format(["percent on the right"])
+"%%%s".format(["percent on the left"])
+"%d %d %d, %s %s %s, %d %d %d, %s %s %s".format([1, 2, 3, "A", "B", "C", 4, 5, 6, "D", "E", "F"])
+"%%escaped %s%%".format(["percent"])
+"%.3f".format([1.2345])
+"this is 5 in binary: %b".format([5])
+"unsigned 64 in binary: %b".format([uint(64)])
+"bit set from bool: %b".format([true])
+"%o".format([11])
+"this is an unsigned octal: %o".format([uint(65535)])
+"%x is 20 in hexadecimal".format([30])
+"%X is 20 in hexadecimal".format([30])
+"%X is 6000 in hexadecimal".format([uint(6000)])
+"%x".format(["Hello world!"])
+"%X".format(["Hello world!"])
+"%x".format([b"byte string"])
+"%X".format([b"byte string"])
+"%.6e".format([1052.032911275])
+"%f".format([2.71828])
+"%f".format([2])
+"%f".format([3u])
+"%e".format([2.71828])
+"%e".format([2])
+"%e".format([3u])
+"%e".format([double("NaN")])
+"%e".format([double("Infinity")])
+"%e".format([double("-Infinity")])
+"%d".format([double("NaN")])
+"%d".format([double("Infinity")])
+"%d".format([double("-Infinity")])
+"%f".format([double("NaN")])
+"%f".format([double("Infinity")])
+"%f".format([double("-Infinity")])
+"%d".format([uint(64)])
+"%s".format([null])
+"%s".format([999999999999])
+"%s".format([b"xyz"])
+"%s".format([type("test string")])
+"%s".format([timestamp("2023-02-03T23:31:20+00:00")])
+"%s".format([duration("1h45m47s")])
+"%s".format([["abc", 3.14, null, [9, 8, 7, 6], timestamp("2023-02-03T23:31:20Z")]])
+"%s".format([{"key1": b"xyz", "key5": null, "key2": duration("2h"), "key4": true, "key3": 2.71828}])
+"%s".format([{1: "value1", uint(2): "value2", true: double("NaN")}])
+"%s, %s".format([true, false])
+"%s".format([dyn("a string")])
+"%s, %s".format([dyn(32), dyn(56.8)])
+"%d".format([dyn(128)])
+"%d".format([dyn(256u)])
+"%x".format([dyn(22)])
+"%X".format([dyn(26)])
+"%x".format([dyn(500u)])
+"%.3f".format([dyn(4.5)])
+"%e".format([dyn(2.71828)])
+"%s".format([[double("NaN"), double("Infinity"), double("-Infinity")]])
+"%s".format([dyn(timestamp("2009-11-10T23:00:00Z"))])
+"%s".format([dyn(duration("8747s"))])
+"%s".format([dyn([6, 4.2, "a string"])])
+"%s".format([{"strKey":"x", 6:duration("422s"), true:42}])
+str_var.format(["filler"])
+str_var.format([1, 2, 3, "A", "B", "C", 4, 5, 6, "D", "E", "F"])
+str_var.format(["text"])
+str_var.format([1.2345])
+str_var.format([5])
+str_var.format([1052.032911275])
+str_var.format([2.71828])
+"%.0f".format([123.000000])
+"%.0f".format([3.5001])
+"%.0f".format([3.4999])
+"%.0f".format([1.5])
+"%.0f".format([2.5])
+"%.3f".format([123.4999])
+"%.3f".format([123.4994])
+"%.3f".format([-123.4999])
+"%.3f".format([-123.4994])
+"%.5f".format([-1.2])
+"%a".format([1])
+"%d %d %d".format([0, 1])
+"string is %b".format(["abc"])
+"%d".format([duration("30m2s")])
+"octal: %o".format(["a string"])
+"double is %x".format([0.5])
+"double is %E".format([0.5])
+"object is %s".format([cel.expr.conformance.proto3.TestAllTypes{}])
+"%s".format([[1, 2, cel.expr.conformance.proto3.TestAllTypes{}]])
+"%s".format([{1: "a", 2: cel.expr.conformance.proto3.TestAllTypes{}}])
+"null: %d".format([null])
+"null: %e".format([null])
+"null: %f".format([null])
+"null: %x".format([null])
+"null: %X".format([null])
+"null: %b".format([null])
+"null: %o".format([null])
+'tacocat'.charAt(30) == ''
+'tacocat'.indexOf('a', 30) == -1
+'tacocat'.lastIndexOf('a', -1) == -1
+'tacocat'.lastIndexOf('a', 30) == -1
+'tacocat'.substring(40) == 'cat'
+'tacocat'.substring(-1) == 'cat'
+'tacocat'.substring(1, 50) == 'cat'
+'tacocat'.substring(49, 50) == 'cat'
+'tacocat'.substring(4, 3) == ''
+42.charAt(2) == ''
+'hello'.charAt(true) == ''
+24.indexOf('2') == 0
+'hello'.indexOf(true) == 1
+42.indexOf('4', 0) == 0
+'42'.indexOf(4, 0) == 0
+'42'.indexOf('4', '0') == 0
+'42'.indexOf('4', 0, 1) == 0
+42.split('2') == ['4']
+42.replace(2, 1) == '41'
+'42'.replace(2, 1) == '41'
+'42'.replace('2', 1) == '41'
+42.replace('2', '1', 1) == '41'
+'42'.replace(2, '1', 1) == '41'
+'42'.replace('2', 1, 1) == '41'
+'42'.replace('2', '1', '1') == '41'
+'42'.replace('2', '1', 1, false) == '41'
+42.split('') == ['4', '2']
+'42'.split(2) == ['4']
+42.split('2', '1') == ['4']
+'42'.split(2, 1) == ['4']
+'42'.split('2', '1') == ['4']
+'42'.split('2', 1, 1) == ['4']
+'hello'.substring(1, 2, 3) == ''
+30.substring(true, 3) == ''
+'tacocat'.substring(true, 3) == ''
+'tacocat'.substring(0, false) == ''
+''.reverse() == ''
+'☺'.reverse() == '☺'
+'Ta©oCαt'.reverse() == 'tαCo©aT'

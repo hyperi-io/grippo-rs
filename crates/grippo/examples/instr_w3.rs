@@ -1,0 +1,170 @@
+// Project:   grippo
+// File:      crates/grippo/examples/instr_w3.rs
+// Purpose:   W3, a receiver: frame, syslog, a 1,008-row literal set, five has() rules, scrub defaults
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! The corpus's syslog lines through what a receiver runs on each record, each
+//! arm adding a step to the last:
+//!
+//! - `frame`: the line cut from a stream at its LF.
+//! - `parse`: then the `syslog` parser, into a reused `Fields`.
+//! - `literals`: then the message against a set of 1,008 literals, the words of
+//!   other corpus sources, so a hit is the exception.
+//! - `has`: then five `has()` rules over the fields.
+//! - `scrub`: then `Scrubber::gitleaks()` over the fields, in place.
+//!
+//! Run `instr_w3 scrub 200000` under `perf stat -e instructions:u`, or
+//! `scripts/bench_optimised.py --instructions instr_w3`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a workload that fails to build is a bench bug"
+)]
+
+use grippo_testkit::corpus;
+#[path = "common/instr.rs"]
+mod instr;
+
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use grippo::expr::{Options, ProgramSet};
+use grippo::format;
+use grippo::framing::{FrameState, FramingConfig, StreamConfig};
+use grippo::parse::{FieldBuffers, Fields, ParseConfig, ParsePlan, ParseStatus};
+use grippo::scrub::Scrubber;
+use grippo::strmatch::StrMatcherSet;
+use instr::{Arm, Iteration};
+
+const LITERALS: usize = 1008;
+
+fn plan(framed: bool) -> ParsePlan {
+    let mut config = ParseConfig::from_chain("syslog").unwrap();
+    if framed {
+        config.framing = FramingConfig::Stream(StreamConfig::default());
+    }
+    ParsePlan::compile(&config, &format::Formats::stock()).unwrap()
+}
+
+/// The corpus's syslog lines the parser reads whole, each ending in the LF a
+/// stream holds between records.
+fn lines() -> &'static [Vec<u8>] {
+    let plan = plan(false);
+    let mut out = Vec::new();
+    corpus::for_each_record("syslog", |r| {
+        let mut fields = Fields::new();
+        if plan.parse(r.bytes, &mut fields).status == ParseStatus::Parsed {
+            let mut line = r.bytes.to_vec();
+            line.push(b'\n');
+            out.push(line);
+        }
+    });
+    assert!(!out.is_empty(), "the corpus has no syslog line");
+    Vec::leak(out)
+}
+
+/// `LITERALS` words from corpus sources that aren't syslog, spread evenly over
+/// the sorted distinct words.
+fn literals() -> Vec<String> {
+    let mut words = BTreeSet::new();
+    corpus::for_each_record("mixed", |r| {
+        let text = String::from_utf8_lossy(r.bytes);
+        for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+            if (6..=24).contains(&word.len()) {
+                words.insert(word.to_owned());
+            }
+        }
+    });
+    assert!(
+        words.len() >= LITERALS,
+        "{} words in the corpus",
+        words.len()
+    );
+    let step = words.len() / LITERALS;
+    words
+        .into_iter()
+        .step_by(step)
+        .take(LITERALS)
+        .map(|w| regex::escape(&w))
+        .collect()
+}
+
+/// The arms, each adding a step to the last.
+const ARMS: [&str; 5] = ["frame", "parse", "literals", "has", "scrub"];
+
+/// Each step's machinery is built for the arms that run it only, since compiling
+/// it varies by a few instructions in a million and would blur the arms before it.
+fn arm(level: usize) -> Arm {
+    Arm::new(ARMS[level], move || {
+        let recs = lines();
+        let plan = plan(true);
+        let mut state = FrameState::default();
+        let mut scratch = plan.scratch();
+        let now = Instant::now();
+        let set = (level >= 2).then(|| StrMatcherSet::new(literals()).unwrap());
+        let rules = (level >= 3).then(|| {
+            let mut options = Options::default();
+            options.root_presence = true;
+            ProgramSet::compile(
+                &[
+                    "has(appname)",
+                    "has(procid)",
+                    "has(msgid)",
+                    "has(hostname)",
+                    "has(message)",
+                ],
+                &options,
+            )
+            .unwrap()
+        });
+        let scrubber = (level >= 4).then(|| Scrubber::gitleaks().unwrap());
+        let mut kept = scrubber.as_ref().map(|s| (s.scratch(), s.report()));
+        let mut frames = Vec::new();
+        let mut matched = Vec::new();
+        let mut buffers = FieldBuffers::new();
+        let iteration: Iteration = Box::new(move |i: usize| {
+            frames.clear();
+            plan.frame(&recs[i % recs.len()], &mut state, now, &mut frames)
+                .unwrap();
+            let mut sum = frames.len() as u64;
+            for frame in &frames {
+                let Cow::Borrowed(bytes) = &frame.bytes else {
+                    continue;
+                };
+                if level == 0 {
+                    continue;
+                }
+                let mut fields: Fields<'static> = std::mem::take(&mut buffers).open(bytes);
+                plan.parse_with(bytes, &mut scratch, &mut fields);
+                sum += fields.len() as u64;
+                if let Some(set) = &set {
+                    let message = fields.get("message");
+                    let text = message.as_ref().map_or(&[][..], |m| &*m.bytes);
+                    sum += u64::from(set.is_match(text));
+                }
+                if let Some(rules) = &rules {
+                    rules.matching_record(&fields, &mut matched);
+                    sum += matched.len() as u64;
+                }
+                if let (Some(scrubber), Some((scratch, report))) = (&scrubber, &mut kept) {
+                    report.clear();
+                    sum += u64::from(scrubber.scrub_in_place_with(&mut fields, scratch, report));
+                }
+                buffers = fields.close();
+            }
+            sum
+        });
+        iteration
+    })
+}
+
+fn main() -> ExitCode {
+    let arms: Vec<Arm> = (0..ARMS.len()).map(arm).collect();
+    instr::run("instr_w3", &arms)
+}

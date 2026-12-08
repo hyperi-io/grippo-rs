@@ -1,0 +1,1076 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/xml/xml/stream.rs
+// Purpose:   Push XML in chunks, take JSON records out, memory bounded by record
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! [`XmlRecords`]: a chunk may end anywhere. Each feed reads the unread bytes
+//! with a fresh pull reader, so the element and namespace stacks live here,
+//! and an event the chunk cut short waits for the next one. Until the record
+//! element is known, the document is held, up to `detect_bytes`, and replayed.
+//!
+//! What a reader holds is bounded by `max_record_bytes`: the open record's
+//! tree, a SOAP header or fault being read, the context carried into each
+//! record, and text or an event the chunk cut short. The bytes of a chunk
+//! being read are the caller's.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, XmlVersion};
+
+use super::input::Input;
+use super::paths::utf8_label;
+use super::tree::{Meta, Record, string};
+use super::{
+    EnvelopeSpec, Envelopes, Namespaces, RecordSpec, SoapFault, XmlConfig, XmlError, dialect,
+};
+
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// Which elements are records, once known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// The document element.
+    Root,
+    /// Elements at this path of local names.
+    Path(Vec<String>),
+}
+
+#[derive(Debug)]
+struct Open {
+    qname: String,
+    local: String,
+    display: String,
+    /// The namespace stack's length before this element's declarations.
+    ns_len: usize,
+    /// The bytes of this element's names and namespace declarations, which
+    /// count against `max_record_bytes` until it closes.
+    charged: usize,
+}
+
+/// One carry entry, its path split.
+#[derive(Debug)]
+struct Carry {
+    key: String,
+    /// The element holding the value.
+    element: Vec<String>,
+    /// The attribute, for a path ending `/@name`.
+    attr: Option<String>,
+    /// The element whose re-opening clears the entry.
+    scope: Vec<String>,
+}
+
+impl Carry {
+    fn new(key: &str, path: &str) -> Self {
+        let mut element = super::local_steps(path);
+        let attr = element
+            .last()
+            .and_then(|s| s.strip_prefix('@'))
+            .map(str::to_owned);
+        if attr.is_some() {
+            element.pop();
+        }
+        let scope = if attr.is_some() {
+            element.clone()
+        } else {
+            element[..element.len().saturating_sub(1)].to_vec()
+        };
+        Self {
+            key: key.to_owned(),
+            element,
+            attr,
+            scope,
+        }
+    }
+}
+
+/// What a carry entry holds.
+#[derive(Debug)]
+enum Carried {
+    Attr(String),
+    Values(Vec<Vec<u8>>),
+}
+
+/// The bytes a carry entry holds.
+fn carried_len(slot: Option<&Carried>) -> usize {
+    match slot {
+        None => 0,
+        Some(Carried::Attr(s)) => s.len(),
+        Some(Carried::Values(values)) => values.iter().map(Vec::len).sum(),
+    }
+}
+
+/// An element being read for carry, outside any record.
+#[derive(Debug)]
+struct Building {
+    spec: usize,
+    tree: Record,
+    local_path: String,
+}
+
+#[derive(Debug)]
+struct Current {
+    tree: Record,
+    /// Where the record started, from the start of the document.
+    start: u64,
+    element: String,
+    path: String,
+    local_path: String,
+}
+
+/// A document fed in chunks, its records taken out as JSON.
+#[derive(Debug)]
+pub struct XmlRecords {
+    cfg: Arc<XmlConfig>,
+    target: Option<Target>,
+    /// Bytes not yet read, `base` being the document offset of the first.
+    buf: Vec<u8>,
+    base: u64,
+    stack: Vec<Open>,
+    ns: Vec<(String, String)>,
+    record: Option<Current>,
+    index: usize,
+    seen_root: bool,
+    carry: Vec<Carry>,
+    carried: Vec<Option<Carried>>,
+    building: Option<Building>,
+    input: Input,
+    /// The envelope dialect the document element matched.
+    soap: Option<EnvelopeSpec>,
+    /// The SOAP header as JSON, written into the first record and then dropped.
+    soap_header: Option<Vec<u8>>,
+    /// A SOAP Header or Fault being read.
+    soap_part: Option<(SoapPart, Record)>,
+    /// The bytes `carried` holds.
+    carried_bytes: usize,
+    /// The bytes the open elements and namespace declarations hold.
+    open_bytes: usize,
+    /// The document offset the event being read ends at.
+    event_end: u64,
+    /// Finding the record element, until it is known.
+    spine: Option<Spine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SoapPart {
+    Header,
+    Fault,
+}
+
+impl XmlRecords {
+    /// Records as `cfg.record` says.
+    #[must_use]
+    pub fn new(cfg: Arc<XmlConfig>) -> Self {
+        let target = match &cfg.record {
+            RecordSpec::Auto => None,
+            RecordSpec::Path(p) => Some(Target::Path(p.clone())),
+        };
+        Self::with_target(cfg, target)
+    }
+
+    /// The whole document as one record.
+    pub(super) fn whole(cfg: Arc<XmlConfig>) -> Self {
+        Self::with_target(cfg, Some(Target::Root))
+    }
+
+    fn with_target(mut cfg: Arc<XmlConfig>, target: Option<Target>) -> Self {
+        if cfg.single.iter().any(|s| !s.starts_with('/')) {
+            let single = cfg
+                .single
+                .iter()
+                .map(|s| super::slash_path(s).into_owned())
+                .collect();
+            Arc::make_mut(&mut cfg).single = single;
+        }
+        let carry: Vec<Carry> = cfg.carry.iter().map(|(k, p)| Carry::new(k, p)).collect();
+        let carried = carry.iter().map(|_| None).collect();
+        Self {
+            carry,
+            carried,
+            building: None,
+            input: Input::Sniff(Vec::new()),
+            soap: None,
+            soap_header: None,
+            soap_part: None,
+            carried_bytes: 0,
+            spine: target.is_none().then(Spine::new),
+            cfg,
+            target,
+            buf: Vec::new(),
+            base: 0,
+            stack: Vec::new(),
+            ns: Vec::new(),
+            open_bytes: 0,
+            event_end: 0,
+            record: None,
+            index: 0,
+            seen_root: false,
+        }
+    }
+
+    /// Read `chunk`, appending each record it completes to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`XmlError`] when the document is malformed or breaks a cap. The
+    /// stream is unusable after an error.
+    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        let max = self.cfg.limits.max_record_bytes;
+        self.input.push(chunk, false, &mut self.buf, max)?;
+        self.pump(false, out)
+    }
+
+    /// The document has ended: read what is left.
+    ///
+    /// # Errors
+    ///
+    /// [`XmlError`] as for [`XmlRecords::feed`], and when the document ends
+    /// inside an element or holds none.
+    pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        let max = self.cfg.limits.max_record_bytes;
+        self.input.push(&[], true, &mut self.buf, max)?;
+        self.pump(true, out)?;
+        let end = self.base + self.buf.len() as u64;
+        if let Some(open) = self.stack.last() {
+            return Err(malformed(
+                end,
+                format!("the document ends inside <{}>", open.qname),
+            ));
+        }
+        if !self.seen_root {
+            return Err(malformed(end, "no element".to_owned()));
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self, last: bool, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        if let Some(spine) = &mut self.spine {
+            let budget = self.buf.len() >= self.cfg.limits.detect_bytes;
+            match spine.find(&self.buf, last || budget, &self.cfg)? {
+                Some(t) => {
+                    self.target = Some(t);
+                    self.spine = None;
+                }
+                None => return Ok(()),
+            }
+        }
+        let buf = std::mem::take(&mut self.buf);
+        let read = self.read(&buf, last, out);
+        self.buf = buf;
+        let consumed = read?;
+        self.buf.drain(..consumed);
+        self.base += consumed as u64;
+        Ok(())
+    }
+
+    /// Read events from `buf`, returning how many bytes were consumed whole.
+    fn read(&mut self, buf: &[u8], last: bool, out: &mut Vec<Vec<u8>>) -> Result<usize, XmlError> {
+        let mut reader = reader(buf);
+        let mut consumed = 0;
+        loop {
+            let at = position(&reader);
+            let event = match reader.read_event() {
+                Ok(Event::Eof) => break,
+                Ok(event) => event,
+                Err(e) => {
+                    if last {
+                        return Err(malformed(self.base + at as u64, e.to_string()));
+                    }
+                    // An event the chunk cut short waits for the rest, held
+                    // within the cap.
+                    self.guard(self.base + buf.len() as u64, buf.len() - at)?;
+                    break;
+                }
+            };
+            let end = position(&reader);
+            // Text running to the end of the chunk may go on in the next, and
+            // waits, held within the cap, until it ends.
+            if !last && end == buf.len() && matches!(event, Event::Text(_) | Event::GeneralRef(_)) {
+                self.guard(self.base + end as u64, buf.len() - at)?;
+                break;
+            }
+            self.event_end = self.base + end as u64;
+            self.event(event, self.base + at as u64, out)?;
+            self.guard(self.event_end, 0)?;
+            consumed = end;
+        }
+        Ok(consumed)
+    }
+
+    /// The bytes held outside the chunk: the trees being read, the context
+    /// carried, the SOAP header, and the open elements with their namespaces.
+    fn retained(&self) -> usize {
+        let tree = |t: Option<&Record>| t.map_or(0, Record::bytes);
+        tree(self.record.as_ref().map(|c| &c.tree))
+            + tree(self.soap_part.as_ref().map(|(_, t)| t))
+            + tree(self.building.as_ref().map(|b| &b.tree))
+            + self.carried_bytes
+            + self.open_bytes
+            + self.soap_header.as_ref().map_or(0, Vec::len)
+    }
+
+    /// Refuse a read that has passed `max_record_bytes`: the open record's
+    /// span up to the document offset `end`, or what is retained with `held`
+    /// bytes of the chunk waiting for the rest of an event.
+    fn guard(&self, end: u64, held: usize) -> Result<(), XmlError> {
+        let max = self.cfg.limits.max_record_bytes;
+        let span = self.record.as_ref().map_or(0, |c| end - c.start);
+        if span > max as u64 || self.retained().saturating_add(held) > max {
+            return Err(XmlError::RecordTooLarge { max });
+        }
+        Ok(())
+    }
+
+    /// Bytes handed to the detection reader so far.
+    #[cfg(test)]
+    pub(super) fn detection_work(&self) -> u64 {
+        self.spine.as_ref().map_or(0, |s| s.work)
+    }
+
+    fn event(&mut self, event: Event<'_>, at: u64, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        match event {
+            Event::Decl(d) => check_encoding(
+                d.encoding()
+                    .transpose()
+                    .map_err(|e| malformed(at, e.to_string()))?
+                    .as_deref(),
+            ),
+            Event::DocType(_) => Err(XmlError::Doctype),
+            Event::Start(e) => self.open(&e, at),
+            Event::Empty(e) => {
+                self.open(&e, at)?;
+                self.close(None, at, out)
+            }
+            Event::End(e) => {
+                let qname = e.name().as_ref().to_owned();
+                self.close(Some(&qname), at, out)
+            }
+            Event::Text(t) => {
+                self.text(&t.xml10_content());
+                Ok(())
+            }
+            Event::CData(c) => {
+                self.text(&c.into_inner());
+                Ok(())
+            }
+            Event::GeneralRef(r) => {
+                let resolved = resolve_ref(&r.into_inner(), at)?;
+                self.text(&resolved);
+                Ok(())
+            }
+            Event::Comment(_) | Event::PI(_) | Event::Eof => Ok(()),
+        }
+    }
+
+    /// Text for the open record, else for an element being read for carry.
+    fn text(&mut self, s: &str) {
+        if let Some(current) = &mut self.record {
+            current.tree.text(s);
+        } else if let Some((_, tree)) = &mut self.soap_part {
+            tree.text(s);
+        } else if let Some(building) = &mut self.building {
+            building.tree.text(s);
+        }
+    }
+
+    fn open(&mut self, e: &BytesStart<'_>, at: u64) -> Result<(), XmlError> {
+        let limits = &self.cfg.limits;
+        if self.stack.len() >= limits.max_depth {
+            return Err(XmlError::TooDeep {
+                max: limits.max_depth,
+            });
+        }
+        if self.stack.is_empty() && self.seen_root {
+            return Err(malformed(at, "a second document element".to_owned()));
+        }
+        self.seen_root = true;
+        let ns_len = self.ns.len();
+        let mut raw: Vec<(String, String)> = Vec::new();
+        for attr in e.attributes().with_checks(true) {
+            let attr = attr.map_err(|err| malformed(at, err.to_string()))?;
+            if raw.len() >= limits.max_attributes {
+                return Err(XmlError::TooManyAttributes {
+                    max: limits.max_attributes,
+                });
+            }
+            let key = attr.key.as_ref().to_owned();
+            let value = attr
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|err| malformed(at, err.to_string()))?
+                .into_owned();
+            if key == "xmlns" {
+                self.ns.push((String::new(), value.clone()));
+            } else if let Some(prefix) = key.strip_prefix("xmlns:") {
+                self.ns.push((prefix.to_owned(), value.clone()));
+            }
+            raw.push((key, value));
+        }
+        let qname = e.name().as_ref().to_owned();
+        let (prefix, local) = split(&qname);
+        let display = self.display(&qname, prefix, local, true);
+        let by_local: Vec<(String, String)> = if self.record.is_none() && !self.carry.is_empty() {
+            raw.iter()
+                .map(|(k, v)| (split(k).1.to_owned(), v.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let attrs: Vec<(String, String)> = raw
+            .into_iter()
+            .filter(|(k, _)| self.cfg.namespaces != Namespaces::Strip || !is_xmlns(k))
+            .map(|(k, v)| {
+                let (p, l) = split(&k);
+                let shown = if is_xmlns(&k) {
+                    k.clone()
+                } else {
+                    self.display(&k, p, l, false)
+                };
+                (shown, v)
+            })
+            .collect();
+        let charged = qname.len()
+            + local.len()
+            + display.len()
+            + self.ns[ns_len..]
+                .iter()
+                .map(|(p, u)| p.len() + u.len())
+                .sum::<usize>();
+        self.open_bytes = self.open_bytes.saturating_add(charged);
+        self.stack.push(Open {
+            qname: qname.clone(),
+            local: local.to_owned(),
+            display: display.clone(),
+            ns_len,
+            charged,
+        });
+        if self.stack.len() == 1 && self.cfg.dialects == Envelopes::Auto {
+            self.soap = self
+                .uri(prefix.unwrap_or_default())
+                .and_then(|uri| dialect(&self.cfg.envelopes, uri, local))
+                .cloned();
+        }
+        if let Some((_, tree)) = &mut self.soap_part {
+            tree.open(display, local.to_owned(), attrs);
+            return Ok(());
+        }
+        if let Some(d) = &self.soap
+            && self.record.is_none()
+        {
+            let here = |path: &Option<String>| {
+                path.as_ref().is_some_and(|p| {
+                    let steps: Vec<&str> = p.split('/').collect();
+                    steps.len() + 1 == self.stack.len()
+                        && steps
+                            .iter()
+                            .zip(&self.stack[1..])
+                            .all(|(s, o)| *s == o.local)
+                })
+            };
+            let part = if here(&d.header) {
+                Some(SoapPart::Header)
+            } else if here(&d.fault) {
+                Some(SoapPart::Fault)
+            } else {
+                None
+            };
+            if let Some(part) = part {
+                let mut tree = Record::default();
+                tree.open(display, local.to_owned(), attrs);
+                self.soap_part = Some((part, tree));
+                return Ok(());
+            }
+        }
+        if let Some(current) = &mut self.record {
+            current.tree.open(display, local.to_owned(), attrs);
+        } else if self.starts_record() {
+            self.building = None;
+            let mut tree = Record::default();
+            tree.open(display.clone(), local.to_owned(), attrs);
+            self.record = Some(Current {
+                tree,
+                start: at,
+                element: display,
+                path: join(self.stack.iter().map(|o| o.display.as_str())),
+                local_path: join(self.stack.iter().map(|o| o.local.as_str())),
+            });
+        } else if !self.carry.is_empty() {
+            self.carry_open(display, local, attrs, &by_local);
+        }
+        Ok(())
+    }
+
+    /// An element outside any record: clear the entries it scopes, take the
+    /// attributes carry names, and start or extend an element being carried.
+    fn carry_open(
+        &mut self,
+        display: String,
+        local: &str,
+        attrs: Vec<(String, String)>,
+        by_local: &[(String, String)],
+    ) {
+        let stack = &self.stack;
+        let here = |path: &[String]| {
+            path.len() == stack.len() && path.iter().zip(stack).all(|(a, o)| *a == o.local)
+        };
+        for (spec, slot) in self.carry.iter().zip(self.carried.iter_mut()) {
+            if here(&spec.scope) {
+                self.carried_bytes -= carried_len(slot.as_ref());
+                *slot = None;
+            }
+            if let Some(name) = &spec.attr
+                && here(&spec.element)
+                && let Some((_, value)) = by_local.iter().find(|(k, _)| k == name)
+            {
+                self.carried_bytes = self.carried_bytes - carried_len(slot.as_ref()) + value.len();
+                *slot = Some(Carried::Attr(value.clone()));
+            }
+        }
+        if let Some(building) = &mut self.building {
+            building.tree.open(display, local.to_owned(), attrs);
+        } else if let Some(spec) = self
+            .carry
+            .iter()
+            .position(|c| c.attr.is_none() && here(&c.element))
+        {
+            let mut tree = Record::default();
+            tree.open(display, local.to_owned(), attrs);
+            self.building = Some(Building {
+                spec,
+                tree,
+                local_path: join(stack.iter().map(|o| o.local.as_str())),
+            });
+        }
+    }
+
+    /// A Fault element's fields, by its version's names.
+    fn fault(&self, tree: &Record) -> SoapFault {
+        let local = |s: String| s.rsplit(':').next().unwrap_or_default().to_owned();
+        let fields = self
+            .soap
+            .as_ref()
+            .map(|d| d.fault_fields.clone())
+            .unwrap_or_default();
+        let text = |path: &Option<String>| {
+            path.as_ref()
+                .and_then(|p| tree.text_at(&self.cfg, &p.split('/').collect::<Vec<_>>()))
+        };
+        SoapFault {
+            version: self
+                .soap
+                .as_ref()
+                .map(|d| d.version.clone())
+                .unwrap_or_default(),
+            code: text(&fields.code).map(local).unwrap_or_default(),
+            subcode: text(&fields.subcode).map(local),
+            reason: text(&fields.reason).unwrap_or_default(),
+            node: text(&fields.node),
+            role: text(&fields.role),
+            detail: fields.detail.as_ref().and_then(|p| {
+                tree.value_at(&self.cfg, &p.split('/').collect::<Vec<_>>())
+                    .map(|v| String::from_utf8_lossy(&v).into_owned())
+            }),
+        }
+    }
+
+    /// `_xml.soap` as a JSON object, `None` outside an envelope. The header
+    /// goes into the first record only, so a document of many small records
+    /// doesn't copy it into each.
+    fn soap_meta(&mut self) -> Option<Vec<u8>> {
+        let d = self.soap.as_ref()?;
+        let mut out = b"{\"version\":".to_vec();
+        string(&mut out, &d.version);
+        if let Some(header) = self.soap_header.take() {
+            out.extend_from_slice(b",\"header\":");
+            out.extend_from_slice(&header);
+        }
+        out.push(b'}');
+        Some(out)
+    }
+
+    /// `_xml.context` as a JSON object, `None` when carry holds nothing.
+    fn context(&self) -> Option<Vec<u8>> {
+        if self.carried.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut out = vec![b'{'];
+        for (spec, slot) in self.carry.iter().zip(&self.carried) {
+            let Some(value) = slot else { continue };
+            if out.len() > 1 {
+                out.push(b',');
+            }
+            string(&mut out, &spec.key);
+            out.push(b':');
+            match value {
+                Carried::Attr(s) => string(&mut out, s),
+                Carried::Values(values) => {
+                    out.push(b'[');
+                    out.extend_from_slice(&values.join(&b","[..]));
+                    out.push(b']');
+                }
+            }
+        }
+        out.push(b'}');
+        Some(out)
+    }
+
+    fn close(
+        &mut self,
+        qname: Option<&str>,
+        at: u64,
+        out: &mut Vec<Vec<u8>>,
+    ) -> Result<(), XmlError> {
+        // Before the record's tree and the element's charge are released: an
+        // empty element opens and closes in one event, and a closing tag is
+        // part of the record's span.
+        self.guard(self.event_end, 0)?;
+        let open = self
+            .stack
+            .pop()
+            .ok_or_else(|| malformed(at, "a closing tag with nothing open".to_owned()))?;
+        if let Some(q) = qname
+            && q != open.qname
+        {
+            return Err(malformed(at, format!("</{q}> closes <{}>", open.qname)));
+        }
+        self.ns.truncate(open.ns_len);
+        self.open_bytes = self.open_bytes.saturating_sub(open.charged);
+        if let Some((part, tree)) = &mut self.soap_part {
+            if !tree.close() {
+                return Ok(());
+            }
+            let part = *part;
+            let Some((_, tree)) = self.soap_part.take() else {
+                return Ok(());
+            };
+            return match part {
+                SoapPart::Header => {
+                    let mut header = Vec::new();
+                    tree.write_value(&self.cfg, "", &mut header);
+                    self.soap_header = Some(header);
+                    Ok(())
+                }
+                SoapPart::Fault => Err(XmlError::SoapFault(Box::new(self.fault(&tree)))),
+            };
+        }
+        if self.record.is_none() {
+            let carried = self.building.as_mut().is_some_and(|b| b.tree.close());
+            if carried && let Some(b) = self.building.take() {
+                let mut value = Vec::new();
+                b.tree.write_value(&self.cfg, &b.local_path, &mut value);
+                match &mut self.carried[b.spec] {
+                    Some(Carried::Values(values)) => {
+                        self.carried_bytes += value.len();
+                        values.push(value);
+                    }
+                    slot => {
+                        self.carried_bytes =
+                            self.carried_bytes - carried_len(slot.as_ref()) + value.len();
+                        *slot = Some(Carried::Values(vec![value]));
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let done = self.record.as_mut().is_some_and(|c| c.tree.close());
+        if done && let Some(current) = self.record.take() {
+            let context = self.context();
+            let soap = self.soap_meta();
+            let mut json = Vec::new();
+            current.tree.write(
+                &self.cfg,
+                &Meta {
+                    element: &current.element,
+                    path: &current.path,
+                    index: self.index,
+                    local_path: &current.local_path,
+                    context: context.as_deref(),
+                    soap: soap.as_deref(),
+                },
+                &mut json,
+            );
+            self.index += 1;
+            out.push(json);
+        }
+        Ok(())
+    }
+
+    fn starts_record(&self) -> bool {
+        match &self.target {
+            Some(Target::Root) => self.stack.len() == 1,
+            Some(Target::Path(p)) => {
+                p.len() == self.stack.len() && p.iter().zip(&self.stack).all(|(a, o)| *a == o.local)
+            }
+            None => false,
+        }
+    }
+
+    /// A name as the namespace mode writes it. An unprefixed attribute has no
+    /// namespace, an unprefixed element the default one.
+    fn display(&self, qname: &str, prefix: Option<&str>, local: &str, element: bool) -> String {
+        match self.cfg.namespaces {
+            Namespaces::Strip => local.to_owned(),
+            Namespaces::Keep => qname.to_owned(),
+            Namespaces::Expand => {
+                let uri = match prefix {
+                    Some("xml") => Some(XML_NS),
+                    Some(p) => self.uri(p),
+                    None if element => self.uri(""),
+                    None => None,
+                };
+                match uri {
+                    Some(u) if !u.is_empty() => format!("{{{u}}}{local}"),
+                    _ => local.to_owned(),
+                }
+            }
+        }
+    }
+
+    fn uri(&self, prefix: &str) -> Option<&str> {
+        self.ns
+            .iter()
+            .rev()
+            .find(|(p, _)| p == prefix)
+            .map(|(_, u)| u.as_str())
+    }
+}
+
+fn reader(buf: &[u8]) -> Reader<&[u8]> {
+    let mut reader = Reader::from_reader(buf);
+    let config = reader.config_mut();
+    // A chunk can close elements an earlier chunk opened: `close` checks each
+    // end tag against the reader's own stack.
+    config.allow_unmatched_ends = true;
+    config.check_end_names = false;
+    config.expand_empty_elements = false;
+    config.trim_text_start = false;
+    config.trim_text_end = false;
+    reader
+}
+
+fn position(reader: &Reader<&[u8]>) -> usize {
+    usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX)
+}
+
+const fn malformed(offset: u64, reason: String) -> XmlError {
+    XmlError::Malformed { offset, reason }
+}
+
+fn check_encoding(label: Option<&str>) -> Result<(), XmlError> {
+    match label {
+        Some(l) if !utf8_label(l.as_bytes()) => Err(XmlError::Encoding {
+            label: l.to_string(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// A character or predefined entity reference's text. No other entity exists,
+/// because a DOCTYPE is refused.
+fn resolve_ref(name: &str, at: u64) -> Result<String, XmlError> {
+    super::paths::reference(name.as_bytes())
+        .map(String::from)
+        .ok_or_else(|| {
+            malformed(
+                at,
+                if name.starts_with('#') {
+                    format!("a bad character reference &{name};")
+                } else {
+                    format!("an unknown entity &{name};")
+                },
+            )
+        })
+}
+
+fn split(qname: &str) -> (Option<&str>, &str) {
+    match qname.split_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, qname),
+    }
+}
+
+fn is_xmlns(key: &str) -> bool {
+    key == "xmlns" || key.starts_with("xmlns:")
+}
+
+fn join<'a>(parts: impl Iterator<Item = &'a str>) -> String {
+    let mut s = String::new();
+    for p in parts {
+        s.push('/');
+        s.push_str(p);
+    }
+    s
+}
+
+/// Finding the record element by a walk down the document's spine: the
+/// element holding the repeated name. It keeps its place between feeds, so each
+/// held byte is read once for each level of the spine, not once for each feed.
+#[derive(Debug)]
+struct Spine {
+    /// Local names from the document element down to where the walk has got.
+    path: Vec<String>,
+    /// What a document with no repeated name comes out as: the whole of it,
+    /// or inside a SOAP envelope the whole of the Body's content.
+    whole: Target,
+    stage: Stage,
+    scan: Children,
+    /// Held bytes handed to the XML reader, for the cost test.
+    #[cfg(test)]
+    work: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Stage {
+    /// Looking for the document element.
+    Root,
+    /// Looking for the first element inside an envelope's content.
+    Content,
+    /// Counting the children at the end of the path.
+    Level,
+}
+
+impl Spine {
+    fn new() -> Self {
+        Self {
+            path: Vec::new(),
+            whole: Target::Root,
+            stage: Stage::Root,
+            scan: Children::new(Vec::new()),
+            #[cfg(test)]
+            work: 0,
+        }
+    }
+
+    /// The record element, found from the bytes held so far. `None` asks for
+    /// more bytes. `complete` decides on what is there: the document has
+    /// ended, or `detect_bytes` are held.
+    fn find(
+        &mut self,
+        buf: &[u8],
+        complete: bool,
+        cfg: &XmlConfig,
+    ) -> Result<Option<Target>, XmlError> {
+        loop {
+            #[cfg(test)]
+            {
+                self.work += (buf.len() - self.scan.at) as u64;
+            }
+            self.scan.read(buf, complete, cfg)?;
+            match self.stage {
+                Stage::Root => {
+                    let Some((root, _)) = self.scan.counts.first() else {
+                        return Ok(complete.then_some(Target::Root));
+                    };
+                    self.path.push(root.clone());
+                    self.stage = Stage::Level;
+                    if cfg.dialects == Envelopes::Auto
+                        && let Some(d) = envelope(buf, &cfg.envelopes)
+                    {
+                        self.path.extend(d.content.split('/').map(str::to_owned));
+                        self.stage = Stage::Content;
+                    }
+                }
+                Stage::Content => {
+                    if !self.scan.inside {
+                        return Ok(complete.then_some(Target::Root));
+                    }
+                    if let Some((content, _)) = self.scan.counts.first() {
+                        self.path.push(content.clone());
+                        self.whole = Target::Path(self.path.clone());
+                        self.stage = Stage::Level;
+                    } else if self.scan.ended || complete {
+                        self.path.push(String::new());
+                        return Ok(Some(Target::Path(std::mem::take(&mut self.path))));
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                Stage::Level => {
+                    if !self.scan.inside {
+                        return Ok(complete.then(|| self.whole.clone()));
+                    }
+                    if !self.scan.ended && !complete {
+                        return Ok(None);
+                    }
+                    match self.scan.counts.most() {
+                        Some((name, n)) if *n >= 2 => {
+                            self.path.push(name.clone());
+                            return Ok(Some(Target::Path(std::mem::take(&mut self.path))));
+                        }
+                        Some((name, _)) if self.scan.counts.len() == 1 => {
+                            self.path.push(name.clone());
+                        }
+                        _ => return Ok(Some(self.whole.clone())),
+                    }
+                }
+            }
+            self.scan = Children::new(self.path.clone());
+        }
+    }
+}
+
+/// The dialect whose root the document element is, when one matches.
+fn envelope<'d>(buf: &[u8], dialects: &'d [EnvelopeSpec]) -> Option<&'d EnvelopeSpec> {
+    let mut reader = reader(buf);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) | Event::Empty(e) => {
+                let qname = e.name().as_ref().to_owned();
+                let (prefix, local) = split(&qname);
+                let decl = prefix.map_or_else(|| "xmlns".to_owned(), |p| format!("xmlns:{p}"));
+                let uri = e
+                    .attributes()
+                    .flatten()
+                    .find(|a| a.key.as_ref() == decl)
+                    .map(|a| a.value.into_owned())?;
+                return dialect(dialects, &uri, local);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Child names and how often each occurs, in first-seen order.
+#[derive(Debug, Default)]
+struct Counts {
+    order: Vec<(String, usize)>,
+    index: HashMap<String, usize>,
+}
+
+impl Counts {
+    fn add(&mut self, name: &str) {
+        if let Some(&slot) = self.index.get(name) {
+            self.order[slot].1 += 1;
+        } else {
+            self.index.insert(name.to_owned(), self.order.len());
+            self.order.push((name.to_owned(), 1));
+        }
+    }
+
+    fn first(&self) -> Option<&(String, usize)> {
+        self.order.first()
+    }
+
+    const fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    /// The first name with the highest count.
+    fn most(&self) -> Option<&(String, usize)> {
+        self.order
+            .iter()
+            .fold(None, |best: Option<&(String, usize)>, c| match best {
+                Some(b) if b.1 >= c.1 => Some(b),
+                _ => Some(c),
+            })
+    }
+}
+
+/// The children of the element at `path` (the document's top level when
+/// empty), counted as the held bytes arrive. A read resumes at the end of the
+/// last whole event, so a feed reads only what it added.
+#[derive(Debug)]
+struct Children {
+    path: Vec<String>,
+    /// Where the next read starts in the held bytes: the end of a whole event.
+    at: usize,
+    /// Local names open at `at`.
+    stack: Vec<String>,
+    /// The element at `path` has opened.
+    inside: bool,
+    counts: Counts,
+    /// The element at `path` has closed. For the top level, its first element
+    /// has opened, which is all the walk needs.
+    ended: bool,
+}
+
+impl Children {
+    fn new(path: Vec<String>) -> Self {
+        Self {
+            inside: path.is_empty(),
+            path,
+            at: 0,
+            stack: Vec::new(),
+            counts: Counts::default(),
+            ended: false,
+        }
+    }
+
+    /// Read what has arrived since the last read. `complete` when no more
+    /// will come, so a bad event is an error and not a cut one.
+    fn read(&mut self, buf: &[u8], complete: bool, cfg: &XmlConfig) -> Result<(), XmlError> {
+        if self.ended {
+            return Ok(());
+        }
+        let from = self.at;
+        let mut reader = reader(&buf[from..]);
+        loop {
+            let at = from + position(&reader);
+            let event = match reader.read_event() {
+                Ok(Event::Eof) => break,
+                Ok(event) => event,
+                Err(e) if complete && !self.inside => {
+                    return Err(malformed(at as u64, e.to_string()));
+                }
+                Err(_) => break,
+            };
+            let is_start = matches!(event, Event::Start(_));
+            match event {
+                Event::DocType(_) => return Err(XmlError::Doctype),
+                Event::Decl(d) => check_encoding(
+                    d.encoding()
+                        .transpose()
+                        .map_err(|e| malformed(at as u64, e.to_string()))?
+                        .as_deref(),
+                )?,
+                Event::Start(e) | Event::Empty(e) => {
+                    let local = e.local_name().as_ref().to_owned();
+                    if self.inside && self.stack.len() == self.path.len() {
+                        self.counts.add(&local);
+                        if self.path.is_empty() {
+                            self.ended = true;
+                            self.at = from + position(&reader);
+                            return Ok(());
+                        }
+                    }
+                    if is_start {
+                        if self.stack.len() >= cfg.limits.max_depth {
+                            return Err(XmlError::TooDeep {
+                                max: cfg.limits.max_depth,
+                            });
+                        }
+                        self.stack.push(local);
+                        if !self.inside && self.stack == self.path {
+                            self.inside = true;
+                        }
+                    } else if !self.inside
+                        && self.stack.len() + 1 == self.path.len()
+                        && self.path.last() == Some(&local)
+                        && self.stack[..] == self.path[..self.stack.len()]
+                    {
+                        // The element at `path` is empty: it has no children.
+                        self.inside = true;
+                        self.ended = true;
+                        self.at = from + position(&reader);
+                        return Ok(());
+                    }
+                }
+                Event::End(_) => {
+                    self.stack.pop();
+                    if self.inside && !self.path.is_empty() && self.stack.len() < self.path.len() {
+                        self.ended = true;
+                        self.at = from + position(&reader);
+                        return Ok(());
+                    }
+                }
+                _ => {}
+            }
+            self.at = from + position(&reader);
+        }
+        Ok(())
+    }
+}

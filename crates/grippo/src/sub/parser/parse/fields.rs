@@ -1,0 +1,745 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/parser/parse/fields.rs
+// Purpose:   The parsed-field record: one name buffer, value spans, one arena
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! [`Fields`] keeps every field in a few flat arrays, one entry a field in
+//! write order: the full names back to back in one `String`, and each value as
+//! a span of the input, of an arena of bytes the parser rewrote, or of a borrow
+//! kept whole. [`FieldBuffers`] holds the arrays between records, so a worker
+//! that opens and closes the same buffers allocates nothing once they've grown.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Range;
+use std::str::Utf8Error;
+
+use super::sink::{FieldSink, PrefixStack, SinkMark};
+use super::{FieldValue, Hint};
+use crate::sub::parser::number::{Number, NumberText};
+
+/// The room the first field takes for the names and the values, so a record
+/// of up to this many fields grows no buffer.
+const FIRST_FIELDS: usize = 16;
+/// The room the first field takes for the names, in bytes.
+const FIRST_NAMES: usize = 256;
+/// The room the first value copied takes in the arena, in bytes.
+const FIRST_ARENA: usize = 256;
+/// The dead bytes a record holds before it compacts, on top of one dead byte
+/// a live one: a fixed floor and a little a field, so a compaction's pass over
+/// every field is paid for by the bytes that died since the last one.
+const DEAD_FLOOR: usize = 256;
+const DEAD_A_FIELD: usize = 8;
+/// What one far borrow costs the record: its entry in the far list.
+const FAR_BYTES: usize = size_of::<&[u8]>();
+
+/// Where a value's bytes are, in the low bits of its `home` byte.
+const IN_INPUT: u8 = 0;
+const IN_ARENA: u8 = 1;
+const IN_FAR: u8 = 2;
+const WHERE: u8 = 0b11;
+/// The value was written by [`FieldSink::number`], and its `Number` is kept.
+const NATIVE: u8 = 0b100;
+/// The parser lent the value, wherever it's kept now.
+const LENT: u8 = 0b1000;
+
+/// Where one value is kept.
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    /// The start in its home. A borrow kept whole is its index in `far`.
+    start: usize,
+    len: usize,
+    /// Which home, and whether the value is native or lent.
+    home: u8,
+    hint: Hint,
+}
+
+/// The buffers of a [`Fields`], held between records.
+///
+/// [`FieldBuffers::open`] lends them to a record over an input, and
+/// [`Fields::close`] hands them back cleared, their capacity kept.
+#[derive(Debug, Default, Clone)]
+pub struct FieldBuffers {
+    /// Every full name, back to back.
+    names: String,
+    /// Where each name ends in `names`, apart from the values so a scan of
+    /// the names reads nothing else.
+    name_end: Vec<usize>,
+    values: Vec<Slot>,
+    /// Bytes a parser rewrote, copied or wrote as a number, and values set
+    /// after the parse.
+    arena: Vec<u8>,
+    /// The arena's length after the last [`Fields::set`]. A rollback cuts the
+    /// arena no lower, since a set value can sit past a later field's bytes.
+    arena_floor: usize,
+    /// Arena bytes no field reads any more.
+    dead: usize,
+    /// Far entries no field reads any more.
+    dead_far: usize,
+    /// Each native value's `Number`, by field, in write order.
+    numbers: Vec<(usize, Number)>,
+    prefixes: PrefixStack,
+    /// The far list's allocation while no record holds it.
+    far: Vec<&'static [u8]>,
+}
+
+impl FieldBuffers {
+    /// Empty buffers.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A record over `input`. A value that lies inside `input` is kept as a
+    /// span of it, so a parse of `input` copies none of its values.
+    #[must_use]
+    pub fn open(mut self, input: &[u8]) -> Fields<'_> {
+        let far = recycle(std::mem::take(&mut self.far));
+        Fields {
+            input,
+            text: None,
+            far,
+            b: self,
+        }
+    }
+
+    /// [`FieldBuffers::open`] over text, so a read of a value that lies inside
+    /// it is a `str` with no UTF-8 check.
+    #[must_use]
+    pub fn open_str(self, input: &str) -> Fields<'_> {
+        let mut fields = self.open(input.as_bytes());
+        fields.text = Some(input);
+        fields
+    }
+
+    fn clear(&mut self) {
+        self.names.clear();
+        self.name_end.clear();
+        self.values.clear();
+        self.arena.clear();
+        self.arena_floor = 0;
+        self.dead = 0;
+        self.dead_far = 0;
+        self.numbers.clear();
+        self.prefixes.clear();
+    }
+
+    /// Counts the bytes or far entry of a value no field reads any more.
+    const fn drop_value(&mut self, v: Slot) {
+        match v.home & WHERE {
+            IN_ARENA => self.dead += v.len,
+            IN_FAR => self.dead_far += 1,
+            _ => {}
+        }
+    }
+}
+
+/// An empty `Vec` of another borrow's lifetime on the same allocation.
+#[allow(
+    clippy::unnecessary_filter_map,
+    reason = "the item's lifetime changes, which filter can't do"
+)]
+fn recycle<'b>(mut far: Vec<&[u8]>) -> Vec<&'b [u8]> {
+    far.clear();
+    // An empty source collects in place: the allocation moves across.
+    far.into_iter().filter_map(|_| None).collect()
+}
+
+/// The fields a parser chain wrote, in write order, each under its full name.
+///
+/// A value is kept where it lies: a span of the input the record was opened
+/// over, bytes copied into one arena, or a borrow kept as it is when it lies
+/// outside the input. [`Fields::new`] declares no input, so it keeps every
+/// borrow as it is.
+#[derive(Clone, Default)]
+pub struct Fields<'a> {
+    input: &'a [u8],
+    /// The input, when the record was opened over text.
+    text: Option<&'a str>,
+    far: Vec<&'a [u8]>,
+    b: FieldBuffers,
+}
+
+impl<'a> Fields<'a> {
+    /// An empty record over no input.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The buffers back, cleared, their capacity kept.
+    #[must_use]
+    pub fn close(mut self) -> FieldBuffers {
+        self.b.clear();
+        self.b.far = recycle(self.far);
+        self.b
+    }
+
+    /// Drop every field and prefix, keeping the buffers.
+    pub fn clear(&mut self) {
+        self.b.clear();
+        self.far.clear();
+    }
+
+    /// Number of fields written.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.b.name_end.len()
+    }
+
+    /// `true` when nothing was written.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.b.name_end.is_empty()
+    }
+
+    /// The full name of field `i`, `None` past the end.
+    #[must_use]
+    pub fn name_at(&self, i: usize) -> Option<&str> {
+        let end = *self.b.name_end.get(i)?;
+        self.b.names.get(self.name_start(i)..end)
+    }
+
+    /// The bytes of field `i`, `None` past the end.
+    #[must_use]
+    pub fn bytes_at(&self, i: usize) -> Option<&[u8]> {
+        self.b.values.get(i).map(|&v| self.slot_bytes(v))
+    }
+
+    /// The hint of field `i`, `None` past the end.
+    #[must_use]
+    pub fn hint_at(&self, i: usize) -> Option<Hint> {
+        self.b.values.get(i).map(|v| v.hint)
+    }
+
+    /// Field `i`'s value, borrowed from this `Fields` and no longer, `None`
+    /// past the end. Every value reads this way, lent or copied, and
+    /// [`Fields::lent_at`] says which.
+    #[must_use]
+    pub fn value_at(&self, i: usize) -> Option<FieldValue<'_>> {
+        let v = *self.b.values.get(i)?;
+        Some(FieldValue::borrowed(self.slot_bytes(v), v.hint))
+    }
+
+    /// The number a parser wrote to field `i` through [`FieldSink::number`],
+    /// `None` for a value written as text.
+    #[must_use]
+    pub fn number_at(&self, i: usize) -> Option<Number> {
+        if self.b.values.get(i)?.home & NATIVE == 0 {
+            return None;
+        }
+        let at = self.b.numbers.binary_search_by_key(&i, |(f, _)| *f).ok()?;
+        Some(self.b.numbers[at].1)
+    }
+
+    /// Field `i`'s bytes as text, `None` past the end. A span of an input
+    /// opened with [`FieldBuffers::open_str`] isn't checked again.
+    ///
+    /// # Errors
+    ///
+    /// The bytes aren't UTF-8.
+    pub fn text_at(&self, i: usize) -> Option<Result<&str, Utf8Error>> {
+        let v = *self.b.values.get(i)?;
+        if v.home & WHERE == IN_INPUT
+            && let Some(text) = self.text
+            && let Some(text) = text.get(v.start..v.start + v.len)
+        {
+            return Some(Ok(text));
+        }
+        Some(std::str::from_utf8(self.slot_bytes(v)))
+    }
+
+    /// Whether the parser lent field `i`'s value, a span of the input or
+    /// another borrow, rather than handing over bytes it made. This is where
+    /// the value came from, so it stays `true` after [`Fields::into_owned`]
+    /// copies the value into the arena. `false` past the end and after
+    /// [`Fields::set`].
+    #[must_use]
+    pub fn lent_at(&self, i: usize) -> bool {
+        self.b.values.get(i).is_some_and(|v| v.home & LENT != 0)
+    }
+
+    /// Where field `i`'s value lies in the input, `None` when it lies elsewhere.
+    #[must_use]
+    pub fn span_at(&self, i: usize) -> Option<Range<usize>> {
+        let v = self.b.values.get(i)?;
+        (v.home & WHERE == IN_INPUT).then_some(v.start..v.start + v.len)
+    }
+
+    /// The first value written under `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<FieldValue<'_>> {
+        let i = self.named(name).next()?;
+        self.value_at(i)
+    }
+
+    /// Every value written under `name`, in write order.
+    pub fn get_all<'s>(&'s self, name: &'s str) -> impl Iterator<Item = FieldValue<'s>> {
+        self.named(name).filter_map(|i| self.value_at(i))
+    }
+
+    /// The positions of the fields written under `name`, the names compared
+    /// as bytes and by length first.
+    fn named<'s>(&'s self, name: &'s str) -> impl Iterator<Item = usize> + 's {
+        let names = self.b.names.as_bytes();
+        let want = name.as_bytes();
+        let mut start = 0;
+        self.b
+            .name_end
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, &end)| {
+                let at = start;
+                start = end;
+                (end - at == want.len() && names.get(at..end) == Some(want)).then_some(i)
+            })
+    }
+
+    /// Every full name, in write order.
+    pub fn names(&self) -> impl ExactSizeIterator<Item = &str> {
+        let mut start = 0;
+        self.b.name_end.iter().map(move |&end| {
+            let name = self.b.names.get(start..end).unwrap_or_default();
+            start = end;
+            name
+        })
+    }
+
+    /// Every field in write order, by full name.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, FieldValue<'_>)> {
+        Iter {
+            fields: self,
+            at: 0,
+            name_start: 0,
+        }
+    }
+
+    /// The bytes a slot names.
+    fn slot_bytes(&self, v: Slot) -> &[u8] {
+        let span = v.start..v.start + v.len;
+        match v.home & WHERE {
+            IN_INPUT => self.input.get(span),
+            IN_ARENA => self.b.arena.get(span),
+            _ => self.far.get(v.start).copied(),
+        }
+        .unwrap_or_default()
+    }
+
+    /// Write every field into `out` under its full name, in write order: a
+    /// value that lies in the input or a borrow kept as it is as a borrow, a native
+    /// value as its number, and any other through [`FieldSink::field_copy`].
+    /// A lent value that [`Fields::into_owned`] copied is no longer a borrow,
+    /// so it goes through `field_copy` too, whatever [`Fields::lent_at`] says.
+    pub fn write_to<S: FieldSink<'a> + ?Sized>(&self, out: &mut S) {
+        for i in 0..self.len() {
+            let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
+                continue;
+            };
+            if let Some(number) = self.number_at(i) {
+                out.number(name, number);
+            } else if let Some(bytes) = self.lent(i) {
+                out.field(name, FieldValue::borrowed(bytes, hint));
+            } else {
+                out.field_copy(name, self.bytes_at(i).unwrap_or_default(), hint);
+            }
+        }
+    }
+
+    /// Set field `i`'s value to a copy of `bytes`. Does nothing past the end.
+    pub fn set(&mut self, i: usize, bytes: &[u8], hint: Hint) {
+        if i >= self.len() {
+            return;
+        }
+        let old = self.b.values[i];
+        self.b.drop_value(old);
+        let start = self.b.arena.len();
+        self.b.arena.extend_from_slice(bytes);
+        self.b.arena_floor = self.b.arena.len();
+        self.b.values[i] = Slot {
+            start,
+            len: bytes.len(),
+            home: IN_ARENA,
+            hint,
+        };
+        self.compact_if_dead();
+    }
+
+    /// Rename field `i`. Does nothing past the end. A name of the same length
+    /// is written in place, and any other moves every name after it, so
+    /// renaming many fields is [`Fields::rename_each`]'s job.
+    pub fn rename(&mut self, i: usize, name: &str) {
+        let Some(&end) = self.b.name_end.get(i) else {
+            return;
+        };
+        let start = self.name_start(i);
+        #[cfg(test)]
+        let trailing = self.b.names.len() - end;
+        self.b.names.replace_range(start..end, name);
+        #[cfg(test)]
+        NAME_WORK.with(|work| work.set(work.get() + name.len()));
+        if end - start == name.len() {
+            return;
+        }
+        #[cfg(test)]
+        NAME_WORK.with(|work| work.set(work.get() + trailing));
+        let new_end = start + name.len();
+        for later in &mut self.b.name_end[i..] {
+            *later = *later - end + new_end;
+        }
+    }
+
+    /// Rename each field `rename` gives a name, in one pass over the names.
+    /// `rename` sees each field's position and name in write order.
+    pub fn rename_each<N: AsRef<str>>(&mut self, mut rename: impl FnMut(usize, &str) -> Option<N>) {
+        let mut renamed: Vec<(usize, N)> = Vec::new();
+        let mut moves = false;
+        for (i, name) in self.names().enumerate() {
+            if let Some(new) = rename(i, name) {
+                moves |= new.as_ref().len() != name.len();
+                renamed.push((i, new));
+            }
+        }
+        if !moves {
+            for (i, name) in &renamed {
+                self.rename(*i, name.as_ref());
+            }
+            return;
+        }
+        let old = std::mem::take(&mut self.b.names);
+        let grown: usize = renamed.iter().map(|(_, n)| n.as_ref().len()).sum();
+        let mut names = String::with_capacity(old.len() + grown);
+        let mut renamed = renamed.into_iter().peekable();
+        let mut start = 0;
+        for (i, end) in self.b.name_end.iter_mut().enumerate() {
+            match renamed.next_if(|(at, _)| *at == i) {
+                Some((_, name)) => names.push_str(name.as_ref()),
+                None => names.push_str(old.get(start..*end).unwrap_or_default()),
+            }
+            start = *end;
+            *end = names.len();
+        }
+        #[cfg(test)]
+        NAME_WORK.with(|work| work.set(work.get() + names.len()));
+        self.b.names = names;
+    }
+
+    /// Keep only the fields `keep` accepts, in write order.
+    pub fn retain(&mut self, mut keep: impl FnMut(&str, FieldValue<'_>) -> bool) {
+        let kept: Vec<bool> = self.iter().map(|(name, value)| keep(name, value)).collect();
+        if kept.iter().all(|&k| k) {
+            return;
+        }
+        let mut names = std::mem::take(&mut self.b.names).into_bytes();
+        let (mut to, mut name_to, mut from_name) = (0, 0, 0);
+        let mut numbers = 0;
+        let mut n = 0;
+        for (i, &keep) in kept.iter().enumerate() {
+            let end = self.b.name_end[i];
+            if keep {
+                names.copy_within(from_name..end, name_to);
+                name_to += end - from_name;
+                self.b.name_end[to] = name_to;
+                self.b.values[to] = self.b.values[i];
+                while let Some(&(f, number)) = self.b.numbers.get(n)
+                    && f <= i
+                {
+                    if f == i {
+                        self.b.numbers[numbers] = (to, number);
+                        numbers += 1;
+                    }
+                    n += 1;
+                }
+                to += 1;
+            } else {
+                let v = self.b.values[i];
+                self.b.drop_value(v);
+            }
+            from_name = end;
+        }
+        names.truncate(name_to);
+        self.b.names = String::from_utf8(names)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        self.b.name_end.truncate(to);
+        self.b.values.truncate(to);
+        self.b.numbers.truncate(numbers);
+        self.compact_if_dead();
+    }
+
+    /// Compact once the dead bytes pass the live ones and the slack a record
+    /// keeps, so the arena and far list stay under twice what the fields read,
+    /// plus that slack.
+    fn compact_if_dead(&mut self) {
+        let held = self.b.arena.len() + self.far.len() * FAR_BYTES;
+        let dead = self.b.dead + self.b.dead_far * FAR_BYTES;
+        if dead > held - dead + DEAD_FLOOR + DEAD_A_FIELD * self.len() {
+            self.compact();
+        }
+    }
+
+    /// Copy every live arena value and far borrow into fresh buffers in field
+    /// order, dropping the dead ones.
+    fn compact(&mut self) {
+        let mut arena = Vec::with_capacity(self.b.arena.len() - self.b.dead);
+        let mut far = Vec::with_capacity(self.far.len() - self.b.dead_far);
+        for v in &mut self.b.values {
+            match v.home & WHERE {
+                IN_ARENA => {
+                    let start = arena.len();
+                    let bytes = self.b.arena.get(v.start..v.start + v.len);
+                    arena.extend_from_slice(bytes.unwrap_or_default());
+                    v.start = start;
+                }
+                IN_FAR => {
+                    let start = far.len();
+                    far.push(self.far.get(v.start).copied().unwrap_or_default());
+                    v.start = start;
+                }
+                _ => {}
+            }
+        }
+        self.b.arena = arena;
+        self.far = far;
+        self.b.arena_floor = 0;
+        self.b.dead = 0;
+        self.b.dead_far = 0;
+    }
+
+    /// The same fields with every value in the arena, so they outlive the input.
+    #[must_use]
+    pub fn into_owned(mut self) -> Fields<'static> {
+        let lent: usize = (0..self.len())
+            .filter_map(|i| self.lent(i))
+            .map(<[u8]>::len)
+            .sum();
+        self.b.arena.reserve(lent);
+        for i in 0..self.len() {
+            if let Some(bytes) = self.lent(i) {
+                let start = self.b.arena.len();
+                self.b.arena.extend_from_slice(bytes);
+                let v = &mut self.b.values[i];
+                v.start = start;
+                v.home = (v.home & !WHERE) | IN_ARENA;
+            }
+        }
+        self.b.arena_floor = self.b.arena.len();
+        self.b.dead_far = 0;
+        Fields {
+            input: &[],
+            text: None,
+            far: recycle(self.far),
+            b: self.b,
+        }
+    }
+
+    /// Field `i`'s bytes when they're borrowed rather than in the arena.
+    fn lent(&self, i: usize) -> Option<&'a [u8]> {
+        let v = self.b.values.get(i)?;
+        match v.home & WHERE {
+            IN_INPUT => self.input.get(v.start..v.start + v.len),
+            IN_FAR => self.far.get(v.start).copied(),
+            _ => None,
+        }
+    }
+
+    /// Where field `i`'s name starts in the names.
+    fn name_start(&self, i: usize) -> usize {
+        i.checked_sub(1)
+            .and_then(|before| self.b.name_end.get(before))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Appends `name` under the current prefix to the names.
+    fn push_name(&mut self, name: &str) {
+        if self.b.name_end.capacity() == 0 {
+            self.b.names.reserve(FIRST_NAMES);
+            self.b.name_end.reserve(FIRST_FIELDS);
+            self.b.values.reserve(FIRST_FIELDS);
+        }
+        self.b.prefixes.push_full(name, &mut self.b.names);
+        self.b.name_end.push(self.b.names.len());
+    }
+
+    fn push_value(&mut self, start: usize, len: usize, home: u8, hint: Hint) {
+        self.b.values.push(Slot {
+            start,
+            len,
+            home,
+            hint,
+        });
+    }
+
+    fn push_arena(&mut self, bytes: &[u8], home: u8, hint: Hint) {
+        if self.b.arena.capacity() == 0 {
+            self.b.arena.reserve(FIRST_ARENA.max(bytes.len()));
+        }
+        let start = self.b.arena.len();
+        self.b.arena.extend_from_slice(bytes);
+        self.push_value(start, bytes.len(), home, hint);
+    }
+
+    /// A borrow inside the input is a span of it, and any other is kept as
+    /// it is: a copy costs more to write than the borrow costs to read.
+    fn push_borrowed(&mut self, bytes: &'a [u8], hint: Hint) {
+        let len = bytes.len();
+        if let Some(start) = bytes
+            .as_ptr()
+            .addr()
+            .checked_sub(self.input.as_ptr().addr())
+            && start
+                .checked_add(len)
+                .is_some_and(|end| end <= self.input.len())
+        {
+            self.push_value(start, len, IN_INPUT | LENT, hint);
+        } else {
+            if self.far.capacity() == 0 {
+                self.far.reserve(FIRST_FIELDS);
+            }
+            self.push_value(self.far.len(), len, IN_FAR | LENT, hint);
+            self.far.push(bytes);
+        }
+    }
+}
+
+impl<'a> FieldSink<'a> for Fields<'a> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        self.push_name(name);
+        match value.bytes {
+            Cow::Borrowed(bytes) => self.push_borrowed(bytes, value.hint),
+            Cow::Owned(bytes) => self.push_arena(&bytes, IN_ARENA, value.hint),
+        }
+    }
+
+    /// The number's text goes into the arena and the `Number` beside it, so a
+    /// read of it as a number parses nothing.
+    fn number(&mut self, name: &str, number: Number) {
+        self.b.numbers.push((self.len(), number));
+        self.push_name(name);
+        let mut text = NumberText::new();
+        self.push_arena(text.write(number), IN_ARENA | NATIVE, number.hint());
+    }
+
+    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
+        self.push_name(name);
+        self.push_arena(bytes, IN_ARENA, hint);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.b.prefixes.push(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.b.prefixes.pop();
+    }
+
+    fn mark(&self) -> SinkMark {
+        SinkMark(self.len())
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        let keep = mark.0;
+        if keep >= self.len() {
+            return;
+        }
+        // The dropped values' bytes from the lowest one up are cut, short of a
+        // set value a kept field reads, and any left below are counted dead.
+        let (mut arena_cut, mut arena_dropped) = (usize::MAX, 0);
+        let (mut far_cut, mut far_dropped) = (usize::MAX, 0);
+        for v in &self.b.values[keep..] {
+            match v.home & WHERE {
+                IN_ARENA => {
+                    arena_cut = arena_cut.min(v.start);
+                    arena_dropped += v.len;
+                }
+                IN_FAR => {
+                    far_cut = far_cut.min(v.start);
+                    far_dropped += 1;
+                }
+                _ => {}
+            }
+        }
+        if arena_cut != usize::MAX {
+            let held = self.b.arena.len();
+            let cut = arena_cut.max(self.b.arena_floor).min(held);
+            self.b.arena.truncate(cut);
+            self.b.dead = (self.b.dead + arena_dropped).saturating_sub(held - cut);
+            if self.b.dead == cut {
+                self.b.arena.clear();
+                self.b.arena_floor = 0;
+                self.b.dead = 0;
+            }
+        }
+        if far_cut != usize::MAX {
+            let held = self.far.len();
+            let cut = far_cut.min(held);
+            self.far.truncate(cut);
+            self.b.dead_far = (self.b.dead_far + far_dropped).saturating_sub(held - cut);
+        }
+        let names = self.name_start(keep);
+        self.b.names.truncate(names);
+        self.b.name_end.truncate(keep);
+        self.b.values.truncate(keep);
+        let numbers = self.b.numbers.partition_point(|&(f, _)| f < keep);
+        self.b.numbers.truncate(numbers);
+        self.compact_if_dead();
+    }
+}
+
+/// [`Fields::iter`]: each name read where the one before it ended.
+struct Iter<'s, 'a> {
+    fields: &'s Fields<'a>,
+    at: usize,
+    name_start: usize,
+}
+
+impl<'s> Iterator for Iter<'s, '_> {
+    type Item = (&'s str, FieldValue<'s>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let b = &self.fields.b;
+        let (&end, &v) = (b.name_end.get(self.at)?, b.values.get(self.at)?);
+        let name = b.names.get(self.name_start..end).unwrap_or_default();
+        self.at += 1;
+        self.name_start = end;
+        Some((
+            name,
+            FieldValue::borrowed(self.fields.slot_bytes(v), v.hint),
+        ))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.fields.len().saturating_sub(self.at);
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for Iter<'_, '_> {}
+
+impl PartialEq for Fields<'_> {
+    /// The same names, bytes and hints, in the same order, wherever the
+    /// bytes are kept.
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for Fields<'_> {}
+
+impl fmt::Debug for Fields<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Name bytes a rename wrote or moved on this thread, so a test can bound
+    /// how renaming many fields grows.
+    static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,83 @@
+,
+					},
+				},
+				{
+					Body: `2024-04-13T07:59:37.505201169-10:00 stdout F s awesome!`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+					},
+				},
+				{
+					Body: `2024-04-13T07:59:37.505201169Z stdout F s awesome!`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+			input: []*entry.Entry{
+				{
+					Body: `2024-04-13T07:59:37.505201169-10:00 stdout F first crio line`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+					},
+				},
+				{
+					Body: `2024-04-13T07:59:38.505201169-10:00 stdout F second crio line`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+			input: []*entry.Entry{
+				{
+					Body: `2024-04-13T07:59:37.505201169Z stdout F first containerd line`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+					},
+				},
+				{
+					Body: `2024-04-13T07:59:38.505201169Z stdout F second containerd line`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+					},
+				},
+				{
+					Body: `2024-04-13T07:59:37.505201169-10:00 stdout F standalone crio2 line which is awesome!`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+,
+					},
+				},
+				{
+					Body: `2024-04-13T07:59:37.505201169Z stdout F standalone containerd2 line which is awesome!`,
+					Attributes: map[string]any{
+						attrs.LogFilePath: 
+2024-04-13T07:59:37.505201169-10:00 stdout %s %s
+,
+			body: `2026-09-18T03:00:00.123456789Z stdout F containerd line`,
+		},
+		{
+			name: 
+,
+			body: `2026-09-18T13:00:00.123456789+10:00 stdout F containerd line`,
+		},
+		{
+			name: 
+,
+			body: `2026-09-17T22:00:00.123456789-05:00 stdout F containerd line`,
+		},
+	}
+
+	for _, tc := range cases {
+		for _, batch := range []bool{false, true} {
+			t.Run(fmt.Sprintf(
+2024-01-15T10:30:00.000Z stdout F log message here
+stderr partial
+2024-01-15T10:30:00.000Z stderr P partial line
+2024-01-15T10:30:00.000Z stdout F 
+2024-01-15T10:30:00.000Z stdout F
+2024-01-15T10:30:00.000+00:00 stdout F message
+2024-01-15T10:30:00.000000000+00:00 stdout F log message
+2024-01-15T10:30:00.000000000-05:00 stderr F error line
+2024-01-15T10:30:00.000000000+00:00 stdout F 
+stdout F message

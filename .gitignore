@@ -1,0 +1,73 @@
+# IDE / editor local state
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Build
+*.log
+dist/
+build/
+out/
+test-results/
+coverage/
+# The real-world corpus holds log files and dist/ directories on purpose.
+!tests/corpus/**/*.log
+!tests/corpus/**/dist/
+
+# Rust build artefacts
+target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+coverage-html/
+coverage.lcov
+tarpaulin-report.json
+cobertura.xml
+
+# Python binding build output
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+grippo-py/python/grippo/*.so
+grippo-py/python/grippo/*.pyd
+
+# cargo -- exclude the CONTENTS, not the directory: git cannot re-include a
+# file inside an excluded directory, so `.cargo/` makes both negations inert.
+.cargo/*
+!.cargo/config.toml
+!.cargo/audit.toml
+
+# bacon (cargo watcher) state
+.bacon-locations
+.bacon.pid
+
+# Local working files (not committed)
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.cursorrules
+.claude/
+.codex/
+.cursor/
+.gemini/
+.superpowers/
+docs/superpowers/
+.playwright-mcp/
+.mcp.json
+.worktrees/
+.tmp/
+tmp/
+.kube/
+.secrets/
+.env
+.env.*
+!.env*.example

@@ -1,0 +1,30 @@
+true ? 1 : 2
+false ? 'foo' : 'bar'
+2 / 0 > 4 ? 'baz' : 'quux'
+true ? 'cows' : 17
+'cows' ? false : 17
+true && true
+false && false
+false && true
+true && false
+false && 32
+'horses' && false
+false && (2 / 0 > 3 ? false : true)
+(2 / 0 > 3 ? false : true) && false
+true && 1/0 != 0
+1/0 != 0 && true
+'less filling' && 'tastes great'
+true || true
+false || false
+false || true
+true || false
+true || 32
+'horses' || true
+true || (2 / 0 > 3 ? false : true)
+(2 / 0 > 3 ? false : true) || true
+false || 1/0 != 0
+1/0 != 0 || false
+'less filling' || 'tastes great'
+!true
+!false
+!0

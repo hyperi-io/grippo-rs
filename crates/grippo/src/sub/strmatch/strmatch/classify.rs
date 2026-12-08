@@ -1,0 +1,1041 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/strmatch/strmatch/classify.rs
+// Purpose:   Classify a regex pattern into a strmatch tier
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! HIR-walking classifier that decides which [`super::plan::Plan`] best
+//! handles a given regex pattern.
+//!
+//! Five outcomes, the first three by what the pattern reduces to:
+//!
+//! - **Shape**: the pattern reduces to a single byte / byte-set /
+//!   anchored or unanchored literal. Dispatched via direct `memchr` /
+//!   `starts_with` / `ends_with` / `memmem` calls at match time.
+//! - **`LiteralOnly`**: an alternation (or extracted prefix set) of
+//!   *exact* literals with no look-around assertions. Dispatched via a
+//!   single `aho_corasick::AhoCorasick` automaton. The regex engine is
+//!   never invoked at match time.
+//! - **Meta**: anything else. Dispatched via
+//!   `regex_automata::meta::Regex`, which has its own internal
+//!   prefilter pipeline (memchr -> Teddy -> AC -> NFA/DFA).
+//! - **Backtrack**: lookaround or a backreference, which the regex engine
+//!   can't run, on `fancy-regex` when the builder allows it.
+//! - **`LineEnd`**: any of the above under a dialect whose `$` or `.` reads
+//!   line terminators the regex engine doesn't, wrapped to read them.
+//!
+//! The classifier never returns "this regex is invalid" -- that's the
+//! parser's job. It returns a [`Plan`] and a [`Descriptor`] explaining
+//! which tier was chosen and (if Meta) why.
+
+use std::borrow::Cow;
+
+use aho_corasick::{AhoCorasick, MatchKind};
+use regex_automata::meta;
+use regex_automata::util::captures::GroupInfo;
+use regex_automata::util::primitives::PatternID;
+use regex_syntax::hir::literal::{ExtractKind, Extractor};
+use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look};
+
+use super::cached::CachedRegex;
+use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+use super::plan::Backtrack;
+use super::plan::{Anchor, JavaEnd, LineEnd, Plan, ShapeOp, SmallByteSet};
+use super::{BuildError, Tier};
+
+/// Soft-cap on the size of a character class we'll attempt to reduce to
+/// a small byte set. An ASCII `\w` is 63 bytes, and a Unicode `\w` or
+/// `\p{L}` is over 100,000 codepoints. Past this limit we fall through to
+/// Meta rather than produce a giant byte set that scans no faster than a
+/// regex.
+const CLASS_BYTE_CAP: usize = 16;
+
+/// Soft-cap on the number of literals we'll lift into an Aho-Corasick
+/// automaton. Beyond this the AC build cost dominates and the meta
+/// engine's compiled NFA is usually competitive.
+const LITERAL_SET_CAP: usize = 2048;
+
+/// What the classifier picked, plus the human-readable trail.
+pub struct Classified {
+    pub plan: Plan,
+    pub descriptor: Descriptor,
+    pub groups: Groups,
+    /// Iterate with Java's rule for empty matches. Set only when the option
+    /// is on and the pattern can match empty, as no other pattern meets the
+    /// rule.
+    pub java_empty: bool,
+    /// Every match is at least one byte long, so no search can match at or
+    /// past the end of the haystack. On the backtracking tier it is read from
+    /// fancy-regex's parse, where lookaround counts no length.
+    pub non_empty: bool,
+    /// Every match of valid UTF-8 starts and ends on a character boundary:
+    /// none is empty and the pattern matches only valid UTF-8.
+    pub boundary_safe: bool,
+}
+
+/// Where a matcher's capture groups come from.
+pub struct Groups {
+    pub info: GroupInfo,
+    /// Reads the groups of a hit a literal plan found, anchored at its start.
+    /// `None` when the plan reads groups itself or group 0 is the only one.
+    pub anchored: Option<Box<CachedRegex>>,
+}
+
+/// The builder options the classifier reads.
+#[derive(Debug, Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per builder option"
+)]
+pub struct Options {
+    pub case_insensitive: bool,
+    /// Case folding has to stay ASCII on every tier, so the backtracking
+    /// tier, which folds Unicode, refuses a folded pattern.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    pub ascii_fold_only: bool,
+    pub ascii_classes: bool,
+    pub java_line_end: bool,
+    pub java_dot: bool,
+    pub java_empty_matches: bool,
+    /// The line terminators a `$` stands before.
+    pub terminators: Terminators,
+    /// An empty match falls between characters alone, never inside one.
+    pub char_boundaries: bool,
+    pub crlf: bool,
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    pub backtracking: bool,
+    /// The pattern runs on the backtracking tier alone, as the linear parser
+    /// would read it with another meaning.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    pub require_backtracking: bool,
+}
+
+/// Why the planner chose what it chose.
+#[derive(Debug, Clone)]
+pub struct Descriptor {
+    pub tier: Tier,
+    /// Short machine-readable reason. For `LiteralOnly` / Shape this is
+    /// `"shape:{name}"` / `"literal-only:{n}"`. For Meta this names the
+    /// disqualifying feature.
+    pub reason: &'static str,
+    /// Human-readable hint pointing at a fix (Rustc-style).
+    /// Empty `""` when no hint applies (Shape / `LiteralOnly` success
+    /// paths don't need one).
+    pub hint: &'static str,
+}
+
+/// Classify `text`, the regex crate's form of `pattern`, which errors name.
+/// Returns `Err(BuildError::Syntax)` only if the pattern fails to parse as
+/// regex.
+///
+/// `case_insensitive` is honoured at *match time* via
+/// `aho_corasick::AhoCorasickBuilder::ascii_case_insensitive`, not via
+/// HIR rewriting. Wrapping the pattern in `(?i:...)` before parsing would
+/// expand literals into per-byte case classes, which the shape tier can't
+/// dispatch.
+///
+/// When `case_insensitive` is set:
+/// - The Shape tier is unavailable (`memchr` does not fold case).
+/// - Single-literal patterns are routed to a one-element AC with the
+///   case-insensitive flag set.
+/// - Alternation, anchored alternation, and extractor-fallback all
+///   propagate the flag to the AC builder.
+/// - The regex engines run on a copy of the pattern with every ASCII letter
+///   folded, so every tier folds ASCII and nothing else.
+pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, BuildError> {
+    if text.is_empty() {
+        return Err(BuildError::Empty);
+    }
+    let text: Cow<'_, str> = if opts.ascii_classes {
+        dialect::ascii_classes(text).map_err(|hint| BuildError::Dialect {
+            pattern: pattern.to_string(),
+            hint,
+        })?
+    } else {
+        Cow::Borrowed(text)
+    };
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    if opts.require_backtracking {
+        return backtrack(pattern, &text, opts)?
+            .ok_or_else(|| dialect_error(pattern, BACKTRACK_REFUSED));
+    }
+
+    let base = Reading {
+        fold: false,
+        java_dot: opts.java_dot,
+        terminators: opts.terminators,
+        crlf: opts.crlf,
+    };
+    let hir = match dialect::parse(&text, base) {
+        Ok(hir) => hir,
+        Err(e) => return refused(pattern, &text, *e, opts),
+    };
+    let reading = Reading {
+        fold: opts.case_insensitive,
+        ..base
+    };
+    let engine: Cow<'_, Hir> = if opts.case_insensitive {
+        match dialect::parse(&text, reading) {
+            Ok(folded) => Cow::Owned(folded),
+            Err(e) => return refused(pattern, &text, *e, opts),
+        }
+    } else {
+        Cow::Borrowed(&hir)
+    };
+    let ends = if opts.java_line_end {
+        match dialect::java_line_ends(&text, reading) {
+            Ok(ends) => ends,
+            Err(EndRefusal::Syntax(e)) => return refused(pattern, &text, *e, opts),
+            Err(EndRefusal::Multiline) => {
+                return Err(dialect_error(pattern, dialect::MULTILINE_END_REFUSED));
+            }
+            Err(EndRefusal::NotLast) => return not_last(pattern, &text, opts),
+        }
+    } else {
+        None
+    };
+    let chars = opts.char_boundaries;
+    let (plan, descriptor) = choose(pattern, &hir, &engine, opts.case_insensitive, chars)?;
+    let groups = groups(pattern, &plan, &hir, &engine, chars)?;
+    let non_empty = hir.properties().minimum_len().is_some_and(|len| len > 0);
+    let plan = match ends {
+        Some(ends) => line_end(pattern, plan, &groups, &ends, chars, non_empty)?,
+        None => plan,
+    };
+    Ok(Classified {
+        plan,
+        descriptor,
+        groups,
+        java_empty: opts.java_empty_matches
+            && hir.properties().minimum_len().is_none_or(|n| n == 0),
+        non_empty,
+        boundary_safe: non_empty && hir.properties().is_utf8(),
+    })
+}
+
+/// Wrap `plan` to read each `$` as Java's on a haystack that ends in a line
+/// terminator. An end-anchored literal plan stays literal, tried at both
+/// places `$` holds. Anything else gets the rewritten regex. A pattern with
+/// no empty match that can't take the terminator is cut before it instead,
+/// where a search has the rewritten regex's answer.
+fn line_end(
+    pattern: &str,
+    plan: Plan,
+    groups: &Groups,
+    ends: &JavaEnds,
+    chars: bool,
+    non_empty: bool,
+) -> Result<Plan, BuildError> {
+    let java = match plan.end_literals() {
+        Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
+            literals,
+            case_insensitive,
+            exact,
+        },
+        _ => {
+            let group_len = groups.info.group_len(PatternID::ZERO);
+            let marker = u32::try_from(group_len)
+                .map_err(|_| dialect_error(pattern, "use fewer capture groups"))?;
+            let find = Box::new(build_meta(pattern, &ends.rewrite(1, false), chars)?);
+            let (kept, layout) = if group_len == 1 {
+                (None, group_info(pattern, [None, None])?)
+            } else {
+                let names = groups.info.pattern_names(PatternID::ZERO).chain([None]);
+                let layout = group_info(pattern, names)?;
+                (
+                    Some(Box::new(build_meta(
+                        pattern,
+                        &ends.rewrite(marker, true),
+                        chars,
+                    )?)),
+                    layout,
+                )
+            };
+            JavaEnd::Regex {
+                find,
+                groups: kept,
+                layout,
+            }
+        }
+    };
+    Ok(Plan::LineEnd(Box::new(LineEnd {
+        inner: plan,
+        java,
+        terminators: ends.terminators,
+        cut: non_empty && ends.cuttable(),
+    })))
+}
+
+fn dialect_error(pattern: &str, hint: &'static str) -> BuildError {
+    BuildError::Dialect {
+        pattern: pattern.to_string(),
+        hint,
+    }
+}
+
+/// A `$` with more pattern after it runs on the backtracking tier when it's
+/// on, which reads `$` with a lookahead.
+#[cfg_attr(
+    not(any(feature = "backtracking", feature = "format-kv-patterns")),
+    expect(
+        unused_variables,
+        reason = "text and opts feed only the backtracking tier"
+    )
+)]
+fn not_last(pattern: &str, text: &str, opts: Options) -> Result<Classified, BuildError> {
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    if opts.backtracking
+        && let Some(classified) = backtrack(pattern, text, opts)?
+    {
+        return Ok(classified);
+    }
+    Err(dialect_error(pattern, dialect::NOT_LAST_END_REFUSED))
+}
+
+fn choose(
+    pattern: &str,
+    hir: &Hir,
+    engine: &Hir,
+    case_insensitive: bool,
+    chars: bool,
+) -> Result<(Plan, Descriptor), BuildError> {
+    // 1. Hard rejection: any feature we can't safely reduce.
+    if let Some((reason, hint)) = hard_reject(hir) {
+        return meta_plan(pattern, engine, chars, reason, hint);
+    }
+
+    // 2. Single-pattern simple shape (skipped when case-insensitive --
+    //    memchr/memmem can't fold case. We route those through a
+    //    one-element AC below instead).
+    if !case_insensitive && let Some(shape) = try_simple_shape(hir) {
+        let descriptor = Descriptor {
+            tier: tier_for_shape(&shape),
+            reason: shape_reason(&shape),
+            hint: "",
+        };
+        return Ok((Plan::Shape(shape), descriptor));
+    }
+
+    // 3. Top-level alternation of literals (and Concat-wrapped
+    //    anchored alternation: `^(?:foo|bar)$`).
+    if let Some((ac, anchor, literals)) = try_literal_alternation(hir, case_insensitive) {
+        return Ok(literal_plan(
+            ac,
+            anchor,
+            literals,
+            case_insensitive,
+            "literal-only:alternation",
+        ));
+    }
+
+    // 4. Case-insensitive single-literal fast path. We've already
+    //    refused the Shape tier above, but the pattern may still
+    //    reduce to a single literal byte sequence -- route it through
+    //    a one-element AC so the case-folding happens at match time.
+    if case_insensitive
+        && let Some((ac, anchor, literals)) = try_single_literal_for_case_insensitive(hir)
+    {
+        return Ok(literal_plan(
+            ac,
+            anchor,
+            literals,
+            case_insensitive,
+            "literal-only:case-insensitive",
+        ));
+    }
+
+    // 5. Extractor fallback: literals are exact and finite.
+    if let Some((ac, anchor, literals)) = try_extractor_fallback(hir, case_insensitive) {
+        return Ok(literal_plan(
+            ac,
+            anchor,
+            literals,
+            case_insensitive,
+            "literal-only:extracted",
+        ));
+    }
+
+    // 6. Fall through to the meta engine.
+    meta_plan(
+        pattern,
+        engine,
+        chars,
+        "complex-shape",
+        "the pattern combines anchors, classes, and quantifiers in a way that \
+         prevents safe literal reduction; consider splitting into smaller \
+         patterns or accepting the Regex tier",
+    )
+}
+
+fn literal_plan(
+    ac: AhoCorasick,
+    anchor: Anchor,
+    literals: Vec<Vec<u8>>,
+    case_insensitive: bool,
+    reason: &'static str,
+) -> (Plan, Descriptor) {
+    let plan = Plan::LiteralOnly {
+        ac: Box::new(ac),
+        anchor,
+        literals: literals_to_boxed(literals),
+        case_insensitive,
+    };
+    let descriptor = Descriptor {
+        tier: Tier::LiteralSet,
+        reason,
+        hint: "",
+    };
+    (plan, descriptor)
+}
+
+/// A literal plan finds a hit with no regex. Groups past group 0 need the
+/// engine, built once here and run only on a hit.
+fn groups(
+    pattern: &str,
+    plan: &Plan,
+    hir: &Hir,
+    engine: &Hir,
+    chars: bool,
+) -> Result<Groups, BuildError> {
+    if let Plan::Meta(r) = plan {
+        return Ok(Groups {
+            info: r.group_info().clone(),
+            anchored: None,
+        });
+    }
+    if hir.properties().explicit_captures_len() == 0 {
+        return Ok(Groups {
+            info: group_info(pattern, [None])?,
+            anchored: None,
+        });
+    }
+    let r = build_meta(pattern, engine, chars)?;
+    Ok(Groups {
+        info: r.group_info().clone(),
+        anchored: Some(Box::new(r)),
+    })
+}
+
+/// A one-pattern group table from its names in group order. A name used
+/// twice keeps only its last group, the one fancy-regex reads it as.
+fn group_info<'a>(
+    pattern: &str,
+    names: impl IntoIterator<Item = Option<&'a str>>,
+) -> Result<GroupInfo, BuildError> {
+    let given: Vec<Option<&str>> = names.into_iter().collect();
+    let names: Vec<Option<&str>> = given
+        .iter()
+        .enumerate()
+        .map(|(i, name)| name.filter(|n| !given[i + 1..].contains(&Some(*n))))
+        .collect();
+    GroupInfo::new([names]).map_err(|e| BuildError::Groups {
+        pattern: pattern.to_string(),
+        source: Box::new(e),
+        hint: "use fewer capture groups",
+    })
+}
+
+/// The parser refused the pattern. With backtracking on, fancy-regex may
+/// still take it, lookaround and backreferences above all.
+#[cfg_attr(
+    not(any(feature = "backtracking", feature = "format-kv-patterns")),
+    expect(
+        unused_variables,
+        reason = "text and opts feed only the backtracking tier"
+    )
+)]
+fn refused(
+    pattern: &str,
+    text: &str,
+    err: regex_syntax::Error,
+    opts: Options,
+) -> Result<Classified, BuildError> {
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    if opts.backtracking
+        && let Some(classified) = backtrack(pattern, text, opts)?
+    {
+        return Ok(classified);
+    }
+    let hint = if needs_backtracking(&err) {
+        BACKTRACK_HINT
+    } else {
+        SYNTAX_HINT
+    };
+    Err(BuildError::Syntax {
+        pattern: pattern.to_string(),
+        source: Box::new(err),
+        hint,
+    })
+}
+
+/// `text` on fancy-regex, `None` when fancy-regex refuses it too.
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classified>, BuildError> {
+    if opts.case_insensitive && opts.ascii_fold_only {
+        return Err(dialect_error(pattern, FOLD_BACKTRACK_REFUSED));
+    }
+    let mut text: Cow<'_, str> = Cow::Borrowed(text);
+    if opts.java_dot {
+        let read = dialect::java_dots_text(&text).map_err(|hint| dialect_error(pattern, hint))?;
+        text = Cow::Owned(read.into_owned());
+    }
+    let java_end_text = if opts.java_line_end
+        && let Cow::Owned(read) = dialect::java_line_ends_text(&text, opts.terminators)
+            .map_err(|hint| dialect_error(pattern, hint))?
+    {
+        Some(read)
+    } else {
+        None
+    };
+    let build = |text: &str| {
+        let text = if opts.crlf {
+            Cow::Owned(format!("(?R){text}"))
+        } else {
+            Cow::Borrowed(text)
+        };
+        let mut builder = fancy_regex::RegexBuilder::new(&text);
+        builder.case_insensitive(opts.case_insensitive);
+        builder.build().ok()
+    };
+    let Some(r) = build(java_end_text.as_deref().unwrap_or(&text)) else {
+        return Ok(None);
+    };
+    let info = group_info(pattern, r.capture_names())?;
+    // `\K` anywhere moves the reported start, so no length is claimed.
+    let non_empty = fancy_regex::Expr::parse_tree(&text).is_ok_and(|tree| {
+        !tree
+            .expr
+            .has_descendant_or_self(|e| matches!(e, fancy_regex::Expr::KeepOut))
+            && min_len(&tree.expr) > 0
+    });
+    let backtrack = match java_end_text.and_then(|_| build(&text)) {
+        Some(plain) => Backtrack {
+            plain,
+            java_end: Some(r),
+            terminators: opts.terminators,
+        },
+        None => Backtrack {
+            plain: r,
+            java_end: None,
+            terminators: opts.terminators,
+        },
+    };
+    Ok(Some(Classified {
+        plan: Plan::Backtrack(Box::new(backtrack)),
+        descriptor: Descriptor {
+            tier: Tier::Backtracking,
+            reason: "backtracking",
+            hint: "rewrite the pattern without lookaround or backreferences \
+                   to reach the Regex tier",
+        },
+        groups: Groups {
+            info,
+            anchored: None,
+        },
+        java_empty: opts.java_empty_matches,
+        non_empty,
+        boundary_safe: false,
+    }))
+}
+
+/// The fewest characters a match of `e` covers, for a pattern with no `\K`.
+/// Lookaround, assertions, backreferences and any node not named here count
+/// 0, so it never overstates.
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+fn min_len(e: &fancy_regex::Expr) -> usize {
+    use fancy_regex::{AstNode, Expr};
+    match e {
+        Expr::Any { .. } | Expr::Delegate { .. } | Expr::GeneralNewline { .. } => 1,
+        Expr::Literal { val, .. } => val.chars().count(),
+        Expr::LiteralBytes { bytes } => bytes.len(),
+        Expr::Concat(parts) => parts.iter().map(min_len).fold(0, usize::saturating_add),
+        Expr::Alt(branches) => branches.iter().map(min_len).min().unwrap_or(0),
+        Expr::Group(inner) => min_len(inner),
+        Expr::AtomicGroup(inner) | Expr::AstNode(AstNode::AstGroup { inner, .. }, _) => {
+            min_len(inner)
+        }
+        Expr::Repeat { child, lo, .. } => min_len(child).saturating_mul(*lo),
+        _ => 0,
+    }
+}
+
+/// Why a pattern that has to fold ASCII alone can't run on the backtracking
+/// tier.
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+const FOLD_BACKTRACK_REFUSED: &str = "the backtracking tier folds case by Unicode, where Java's \
+     (?i) folds ASCII alone: drop the (?i), or the construct that needs backtracking";
+
+/// Why a pattern bound for the backtracking tier failed there.
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+const BACKTRACK_REFUSED: &str = "the backtracking engine doesn't read the pattern: check a \
+     backreference names a group that comes before it";
+
+fn needs_backtracking(err: &regex_syntax::Error) -> bool {
+    use regex_syntax::ast::ErrorKind as K;
+    matches!(
+        err,
+        regex_syntax::Error::Parse(e)
+            if matches!(e.kind(), K::UnsupportedLookAround | K::UnsupportedBackreference)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Hard-reject features
+// ---------------------------------------------------------------------------
+
+const SYNTAX_HINT: &str = "check the regex syntax and ensure it parses under \
+                           the regex-syntax crate's default flags";
+
+const BACKTRACK_HINT: &str = "lookaround and backreferences run only on the backtracking tier: \
+                              enable the strmatch-backtracking feature and \
+                              StrMatcherBuilder::backtracking(true), or rewrite the pattern \
+                              without them";
+
+fn hard_reject(hir: &Hir) -> Option<(&'static str, &'static str)> {
+    use HirKind as K;
+    match hir.kind() {
+        K::Look(l) => match l {
+            // Start/End anchors are fine -- we handle them in the
+            // simple-shape detector. Everything else (word boundaries,
+            // multi-line anchors, lookarounds) prevents safe reduction.
+            Look::Start | Look::End => None,
+            Look::WordAscii
+            | Look::WordAsciiNegate
+            | Look::WordUnicode
+            | Look::WordUnicodeNegate
+            | Look::WordStartAscii
+            | Look::WordEndAscii
+            | Look::WordStartUnicode
+            | Look::WordEndUnicode
+            | Look::WordStartHalfAscii
+            | Look::WordEndHalfAscii
+            | Look::WordStartHalfUnicode
+            | Look::WordEndHalfUnicode => Some((
+                "word-boundary",
+                "remove the word-boundary assertion if the surrounding context \
+                 is known, or accept the Regex tier",
+            )),
+            Look::StartLF | Look::EndLF | Look::StartCRLF | Look::EndCRLF => Some((
+                "multiline-anchor",
+                "split the haystack by line and use a non-multiline pattern, \
+                 or accept the Regex tier",
+            )),
+        },
+        K::Repetition(r) => {
+            // Quantifiers with variable length (unbounded * + ? or
+            // {n,} or {n,m} with n != m) prevent literal extraction
+            // from yielding finite exact literals.
+            if r.max.is_none_or(|max| max != r.min) {
+                Some((
+                    "unbounded-quantifier",
+                    "bound the quantifier (e.g. {1,64}) so literal extraction \
+                     can yield finite exact prefixes, or accept the Regex tier",
+                ))
+            } else {
+                hard_reject(&r.sub)
+            }
+        }
+        K::Capture(c) => {
+            // A group doesn't change what matches, and its spans come from
+            // the capture engine on a hit. Back-references never get here:
+            // the parser refuses them.
+            hard_reject(&c.sub)
+        }
+        K::Class(cls) => {
+            if class_byte_count(cls).is_none() {
+                Some((
+                    "unicode-class",
+                    "if ASCII-only is acceptable, use (?-u) to disable unicode \
+                     classes, or accept the Regex tier",
+                ))
+            } else {
+                None
+            }
+        }
+        K::Concat(parts) | K::Alternation(parts) => parts.iter().find_map(hard_reject),
+        K::Empty | K::Literal(_) => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Simple-shape detection
+// ---------------------------------------------------------------------------
+
+fn try_simple_shape(hir: &Hir) -> Option<ShapeOp> {
+    match hir.kind() {
+        HirKind::Literal(lit) => simple_literal(&lit.0),
+        HirKind::Class(cls) => simple_class(cls),
+        HirKind::Concat(parts) => anchored_literal(parts),
+        // Capture wrapping a simple shape: walk in.
+        HirKind::Capture(c) => try_simple_shape(&c.sub),
+        _ => None,
+    }
+}
+
+fn simple_literal(bytes: &[u8]) -> Option<ShapeOp> {
+    match bytes.len() {
+        0 => None,
+        1 => Some(ShapeOp::ContainsByte(bytes[0])),
+        _ => Some(ShapeOp::Contains(Box::new(
+            memchr::memmem::Finder::new(bytes).into_owned(),
+        ))),
+    }
+}
+
+fn simple_class(cls: &Class) -> Option<ShapeOp> {
+    let bytes = collect_class_bytes(cls)?;
+    match bytes.len() {
+        0 => None,
+        1 => Some(ShapeOp::ContainsByte(bytes[0])),
+        n if n <= 3 => SmallByteSet::new(&bytes).map(ShapeOp::ByteSet),
+        _ => None,
+    }
+}
+
+fn anchored_literal(parts: &[Hir]) -> Option<ShapeOp> {
+    let (anchor_start, body, anchor_end) = strip_anchors(parts)?;
+    let body_bytes = collect_literal_bytes(body)?;
+    if body_bytes.is_empty() {
+        return None;
+    }
+    match (anchor_start, anchor_end) {
+        (true, true) => Some(ShapeOp::ExactMatch(body_bytes.into_boxed_slice())),
+        (true, false) => Some(ShapeOp::StartsWith(body_bytes.into_boxed_slice())),
+        (false, true) => Some(ShapeOp::EndsWith(body_bytes.into_boxed_slice())),
+        (false, false) => simple_literal(&body_bytes),
+    }
+}
+
+/// Split a `Concat` into `(has_start_anchor, body, has_end_anchor)`.
+///
+/// Returns `None` if the parts aren't "optional ^ + body + optional $",
+/// such as disjoint literals inside the Concat that can't be joined.
+fn strip_anchors(parts: &[Hir]) -> Option<(bool, &[Hir], bool)> {
+    let (mut lo, mut hi) = (0_usize, parts.len());
+    let start = parts
+        .first()
+        .is_some_and(|p| matches!(p.kind(), HirKind::Look(Look::Start)));
+    if start {
+        lo += 1;
+    }
+    let end = parts
+        .last()
+        .is_some_and(|p| matches!(p.kind(), HirKind::Look(Look::End)));
+    if end {
+        hi -= 1;
+    }
+    if hi <= lo {
+        return None;
+    }
+    Some((start, &parts[lo..hi], end))
+}
+
+/// Try to collect a contiguous run of literal-only `Hir` nodes into a
+/// flat byte string. Returns `None` if any non-literal node is
+/// encountered.
+fn collect_literal_bytes(parts: &[Hir]) -> Option<Vec<u8>> {
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::new();
+    for p in parts {
+        match p.kind() {
+            HirKind::Literal(Literal(bytes)) => out.extend_from_slice(bytes),
+            HirKind::Capture(c) => {
+                // Single inner literal inside a capture is still a
+                // literal for our purposes.
+                let inner = capture_literal_bytes(c)?;
+                out.extend_from_slice(&inner);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn capture_literal_bytes(c: &regex_syntax::hir::Capture) -> Option<Vec<u8>> {
+    match c.sub.kind() {
+        HirKind::Literal(Literal(bytes)) => Some(bytes.to_vec()),
+        HirKind::Concat(parts) => collect_literal_bytes(parts),
+        _ => None,
+    }
+}
+
+/// The number of bytes in a `Class`, or `None` when it holds a non-ASCII
+/// codepoint or more than [`CLASS_BYTE_CAP`] bytes.
+fn class_byte_count(cls: &Class) -> Option<usize> {
+    let bytes = collect_class_bytes(cls)?;
+    Some(bytes.len())
+}
+
+fn collect_class_bytes(cls: &Class) -> Option<Vec<u8>> {
+    match cls {
+        Class::Bytes(b) => {
+            let mut out = Vec::new();
+            for r in b.iter() {
+                for byte in r.start()..=r.end() {
+                    out.push(byte);
+                    if out.len() > CLASS_BYTE_CAP {
+                        return None;
+                    }
+                }
+            }
+            Some(out)
+        }
+        Class::Unicode(u) => {
+            // Only succeed if every codepoint is ASCII (<= 0x7F).
+            let mut out = Vec::new();
+            for r in u.iter() {
+                if !r.end().is_ascii() {
+                    return None;
+                }
+                for cp in r.start()..=r.end() {
+                    out.push(u8::try_from(cp).ok()?);
+                    if out.len() > CLASS_BYTE_CAP {
+                        return None;
+                    }
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Top-level literal alternation
+// ---------------------------------------------------------------------------
+
+fn try_literal_alternation(
+    hir: &Hir,
+    case_insensitive: bool,
+) -> Option<(AhoCorasick, Anchor, Vec<Vec<u8>>)> {
+    // Accepted forms:
+    //   Alternation([foo, bar])             -> Anchor::Anywhere
+    //   Concat([^, Alternation, $])         -> Anchor inferred from outer ^/$
+    //   Concat([^, Alternation])            -> Anchor::AtStart
+    //   Concat([Alternation, $])            -> Anchor::AtEnd
+    // We strip the outer anchors first, then require the inner node to
+    // be an Alternation whose branches are all literals (with no
+    // additional per-branch anchors, which would conflict with the
+    // outer ones).
+    let (outer_anchor, inner) = strip_outer_concat_anchors(hir)?;
+    let HirKind::Alternation(branches) = inner.kind() else {
+        return None;
+    };
+    if branches.is_empty() {
+        return None;
+    }
+
+    let mut literals: Vec<Vec<u8>> = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let body_bytes = match branch.kind() {
+            HirKind::Literal(Literal(b)) => b.to_vec(),
+            HirKind::Concat(parts) => collect_literal_bytes(parts)?,
+            HirKind::Capture(c) => capture_literal_bytes(c)?,
+            _ => return None,
+        };
+        if body_bytes.is_empty() {
+            return None;
+        }
+        literals.push(body_bytes);
+    }
+
+    if literals.len() < 2 || literals.len() > LITERAL_SET_CAP {
+        return None;
+    }
+
+    let ac = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostFirst)
+        .ascii_case_insensitive(case_insensitive)
+        .build(&literals)
+        .ok()?;
+
+    Some((ac, outer_anchor, literals))
+}
+
+/// Strip optional `^` start and `$` end anchors from a top-level
+/// `Concat`. Returns `(anchor, inner_hir)`. If the HIR is not a Concat
+/// (i.e. the user passed a bare alternation or literal), returns
+/// `(Anywhere, hir)` unchanged.
+fn strip_outer_concat_anchors(hir: &Hir) -> Option<(Anchor, &Hir)> {
+    let HirKind::Concat(parts) = hir.kind() else {
+        return Some((Anchor::Anywhere, hir));
+    };
+    let (start, body, end) = strip_anchors(parts)?;
+    let anchor = anchor_of(start, end);
+    if body.len() == 1 {
+        Some((anchor, &body[0]))
+    } else {
+        // Multi-element body -- synthesise a Concat representation by
+        // returning None. The caller can route through the extractor
+        // fallback instead.
+        None
+    }
+}
+
+/// For the case-insensitive path: accept a top-level literal (possibly
+/// anchored) and route it through a one-element AC so the case-fold
+/// happens at match time.
+fn try_single_literal_for_case_insensitive(
+    hir: &Hir,
+) -> Option<(AhoCorasick, Anchor, Vec<Vec<u8>>)> {
+    let (anchor, inner) = strip_outer_concat_anchors(hir)?;
+    let body_bytes = match inner.kind() {
+        HirKind::Literal(Literal(b)) => b.to_vec(),
+        HirKind::Concat(parts) => collect_literal_bytes(parts)?,
+        HirKind::Capture(c) => capture_literal_bytes(c)?,
+        _ => return None,
+    };
+    if body_bytes.is_empty() {
+        return None;
+    }
+    let ac = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostFirst)
+        .ascii_case_insensitive(true)
+        .build([&body_bytes])
+        .ok()?;
+    Some((ac, anchor, vec![body_bytes]))
+}
+
+// ---------------------------------------------------------------------------
+// Extractor fallback (last-chance literal-only path)
+// ---------------------------------------------------------------------------
+
+fn try_extractor_fallback(
+    hir: &Hir,
+    case_insensitive: bool,
+) -> Option<(AhoCorasick, Anchor, Vec<Vec<u8>>)> {
+    // The extractor reads an assertion as the empty string, so only an outer
+    // `^` or `$` can stay, as the plan's anchor.
+    let (anchor, body) = match hir.kind() {
+        HirKind::Concat(parts) => {
+            let (start, body, end) = strip_anchors(parts)?;
+            (anchor_of(start, end), Hir::concat(body.to_vec()))
+        }
+        _ => (Anchor::Anywhere, hir.clone()),
+    };
+    if !body.properties().look_set().is_empty() {
+        return None;
+    }
+    let mut ex = Extractor::new();
+    ex.kind(ExtractKind::Prefix);
+    ex.limit_class(CLASS_BYTE_CAP);
+    ex.limit_total(LITERAL_SET_CAP);
+    let seq = ex.extract(&body);
+
+    // Require the seq to be exact (every literal terminates a match)
+    // and finite. Inexact sequences would need engine re-verification,
+    // so they don't qualify for the "skip engine" path.
+    if !seq.is_exact() {
+        return None;
+    }
+    let literals = seq.literals()?;
+    if literals.len() < 2 || literals.len() > LITERAL_SET_CAP {
+        return None;
+    }
+    let owned: Vec<Vec<u8>> = literals.iter().map(|l| l.as_bytes().to_vec()).collect();
+    let bytes: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
+    let ac = AhoCorasick::builder()
+        .match_kind(MatchKind::LeftmostFirst)
+        .ascii_case_insensitive(case_insensitive)
+        .build(&bytes)
+        .ok()?;
+    Some((ac, anchor, owned))
+}
+
+const fn anchor_of(start: bool, end: bool) -> Anchor {
+    match (start, end) {
+        (true, true) => Anchor::Exact,
+        (true, false) => Anchor::AtStart,
+        (false, true) => Anchor::AtEnd,
+        (false, false) => Anchor::Anywhere,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Meta engine fall-through
+// ---------------------------------------------------------------------------
+
+/// A parsed pattern can still be refused here: parsing applies none of the
+/// meta engine's size limits.
+fn meta_plan(
+    pattern: &str,
+    engine: &Hir,
+    chars: bool,
+    reason: &'static str,
+    hint: &'static str,
+) -> Result<(Plan, Descriptor), BuildError> {
+    let meta = build_meta(pattern, engine, chars)?;
+    let descriptor = Descriptor {
+        tier: Tier::Regex,
+        reason,
+        hint,
+    };
+    Ok((Plan::Meta(Box::new(meta)), descriptor))
+}
+
+/// `utf8_empty(false)` puts empty matches at every byte, as the regex
+/// crate's bytes API does. With `chars` they fall between characters alone,
+/// as in a language that matches strings of characters.
+fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, BuildError> {
+    meta::Regex::builder()
+        .configure(meta::Config::new().utf8_empty(chars))
+        .build_from_hir(hir)
+        .map(|regex| {
+            let props = hir.properties();
+            // `None` isn't "never matches": `(fail)?` gives it and matches empty.
+            let shortest = props.minimum_len().unwrap_or(0);
+            let once = props.look_set_prefix().contains(Look::Start)
+                || props.look_set_suffix().contains(Look::End);
+            CachedRegex::new(regex).shortest(shortest).once(once)
+        })
+        .map_err(|e| BuildError::Compile {
+            pattern: pattern.to_string(),
+            source: Box::new(e),
+            hint: "shorten the pattern, or replace a large bounded repetition such as \
+               `\\w{5000}` with `\\w+` or a length check",
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Reason strings for the shape tier (no hint needed -- success path).
+// ---------------------------------------------------------------------------
+
+const fn shape_reason(shape: &ShapeOp) -> &'static str {
+    match shape {
+        ShapeOp::ContainsByte(_) => "shape:contains-byte",
+        ShapeOp::ByteSet(_) => "shape:byte-set",
+        ShapeOp::Contains(_) => "shape:contains-literal",
+        ShapeOp::StartsWith(_) => "shape:starts-with",
+        ShapeOp::EndsWith(_) => "shape:ends-with",
+        ShapeOp::ExactMatch(_) => "shape:exact-match",
+    }
+}
+
+/// Map a `ShapeOp` to the public [`Tier`]. Single-byte
+/// dispatch (memchr, hay.first/last, `hay == [b]`) lands in
+/// [`Tier::Byte`]. Multi-byte literals (memmem, multi-byte
+/// `starts_with`/`ends_with`/eq) land in [`Tier::Literal`].
+fn tier_for_shape(shape: &ShapeOp) -> Tier {
+    match shape {
+        ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) => Tier::Byte,
+        ShapeOp::StartsWith(b) | ShapeOp::EndsWith(b) | ShapeOp::ExactMatch(b) if b.len() == 1 => {
+            Tier::Byte
+        }
+        ShapeOp::Contains(_)
+        | ShapeOp::StartsWith(_)
+        | ShapeOp::EndsWith(_)
+        | ShapeOp::ExactMatch(_) => Tier::Literal,
+    }
+}
+
+/// Compact `Vec<Vec<u8>>` for storage on `Plan::LiteralOnly`.
+fn literals_to_boxed(lits: Vec<Vec<u8>>) -> Box<[Box<[u8]>]> {
+    lits.into_iter()
+        .map(Vec::into_boxed_slice)
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+}

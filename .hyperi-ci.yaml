@@ -1,0 +1,58 @@
+# Project:   grippo
+# File:      .hyperi-ci.yaml
+# Purpose:   HyperI CI configuration
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+# Category 4 (OSS): public, Apache-2.0, publishes to crates.io, neutral branding.
+classification: oss
+
+language: rust
+quality:
+  enabled: true
+  # A consumer enables a narrow feature set, so a lint or a test target that breaks under
+  # one feature alone fails the stage.
+  rust:
+    feature_matrix:
+      warnings: blocking
+    feature_matrix_tests: blocking
+  # Jobs of .github/workflows/wasm.yml, repeated so a local check predicts them,
+  # and expr-cel built beside cel's chrono feature, which no workspace build can turn on.
+  local_gates:
+    - name: wasm32-wasip2 build, default features
+      command: ["cargo", "build", "-p", "grippo", "--target", "wasm32-wasip2"]
+    # The test environment hyperi-ci builds holds pytest and the wheel only, so the
+    # hypothesis and stubtest tests run here, on each of test_pythons.
+    - name: grippo-py tests with hypothesis and stubtest
+      command: ["python3", "scripts/py_gate.py"]
+    - name: expr-cel beside cel's chrono feature refuses the fallback
+      command: ["cargo", "test", "--manifest-path", "tests/cel-chrono/Cargo.toml"]
+    # The release packages every published crate. A packaging error shows only there.
+    - name: every crate packages
+      command: ["cargo", "package", "--workspace", "--no-verify", "--allow-dirty", "--exclude", "grippo-testkit"]
+test:
+  enabled: true
+  coverage: false
+  rust:
+    nextest: true
+    features: [all, default]
+build:
+  enabled: true
+  strategies:
+  - native
+  rust:
+    features: all
+    # Naming targets limits the build legs to these. macOS is Apple Silicon only.
+    targets:
+      - x86_64-unknown-linux-gnu
+      - aarch64-unknown-linux-gnu
+      - aarch64-apple-darwin
+      - x86_64-pc-windows-msvc
+  # grippo-py's wheels go to PyPI as `grippo` on a release.
+  python_bindings:
+    publish: true
+    # 3.14t is the free-threaded build, which the module declares it supports.
+    test_pythons: ["3.14", "3.14t", "3.15"]
+release:
+  enabled: true

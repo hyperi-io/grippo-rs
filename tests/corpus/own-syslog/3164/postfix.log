@@ -1,0 +1,88 @@
+<22>Dec  2 02:32:58 mail.example.com postfix/postfix-script[215]: starting the Postfix mail system
+<22>Dec  2 02:32:58 mail.example.com postfix/master[217]: daemon started -- version 3.10.13, configuration /etc/postfix
+<22>Dec  2 02:36:09 mail.example.com postfix/smtpd[364]: connect from unknown[192.0.2.11]
+<22>Dec  2 02:36:09 mail.example.com postfix/smtpd[364]: 743DC30008D31: client=unknown[192.0.2.11]
+<22>Dec  2 02:36:11 mail.example.com postfix/cleanup[370]: 743DC30008D31: message-id=<>
+<22>Dec  2 02:36:11 mail.example.com postfix/qmgr[219]: 743DC30008D31: from=<sender@example.org>, size=240, nrcpt=1 (queue active)
+<22>Dec  2 02:36:12 mail.example.com postfix/smtpd[364]: disconnect from unknown[192.0.2.11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>Dec  2 02:36:12 mail.example.com postfix/local[371]: 743DC30008D31: to=<alice@example.com>, relay=local, delay=2.8, delays=2.7/0.02/0/0.09, dsn=2.0.0, status=sent (delivered to maildir)
+<22>Dec  2 02:36:12 mail.example.com postfix/qmgr[219]: 743DC30008D31: removed
+<22>Dec  2 02:36:12 mail.example.com postfix/smtpd[364]: connect from unknown[198.51.100.11]
+<22>Dec  2 02:36:12 mail.example.com postfix/smtpd[364]: AC33230008D3C: client=unknown[198.51.100.11]
+<22>Dec  2 02:36:15 mail.example.com postfix/cleanup[370]: AC33230008D3C: message-id=<>
+<22>Dec  2 02:36:15 mail.example.com postfix/qmgr[219]: AC33230008D3C: from=<sender@example.org>, size=241, nrcpt=1 (queue active)
+<22>Dec  2 02:36:15 mail.example.com postfix/local[371]: AC33230008D3C: to=<bob@example.com>, relay=local, delay=2.7, delays=2.7/0/0/0.01, dsn=2.0.0, status=sent (delivered to maildir)
+<22>Dec  2 02:36:15 mail.example.com postfix/qmgr[219]: AC33230008D3C: removed
+<22>Dec  2 02:36:15 mail.example.com postfix/smtpd[364]: disconnect from unknown[198.51.100.11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>Dec  2 02:36:15 mail.example.com postfix/smtpd[364]: connect from unknown[203.0.113.11]
+<22>Dec  2 02:36:15 mail.example.com postfix/smtpd[364]: EB45C30008D3C: client=unknown[203.0.113.11]
+<22>Dec  2 02:36:18 mail.example.com postfix/cleanup[370]: EB45C30008D3C: message-id=<>
+<22>Dec  2 02:36:18 mail.example.com postfix/qmgr[219]: EB45C30008D3C: from=<sender@example.org>, size=242, nrcpt=1 (queue active)
+<22>Dec  2 02:36:18 mail.example.com postfix/local[371]: EB45C30008D3C: to=<carol@example.com>, relay=local, delay=2.7, delays=2.7/0/0/0.01, dsn=2.0.0, status=sent (delivered to maildir)
+<22>Dec  2 02:36:18 mail.example.com postfix/qmgr[219]: EB45C30008D3C: removed
+<22>Dec  2 02:36:18 mail.example.com postfix/smtpd[364]: disconnect from unknown[203.0.113.11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>Dec  2 02:36:18 mail.example.com postfix/smtpd[364]: connect from unknown[2001:db8:a::11]
+<22>Dec  2 02:36:19 mail.example.com postfix/smtpd[364]: 36FEB30008DCC: client=unknown[2001:db8:a::11]
+<22>Dec  2 02:36:21 mail.example.com postfix/cleanup[370]: 36FEB30008DCC: message-id=<>
+<22>Dec  2 02:36:21 mail.example.com postfix/qmgr[219]: 36FEB30008DCC: from=<sender@example.org>, size=249, nrcpt=1 (queue active)
+<22>Dec  2 02:36:21 mail.example.com postfix/local[371]: 36FEB30008DCC: to=<alice@example.com>, relay=local, delay=2.8, delays=2.8/0/0/0.01, dsn=2.0.0, status=sent (delivered to maildir)
+<22>Dec  2 02:36:21 mail.example.com postfix/qmgr[219]: 36FEB30008DCC: removed
+<22>Dec  2 02:36:21 mail.example.com postfix/smtpd[364]: disconnect from unknown[2001:db8:a::11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>Dec  2 02:36:22 mail.example.com postfix/smtpd[364]: connect from unknown[192.0.2.12]
+<22>Dec  2 02:36:22 mail.example.com postfix/smtpd[364]: NOQUEUE: reject: RCPT from unknown[192.0.2.12]: 550 5.1.1 <dave@example.com>: Recipient address rejected: User unknown in local recipient table; from=<sender@example.org> to=<dave@example.com> proto=ESMTP helo=<client.example.org>
+<22>Dec  2 02:36:22 mail.example.com postfix/smtpd[364]: disconnect from unknown[192.0.2.12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>Dec  2 02:36:22 mail.example.com postfix/smtpd[364]: connect from unknown[198.51.100.12]
+<22>Dec  2 02:36:23 mail.example.com postfix/smtpd[364]: NOQUEUE: reject: RCPT from unknown[198.51.100.12]: 554 5.7.1 <someone@example.net>: Relay access denied; from=<sender@example.org> to=<someone@example.net> proto=ESMTP helo=<client.example.org>
+<22>Dec  2 02:36:23 mail.example.com postfix/smtpd[364]: disconnect from unknown[198.51.100.12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>Dec  2 02:36:23 mail.example.com postfix/smtpd[364]: connect from unknown[203.0.113.12]
+<22>Dec  2 02:36:23 mail.example.com postfix/smtpd[364]: NOQUEUE: reject: RCPT from unknown[203.0.113.12]: 504 5.5.2 <sender>: Sender address rejected: need fully-qualified address; from=<sender> to=<alice@example.com> proto=ESMTP helo=<client.example.org>
+<22>Dec  2 02:36:24 mail.example.com postfix/smtpd[364]: disconnect from unknown[203.0.113.12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>Dec  2 02:36:24 mail.example.com postfix/smtpd[364]: connect from unknown[2001:db8:a::12]
+<22>Dec  2 02:36:24 mail.example.com postfix/smtpd[364]: NOQUEUE: reject: RCPT from unknown[2001:db8:a::12]: 550 5.1.1 <eve@example.com>: Recipient address rejected: User unknown in local recipient table; from=<sender@example.org> to=<eve@example.com> proto=ESMTP helo=<client.example.org>
+<22>Dec  2 02:36:24 mail.example.com postfix/smtpd[364]: disconnect from unknown[2001:db8:a::12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>Dec  2 02:36:25 mail.example.com postfix/smtpd[364]: connect from unknown[192.0.2.13]
+<22>Dec  2 02:36:25 mail.example.com postfix/smtpd[364]: NOQUEUE: reject: RCPT from unknown[192.0.2.13]: 504 5.5.2 <localhost>: Helo command rejected: need fully-qualified hostname; from=<sender@example.org> to=<alice@example.com> proto=SMTP helo=<localhost>
+<22>Dec  2 02:36:25 mail.example.com postfix/smtpd[364]: disconnect from unknown[192.0.2.13] helo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>Dec  2 02:36:25 mail.example.com postfix/smtpd[364]: connect from unknown[198.51.100.13]
+<22>Dec  2 02:36:26 mail.example.com postfix/smtpd[364]: disconnect from unknown[198.51.100.13] mail=0/1 quit=1 commands=1/2
+<22>Dec  2 02:36:26 mail.example.com postfix/smtpd[364]: connect from unknown[203.0.113.13]
+<22>Dec  2 02:36:26 mail.example.com postfix/smtpd[364]: B26D030008DCC: client=unknown[203.0.113.13]
+<22>Dec  2 02:36:26 mail.example.com postfix/smtpd[364]: B26D030008DCC: lost connection after RCPT from unknown[203.0.113.13]
+<22>Dec  2 02:36:26 mail.example.com postfix/smtpd[364]: disconnect from unknown[203.0.113.13] ehlo=1 mail=1 rcpt=1 commands=3
+<22>Dec  2 02:36:26 mail.example.com postfix/cleanup[370]: B26D030008DCC: removed (canceled)
+<22>Dec  2 02:36:26 mail.example.com postfix/smtpd[364]: connect from unknown[192.0.2.14]
+<22>Dec  2 02:36:27 mail.example.com postfix/smtpd[364]: 51AD330008DCC: client=unknown[192.0.2.14]
+<22>Dec  2 02:36:28 mail.example.com postfix/smtpd[364]: 51AD330008DCC: lost connection after DATA (18 bytes) from unknown[192.0.2.14]
+<22>Dec  2 02:36:28 mail.example.com postfix/smtpd[364]: disconnect from unknown[192.0.2.14] ehlo=1 mail=1 rcpt=1 data=0/1 commands=3/4
+<22>Dec  2 02:36:28 mail.example.com postfix/smtpd[372]: connect from unknown[198.51.100.14]
+<22>Dec  2 02:36:28 mail.example.com postfix/cleanup[370]: 51AD330008DCC: removed (canceled)
+<22>Dec  2 02:36:29 mail.example.com postfix/smtpd[372]: disconnect from unknown[198.51.100.14] ehlo=1 rset=1 noop=1 vrfy=1 quit=1 help=1 unknown=0/1 commands=6/7
+<22>Dec  2 02:36:29 mail.example.com postfix/smtpd[364]: connect from unknown[192.0.2.15]
+<22>Dec  2 02:36:29 mail.example.com postfix/smtpd[364]: CEBAB30008DD6: client=unknown[192.0.2.15]
+<22>Dec  2 02:36:32 mail.example.com postfix/cleanup[370]: CEBAB30008DD6: message-id=<>
+<22>Dec  2 02:36:32 mail.example.com postfix/qmgr[219]: CEBAB30008DD6: from=<sender@example.org>, size=240, nrcpt=1 (queue active)
+<22>Dec  2 02:36:32 mail.example.com postfix/local[371]: CEBAB30008DD6: to=<nosuchuser@example.com>, orig_to=<ghost@example.com>, relay=local, delay=2.7, delays=2.7/0/0/0.02, dsn=5.1.1, status=bounced (unknown user: "nosuchuser")
+<22>Dec  2 02:36:32 mail.example.com postfix/cleanup[370]: 6675C30008DD7: message-id=<20261202023632.6675C30008DD7@mail.example.com>
+<22>Dec  2 02:36:32 mail.example.com postfix/bounce[373]: CEBAB30008DD6: sender non-delivery notification: 6675C30008DD7
+<22>Dec  2 02:36:32 mail.example.com postfix/qmgr[219]: 6675C30008DD7: from=<>, size=2177, nrcpt=1 (queue active)
+<22>Dec  2 02:36:32 mail.example.com postfix/qmgr[219]: CEBAB30008DD6: removed
+<22>Dec  2 02:36:32 mail.example.com postfix/smtp[374]: 6675C30008DD7: to=<sender@example.org>, relay=none, delay=0.03, delays=0.02/0.02/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=example.org type=MX: Host not found, try again)
+<22>Dec  2 02:36:32 mail.example.com postfix/smtpd[364]: disconnect from unknown[192.0.2.15] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>Dec  2 02:36:32 mail.example.com postfix/smtpd[372]: connect from unknown[198.51.100.15]
+<22>Dec  2 02:36:33 mail.example.com postfix/smtpd[372]: 3FA1A30008DD8: client=unknown[198.51.100.15], sasl_method=PLAIN, sasl_username=alice
+<22>Dec  2 02:36:35 mail.example.com postfix/cleanup[370]: 3FA1A30008DD8: message-id=<>
+<22>Dec  2 02:36:35 mail.example.com postfix/qmgr[219]: 3FA1A30008DD8: from=<alice@example.com>, size=258, nrcpt=1 (queue active)
+<22>Dec  2 02:36:35 mail.example.com postfix/smtp[374]: 3FA1A30008DD8: to=<partner@unreachable.example.net>, relay=none, delay=2.7, delays=2.7/0/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=unreachable.example.net type=MX: Host not found, try again)
+<22>Dec  2 02:36:35 mail.example.com postfix/smtpd[372]: disconnect from unknown[198.51.100.15] ehlo=1 auth=1 mail=1 rcpt=1 data=1 quit=1 commands=6
+<22>Dec  2 02:36:36 mail.example.com postfix/smtpd[364]: connect from unknown[203.0.113.15]
+<22>Dec  2 02:36:38 mail.example.com postfix/smtpd[372]: connect from unknown[2001:db8:a::15]
+<20>Dec  2 02:36:39 mail.example.com postfix/smtpd[364]: warning: unknown[203.0.113.15]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=alice
+<20>Dec  2 02:36:41 mail.example.com postfix/smtpd[372]: warning: unknown[2001:db8:a::15]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=admin
+<22>Dec  2 02:36:41 mail.example.com postfix/smtpd[372]: disconnect from unknown[2001:db8:a::15] ehlo=1 auth=0/1 quit=1 commands=2/3
+<20>Dec  2 02:36:46 mail.example.com postfix/smtpd[364]: warning: unknown[203.0.113.15]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=bob
+<22>Dec  2 02:36:46 mail.example.com postfix/smtpd[364]: NOQUEUE: lost connection after QUIT from unknown[203.0.113.15]
+<22>Dec  2 02:36:46 mail.example.com postfix/smtpd[364]: disconnect from unknown[203.0.113.15] ehlo=1 auth=0/2 quit=0/1 commands=1/4
+<22>Dec  2 02:39:20 mail.example.com postfix/qmgr[219]: 6675C30008DD7: from=<>, size=2177, nrcpt=1 (queue active)
+<22>Dec  2 02:39:21 mail.example.com postfix/qmgr[219]: 3FA1A30008DD8: from=<alice@example.com>, size=258, nrcpt=1 (queue active)
+<22>Dec  2 02:39:21 mail.example.com postfix/smtp[536]: 6675C30008DD7: to=<sender@example.org>, relay=none, delay=169, delays=169/0.03/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=example.org type=MX: Host not found, try again)
+<22>Dec  2 02:39:21 mail.example.com postfix/smtp[537]: 3FA1A30008DD8: to=<partner@unreachable.example.net>, relay=none, delay=168, delays=168/0.03/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=unreachable.example.net type=MX: Host not found, try again)

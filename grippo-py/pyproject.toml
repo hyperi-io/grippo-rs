@@ -1,0 +1,33 @@
+# Project:   grippo
+# File:      grippo-py/pyproject.toml
+# Purpose:   The grippo Python package, a binding built by maturin
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[build-system]
+requires = ["maturin>=1.16.0,<2"]
+build-backend = "maturin"
+
+[project]
+name = "grippo"
+dynamic = ["version"]
+description = "Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than the stock Rust regex. Python binding for grippo."
+license = "Apache-2.0"
+requires-python = ">=3.14"
+readme = "README.md"
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Rust",
+]
+
+[project.urls]
+Repository = "https://github.com/hyperi-io/grippo-rs"
+
+[tool.maturin]
+module-name = "grippo._grippo"
+python-source = "python"
+features = ["pyo3/extension-module"]

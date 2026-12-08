@@ -1,0 +1,239 @@
+// Project:   grippo
+// File:      crates/grippo/examples/instr_scrub.rs
+// Purpose:   The scrub hot path in instructions or time a call: clean and secret lines, text and fields
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! `Scrubber::gitleaks()` over the lines a log pipeline writes, one arm each:
+//!
+//! - `json200-clean`, `json1k-clean`: a JSON log line of about 200 B or 1 KB,
+//!   nothing in it to mask, scrubbed in place in a reused buffer.
+//! - `json200-secret`: a 200 B line whose message holds a token.
+//! - `text-plain`: `scrub_text_with` on a plain log line of about 256 B.
+//! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
+//! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
+//! - `fields-clone`: the copy alone, which `fields-secret` pays.
+//! - `field-path`: `scrub_field_with` on a string leaf of the corpus's JSON
+//!   records under its key path, 20,000 leaves in turn.
+//! - `argument-path`: `scrub_argument_with` on those leaves, each after its
+//!   last key as a `--` flag.
+//!
+//! It builds against any tree that has `Scrubber::gitleaks`, so one file measures
+//! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
+//! `perf stat -e instructions:u`, or `scripts/bench_optimised.py instr_scrub
+//! --instructions`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a workload that fails to build is a bench bug"
+)]
+
+#[path = "common/instr.rs"]
+mod instr;
+
+use std::process::ExitCode;
+
+use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
+use grippo::scrub::{JsonBytes, Scrubber};
+use instr::{Arm, Iteration};
+
+/// A token the gitleaks rules mask, made at run time so the source holds nothing
+/// a scanner would flag.
+fn token() -> String {
+    let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
+    format!("ghp_{run}")
+}
+
+/// A log line of about 256 bytes ending in `tail`.
+fn line(n: usize, tail: &str) -> String {
+    let mut text = format!(
+        "2026-11-28T11:{:02}:{:02}.123Z INFO web{:02} request served path=/v1/items/{n} status=200 bytes={} ",
+        n % 60,
+        (n * 7) % 60,
+        n % 9,
+        n * 37
+    );
+    while text.len() + tail.len() < 256 {
+        text.push_str("upstream ok cache hit retry none ");
+    }
+    text.push_str(tail);
+    text
+}
+
+/// A JSON log line about `size` bytes long, its message ending in `tail`.
+fn json_line(size: usize, tail: &str) -> Vec<u8> {
+    let mut message = String::from("flushed batch to the sink ");
+    let mut fields = serde_json::json!({
+        "ts": "2026-12-01T10:00:00.123Z",
+        "level": "INFO",
+        "target": "dfe_receiver::sink",
+        "rows": 4096,
+        "bytes": 1_048_576,
+    });
+    let mut n = 0;
+    loop {
+        let mut out = fields.clone();
+        out["msg"] = format!("{message}{tail}").into();
+        let bytes = serde_json::to_vec(&out).unwrap();
+        if bytes.len() >= size {
+            return bytes;
+        }
+        if size > 512 && n % 4 == 0 {
+            fields[format!("attr_{n}")] = format!("value {n} ok").into();
+        } else {
+            message.push_str("ok ");
+        }
+        n += 1;
+    }
+}
+
+/// Each string leaf of the corpus's JSON records with its key path, at most
+/// `most`, for the `field-path` and `argument-path` arms.
+fn corpus_pairs(most: usize) -> Vec<(Vec<String>, Vec<u8>)> {
+    fn leaves(
+        value: &serde_json::Value,
+        path: &mut Vec<String>,
+        out: &mut Vec<(Vec<String>, Vec<u8>)>,
+    ) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, inner) in map {
+                    path.push(key.clone());
+                    leaves(inner, path, out);
+                    path.pop();
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| leaves(v, path, out)),
+            serde_json::Value::String(s) if !path.is_empty() => {
+                out.push((path.clone(), s.as_bytes().to_vec()));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    grippo_testkit::corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        if out.len() < most
+            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(r.bytes)
+        {
+            leaves(&value, &mut Vec::new(), &mut out);
+        }
+    });
+    out.truncate(most);
+    assert!(!out.is_empty(), "the corpus has no JSON record");
+    out
+}
+
+/// The record `fields-*` scrub, its message ending in `tail`.
+fn fields(tail: &str) -> Fields<'static> {
+    let mut out = Fields::new();
+    for (name, value, hint) in [
+        ("ts", "2026-12-01T10:00:00.123Z", Hint::Timestamp),
+        ("level", "INFO", Hint::Text),
+        ("target", "dfe_receiver::sink", Hint::Text),
+        ("rows", "4096", Hint::Int),
+        ("bytes", "1048576", Hint::Int),
+    ] {
+        out.field(name, FieldValue::borrowed(value.as_bytes(), hint));
+    }
+    let message = format!("flushed batch to the sink ok ok ok {tail}");
+    out.field("msg", FieldValue::owned(message.into_bytes(), Hint::Text));
+    out
+}
+
+fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
+    Arm::new(name, move || {
+        let tail = if secret { token() } else { String::new() };
+        let source = json_line(size, &tail);
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut buffer = JsonBytes(Vec::with_capacity(2 * source.len()));
+        let iteration: Iteration = Box::new(move |_: usize| {
+            report.clear();
+            buffer.0.clear();
+            buffer.0.extend_from_slice(&source);
+            let changed = scrubber.scrub_in_place_with(&mut buffer, &mut scratch, &mut report);
+            buffer.0.len() as u64 + u64::from(changed)
+        });
+        iteration
+    })
+}
+
+fn arms() -> Vec<Arm> {
+    vec![
+        json_arm("json200-clean", 200, false),
+        json_arm("json1k-clean", 1024, false),
+        json_arm("json200-secret", 200, true),
+        Arm::new("text-plain", || {
+            let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |i: usize| {
+                report.clear();
+                let text = lines[i % lines.len()].as_bytes();
+                scrubber
+                    .scrub_text_with(text, &mut scratch, &mut report)
+                    .map_or(0, |v| v.len() as u64)
+            })
+        }),
+        Arm::new("fields-clean", || {
+            let mut record = fields("");
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |_: usize| {
+                report.clear();
+                let changed = scrubber.scrub_in_place_with(&mut record, &mut scratch, &mut report);
+                record.len() as u64 + u64::from(changed)
+            })
+        }),
+        Arm::new("fields-secret", || {
+            let template = fields(&token());
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |_: usize| {
+                report.clear();
+                let mut record = template.clone();
+                let changed = scrubber.scrub_in_place_with(&mut record, &mut scratch, &mut report);
+                record.len() as u64 + u64::from(changed)
+            })
+        }),
+        Arm::new("fields-clone", || {
+            let template = fields(&token());
+            Box::new(move |_: usize| template.clone().len() as u64)
+        }),
+        Arm::new("field-path", || {
+            let pairs = corpus_pairs(20_000);
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |i: usize| {
+                report.clear();
+                let (path, value) = &pairs[i % pairs.len()];
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                scrubber
+                    .scrub_field_with(&path, value, &mut scratch, &mut report)
+                    .map_or(0, |v| v.len() as u64)
+            })
+        }),
+        Arm::new("argument-path", || {
+            let pairs: Vec<(String, Vec<u8>)> = corpus_pairs(20_000)
+                .into_iter()
+                .map(|(path, value)| (format!("--{}", path.last().unwrap()), value))
+                .collect();
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |i: usize| {
+                report.clear();
+                let (flag, value) = &pairs[i % pairs.len()];
+                scrubber
+                    .scrub_argument_with(Some(flag), value, &mut scratch, &mut report)
+                    .map_or(0, |v| v.len() as u64)
+            })
+        }),
+    ]
+}
+
+fn main() -> ExitCode {
+    instr::run("instr_scrub", &arms())
+}

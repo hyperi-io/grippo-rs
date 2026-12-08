@@ -1,0 +1,545 @@
+# Project:   grippo
+# File:      crates/grippo/Cargo.toml
+# Purpose:   Crate manifest for grippo
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[package]
+name = "grippo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than the stock Rust regex."
+repository = "https://github.com/hyperi-io/grippo-rs"
+documentation = "https://docs.rs/grippo"
+readme = "../../README.md"
+publish = true
+keywords = ["parser", "grok", "logs", "redaction", "pattern"]
+categories = ["parsing", "text-processing"]
+exclude = ["benches/"]
+license = "Apache-2.0"
+
+[package.metadata.docs.rs]
+# Listed, not all-features: a feature left off is missing from docs.rs, so add each new one here.
+features = [
+    "parse", "schemars", "both-paths", "glob", "field", "time", "time-tz",
+    "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-csv",
+    "format-kv", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
+    "format-uri", "format-query", "format-prometheus", "format-cloud", "format-ini", "format-yaml",
+    "format-toml", "format-http", "format-msgpack", "format-protobuf", "format-otlp",
+    "grok", "compose", "backtracking", "framing", "tokio",
+    "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-zstd", "decode-snappy",
+    "decode-text", "decode-rsyslog", "scrub", "scrub-json", "scrub-phone", "json", "compare-number", "charset",
+    "xml", "strmatch", "record", "expr", "expr-cel", "domain", "convert", "ua", "uri", "windows",
+    "macros", "tracing", "metrics",
+]
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+# Feature tree and what each pulls in: docs/feature-flags.md.
+default = ["strmatch", "parse"]
+
+parse = ["strmatch", "dep:serde_json"]
+schemars = ["parse", "dep:schemars"]
+both-paths = ["parse"]
+glob = ["strmatch", "dep:globset"]
+# The grok field scanners and their checks, with no parser.
+field = ["dep:regex-syntax"]
+time = ["field", "dep:jiff"]
+time-tz = ["time", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-platform"]
+format-cef = ["parse"]
+format-syslog = ["parse"]
+format-leef = ["parse"]
+format-ndjson = ["parse", "dep:ahash", "dep:wide", "dep:sonic-rs", "serde_json/raw_value"]
+format-gelf = ["format-ndjson"]
+format-csv = ["parse"]
+format-kv = ["parse"]
+format-kv-patterns = ["format-kv", "dep:fancy-regex"]
+format-dissect = ["parse"]
+format-cri = ["parse"]
+format-w3c = ["parse"]
+format-xml = ["parse", "xml"]
+format-access = ["format-dissect"]
+format-uri = ["parse", "uri"]
+format-query = ["parse", "uri"]
+format-prometheus = ["parse"]
+format-cloud = ["parse"]
+# Config files and binary records read by a maintained crate: they don't need grippo's speed.
+format-ini = ["parse", "dep:configparser"]
+format-yaml = ["parse", "dep:noyalib"]
+format-toml = ["parse", "dep:toml"]
+format-http = ["parse", "dep:httparse"]
+format-msgpack = ["parse", "dep:rmpv"]
+format-protobuf = ["parse", "dep:base64", "dep:prost", "dep:prost-reflect"]
+format-otlp = ["format-protobuf"]
+# The formats that pull in no crate of their own.
+formats = [
+    "format-cef", "format-syslog", "format-leef", "format-csv", "format-kv", "format-dissect",
+    "format-cri", "format-w3c", "format-access", "format-uri", "format-query",
+    "format-prometheus", "format-cloud",
+]
+# The eight formats a log pipeline reads most.
+stock = [
+    "format-cef", "format-cri", "format-gelf", "format-kv", "format-leef", "format-ndjson",
+    "format-syslog", "format-xml",
+]
+grok = ["parse", "field", "dep:fancy-regex"]
+# Typed primitives composed into a parser, with no pattern text.
+compose = ["grok"]
+# Patterns the linear engine refuses, lookaround and backreferences, on fancy-regex.
+backtracking = ["strmatch", "dep:fancy-regex"]
+# Framers for byte streams, container log lines and JSON record streams, and their I/O helpers.
+framing = ["parse", "charset", "dep:ahash", "dep:wide"]
+# grippo::framing::tokio: a tokio-util codec and async twins of the I/O helpers. grippo::tokio:
+# a big record or an engine build moved off the worker. Pulls tokio only when on.
+tokio = [
+    "framing", "dep:tokio", "tokio/rt-multi-thread", "dep:tokio-util", "dep:bytes", "dep:futures-core", "dep:futures-sink",
+]
+# Decoding layers: a hop that hands on the bytes it decoded. Each pulls in only its own crate.
+decode-base64 = ["parse"]
+decode-hex = ["parse"]
+decode-gzip = ["parse", "dep:flate2"]
+decode-zlib = ["parse", "dep:flate2"]
+# libzstd is C: a C toolchain at build time, and no wasm32 build.
+decode-zstd = ["parse", "dep:zstd"]
+decode-snappy = ["parse", "dep:snap"]
+# UTF-16 and the WHATWG code pages, read to UTF-8 on encoding_rs.
+decode-text = ["parse", "charset"]
+# The control characters rsyslog escapes on receive, such as #011 for a tab.
+decode-rsyslog = ["parse"]
+# Every format and decoder, grok and backtracking.
+full = [
+    "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-csv",
+    "format-kv", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
+    "grok", "backtracking", "format-uri", "format-query", "format-prometheus",
+    "format-cloud", "format-ini", "format-yaml", "format-toml", "format-http", "format-msgpack",
+    "format-protobuf", "format-otlp", "decode-base64", "decode-hex", "decode-gzip",
+    "decode-zlib", "decode-zstd", "decode-snappy", "decode-text", "decode-rsyslog",
+]
+# Secret and PII redaction, over text and over any record that walks.
+scrub = [
+    "strmatch", "record", "dep:hmac", "dep:iban_validate", "dep:sha2", "dep:toml", "dep:unicode-security", "dep:zeroize",
+]
+scrub-json = ["scrub"]
+scrub-phone = ["scrub", "dep:rlibphonenumber"]
+# Raw JSON records: a stack-safe depth check, many field paths read in one pass, and top-level keys set in place.
+json = ["dep:ahash", "dep:wide"]
+# A literal row that compares numbers as serde_json prints them. Pulls serde_json.
+compare-number = ["json", "dep:serde_json"]
+# Bytes in UTF-16 or a legacy code page turned to UTF-8 a chunk at a time.
+charset = ["dep:encoding_rs"]
+xml = ["charset", "dep:quick-xml"]
+strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
+# A record read by field path: raw JSON, a raw line, or parse::Fields with `parse`.
+record = ["dep:ahash", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
+expr = ["strmatch", "record", "json"]
+# CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
+expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb"]
+domain = ["dep:psl"]
+# Field text to a typed integer, float, boolean or IP address.
+convert = []
+# User agents, operating systems and devices read with a uap-core style rule table.
+ua = ["strmatch"]
+# URI references split, read the Java way, and percent-decoded.
+uri = []
+# A Windows command line split into arguments as the C runtime and PowerShell read it. No dependency.
+windows = []
+# grippo::pattern!, glob! and grok!, checked or compiled while your crate builds. They expand
+# through grippo-macros, which your crate adds beside grippo. Each needs its runtime feature:
+# strmatch, glob and grok.
+macros = []
+# For tests: counts the bytes that missed field scans are charged for.
+meter = ["grok"]
+
+# Facades only: the application installs the subscriber and the recorder.
+tracing = ["dep:tracing"]
+metrics = ["dep:metrics"]
+
+[dependencies]
+memchr = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }
+xxhash-rust = { workspace = true }
+aho-corasick = { workspace = true, optional = true }
+ahash = { version = "0.8", optional = true }
+base64 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+cel = { workspace = true, features = ["regex"], optional = true }
+configparser = { workspace = true, features = ["indexmap"], optional = true }
+encoding_rs = { workspace = true, optional = true }
+fancy-regex = { workspace = true, features = ["std", "unicode", "perf"], optional = true }
+flate2 = { workspace = true, features = ["zlib-rs"], optional = true }
+futures-core = { workspace = true, optional = true }
+futures-sink = { workspace = true, optional = true }
+globset = { workspace = true, optional = true }
+hmac = { workspace = true, features = ["zeroize"], optional = true }
+httparse = { workspace = true, optional = true }
+iban_validate = { workspace = true, optional = true }
+jiff = { workspace = true, features = ["std"], optional = true }
+jiff-core = { workspace = true, optional = true }
+jiff-tzdb = { workspace = true, optional = true }
+metrics = { workspace = true, optional = true }
+noyalib = { workspace = true, features = ["std"], optional = true }
+prost = { workspace = true, optional = true }
+prost-reflect = { workspace = true, optional = true }
+psl = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
+regex-automata = { workspace = true, optional = true }
+regex-syntax = { workspace = true, optional = true }
+rlibphonenumber = { workspace = true, features = ["global_static", "regex"], optional = true }
+rmpv = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+snap = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+tokio-util = { workspace = true, features = ["codec"], optional = true }
+toml = { workspace = true, features = ["parse", "serde", "std"], optional = true }
+tracing = { workspace = true, features = ["std"], optional = true }
+unicode-security = { workspace = true, optional = true }
+wide = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+sonic-rs = { workspace = true, optional = true }
+
+[dev-dependencies]
+grippo-testkit = { workspace = true }
+# Path only, so publish drops it: grippo-macros depends on grippo.
+grippo-macros = { path = "../grippo-macros" }
+# The engines and crates the benches and the cross-crate tests compare against or build with.
+aho-corasick = { workspace = true }
+fancy-regex = { workspace = true, features = ["std", "unicode", "perf"] }
+jiff = { workspace = true, features = ["std"] }
+memchr = { workspace = true }
+metrics = { workspace = true }
+noyalib = { workspace = true, features = ["std"] }
+prost = { workspace = true }
+quick-xml = { workspace = true }
+regex-automata = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+snap = { workspace = true }
+zstd = { workspace = true }
+prettyplease = { workspace = true }
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true }
+trybuild = { workspace = true }
+base64 = { workspace = true }
+flate2 = { workspace = true, features = ["rust_backend"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+criterion = { workspace = true, features = ["html_reports"] }
+proptest = { workspace = true }
+regex = { workspace = true }
+# The CEL interpreter, the reference the expr tests compare against.
+cel = { workspace = true, features = ["regex"] }
+# cel 0.16.1 with its chrono feature, the reference the expr timestamp and duration tests
+# compare against. From git it builds apart from `cel`, whose features it would
+# otherwise join. cargo publish drops it.
+cel-oracle = { package = "cel", git = "https://github.com/cel-rust/cel-rust", rev = "0a64e8e33005a12674039a154d73db1a005f7eab", default-features = false, features = ["regex", "chrono"] }
+# The zones the reference reads, which the tests hold jiff-tzdb's names and offsets to.
+chrono-tz = { version = ">=0.10.4, <0.11", default-features = false }
+# The glob crate, the oracle the glob tests compare against.
+glob03 = { workspace = true }
+# The crates.io grok crate, on its default Oniguruma engine, that the vs_crates bench compares against.
+grok_crate = { workspace = true }
+# The reader the CSV lenient tests compare against, in the lockfile through other crates.
+csv-core = { workspace = true }
+# The user agent reader the ua tests and bench compare against.
+ua-parser = { workspace = true }
+# Reads uap-core's YAML files for the ua tests and bench.
+serde-saphyr = { workspace = true, features = ["deserialize"] }
+# The decoders the uri tests compare the lenient and form modes against.
+percent-encoding = { workspace = true }
+form_urlencoded = { workspace = true }
+# Compiles the pinned OTLP .proto files, so a test holds the checked-in descriptor set to them.
+protox = { workspace = true }
+# Reads the OTLP/JSON test export into a protobuf message for the otlp_protobuf tests.
+prost-reflect = { workspace = true, features = ["serde"] }
+# The YAML reader the yaml bench measures noyalib against.
+saphyr-parser = { workspace = true }
+# The XML tree the xml::Paths tests compare against.
+roxmltree = { workspace = true }
+# Writes the MessagePack records the W6 workload reads.
+rmpv = { workspace = true }
+# Reads tests/corpus/manifest.toml, the real-world corpus every area's tests run over.
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+# Digests what the Rust API answers over the corpus, for the Python binding's parity test.
+sha2 = { workspace = true }
+# The reader the chrono dialect's tests compare against.
+chrono = { workspace = true, features = ["std"] }
+# The Stream trait the tokio_service example reads frames() through.
+futures-core = { workspace = true }
+# tokio_handoff's 1 ms ticker, and the semaphore tokio_service bounds big records with.
+tokio = { workspace = true, features = ["time", "sync"] }
+
+[[example]]
+name = "grok_stock"
+required-features = ["grok"]
+
+[[example]]
+name = "grok_lines"
+required-features = ["grok"]
+
+# Instruction-count workloads: docs/performance.md, scripts/bench_optimised.py --instructions.
+[[example]]
+name = "instr_w1"
+required-features = ["format-ndjson", "convert", "time"]
+
+[[example]]
+name = "instr_w2"
+required-features = ["grok", "convert", "time", "expr"]
+
+[[example]]
+name = "instr_w3"
+required-features = ["format-syslog", "framing", "expr", "scrub"]
+
+[[example]]
+name = "instr_json_frame"
+required-features = ["framing", "format-ndjson"]
+
+[[example]]
+name = "instr_detect"
+required-features = ["format-syslog"]
+
+[[example]]
+name = "instr_w4"
+required-features = ["xml", "expr", "scrub"]
+
+[[example]]
+name = "instr_w5"
+required-features = ["format-ndjson", "convert", "time", "record"]
+
+[[example]]
+name = "instr_w6"
+required-features = ["format-ndjson", "format-msgpack", "format-otlp", "framing", "convert", "time", "expr"]
+
+[[example]]
+name = "instr_w7"
+required-features = ["format-ndjson", "format-syslog", "decode-gzip", "xml", "expr", "convert", "time"]
+
+[[example]]
+name = "instr_lines"
+required-features = ["format-ndjson", "json"]
+
+[[example]]
+name = "instr_find_agree"
+required-features = ["format-ndjson", "record"]
+
+[[example]]
+name = "instr_xml_reads"
+required-features = ["xml", "record"]
+
+[[example]]
+name = "instr_syslog"
+required-features = ["format-syslog", "parse"]
+
+[[example]]
+name = "instr_open"
+required-features = ["format-ndjson", "xml", "record"]
+
+[[example]]
+name = "instr_strmatch"
+required-features = ["strmatch"]
+
+[[example]]
+name = "instr_ua"
+required-features = ["ua"]
+
+[[example]]
+name = "instr_scrub"
+required-features = ["scrub", "record", "parse"]
+
+[[example]]
+name = "instr_set"
+required-features = ["expr"]
+
+[[example]]
+name = "instr_one"
+required-features = ["expr"]
+
+[[example]]
+name = "instr_cel_time"
+required-features = ["expr-cel"]
+
+# A receiver on tokio: docs/async.md's recipes run end to end.
+[[example]]
+name = "tokio_service"
+required-features = ["tokio", "scrub", "format-syslog"]
+
+[[example]]
+name = "instr_tokio"
+required-features = ["tokio", "scrub", "format-syslog"]
+
+# A big scrub in place against grippo::tokio::sized, and a ticker beside it: docs/async.md.
+[[example]]
+name = "tokio_handoff"
+required-features = ["tokio", "scrub"]
+
+[[bench]]
+name = "macros_compiled"
+harness = false
+required-features = ["strmatch", "glob", "grok", "format-cri", "format-syslog"]
+
+[[bench]]
+name = "expr"
+harness = false
+required-features = ["expr"]
+
+[[bench]]
+name = "strmatch"
+harness = false
+required-features = ["strmatch"]
+
+[[bench]]
+name = "grok"
+harness = false
+required-features = ["grok"]
+
+# grippo against the regex and grok crates on real lines: docs/performance.md, scripts/bench_vs_crates.py.
+[[bench]]
+name = "vs_crates"
+harness = false
+required-features = ["grok"]
+
+[[bench]]
+name = "compose"
+harness = false
+required-features = ["compose"]
+
+[[bench]]
+name = "costs"
+harness = false
+required-features = ["grok", "format-access"]
+
+[[bench]]
+name = "lines"
+harness = false
+required-features = ["format-ndjson", "format-csv"]
+
+[[bench]]
+name = "json_depth"
+harness = false
+required-features = ["json", "parse"]
+
+[[bench]]
+name = "json_paths"
+harness = false
+required-features = ["json", "expr"]
+
+[[bench]]
+name = "scrub"
+harness = false
+required-features = ["scrub"]
+
+[[bench]]
+name = "xml_walk"
+harness = false
+required-features = ["xml", "format-ndjson", "format-xml"]
+
+[[bench]]
+name = "xml_paths"
+harness = false
+required-features = ["xml", "format-xml"]
+
+[[bench]]
+name = "prometheus"
+harness = false
+required-features = ["format-prometheus"]
+
+[[bench]]
+name = "driver"
+harness = false
+required-features = ["format-syslog", "format-cef", "format-leef", "format-gelf"]
+
+[[bench]]
+name = "framing"
+harness = false
+required-features = ["framing", "format-cri"]
+
+[[bench]]
+name = "class_run"
+harness = false
+required-features = ["field"]
+
+[[bench]]
+name = "validators"
+harness = false
+required-features = ["field"]
+
+[[bench]]
+name = "threads"
+harness = false
+required-features = ["grok", "format-syslog", "format-cef", "scrub"]
+
+[[bench]]
+name = "time"
+harness = false
+required-features = ["time"]
+
+[[bench]]
+name = "yaml"
+harness = false
+required-features = ["format-yaml"]
+
+[[bench]]
+name = "ua"
+harness = false
+required-features = ["ua"]
+
+[[bench]]
+name = "decode"
+harness = false
+required-features = ["decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-zstd", "decode-snappy", "format-ndjson"]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "macros_grok"
+required-features = ["strmatch", "glob", "grok", "format-cri", "format-syslog"]
+
+[[test]]
+name = "macros_stock"
+required-features = ["grok"]
+
+[[test]]
+name = "macros_ui"
+required-features = ["strmatch", "glob", "grok", "macros"]
+
+[[test]]
+name = "scan_pool"
+required-features = ["format-syslog", "format-cef", "format-leef"]
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
+sonic-rs = { workspace = true }
+
+[[test]]
+name = "macros_doc"
+required-features = ["strmatch", "glob"]
+
+# The golden the Python binding's parity test reads: tests/fixtures/py_parity.json.
+[[test]]
+name = "py_parity"
+required-features = ["scrub", "field", "strmatch", "expr"]
+
+# Each grippo::tokio::Work size against the time a real record of it takes. Ignored: a timing test.
+[[test]]
+name = "tokio_sizes"
+required-features = ["tokio", "scrub", "format-xml", "format-ndjson", "decode-gzip"]
+
+# Each runs under its own counting allocator, so each stays its own test binary.
+[[test]]
+name = "grok_lowering_budget"
+required-features = ["grok"]
+
+[[test]]
+name = "scrub_alloc_bound"
+required-features = ["scrub", "parse"]
+
+[[test]]
+name = "strmatch_alloc_free"
+required-features = ["strmatch"]

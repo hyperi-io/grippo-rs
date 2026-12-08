@@ -1,0 +1,44 @@
+# Project:   grippo
+# File:      fuzz/Cargo.toml
+# Purpose:   cargo-fuzz targets, built with a nightly toolchain
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[package]
+name = "grippo-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml"] }
+fancy-regex = { version = ">=0.20.2, <0.21", default-features = false, features = ["std", "unicode", "perf"] }
+libfuzzer-sys = ">=0.4.13, <0.5"
+
+[[bin]]
+name = "grok_native_vs_regex"
+path = "fuzz_targets/grok_native_vs_regex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parsers"
+path = "fuzz_targets/parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scrub"
+path = "fuzz_targets/scrub.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so a build of grippo never pulls the fuzzer in.
+[workspace]

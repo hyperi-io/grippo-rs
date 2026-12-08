@@ -1,0 +1,134 @@
+# Card and credential-name cases grippo and scalo-py both assert, all
+# synthetic. The rules are in grippo's docs/scrub.md.
+
+[meta]
+version = "1.3.0"
+
+[credit_card]
+card_words = ["card", "creditcard", "cc", "pan", "visa", "mastercard", "amex"]
+redact = [
+    "4111 1111 1111 1111",
+    "4532-1488-0343-6464",
+    "3782 822463 10005",
+    "card=4111111111111111",
+    "cc_number: 5555555555554444",
+    "paid by visa 4111111111111111",
+    "[CREDIT_CARD_REDACTED] and 5555555555554444",
+]
+unchanged = [
+    "4111111111111111",
+    "5555555555554444",
+    "378282246310005",
+    "6011000990139424",
+    "order 123456789012345",
+    "EventRecordID: 5555555555554444",
+    "access 4111111111111111",
+    "company 4111111111111111",
+    "4111-1111 1111-1111",
+    "[CREDIT_CARD_0123456789abcdef0123456789abcdef] and 5555555555554444",
+]
+# 1,000 consecutive epoch milliseconds from this one, each alone, unchanged.
+epoch_ms_start = 1764116553000
+epoch_ms_count = 1000
+
+[credential_names]
+credential = [
+    "password",
+    "db_password",
+    "access_token",
+    "AWS_SECRET_ACCESS_KEY",
+    "x-api-key",
+    "Authorization",
+    "PGPASSWORD",
+    "passwords",
+    "bearer_tokens",
+    "api_token_value",
+    "password_hash",
+    "ssl.key.pem",
+    "aws_auth",
+    "SubjectPassword",
+    "api_key_v2",
+    "apiKey2",
+    "client_secret_01",
+    "password_v2_hash",
+    "tokens",
+    "PGPASS",
+    "x-api-key-primary",
+    "privateKeyData",
+    "client_secret_secondary",
+    "sasl.password.encrypted",
+    "client.secret.v2",
+]
+not_credential = [
+    "details_initiator_certificate_hash",
+    "clientCertHash",
+    "TokenElevationType",
+    "PasswordLastSet",
+    "tokens_used",
+    "token_count",
+    "token_type",
+    "tokenizer",
+    "mapping",
+    "author",
+    "oauth",
+    "bypass",
+    "passenger",
+    "shipping_address",
+    "private_ip",
+    "is_private",
+    "LogonSession",
+    "ping_ms",
+]
+
+# A bare key, keys, value or values counts when its parent's name is a credential.
+[[parent_cases]]
+name = "key"
+parent = "client_auth"
+credential = true
+
+[[parent_cases]]
+name = "key"
+parent = "credentials"
+credential = true
+
+[[parent_cases]]
+name = "value"
+parent = "api_token"
+credential = true
+
+[[parent_cases]]
+name = "key"
+parent = "partitioner"
+credential = false
+
+[[parent_cases]]
+name = "values"
+parent = "metadata"
+credential = false
+
+# A name that ends only in a short term's plural can be a count: it keeps a
+# number and masks anything else. Strings here are the value as written.
+[[value_cases]]
+name = "tokens"
+value = "FAKE-tok-XXXX"
+masked = true
+
+[[value_cases]]
+name = "max_tokens"
+value = "4096"
+masked = false
+
+[[value_cases]]
+name = "tokens"
+value = "4096"
+masked = false
+
+[[value_cases]]
+name = "access_tokens"
+value = "4096"
+masked = true
+
+[[value_cases]]
+name = "password"
+value = "1234"
+masked = true

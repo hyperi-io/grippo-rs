@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+# Project:   grippo
+# File:      scripts/corpus_fetch.py
+# Purpose:   Fetch the real-world corpus's local tier and re-check committed sources
+# Language:  Python
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""Fetch the sources tests/corpus/manifest.toml names.
+
+Local sources land in the cache, $GRIPPO_CORPUS or ~/.cache/grippo-corpus,
+at <cache>/<id>/<path>, with `.lines` added where the row extracts. Each
+download is checked against the row's sha256 and a mismatch stops the run.
+A file already in the cache is skipped.
+
+    scripts/corpus_fetch.py                 every local source
+    scripts/corpus_fetch.py --only loghub-2k
+    scripts/corpus_fetch.py --tag access    local sources holding a tag
+    scripts/corpus_fetch.py --check         also re-download every committed
+                                            file and check it still builds the
+                                            committed copy
+
+A source with `fetch = "own"` is one we produced, with scripts/own_logs.py or
+scripts/windows_lab.py. It has no upstream, so --check only re-hashes its files.
+"""
+
+import argparse
+import gzip
+import hashlib
+import json
+import os
+import re
+import sys
+import tomllib
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CORPUS = ROOT / "tests" / "corpus"
+
+
+def cache_dir() -> Path:
+    env = os.environ.get("GRIPPO_CORPUS")
+    return Path(env) if env else Path.home() / ".cache" / "grippo-corpus"
+
+
+def yaml_scalar(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] == "'":
+        return v[1:-1].replace("''", "'")
+    if len(v) >= 2 and v[0] == v[-1] == '"':
+        return json.loads(v) if "\\" in v else v[1:-1]
+    return v
+
+
+def ex_uap(data: bytes) -> list[str]:
+    out = []
+    for line in data.decode("utf-8").splitlines():
+        m = re.match(r"\s*-?\s*user_agent_string:\s*(.+)$", line)
+        if m:
+            out.append(yaml_scalar(m.group(1)))
+    return out
+
+
+def ex_cri(data: bytes) -> list[str]:
+    pat = re.compile(r'"([^"\\(]*\b(?:stdout|stderr) [^"\\]*)"')
+    return pat.findall(data.decode("utf-8"))
+
+
+def ex_go_strings(data: bytes) -> list[str]:
+    out = []
+    for line in data.decode("utf-8").splitlines():
+        m = re.match(r'^\s*"(.+)",\s*$', line)
+        if m:
+            out.append(m.group(1).replace('\\"', '"'))
+    return out
+
+
+def ex_py_parse(data: bytes) -> list[str]:
+    return re.findall(r'parse\(\s*["\']([^"\'\\]{4,80})["\']', data.decode("utf-8"))
+
+
+def ex_cel(data: bytes) -> list[str]:
+    out = []
+    for line in data.decode("utf-8").splitlines():
+        m = re.match(r'^\s*expr:\s*"((?:[^"\\]|\\.)*)"\s*$', line)
+        if m and "\\n" not in m.group(1):
+            text = (
+                m.group(1).replace('\\"', '"').replace("\\'", "'").replace("\\\\", "\\")
+            )
+            out.append(text)
+    return out
+
+
+def ex_nasa_anon(data: bytes) -> list[str]:
+    """Each line with its client host swapped for a stand-in: an IPv4 address
+    for 198.18.0.0/15, a name for h<n>.example.<its top-level domain>."""
+    hosts = {}
+    out = []
+    for line in data.decode("utf-8", "surrogateescape").splitlines():
+        host, sep, rest = line.partition(" ")
+        if not sep:
+            continue
+        if host not in hosts:
+            n = len(hosts) + 1
+            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
+                hosts[host] = f"198.{18 + n // 65536}.{n // 256 % 256}.{n % 256}"
+            else:
+                tld = host.rsplit(".", 1)[-1].lower() if "." in host else "invalid"
+                hosts[host] = f"h{n}.example.{tld}"
+        out.append(hosts[host] + " " + rest)
+    return out
+
+
+# The `keep = "extract NAME"` rules, one record a line.
+EXTRACT = {
+    "uap-ua-strings": ex_uap,
+    "cri-strings": ex_cri,
+    "go-string-list": ex_go_strings,
+    "py-parse-args": ex_py_parse,
+    "cel-exprs": ex_cel,
+    "nasa-anon": ex_nasa_anon,
+}
+
+# Extracts whose repeated lines are real records, kept as they come.
+KEEP_REPEATS = {"nasa-anon"}
+
+
+def kept(data: bytes, row: dict) -> bytes:
+    """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
+    head N lines, or extract NAME [head N]. An upstream .gz is read unpacked.
+    Packing for `gzip = true` is left to the caller."""
+    if row["path"].endswith(".gz"):
+        data = gzip.decompress(data)
+    words = row["keep"].split()
+    if words[0] == "all":
+        if words[1:2] == ["drop"]:
+            first, last = (int(n) for n in words[2].split("-"))
+            lines = data.split(b"\n")
+            return b"\n".join(lines[: first - 1] + lines[last:])
+        return data
+    if words[0] == "head":
+        return b"\n".join(data.split(b"\n")[: int(words[1])]) + b"\n"
+    if words[0] == "extract":
+        lines = [x for x in EXTRACT[words[1]](data) if x]
+        if words[1] not in KEEP_REPEATS:
+            lines = list(dict.fromkeys(lines))
+        if len(words) == 4:
+            lines = lines[: int(words[3])]
+        return ("\n".join(lines) + "\n").encode("utf-8", "surrogateescape")
+    raise SystemExit(f"unknown keep {row['keep']!r}")
+
+
+def stored(row: dict) -> str:
+    """Where a row sits under its source's directory: the upstream path with
+    a .gz dropped, .lines added for an extract, and .gz for a packed row."""
+    path = row["path"]
+    base = path.removesuffix(".gz")
+    base += ".lines" if row["keep"].startswith("extract") else ""
+    return base + ".gz" if row.get("gzip") else base
+
+
+def url_of(source: dict, row: dict) -> str:
+    if "url" in row:
+        return row["url"]
+    repo = urllib.parse.urlparse(source["url"]).path.strip("/")
+    host = (
+        "media.githubusercontent.com/media"
+        if source["fetch"] == "lfs"
+        else "raw.githubusercontent.com"
+    )
+    return f"https://{host}/{repo}/{source['ref']}/{urllib.parse.quote(row['path'])}"
+
+
+def download(url: str) -> bytes:
+    """The body at `url`, an https URL from the manifest. Any other scheme,
+    file:// above all, is refused."""
+    if urllib.parse.urlparse(url).scheme != "https":
+        raise SystemExit(f"{url}: only https URLs are fetched")
+    req = urllib.request.Request(url, headers={"User-Agent": "grippo-corpus-fetch"})
+    # The scheme check above is what this rule asks for.
+    resp = urllib.request.urlopen(req, timeout=300)  # nosemgrep
+    with resp as r:
+        return r.read()
+
+
+def own_intact(source: dict, row: dict) -> bool:
+    """A source we produced has no upstream: its committed file, unpacked, still
+    has the row's sha256."""
+    data = (CORPUS / source["id"] / stored(row)).read_bytes()
+    if row.get("gzip"):
+        data = gzip.decompress(data)
+    return hashlib.sha256(data).hexdigest() == row["sha256"]
+
+
+def fetch(source: dict, row: dict, cache: Path) -> bytes:
+    raw = cache / source["id"] / "upstream" / row["path"]
+    if raw.is_file():
+        data = raw.read_bytes()
+    else:
+        data = download(url_of(source, row))
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != row["sha256"]:
+        raise SystemExit(
+            f"{source['id']}/{row['path']}: sha256 {digest}, manifest {row['sha256']}"
+        )
+    if not raw.is_file():
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        raw.write_bytes(data)
+    return data
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--only", action="append", default=[], help="source id, repeatable")
+    ap.add_argument("--tag", action="append", default=[], help="format tag, repeatable")
+    ap.add_argument(
+        "--check", action="store_true", help="re-check committed sources too"
+    )
+    args = ap.parse_args()
+
+    manifest = tomllib.loads((CORPUS / "manifest.toml").read_text(encoding="utf-8"))
+    cache = cache_dir()
+    failed = 0
+    for source in manifest["source"]:
+        if args.only and source["id"] not in args.only:
+            continue
+        committed = source["mode"] == "committed"
+        if committed and not args.check:
+            continue
+        for row in source["file"]:
+            if args.tag and not set(args.tag) & set(row["tags"]):
+                continue
+            if source["fetch"] == "own":
+                if not own_intact(source, row):
+                    print(
+                        f"FAIL {source['id']}/{stored(row)}: not the bytes the row hashes",
+                        file=sys.stderr,
+                    )
+                    failed += 1
+                continue
+            dest = (CORPUS if committed else cache) / source["id"] / stored(row)
+            if not committed and dest.is_file():
+                continue
+            try:
+                data = kept(fetch(source, row, cache), row)
+            except (OSError, SystemExit) as e:
+                print(f"FAIL {source['id']}/{row['path']}: {e}", file=sys.stderr)
+                failed += 1
+                continue
+            if committed:
+                have = dest.read_bytes()
+                if row.get("gzip"):
+                    have = gzip.decompress(have)
+                if have != data:
+                    print(
+                        f"FAIL {dest}: no longer what the manifest row builds",
+                        file=sys.stderr,
+                    )
+                    failed += 1
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if row.get("gzip"):
+                data = gzip.compress(data, compresslevel=9, mtime=0)
+            dest.write_bytes(data)
+            print(f"fetched {source['id']}/{stored(row)}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

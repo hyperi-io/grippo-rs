@@ -1,0 +1,128 @@
+# Convert
+
+Field text turned into a typed value: an integer, a float at single or double precision, a boolean or an IP address. Each call borrows the text and allocates nothing.
+
+| Module | Feature | Source | Entry points |
+| --- | --- | --- | --- |
+| `grippo::convert` | `convert` | `crates/grippo/src/sub/text/convert.rs` | `parse_int`, `parse_float`, `parse_bool`, `parse_ip`, `narrow`, `truncate` |
+| `grippo::convert::java` | `convert` | `crates/grippo/src/sub/text/convert/java.rs` | `parse_int`, `parse_float`, `parse_ip` |
+| `grippo::number` | `parse` or `record` | `crates/grippo/src/sub/core/number.rs` | `NumberReading::read`, [`Number`](#number-readings) |
+
+```rust
+use grippo::convert::{Width, parse_float, parse_int, truncate};
+
+assert_eq!(parse_int(" 0x1F "), Ok(31));
+assert_eq!(parse_int("0080"), Ok(80));
+assert_eq!(parse_float("0.1", Width::Single), Ok(0.1));
+assert_eq!(truncate(2.7), Ok(2));
+```
+
+| Call | Trims whitespace | Reads | Rejects |
+| --- | --- | --- | --- |
+| `parse_int(text)` | yes | `0x` then hex digits in either case, else an optional `+` or `-` and decimal digits | `0X`, `-0x1F`, `0x-1F`, a fraction, an exponent, `_`, a number past `i64` |
+| `parse_float(text, width)` | yes | what Rust's `f64` and `f32` parsers read: `1e3`, `.5`, `5.`, `inf`, `NaN` | hex, a `f` suffix, a decimal comma |
+| `parse_bool(text)` | yes | `true` or `false` in any ASCII case | everything else, `1` and `t` included |
+| `parse_ip(text)` | yes | dotted IPv4 and IPv6, as Rust's `IpAddr` parser reads them | leading zeros in an IPv4 octet, an IPv6 zone, brackets, a port |
+| `narrow(value, width)` | - | an `f64` held at `width` | never fails |
+| `truncate(value)` | - | an `f64` cut toward zero to an `i64` | `NaN`, an infinity, anything outside `i64` |
+
+Integers never read a leading `0` as octal, so a port written `0080` is 80 and `010` is 10.
+
+`Width::Single` holds a float to the digits an `f32` carries, then gives back the `f64` nearest the `f32`'s shortest decimal. `0.1` stays `0.1`, where widening the `f32`'s bits would give `0.10000000149011612`. Text is rounded to an `f32` once, never to an `f64` first.
+
+`truncate` returns `OutOfRange` where an `as` cast would clamp, so `1e300` is an error rather than `i64::MAX`. `-9223372036854775808.0` is `i64::MIN` exactly and converts.
+
+`parse_ip` returns the trimmed text beside the address, so a caller that writes the value back keeps it as written.
+
+`int(&Value)`, `float(&Value, width)`, `bool(&Value)` and `ip(&Value)` take a `grippo::Value` from a record read. A number or a bool of the right kind passes as it is, and a string is read as the text calls above read it. `int` takes a `UInt` that fits `i64` and refuses a float, as `1.0` is refused, so `truncate` is the call that cuts one. `ip` takes a string alone.
+
+Each error is a `ConvertError` variant: `NotInteger`, `OutOfRange`, `NotFloat`, `NotBoolean` or `NotIp`. The caller adds the field name.
+
+## Java's readings
+
+`convert::java` reads text as Java does, through `Long.parseLong`, `Long.decode`, `Double.parseDouble` and `Float.parseFloat`. A pipeline that must give a Java ingest processor's answers uses it. Each row below was run on a Java ingest processor, version 9.2.2.
+
+| Call | Trims whitespace | Differs from the default |
+| --- | --- | --- |
+| `java::parse_int(text)` | no, so `443` with a space either side is refused | `-0x1F` is -31. `0X1F` and `+0x1F` are refused. `1.9` is refused, as a JSON double sent to `long` is |
+| `java::parse_float(text, width)` | characters up to U+0020, as Java's `String.trim` does, so a no-break space stays | `NaN` and `Infinity` only in that case, so `inf` is refused. One `f`, `F`, `d` or `D` may end a decimal |
+| `java::parse_bool(text)` | no, so `true` with a space either side is refused | none beyond the trim. It reads `true` and `false` as `String.equalsIgnoreCase` does |
+| `java::parse_ip(text)` | no, so `10.0.0.1` after a space is refused | an IPv6 zone such as `fe80::1%eth0` is read and kept in `text`. An IPv4 zone is refused |
+
+Two Java readings aren't taken: a hex float such as `0x1p3` is refused, and only ASCII digits are read, where Java takes any Unicode decimal digit. A JSON number reaches these calls as its text, so a double sent to `long` fails as Java's does, and `truncate` is for the default reading only.
+
+`convert` is the lenient read a transform asks for by name, and its errors say why. The strict read a typed sink uses is a number reading, below.
+
+## Number readings
+
+A reading turns number text into a `grippo::number::Number`, and the conversions above aren't readings. `NumberReading` comes with `parse` or `record`:
+
+- `Exact` never rounds an integer. A whole number is `Int` when it fits `i64`, `UInt` past that when it fits `u64`, and past that it has no value, so the caller keeps the text. A typed column reads this, and so does `Record::value_exact`, which keeps the text as a string.
+- `Cel` reads a JSON number as cel 0.16.1 does, so a whole number past `u64` is the nearest double. A filter that has to agree with cel reads this, and so does `Record::value`.
+
+```rust
+use grippo::number::{Number, NumberReading};
+
+assert_eq!(NumberReading::Exact.read("18446744073709551616"), None);
+assert_eq!(
+    NumberReading::Cel.read("18446744073709551616"),
+    Some(Number::Float(18_446_744_073_709_551_616.0))
+);
+```
+
+Both take the same text: an optional `+` or `-`, digits with an optional point, and an optional `e` or `E` exponent. A point or exponent makes it a float and anything else is whole. `007` is 7. Spaces, `inf`, `nan`, hex and a digit separator give `None`. The readings differ in one place, a whole number below `i64::MIN` or past `u64`.
+
+`number::number_from_hint`, which `FieldValue::number` calls, is `Exact` under the field's hint. `Int` reads whole text, so `1e5` is `None`, and `Float` reads any decimal as a float, so `3` is `Float(3.0)`. The hint says whole or float, never the spelling. `Cel` takes the spelling and ignores a hint.
+
+The table is every reading and conversion run on the same text. `Exact, Int hint` and `Exact, Float hint` are `FieldValue::number`, and the two `cel` columns are cel's `int(s)` and `double(s)` on a string. A test reads this table and holds each cell to the code, then runs the same checks on generated text and on the records in the corpus.
+
+| Text | Exact | Cel | Exact, Int hint | Exact, Float hint | parse_int | java::parse_int | parse_float | java::parse_float | cel int() | cel double() |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `"0"` | `Int(0)` | `Int(0)` | `Int(0)` | `Float(0.0)` | `Ok(0)` | `Ok(0)` | `Ok(0.0)` | `Ok(0.0)` | `Ok(0)` | `Ok(0.0)` |
+| `"42"` | `Int(42)` | `Int(42)` | `Int(42)` | `Float(42.0)` | `Ok(42)` | `Ok(42)` | `Ok(42.0)` | `Ok(42.0)` | `Ok(42)` | `Ok(42.0)` |
+| `"-7"` | `Int(-7)` | `Int(-7)` | `Int(-7)` | `Float(-7.0)` | `Ok(-7)` | `Ok(-7)` | `Ok(-7.0)` | `Ok(-7.0)` | `Ok(-7)` | `Ok(-7.0)` |
+| `"+5"` | `Int(5)` | `Int(5)` | `Int(5)` | `Float(5.0)` | `Ok(5)` | `Ok(5)` | `Ok(5.0)` | `Ok(5.0)` | `Ok(5)` | `Ok(5.0)` |
+| `"007"` | `Int(7)` | `Int(7)` | `Int(7)` | `Float(7.0)` | `Ok(7)` | `Ok(7)` | `Ok(7.0)` | `Ok(7.0)` | `Ok(7)` | `Ok(7.0)` |
+| `"-0"` | `Int(0)` | `Float(-0.0)` | `Int(0)` | `Float(-0.0)` | `Ok(0)` | `Ok(0)` | `Ok(-0.0)` | `Ok(-0.0)` | `Ok(0)` | `Ok(-0.0)` |
+| `"9223372036854775807"` | `Int(9223372036854775807)` | `Int(9223372036854775807)` | `Int(9223372036854775807)` | `Float(9.223372036854776e18)` | `Ok(9223372036854775807)` | `Ok(9223372036854775807)` | `Ok(9.223372036854776e18)` | `Ok(9.223372036854776e18)` | `Ok(9223372036854775807)` | `Ok(9.223372036854776e18)` |
+| `"9223372036854775808"` | `UInt(9223372036854775808)` | `UInt(9223372036854775808)` | `UInt(9223372036854775808)` | `Float(9.223372036854776e18)` | `OutOfRange` | `OutOfRange` | `Ok(9.223372036854776e18)` | `Ok(9.223372036854776e18)` | `error` | `Ok(9.223372036854776e18)` |
+| `"18446744073709551615"` | `UInt(18446744073709551615)` | `UInt(18446744073709551615)` | `UInt(18446744073709551615)` | `Float(1.8446744073709552e19)` | `OutOfRange` | `OutOfRange` | `Ok(1.8446744073709552e19)` | `Ok(1.8446744073709552e19)` | `error` | `Ok(1.8446744073709552e19)` |
+| `"18446744073709551616"` | `None` | `Float(1.8446744073709552e19)` | `None` | `Float(1.8446744073709552e19)` | `OutOfRange` | `OutOfRange` | `Ok(1.8446744073709552e19)` | `Ok(1.8446744073709552e19)` | `error` | `Ok(1.8446744073709552e19)` |
+| `"99999999999999999999999999999999999999999"` | `None` | `Float(1e41)` | `None` | `Float(1e41)` | `OutOfRange` | `OutOfRange` | `Ok(1e41)` | `Ok(1e41)` | `error` | `Ok(1e41)` |
+| `"-9223372036854775808"` | `Int(-9223372036854775808)` | `Int(-9223372036854775808)` | `Int(-9223372036854775808)` | `Float(-9.223372036854776e18)` | `Ok(-9223372036854775808)` | `Ok(-9223372036854775808)` | `Ok(-9.223372036854776e18)` | `Ok(-9.223372036854776e18)` | `Ok(-9223372036854775808)` | `Ok(-9.223372036854776e18)` |
+| `"-9223372036854775809"` | `None` | `Float(-9.223372036854776e18)` | `None` | `Float(-9.223372036854776e18)` | `OutOfRange` | `OutOfRange` | `Ok(-9.223372036854776e18)` | `Ok(-9.223372036854776e18)` | `error` | `Ok(-9.223372036854776e18)` |
+| `"9007199254740993"` | `Int(9007199254740993)` | `Int(9007199254740993)` | `Int(9007199254740993)` | `Float(9007199254740992.0)` | `Ok(9007199254740993)` | `Ok(9007199254740993)` | `Ok(9007199254740992.0)` | `Ok(9007199254740992.0)` | `Ok(9007199254740993)` | `Ok(9007199254740992.0)` |
+| `"1.5"` | `Float(1.5)` | `Float(1.5)` | `None` | `Float(1.5)` | `NotInteger` | `NotInteger` | `Ok(1.5)` | `Ok(1.5)` | `error` | `Ok(1.5)` |
+| `"1.0"` | `Float(1.0)` | `Float(1.0)` | `None` | `Float(1.0)` | `NotInteger` | `NotInteger` | `Ok(1.0)` | `Ok(1.0)` | `error` | `Ok(1.0)` |
+| `"1e5"` | `Float(100000.0)` | `Float(100000.0)` | `None` | `Float(100000.0)` | `NotInteger` | `NotInteger` | `Ok(100000.0)` | `Ok(100000.0)` | `error` | `Ok(100000.0)` |
+| `"1E+3"` | `Float(1000.0)` | `Float(1000.0)` | `None` | `Float(1000.0)` | `NotInteger` | `NotInteger` | `Ok(1000.0)` | `Ok(1000.0)` | `error` | `Ok(1000.0)` |
+| `".5"` | `Float(0.5)` | `Float(0.5)` | `None` | `Float(0.5)` | `NotInteger` | `NotInteger` | `Ok(0.5)` | `Ok(0.5)` | `error` | `Ok(0.5)` |
+| `"5."` | `Float(5.0)` | `Float(5.0)` | `None` | `Float(5.0)` | `NotInteger` | `NotInteger` | `Ok(5.0)` | `Ok(5.0)` | `error` | `Ok(5.0)` |
+| `"-0.0"` | `Float(-0.0)` | `Float(-0.0)` | `None` | `Float(-0.0)` | `NotInteger` | `NotInteger` | `Ok(-0.0)` | `Ok(-0.0)` | `error` | `Ok(-0.0)` |
+| `"1e309"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `Ok(inf)` | `Ok(inf)` | `error` | `Ok(inf)` |
+| `"1e-9999"` | `Float(0.0)` | `Float(0.0)` | `None` | `Float(0.0)` | `NotInteger` | `NotInteger` | `Ok(0.0)` | `Ok(0.0)` | `error` | `Ok(0.0)` |
+| `" 42 "` | `None` | `None` | `None` | `None` | `Ok(42)` | `NotInteger` | `Ok(42.0)` | `Ok(42.0)` | `error` | `error` |
+| `"42\n"` | `None` | `None` | `None` | `None` | `Ok(42)` | `NotInteger` | `Ok(42.0)` | `Ok(42.0)` | `error` | `error` |
+| `"0x1F"` | `None` | `None` | `None` | `None` | `Ok(31)` | `Ok(31)` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"-0x1F"` | `None` | `None` | `None` | `None` | `NotInteger` | `Ok(-31)` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"+0x1F"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"0X1F"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"0x-1F"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"0x7fffffffffffffff"` | `None` | `None` | `None` | `None` | `Ok(9223372036854775807)` | `Ok(9223372036854775807)` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"0x8000000000000000"` | `None` | `None` | `None` | `None` | `OutOfRange` | `OutOfRange` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"-0x8000000000000000"` | `None` | `None` | `None` | `None` | `NotInteger` | `Ok(-9223372036854775808)` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"0xfffffffffffffffffg"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"99999999999999999999x"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"12345678901234567890.5"` | `Float(1.2345678901234567e19)` | `Float(1.2345678901234567e19)` | `None` | `Float(1.2345678901234567e19)` | `NotInteger` | `NotInteger` | `Ok(1.2345678901234567e19)` | `Ok(1.2345678901234567e19)` | `error` | `Ok(1.2345678901234567e19)` |
+| `"1_000"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"1,5"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"inf"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `Ok(inf)` | `NotFloat` | `error` | `Ok(inf)` |
+| `"NaN"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `Ok(NaN)` | `Ok(NaN)` | `error` | `Ok(NaN)` |
+| `"Infinity"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `Ok(inf)` | `Ok(inf)` | `error` | `Ok(inf)` |
+| `"-Infinity"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `Ok(-inf)` | `Ok(-inf)` | `error` | `Ok(-inf)` |
+| `"1.5f"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `Ok(1.5)` | `error` | `error` |
+| `"2d"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `Ok(2.0)` | `error` | `error` |
+| `""` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+| `"-"` | `None` | `None` | `None` | `None` | `NotInteger` | `NotInteger` | `NotFloat` | `NotFloat` | `error` | `error` |
+
+`parse_float` and cel's `double()` read `inf` and `NaN`, and neither reading does: a typed column has no use for them, and JSON has none. `java::parse_float` reads `NaN` and `Infinity` in that spelling. An `Ok(inf)` is a decimal past `f64`, which a reading gives as `None`.

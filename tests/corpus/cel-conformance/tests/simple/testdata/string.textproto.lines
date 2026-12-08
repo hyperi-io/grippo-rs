@@ -1,0 +1,51 @@
+size('')
+size('A')
+size('ÿ')
+size('four')
+size('πέντε')
+size(b'')
+size(b'abc')
+'foobar'.startsWith('foo')
+'foobar'.startsWith('bar')
+''.startsWith('foo')
+'foobar'.startsWith('')
+''.startsWith('')
+'завтра'.startsWith('за')
+'\U0001F431\U0001F600\U0001F61B'.startsWith('\U0001F431')
+'foobar'.endsWith('bar')
+'foobar'.endsWith('foo')
+''.endsWith('foo')
+'foobar'.endsWith('')
+''.endsWith('')
+'forté'.endsWith('té')
+'\U0001F431\U0001F600\U0001F61B'.endsWith('\U0001F61B')
+'hubba'.matches('ubb')
+''.matches('foo|bar')
+'cows'.matches('')
+''.matches('')
+'abcd'.matches('bc')
+'grey'.matches('gr(a|e)y')
+'banana'.matches('ba(na)*')
+'mañana'.matches('a+ñ+a+')
+'\U0001F431\U0001F600\U0001F600'.matches('(a|\U0001F600){2}')
+'he' + 'llo'
+'hello' + ' ' == 'hello'
+'' + 'abc'
+'abc' + ''
+'' + ''
+'¢' + 'ÿ' + 'Ȁ'
+'r' + 'ô' + 'le'
+'a' + 'ÿ' + '\U0001F431'
+'' + 'Ω' + ''
+'hello'.contains('he')
+'hello'.contains('')
+'hello'.contains('ol')
+'abababc'.contains('ababc')
+'Straße'.contains('aß')
+'\U0001F431\U0001F600\U0001F601'.contains('\U0001F600')
+''.contains('something')
+''.contains('')
+b'abc' + b'def'
+b'' + b'\xffoo'
+b'zxy' + b''
+b'' + b''

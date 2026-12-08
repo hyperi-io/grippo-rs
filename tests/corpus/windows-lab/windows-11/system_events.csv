@@ -1,0 +1,41 @@
+"TimeCreated","Id","LevelDisplayName","Message"
+"12/2/2026 1:18:38 PM","1","Information","The system time has changed to ?2026?-?12?-?02T02:18:38.840311200Z from ?2026?-?12?-?02T02:18:38.839204300Z.
+Time Delta: 1 ms
+
+Change Reason: An application or system component changed the time.
+Process: '\Device\HarddiskVolume3\Windows\System32\svchost.exe' (PID 3392).
+
+RTC time: ?2026?-?12?-?02T13:18:38.840311200Z
+Current time zone bias: -660
+RTC time is in UTC: false
+System time was based on RTC time: false"
+"12/2/2026 1:18:38 PM","24","Information","The time zone information was refreshed with exit reason 0. Current time zone bias is -660."
+"12/2/2026 1:18:38 PM","35","Information","The time service is now synchronizing the system time with the time source pool.ntp.org (ntp.m|0x0|0.0.0.0:123->192.0.2.110:123) with reference id 1371718815. Current local stratum number is 3."
+"12/2/2026 1:18:38 PM","1","Information","The system time has changed to ?2026?-?12?-?02T02:18:38.837911300Z from ?2026?-?12?-?02T02:18:37.553009100Z.
+Time Delta: 1284 ms
+
+Change Reason: An application or system component changed the time.
+Process: '\Device\HarddiskVolume3\Windows\System32\svchost.exe' (PID 3392).
+
+RTC time: ?2026?-?12?-?02T13:18:38.837911300Z
+Current time zone bias: -660
+RTC time is in UTC: false
+System time was based on RTC time: false"
+"12/2/2026 1:18:38 PM","24","Information","The time zone information was refreshed with exit reason 0. Current time zone bias is -660."
+"12/2/2026 1:18:24 PM","16","Information","The access history in hive \??\C:\Users\administrator\ntuser.dat was cleared updating 644 keys and creating 36 modified pages."
+"12/2/2026 1:18:23 PM","37","Information","The time provider NtpClient is currently receiving valid time data from pool.ntp.org (ntp.m|0x0|0.0.0.0:123->192.0.2.110:123)."
+"12/2/2026 1:18:23 PM","15","Information","Hive \SystemRoot\System32\config\DRIVERS was reorganized with a starting size of 4661248 bytes and an ending size of 4657152 bytes."
+"12/2/2026 1:18:21 PM","7026","Information","The following boot-start or system-start driver(s) did not load: 
+dam
+uiomap"
+"12/2/2026 1:18:21 PM","37","Information","The time provider NtpClient is currently receiving valid time data from pool.ntp.org (ntp.m|0x0|0.0.0.0:123->192.0.2.110:123)."
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL http://+:10246/MDEServer/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL http://+:10243/WMPNSSv4/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL https://+:10245/WMPNSSv4/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL http://+:10247/apps/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL http://+:80/116B50EB-ECE2-41ac-8429-9F9E963361B7/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL https://+:443/C574AC30-5794-4AEE-B1BB-6651C5315029/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL http://+:80/0131501b-d67f-491b-9a40-c4bf27bcb4d4/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL https://+:443/sra_{BA195980-CD49-458b-9E23-C84EE0ADCD75}/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL https://+:3392/rdp/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"
+"12/2/2026 1:18:20 PM","112","Information","Attempted to reserve URL http://+:5985/wsman/. Status 0x0. Process Id 0x4 Executable path , User S-1-5-18"

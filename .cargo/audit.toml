@@ -1,0 +1,12 @@
+# Project:   grippo
+# File:      .cargo/audit.toml
+# Purpose:   cargo-audit advisory ignore list for transitive deps
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+# Empty on purpose: advisory ignores live in deny.toml alone, so one file silences nothing by accident.
+
+[advisories]
+ignore = []

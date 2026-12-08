@@ -1,0 +1,40 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/core/mod.rs
+// Purpose:   Module root of grippo's vocabulary module
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! The words every grippo module shares, with no engine: the matcher
+//! tier, the regex dialect, number readings, the one value type, field
+//! paths, the cost table, a parser's value hint and the error class every
+//! failure reports.
+
+#![forbid(unsafe_code)]
+
+pub mod cost;
+#[doc(hidden)]
+pub mod dialect;
+mod error;
+pub mod fp;
+mod hint;
+#[doc(hidden)]
+pub mod lease;
+mod miss;
+pub mod number;
+pub mod path;
+#[doc(hidden)]
+pub mod tier;
+mod value;
+
+pub use dialect::Dialect;
+pub use error::{Classify, ErrorClass};
+pub use hint::Hint;
+pub use miss::Miss;
+pub use tier::{Tier, TierCounts};
+pub use value::{Kind, Value};
+
+/// The UTF-8 byte order mark, `EF BB BF`, which some writers put first in a
+/// file and which no JSON or XML reader counts as text.
+pub const UTF8_BOM: &[u8; 3] = b"\xEF\xBB\xBF";

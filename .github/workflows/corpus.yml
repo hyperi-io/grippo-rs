@@ -1,0 +1,60 @@
+# Project:   grippo
+# File:      .github/workflows/corpus.yml
+# Purpose:   Run every test over the local corpus tier as well as the committed one
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+name: corpus
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "tests/corpus/**"
+      - "scripts/corpus_fetch.py"
+      - ".github/workflows/corpus.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  local-tier:
+    runs-on: namespace-profile-hyperi-amd64-8x16
+    timeout-minutes: 90
+    env:
+      GRIPPO_CORPUS: ${{ github.workspace }}/../grippo-corpus
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GRIPPO_CORPUS }}
+          key: grippo-corpus-${{ hashFiles('tests/corpus/manifest.toml') }}
+          restore-keys: grippo-corpus-
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.4"
+      - name: Fetch the local tier, and re-check the committed one against upstream
+        run: python3 scripts/corpus_fetch.py --check
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      # rlibphonenumber's build script compiles its metadata with protoc.
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      # A process for each test: the fall-through warn state is global, so threads would share it.
+      - name: Setup cargo-nextest
+        # Risk accepted: hyperi-ci's own action, tracked at main as ci.yml tracks rust-ci.yml.
+        uses: hyperi-io/hyperi-ci/.github/actions/setup-nextest@main # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+      - name: Every test, the local tier included
+        run: cargo nextest run --workspace --all-features
+      - name: Doc tests, which nextest doesn't run
+        run: cargo test --workspace --doc --all-features

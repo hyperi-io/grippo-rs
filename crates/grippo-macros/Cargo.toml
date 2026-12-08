@@ -1,0 +1,33 @@
+# Project:   grippo
+# File:      crates/grippo-macros/Cargo.toml
+# Purpose:   Crate manifest for the compile-time pattern macros
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[package]
+name = "grippo-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Compile-time pattern checks for grippo."
+documentation = "https://docs.rs/grippo-macros"
+license = "Apache-2.0"
+publish = true
+keywords = ["parser", "regex", "glob", "pattern", "macro"]
+categories = ["parsing", "text-processing"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+# The classifier and the grok compiler the macros run while a crate builds.
+grippo = { workspace = true, features = ["grok", "glob"] }
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true }
+
+[lints]
+workspace = true

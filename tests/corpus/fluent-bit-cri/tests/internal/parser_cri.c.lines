@@ -1,0 +1,25 @@
+2019-05-07T18:57:50.904275087+00:00 stdout F 
+2019-05-07T18:57:50.904275087+00:00 stdout F message
+2019-05-07T18:57:50.904275087+00:00 stderr P partial
+2019-05-07T18:57:50.904275087Z stdout F zulu
+2019-05-07T18:57:50.904275087-03:00 stdout F offset
+2019-05-07T18:57:50+00:00 stdout F no fraction
+2019-05-07T18:57:50.904275087+00:00 stdout F
+2019-05-07T18:57:50.904275087+00:00 stdout F  leading space
+2019-05-07T18:57:50.904275087+00:00 stdout X bad flag
+2019-05-07T18:57:50.904275087+00:00 stdout FF bad flag
+not-a-time stdout F message
+2019-05-07T18:57:50.904275087+00:00 stdout F 2021-01-02T03:04:05.5+00:00
+2019-05-07T18:57:50.904275087INVALID stdout F fraction then bad zone
+2019-05-07T18:57:50.9042INVALID stderr P fraction then bad zone
+two words stdout F message
+ stdout F message
+stdout F message
+2019 stdout F
+2019 stdout F 
+a stdout stdout F stderr P x
+a  stderr P  
+2019-05-07T18:57:50.904275087+00:00 stdout F a stdout F b
+2019-05-07T18:57:50.904275087+00:00 stdout P stderr F nested
+2019-05-07T18:57:50.904275087+00:00  stdout F double space
+stdout F long time token

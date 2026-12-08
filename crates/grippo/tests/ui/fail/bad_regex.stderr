@@ -1,0 +1,9 @@
+error: regex syntax error in pattern "(": check the regex syntax and ensure it parses under the regex-syntax crate's default flags
+         reason: regex parse error:
+           (
+           ^
+       error: unclosed group
+ --> tests/ui/fail/bad_regex.rs:2:37
+  |
+2 |     let _ = grippo_macros::pattern!("(");
+  |                                     ^^^

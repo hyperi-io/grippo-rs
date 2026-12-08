@@ -1,0 +1,5 @@
+# Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
+# Ruby Logger levels as Logger::Formatter prints them. ANY is the label for an unknown severity.
+RUBY_LOGLEVEL (?:DEBUG|FATAL|ERROR|WARN|INFO|ANY)
+# Logger default format: `L, [ISO-time #pid]  LEVEL -- progname: message`, where L is the level's first letter.
+RUBY_LOGGER [DFEWIA], \[%{TIMESTAMP_ISO8601:timestamp} #%{POSINT:pid}\] *%{RUBY_LOGLEVEL:loglevel} -- +%{DATA:progname}: %{GREEDYDATA:message}

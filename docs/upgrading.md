@@ -1,0 +1,35 @@
+# Upgrading to 0.4
+
+0.4 changes what some parse calls match and what scrub masks by default. Check each item against your code.
+
+**Parse**
+
+- `field("a*b")` is a glob, and `field` takes a list of names. Escape `\*` and `\?` to match those characters literally ([parse.md](parse.md#the-driver)).
+- `candidates` limits body detection as well as the top-level format.
+- The body a final parser, a fallback or an `auto` hop's fallback hands on gets one implicit detection hop, with a budget of its own the size of the chain's. `detect_bodies: false` turns it off.
+- A detection that runs out of budget adds a `DetectionDropped` trace step and counts in `grippo_parse_detection_dropped_total{plan}`.
+- A syslog body is detected only with a valid `<PRI>`. A body with no PRI needs an explicit hop.
+- Metric names start with `grippo_`, and parse counters carry a `plan` label. Update dashboards and alerts.
+
+**Scrub builds**
+
+- A build fails when a rule or field path can't run. `Strictness::Lenient` leaves it out and lists it in `skipped()`. A rule gated on a file path is listed there in either mode and fails no build.
+- A config with an unknown key fails to read.
+- An `AND` allowlist with no regex or stopword fails the build.
+- `grippo::scrub::config` and the hidden `grippo::parse::{Counter, counter, quoted_span, without_trailing_cr}` are no longer exported. `RuleConfig` and the other config types stay at `grippo::scrub`.
+
+**Scrub masking**
+
+- Every value in a `headers` name/value list masks by default. Keep one with `except_fields(["<path>.headers.Host"])`, `<path>` being where the list sits in the record ([scrub.md](scrub.md#structured-records)).
+- Exceptions match a key as the record writes it, so `headers.host` doesn't keep `Host`.
+- A value under a credential name masks at any depth, and `passcode` is a credential word.
+- A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word masks its value, as in `password_confirmation` and `user_pw_new`. A later word about the credential, as in `PasswordLastSet`, keeps it.
+- Scrubbed as plain text, an XML element, SQL `IDENTIFIED BY` or a name/value object isn't read as a field. Text rules still match its contents, and field-name rules don't. Parse it first to apply them.
+- A flag and its argument in a JSON string list aren't paired when the list is scrubbed as text. Parse the JSON first.
+- The `au-abn`, `au-acn`, `au-medicare` and `au-tfn` rules are gone, and naming one fails a strict build. A national id needs your own gitleaks-format rule.
+
+**Python**
+
+- Options are keyword-only, and `strict` defaults to `True`, as in Rust.
+- `scrub_value` takes a `max_nodes` budget.
+- Reports return rows as named tuples.

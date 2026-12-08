@@ -1,0 +1,88 @@
+<22>1 2026-12-02T02:32:58.062337+00:00 mail.example.com postfix 215 - -  starting the Postfix mail system
+<22>1 2026-12-02T02:32:58.075672+00:00 mail.example.com postfix 217 - -  daemon started -- version 3.10.13, configuration /etc/postfix
+<22>1 2026-12-02T02:36:09.042234+00:00 mail.example.com postfix 364 - -  connect from unknown[192.0.2.11]
+<22>1 2026-12-02T02:36:09.476274+00:00 mail.example.com postfix 364 - -  743DC30008D31: client=unknown[192.0.2.11]
+<22>1 2026-12-02T02:36:11.951459+00:00 mail.example.com postfix 370 - -  743DC30008D31: message-id=<>
+<22>1 2026-12-02T02:36:11.997346+00:00 mail.example.com postfix 219 - -  743DC30008D31: from=<sender@example.org>, size=240, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:12.102137+00:00 mail.example.com postfix 364 - -  disconnect from unknown[192.0.2.11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>1 2026-12-02T02:36:12.104641+00:00 mail.example.com postfix 371 - -  743DC30008D31: to=<alice@example.com>, relay=local, delay=2.8, delays=2.7/0.02/0/0.09, dsn=2.0.0, status=sent (delivered to maildir)
+<22>1 2026-12-02T02:36:12.105028+00:00 mail.example.com postfix 219 - -  743DC30008D31: removed
+<22>1 2026-12-02T02:36:12.253260+00:00 mail.example.com postfix 364 - -  connect from unknown[198.51.100.11]
+<22>1 2026-12-02T02:36:12.705452+00:00 mail.example.com postfix 364 - -  AC33230008D3C: client=unknown[198.51.100.11]
+<22>1 2026-12-02T02:36:15.211524+00:00 mail.example.com postfix 370 - -  AC33230008D3C: message-id=<>
+<22>1 2026-12-02T02:36:15.252737+00:00 mail.example.com postfix 219 - -  AC33230008D3C: from=<sender@example.org>, size=241, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:15.259232+00:00 mail.example.com postfix 371 - -  AC33230008D3C: to=<bob@example.com>, relay=local, delay=2.7, delays=2.7/0/0/0.01, dsn=2.0.0, status=sent (delivered to maildir)
+<22>1 2026-12-02T02:36:15.260848+00:00 mail.example.com postfix 219 - -  AC33230008D3C: removed
+<22>1 2026-12-02T02:36:15.361673+00:00 mail.example.com postfix 364 - -  disconnect from unknown[198.51.100.11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>1 2026-12-02T02:36:15.513262+00:00 mail.example.com postfix 364 - -  connect from unknown[203.0.113.11]
+<22>1 2026-12-02T02:36:15.963804+00:00 mail.example.com postfix 364 - -  EB45C30008D3C: client=unknown[203.0.113.11]
+<22>1 2026-12-02T02:36:18.470200+00:00 mail.example.com postfix 370 - -  EB45C30008D3C: message-id=<>
+<22>1 2026-12-02T02:36:18.491337+00:00 mail.example.com postfix 219 - -  EB45C30008D3C: from=<sender@example.org>, size=242, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:18.499535+00:00 mail.example.com postfix 371 - -  EB45C30008D3C: to=<carol@example.com>, relay=local, delay=2.7, delays=2.7/0/0/0.01, dsn=2.0.0, status=sent (delivered to maildir)
+<22>1 2026-12-02T02:36:18.499798+00:00 mail.example.com postfix 219 - -  EB45C30008D3C: removed
+<22>1 2026-12-02T02:36:18.621217+00:00 mail.example.com postfix 364 - -  disconnect from unknown[203.0.113.11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>1 2026-12-02T02:36:18.774494+00:00 mail.example.com postfix 364 - -  connect from unknown[2001:db8:a::11]
+<22>1 2026-12-02T02:36:19.225677+00:00 mail.example.com postfix 364 - -  36FEB30008DCC: client=unknown[2001:db8:a::11]
+<22>1 2026-12-02T02:36:21.731104+00:00 mail.example.com postfix 370 - -  36FEB30008DCC: message-id=<>
+<22>1 2026-12-02T02:36:21.826897+00:00 mail.example.com postfix 219 - -  36FEB30008DCC: from=<sender@example.org>, size=249, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:21.835765+00:00 mail.example.com postfix 371 - -  36FEB30008DCC: to=<alice@example.com>, relay=local, delay=2.8, delays=2.8/0/0/0.01, dsn=2.0.0, status=sent (delivered to maildir)
+<22>1 2026-12-02T02:36:21.836047+00:00 mail.example.com postfix 219 - -  36FEB30008DCC: removed
+<22>1 2026-12-02T02:36:21.881490+00:00 mail.example.com postfix 364 - -  disconnect from unknown[2001:db8:a::11] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>1 2026-12-02T02:36:22.035118+00:00 mail.example.com postfix 364 - -  connect from unknown[192.0.2.12]
+<22>1 2026-12-02T02:36:22.487906+00:00 mail.example.com postfix 364 - -  NOQUEUE: reject: RCPT from unknown[192.0.2.12]: 550 5.1.1 <dave@example.com>: Recipient address rejected: User unknown in local recipient table; from=<sender@example.org> to=<dave@example.com> proto=ESMTP helo=<client.example.org>
+<22>1 2026-12-02T02:36:22.637105+00:00 mail.example.com postfix 364 - -  disconnect from unknown[192.0.2.12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>1 2026-12-02T02:36:22.787727+00:00 mail.example.com postfix 364 - -  connect from unknown[198.51.100.12]
+<22>1 2026-12-02T02:36:23.239840+00:00 mail.example.com postfix 364 - -  NOQUEUE: reject: RCPT from unknown[198.51.100.12]: 554 5.7.1 <someone@example.net>: Relay access denied; from=<sender@example.org> to=<someone@example.net> proto=ESMTP helo=<client.example.org>
+<22>1 2026-12-02T02:36:23.389613+00:00 mail.example.com postfix 364 - -  disconnect from unknown[198.51.100.12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>1 2026-12-02T02:36:23.546266+00:00 mail.example.com postfix 364 - -  connect from unknown[203.0.113.12]
+<22>1 2026-12-02T02:36:23.998181+00:00 mail.example.com postfix 364 - -  NOQUEUE: reject: RCPT from unknown[203.0.113.12]: 504 5.5.2 <sender>: Sender address rejected: need fully-qualified address; from=<sender> to=<alice@example.com> proto=ESMTP helo=<client.example.org>
+<22>1 2026-12-02T02:36:24.148321+00:00 mail.example.com postfix 364 - -  disconnect from unknown[203.0.113.12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>1 2026-12-02T02:36:24.298882+00:00 mail.example.com postfix 364 - -  connect from unknown[2001:db8:a::12]
+<22>1 2026-12-02T02:36:24.758989+00:00 mail.example.com postfix 364 - -  NOQUEUE: reject: RCPT from unknown[2001:db8:a::12]: 550 5.1.1 <eve@example.com>: Recipient address rejected: User unknown in local recipient table; from=<sender@example.org> to=<eve@example.com> proto=ESMTP helo=<client.example.org>
+<22>1 2026-12-02T02:36:24.904256+00:00 mail.example.com postfix 364 - -  disconnect from unknown[2001:db8:a::12] ehlo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>1 2026-12-02T02:36:25.055291+00:00 mail.example.com postfix 364 - -  connect from unknown[192.0.2.13]
+<22>1 2026-12-02T02:36:25.525533+00:00 mail.example.com postfix 364 - -  NOQUEUE: reject: RCPT from unknown[192.0.2.13]: 504 5.5.2 <localhost>: Helo command rejected: need fully-qualified hostname; from=<sender@example.org> to=<alice@example.com> proto=SMTP helo=<localhost>
+<22>1 2026-12-02T02:36:25.676026+00:00 mail.example.com postfix 364 - -  disconnect from unknown[192.0.2.13] helo=1 mail=1 rcpt=0/1 quit=1 commands=3/4
+<22>1 2026-12-02T02:36:25.826982+00:00 mail.example.com postfix 364 - -  connect from unknown[198.51.100.13]
+<22>1 2026-12-02T02:36:26.127264+00:00 mail.example.com postfix 364 - -  disconnect from unknown[198.51.100.13] mail=0/1 quit=1 commands=1/2
+<22>1 2026-12-02T02:36:26.278914+00:00 mail.example.com postfix 364 - -  connect from unknown[203.0.113.13]
+<22>1 2026-12-02T02:36:26.730963+00:00 mail.example.com postfix 364 - -  B26D030008DCC: client=unknown[203.0.113.13]
+<22>1 2026-12-02T02:36:26.881256+00:00 mail.example.com postfix 364 - -  B26D030008DCC: lost connection after RCPT from unknown[203.0.113.13]
+<22>1 2026-12-02T02:36:26.881302+00:00 mail.example.com postfix 364 - -  disconnect from unknown[203.0.113.13] ehlo=1 mail=1 rcpt=1 commands=3
+<22>1 2026-12-02T02:36:26.882506+00:00 mail.example.com postfix 370 - -  B26D030008DCC: removed (canceled)
+<22>1 2026-12-02T02:36:26.883404+00:00 mail.example.com postfix 364 - -  connect from unknown[192.0.2.14]
+<22>1 2026-12-02T02:36:27.334714+00:00 mail.example.com postfix 364 - -  51AD330008DCC: client=unknown[192.0.2.14]
+<22>1 2026-12-02T02:36:28.187884+00:00 mail.example.com postfix 364 - -  51AD330008DCC: lost connection after DATA (18 bytes) from unknown[192.0.2.14]
+<22>1 2026-12-02T02:36:28.188188+00:00 mail.example.com postfix 364 - -  disconnect from unknown[192.0.2.14] ehlo=1 mail=1 rcpt=1 data=0/1 commands=3/4
+<22>1 2026-12-02T02:36:28.188313+00:00 mail.example.com postfix 372 - -  connect from unknown[198.51.100.14]
+<22>1 2026-12-02T02:36:28.188611+00:00 mail.example.com postfix 370 - -  51AD330008DCC: removed (canceled)
+<22>1 2026-12-02T02:36:29.242819+00:00 mail.example.com postfix 372 - -  disconnect from unknown[198.51.100.14] ehlo=1 rset=1 noop=1 vrfy=1 quit=1 help=1 unknown=0/1 commands=6/7
+<22>1 2026-12-02T02:36:29.397084+00:00 mail.example.com postfix 364 - -  connect from unknown[192.0.2.15]
+<22>1 2026-12-02T02:36:29.846928+00:00 mail.example.com postfix 364 - -  CEBAB30008DD6: client=unknown[192.0.2.15]
+<22>1 2026-12-02T02:36:32.348069+00:00 mail.example.com postfix 370 - -  CEBAB30008DD6: message-id=<>
+<22>1 2026-12-02T02:36:32.396504+00:00 mail.example.com postfix 219 - -  CEBAB30008DD6: from=<sender@example.org>, size=240, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:32.418206+00:00 mail.example.com postfix 371 - -  CEBAB30008DD6: to=<nosuchuser@example.com>, orig_to=<ghost@example.com>, relay=local, delay=2.7, delays=2.7/0/0/0.02, dsn=5.1.1, status=bounced (unknown user: "nosuchuser")
+<22>1 2026-12-02T02:36:32.421293+00:00 mail.example.com postfix 370 - -  6675C30008DD7: message-id=<20261202023632.6675C30008DD7@mail.example.com>
+<22>1 2026-12-02T02:36:32.435541+00:00 mail.example.com postfix 373 - -  CEBAB30008DD6: sender non-delivery notification: 6675C30008DD7
+<22>1 2026-12-02T02:36:32.435684+00:00 mail.example.com postfix 219 - -  6675C30008DD7: from=<>, size=2177, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:32.435990+00:00 mail.example.com postfix 219 - -  CEBAB30008DD6: removed
+<22>1 2026-12-02T02:36:32.463582+00:00 mail.example.com postfix 374 - -  6675C30008DD7: to=<sender@example.org>, relay=none, delay=0.03, delays=0.02/0.02/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=example.org type=MX: Host not found, try again)
+<22>1 2026-12-02T02:36:32.498416+00:00 mail.example.com postfix 364 - -  disconnect from unknown[192.0.2.15] ehlo=1 mail=1 rcpt=1 data=1 quit=1 commands=5
+<22>1 2026-12-02T02:36:32.650219+00:00 mail.example.com postfix 372 - -  connect from unknown[198.51.100.15]
+<22>1 2026-12-02T02:36:33.260792+00:00 mail.example.com postfix 372 - -  3FA1A30008DD8: client=unknown[198.51.100.15], sasl_method=PLAIN, sasl_username=alice
+<22>1 2026-12-02T02:36:35.764927+00:00 mail.example.com postfix 370 - -  3FA1A30008DD8: message-id=<>
+<22>1 2026-12-02T02:36:35.844625+00:00 mail.example.com postfix 219 - -  3FA1A30008DD8: from=<alice@example.com>, size=258, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:36:35.856192+00:00 mail.example.com postfix 374 - -  3FA1A30008DD8: to=<partner@unreachable.example.net>, relay=none, delay=2.7, delays=2.7/0/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=unreachable.example.net type=MX: Host not found, try again)
+<22>1 2026-12-02T02:36:35.915279+00:00 mail.example.com postfix 372 - -  disconnect from unknown[198.51.100.15] ehlo=1 auth=1 mail=1 rcpt=1 data=1 quit=1 commands=6
+<22>1 2026-12-02T02:36:36.069023+00:00 mail.example.com postfix 364 - -  connect from unknown[203.0.113.15]
+<22>1 2026-12-02T02:36:38.059755+00:00 mail.example.com postfix 372 - -  connect from unknown[2001:db8:a::15]
+<20>1 2026-12-02T02:36:39.439283+00:00 mail.example.com postfix 364 - -  warning: unknown[203.0.113.15]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=alice
+<20>1 2026-12-02T02:36:41.439547+00:00 mail.example.com postfix 372 - -  warning: unknown[2001:db8:a::15]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=admin
+<22>1 2026-12-02T02:36:41.440230+00:00 mail.example.com postfix 372 - -  disconnect from unknown[2001:db8:a::15] ehlo=1 auth=0/1 quit=1 commands=2/3
+<20>1 2026-12-02T02:36:46.393144+00:00 mail.example.com postfix 364 - -  warning: unknown[203.0.113.15]: SASL PLAIN authentication failed: (reason unavailable), sasl_username=bob
+<22>1 2026-12-02T02:36:46.393773+00:00 mail.example.com postfix 364 - -  NOQUEUE: lost connection after QUIT from unknown[203.0.113.15]
+<22>1 2026-12-02T02:36:46.393815+00:00 mail.example.com postfix 364 - -  disconnect from unknown[203.0.113.15] ehlo=1 auth=0/2 quit=0/1 commands=1/4
+<22>1 2026-12-02T02:39:20.989735+00:00 mail.example.com postfix 219 - -  6675C30008DD7: from=<>, size=2177, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:39:21.001205+00:00 mail.example.com postfix 219 - -  3FA1A30008DD8: from=<alice@example.com>, size=258, nrcpt=1 (queue active)
+<22>1 2026-12-02T02:39:21.119747+00:00 mail.example.com postfix 536 - -  6675C30008DD7: to=<sender@example.org>, relay=none, delay=169, delays=169/0.03/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=example.org type=MX: Host not found, try again)
+<22>1 2026-12-02T02:39:21.124220+00:00 mail.example.com postfix 537 - -  3FA1A30008DD8: to=<partner@unreachable.example.net>, relay=none, delay=168, delays=168/0.03/0/0, dsn=4.4.3, status=deferred (Host or domain name not found. Name service error for name=unreachable.example.net type=MX: Host not found, try again)

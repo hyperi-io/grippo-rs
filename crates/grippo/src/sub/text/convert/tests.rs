@@ -1,0 +1,500 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use proptest::prelude::*;
+
+use super::{
+    ConvertError, IpText, Width, narrow, parse_bool, parse_float, parse_int, parse_ip, truncate,
+};
+
+/// The transforms' integer read, the reference, less its one known divergence.
+fn consumer_int(text: &str) -> Option<i64> {
+    let text = text.trim();
+    text.strip_prefix("0x").map_or_else(
+        || text.parse::<i64>().ok(),
+        |hex| i64::from_str_radix(hex, 16).ok(),
+    )
+}
+
+/// The transforms' float read: an `f64` first, then narrowed through its text.
+fn consumer_float(text: &str, width: Width) -> Option<f64> {
+    let value = text.trim().parse::<f64>().ok()?;
+    Some(match width {
+        Width::Double => value,
+        #[allow(clippy::cast_possible_truncation, reason = "the consumer's narrowing")]
+        Width::Single => (value as f32).to_string().parse::<f64>().unwrap_or(value),
+    })
+}
+
+/// Equal as floats, with every `NaN` equal to every other.
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+#[test]
+fn integers_read_hex_or_decimal_and_never_octal() {
+    use ConvertError::{NotInteger, OutOfRange};
+    let cases: &[(&str, Result<i64, ConvertError>)] = &[
+        ("0x1F", Ok(31)),
+        ("0x1f", Ok(31)),
+        (" 0x1F\n", Ok(31)),
+        ("7", Ok(7)),
+        (" 42 ", Ok(42)),
+        ("\t7\n", Ok(7)),
+        ("\u{a0}7", Ok(7)),
+        ("+5", Ok(5)),
+        ("-5", Ok(-5)),
+        ("010", Ok(10)),
+        ("0080", Ok(80)),
+        ("0", Ok(0)),
+        ("-0", Ok(0)),
+        ("9223372036854775807", Ok(i64::MAX)),
+        ("-9223372036854775808", Ok(i64::MIN)),
+        ("0x7FFFFFFFFFFFFFFF", Ok(i64::MAX)),
+        ("9223372036854775808", Err(OutOfRange)),
+        ("-9223372036854775809", Err(OutOfRange)),
+        ("0x8000000000000000", Err(OutOfRange)),
+        // Digits past the type before a bad character are still no integer.
+        ("12345678901234567890.1234567890", Err(NotInteger)),
+        ("99999999999999999999x", Err(NotInteger)),
+        ("0xfffffffffffffffffg", Err(NotInteger)),
+        ("not a number", Err(NotInteger)),
+        ("", Err(NotInteger)),
+        ("   ", Err(NotInteger)),
+        ("+", Err(NotInteger)),
+        ("-", Err(NotInteger)),
+        ("0x", Err(NotInteger)),
+        ("0XFF", Err(NotInteger)),
+        ("-0x1F", Err(NotInteger)),
+        ("0x-1F", Err(NotInteger)),
+        ("0x+1F", Err(NotInteger)),
+        ("0x1G", Err(NotInteger)),
+        ("1.5", Err(NotInteger)),
+        ("2.7", Err(NotInteger)),
+        ("1e3", Err(NotInteger)),
+        ("1_000", Err(NotInteger)),
+        ("1 000", Err(NotInteger)),
+        ("true", Err(NotInteger)),
+        ("\u{661}\u{662}", Err(NotInteger)),
+    ];
+    for (text, want) in cases {
+        assert_eq!(parse_int(text), *want, "{text:?}");
+    }
+}
+
+#[test]
+fn floats_read_at_their_width() {
+    let cases: &[(&str, Width, Option<f64>)] = &[
+        ("1.5", Width::Double, Some(1.5)),
+        ("0.1", Width::Double, Some(0.1)),
+        (" 0.1 ", Width::Single, Some(0.1)),
+        ("0.3", Width::Single, Some(0.3)),
+        ("1.23456789012345", Width::Single, Some(1.234_567_9)),
+        (
+            "1.23456789012345",
+            Width::Double,
+            Some(1.234_567_890_123_45),
+        ),
+        ("31", Width::Single, Some(31.0)),
+        ("-2.5e-3", Width::Single, Some(-0.0025)),
+        ("16777217", Width::Single, Some(16_777_216.0)),
+        ("3.4028235e38", Width::Single, Some(3.402_823_5e38)),
+        ("1e39", Width::Single, Some(f64::INFINITY)),
+        ("1e39", Width::Double, Some(1e39)),
+        ("1e-50", Width::Single, Some(0.0)),
+        (".5", Width::Double, Some(0.5)),
+        ("5.", Width::Double, Some(5.0)),
+        ("inf", Width::Double, Some(f64::INFINITY)),
+        ("-Infinity", Width::Single, Some(f64::NEG_INFINITY)),
+        ("NaN", Width::Single, Some(f64::NAN)),
+        ("", Width::Double, None),
+        ("abc", Width::Single, None),
+        ("0x1F", Width::Double, None),
+        ("1.5f", Width::Single, None),
+        ("1,5", Width::Double, None),
+        ("false", Width::Double, None),
+    ];
+    for (text, width, want) in cases {
+        let got = parse_float(text, *width);
+        match want {
+            Some(want) => {
+                let got = got.unwrap_or_else(|e| panic!("{text:?} {width:?}: {e}"));
+                assert!(same(got, *want), "{text:?} {width:?}: {got} != {want}");
+            }
+            None => assert_eq!(got, Err(ConvertError::NotFloat), "{text:?} {width:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_number_narrows_through_its_shortest_decimal() {
+    let cases: &[(f64, Width, f64)] = &[
+        (0.1, Width::Single, 0.1),
+        (0.1, Width::Double, 0.1),
+        (2.7, Width::Single, 2.7),
+        (1.000_000_01, Width::Single, 1.0),
+        (1e300, Width::Single, f64::INFINITY),
+        (-0.0, Width::Single, -0.0),
+        (f64::NAN, Width::Single, f64::NAN),
+    ];
+    for (value, width, want) in cases {
+        let got = narrow(*value, *width);
+        assert!(same(got, *want), "{value} {width:?}: {got} != {want}");
+    }
+}
+
+#[test]
+fn booleans_are_exact_words_in_any_case() {
+    use ConvertError::NotBoolean;
+    let cases: &[(&str, Result<bool, ConvertError>)] = &[
+        ("true", Ok(true)),
+        ("TRUE", Ok(true)),
+        ("True", Ok(true)),
+        ("false", Ok(false)),
+        ("FaLsE", Ok(false)),
+        (" true", Ok(true)),
+        ("false\t", Ok(false)),
+        ("true\n", Ok(true)),
+        ("\u{a0}true", Ok(true)),
+        ("tr ue", Err(NotBoolean)),
+        ("1", Err(NotBoolean)),
+        ("0", Err(NotBoolean)),
+        ("yes", Err(NotBoolean)),
+        ("t", Err(NotBoolean)),
+        ("", Err(NotBoolean)),
+        ("tru\u{e9}", Err(NotBoolean)),
+    ];
+    for (text, want) in cases {
+        assert_eq!(parse_bool(text), *want, "{text:?}");
+        // Java reads the same text with nothing trimmed.
+        let untrimmed = if text.trim() == *text {
+            *want
+        } else {
+            Err(NotBoolean)
+        };
+        assert_eq!(super::java::parse_bool(text), untrimmed, "java {text:?}");
+    }
+}
+
+#[test]
+fn ip_addresses_keep_their_trimmed_text() {
+    let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+    let cases: &[(&str, Option<(&str, IpAddr)>)] = &[
+        ("10.0.0.1", Some(("10.0.0.1", v4(10, 0, 0, 1)))),
+        (" 192.168.1.1\t", Some(("192.168.1.1", v4(192, 168, 1, 1)))),
+        ("::1", Some(("::1", IpAddr::V6(Ipv6Addr::LOCALHOST)))),
+        (
+            "2001:DB8::1",
+            Some((
+                "2001:DB8::1",
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+            )),
+        ),
+        (
+            "::ffff:10.0.0.1",
+            Some((
+                "::ffff:10.0.0.1",
+                IpAddr::V6(Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped()),
+            )),
+        ),
+        ("010.0.0.1", None),
+        ("10.0.0", None),
+        ("10.0.0.256", None),
+        ("fe80::1%eth0", None),
+        ("[::1]", None),
+        ("10.0.0.1:80", None),
+        ("host.example", None),
+        ("", None),
+    ];
+    for (text, want) in cases {
+        let got = parse_ip(text);
+        match want {
+            Some((span, addr)) => {
+                assert_eq!(
+                    got,
+                    Ok(IpText {
+                        text: span,
+                        addr: *addr
+                    }),
+                    "{text:?}"
+                );
+            }
+            None => assert_eq!(got, Err(ConvertError::NotIp), "{text:?}"),
+        }
+    }
+}
+
+#[test]
+fn floats_truncate_toward_zero_and_never_clamp() {
+    use ConvertError::{NotInteger, OutOfRange};
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the bounds as the f64s that hold them"
+    )]
+    let (top, past_u64) = (i64::MAX as f64, u64::MAX as f64);
+    let cases: &[(f64, Result<i64, ConvertError>)] = &[
+        (2.7, Ok(2)),
+        (-2.7, Ok(-2)),
+        (0.0, Ok(0)),
+        (-0.0, Ok(0)),
+        (9.2e18, Ok(9_200_000_000_000_000_000)),
+        (-9_223_372_036_854_775_808.0, Ok(i64::MIN)),
+        (top, Err(OutOfRange)),
+        (past_u64, Err(OutOfRange)),
+        (1e300, Err(OutOfRange)),
+        (-1e300, Err(OutOfRange)),
+        (f64::INFINITY, Err(OutOfRange)),
+        (f64::NEG_INFINITY, Err(OutOfRange)),
+        (f64::NAN, Err(NotInteger)),
+    ];
+    for (value, want) in cases {
+        assert_eq!(truncate(*value), *want, "{value}");
+    }
+}
+
+/// The convert tests in the transforms' `codegen_api.rs`, as grippo's calls.
+#[test]
+fn the_transforms_convert_cases_agree() {
+    assert_eq!(parse_int("0x1F"), Ok(31));
+    assert_eq!(["7", "8"].map(parse_int), [Ok(7), Ok(8)]);
+    assert!(
+        ["7", "not a number"]
+            .map(parse_int)
+            .iter()
+            .any(Result::is_err)
+    );
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "the JSON number as the f64 it reads as"
+    )]
+    let past = u64::MAX as f64;
+    assert!(truncate(past).is_err());
+    assert!(truncate(1e300).is_err());
+    assert_eq!(truncate(2.7), Ok(2));
+}
+
+proptest! {
+    #[test]
+    fn integers_agree_with_the_transforms(text in r"\s?[+-]?(0x)?[0-9a-fA-F]{0,20}\s?") {
+        prop_assert_eq!(parse_int(&text).ok(), consumer_int(&text));
+    }
+
+    #[test]
+    fn a_sign_after_the_hex_prefix_is_the_one_divergence(digits in "[0-9a-f]{1,15}", sign in "[+-]") {
+        let text = format!("0x{sign}{digits}");
+        prop_assert!(consumer_int(&text).is_some());
+        prop_assert_eq!(parse_int(&text), Err(ConvertError::NotInteger));
+    }
+
+    #[test]
+    fn short_decimals_agree_with_the_transforms(
+        text in r"-?[0-9]{1,4}(\.[0-9]{1,3})?(e-?[0-9]{1,2})?",
+        single in any::<bool>(),
+    ) {
+        let width = if single { Width::Single } else { Width::Double };
+        let want = consumer_float(&text, width).unwrap_or(f64::NAN);
+        let got = parse_float(&text, width).unwrap_or(f64::NAN);
+        prop_assert!(same(got, want), "{} {:?}: {} != {}", text, width, got, want);
+    }
+
+    #[test]
+    fn narrowing_matches_the_shortest_decimal_route(bits in any::<u32>()) {
+        let single = f32::from_bits(bits);
+        let want = single.to_string().parse::<f64>().unwrap_or(f64::NAN);
+        let got = narrow(f64::from(single), Width::Single);
+        prop_assert!(same(got, want), "{}: {} != {}", single, got, want);
+    }
+
+    #[test]
+    fn a_truncated_float_is_the_cast_when_in_range(value in -9.2e18_f64..9.2e18) {
+        #[allow(clippy::cast_possible_truncation, reason = "in range by the strategy")]
+        let want = value as i64;
+        prop_assert_eq!(truncate(value), Ok(want));
+    }
+}
+
+/// Each `convert` row Elasticsearch 9.2.2 was run on, and the Java readings
+/// around them. The default readings are unchanged.
+#[test]
+fn java_reads_as_elasticsearch_convert_does() {
+    use super::java;
+    use ConvertError::{NotFloat, NotInteger, NotIp, OutOfRange};
+    let ints: &[(&str, Result<i64, ConvertError>)] = &[
+        (" 443 ", Err(NotInteger)),
+        (" 0080 ", Err(NotInteger)),
+        (" 2", Err(NotInteger)),
+        ("-0x1F", Ok(-31)),
+        ("0x1F", Ok(31)),
+        ("0x3", Ok(3)),
+        ("0x-1F", Err(NotInteger)),
+        ("0x+1F", Err(NotInteger)),
+        ("0X1F", Err(NotInteger)),
+        ("+0x1F", Err(NotInteger)),
+        ("0x", Err(NotInteger)),
+        ("010", Ok(10)),
+        ("+5", Ok(5)),
+        ("1.9", Err(NotInteger)),
+        ("-1.9", Err(NotInteger)),
+        ("-9.223372036854776E18", Err(NotInteger)),
+        ("-0x8000000000000000", Ok(i64::MIN)),
+        ("0x7fffffffffffffff", Ok(i64::MAX)),
+        ("0x8000000000000000", Err(OutOfRange)),
+        ("-0x8000000000000001", Err(OutOfRange)),
+        ("9223372036854775808", Err(OutOfRange)),
+        ("12345678901234567890.1234567890", Err(NotInteger)),
+        ("99999999999999999999x", Err(NotInteger)),
+        ("0xfffffffffffffffffg", Err(NotInteger)),
+        ("", Err(NotInteger)),
+    ];
+    for (text, want) in ints {
+        assert_eq!(java::parse_int(text), *want, "{text:?}");
+    }
+    assert_eq!(parse_int(" 443 "), Ok(443), "the default still trims");
+
+    let floats: &[(&str, Width, Result<f64, ConvertError>)] = &[
+        ("inf", Width::Double, Err(NotFloat)),
+        ("nan", Width::Double, Err(NotFloat)),
+        ("-infinity", Width::Double, Err(NotFloat)),
+        ("NaN", Width::Double, Ok(f64::NAN)),
+        ("-NaN", Width::Double, Ok(f64::NAN)),
+        ("Infinity", Width::Double, Ok(f64::INFINITY)),
+        ("-Infinity", Width::Single, Ok(f64::NEG_INFINITY)),
+        ("1e40", Width::Single, Ok(f64::INFINITY)),
+        ("1e40", Width::Double, Ok(1e40)),
+        (" 1.5\t", Width::Double, Ok(1.5)),
+        ("\u{a0}1.5", Width::Double, Err(NotFloat)),
+        ("1.5f", Width::Single, Ok(1.5)),
+        ("2D", Width::Double, Ok(2.0)),
+        ("1.5ff", Width::Double, Err(NotFloat)),
+        ("NaNd", Width::Double, Err(NotFloat)),
+        ("f", Width::Double, Err(NotFloat)),
+        ("0x1p3", Width::Double, Err(NotFloat)),
+        (
+            "1.000000059604644775390625000000000001",
+            Width::Single,
+            Ok(1.000_000_1),
+        ),
+    ];
+    for (text, width, want) in floats {
+        let got = java::parse_float(text, *width);
+        match (got, want) {
+            (Ok(a), Ok(b)) => assert!(same(a, *b), "{text:?} {width:?}: {a} against {b}"),
+            (got, want) => assert_eq!(got, *want, "{text:?} {width:?}"),
+        }
+    }
+
+    let zoned = java::parse_ip("fe80::1%eth0").unwrap();
+    assert_eq!(zoned.text, "fe80::1%eth0");
+    assert_eq!(
+        zoned.addr,
+        IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1))
+    );
+    assert_eq!(
+        java::parse_ip("10.0.0.1").map(|ip| ip.addr),
+        Ok(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)))
+    );
+    for text in [
+        " 10.0.0.1",
+        "10.0.0.1 ",
+        " 10.0.0.1 ",
+        "10.0.0.1%eth0",
+        "fe80::1%",
+        "010.0.0.1",
+    ] {
+        assert_eq!(java::parse_ip(text), Err(NotIp), "{text:?}");
+    }
+}
+
+/// A typed value converts as the text it prints would, where that text is a
+/// whole number, a float or a boolean, and a string is read as text.
+#[test]
+fn a_typed_value_converts_as_its_text_does() {
+    use crate::sub::core::Value;
+    use ConvertError::{NotBoolean, NotFloat, NotInteger, NotIp, OutOfRange};
+
+    let int = |v: Value<'_>| super::int(&v);
+    assert_eq!(int(Value::Int(-7)), Ok(-7));
+    assert_eq!(int(Value::UInt(7)), Ok(7));
+    assert_eq!(int(Value::UInt(u64::MAX)), Err(OutOfRange));
+    assert_eq!(int(Value::Str(" 0x1F ".into())), Ok(31));
+    assert_eq!(int(Value::Str("1.0".into())), Err(NotInteger));
+    for v in [Value::Float(1.0), Value::Bool(true), Value::Null] {
+        assert_eq!(int(v), Err(NotInteger));
+    }
+
+    let float = |v: Value<'_>, w| super::float(&v, w);
+    assert_eq!(float(Value::Int(3), Width::Double), Ok(3.0));
+    assert_eq!(
+        float(Value::UInt(u64::MAX), Width::Double),
+        Ok(18_446_744_073_709_551_616.0)
+    );
+    assert_eq!(
+        float(Value::Float(0.1), Width::Single),
+        Ok(narrow(0.1, Width::Single))
+    );
+    assert_eq!(float(Value::Str("1e3".into()), Width::Double), Ok(1000.0));
+    assert_eq!(float(Value::Str("x".into()), Width::Double), Err(NotFloat));
+    assert_eq!(float(Value::Bool(false), Width::Double), Err(NotFloat));
+
+    let bool = |v: Value<'_>| super::bool(&v);
+    assert_eq!(bool(Value::Bool(false)), Ok(false));
+    assert_eq!(bool(Value::Str(" TRUE ".into())), Ok(true));
+    assert_eq!(bool(Value::Int(1)), Err(NotBoolean));
+
+    let text = Value::Str(" 10.0.0.1 ".into());
+    let ip = super::ip(&text).unwrap();
+    assert_eq!(
+        (ip.text, ip.addr),
+        ("10.0.0.1", "10.0.0.1".parse().unwrap())
+    );
+    assert_eq!(super::ip(&Value::Int(1)), Err(NotIp));
+
+    // A string takes the text path, so its answer is the text reader's.
+    for text in ["12", "-0x1", "9223372036854775808", "1.5", ""] {
+        assert_eq!(int(Value::Str(text.into())), parse_int(text), "{text:?}");
+    }
+}
+
+/// A whole number held at single precision is rounded once, as the text of it
+/// is. Past 2^53 a round through a double first moves a number across an
+/// `f32` midpoint, where these sit one past it.
+#[test]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "the round through a double is the case the test holds out"
+)]
+fn a_whole_number_at_single_width_rounds_once() {
+    use crate::sub::core::Value;
+
+    let past_midpoint = (1_u64 << 60) + (1 << 36) + 1;
+    let cases: &[u64] = &[
+        past_midpoint,
+        (1 << 62) + (1 << 38) + 1,
+        (1 << 53) + 1,
+        (1 << 24) + 1,
+        u64::MAX,
+        7,
+    ];
+    for &n in cases {
+        let want = parse_float(&n.to_string(), Width::Single);
+        assert_eq!(super::float(&Value::UInt(n), Width::Single), want, "{n}");
+        if let Ok(signed) = i64::try_from(n) {
+            assert_eq!(
+                super::float(&Value::Int(signed), Width::Single),
+                want,
+                "{n}"
+            );
+            let negative = parse_float(&(-signed).to_string(), Width::Single);
+            assert_eq!(
+                super::float(&Value::Int(-signed), Width::Single),
+                negative,
+                "-{n}"
+            );
+        }
+    }
+    // The one that a double rounds across the midpoint.
+    let through_a_double = narrow(past_midpoint as f64, Width::Single);
+    assert_ne!(
+        through_a_double,
+        parse_float(&past_midpoint.to_string(), Width::Single).unwrap()
+    );
+}

@@ -1,0 +1,244 @@
+// Project:   grippo
+// File:      crates/grippo/examples/instr_w6.rs
+// Purpose:   W6, a binary source: msgpack and OTLP protobuf records into typed rows and into Fields
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! Binary records as a loader or a filter reads them. The corpus holds the JSON
+//! twins of both, so the records are built from it at setup:
+//!
+//! - `msgpack`: each flat JSON record W1 reads, written as `MessagePack`.
+//! - `otlp`: each log record of the OTLP/JSON logs and events examples, written as
+//!   protobuf with its ids as the bytes their hex spells, and framed out of its
+//!   export as a receiver does. The built-in OTLP schema holds logs alone.
+//!
+//! Each source runs two sinks:
+//!
+//! - `typed`: a typed row as dfe-loader holds one, from a schema read off the
+//!   records.
+//! - `fields`: a reused `Fields`, then one numeric filter over it, `int(column) >`
+//!   the column's median, on the first integer column that reads as a CEL path.
+//!
+//! Run `instr_w6 otlp-typed 20000` under `perf stat -e instructions:u`, or
+//! `scripts/bench_optimised.py --instructions instr_w6`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a workload that fails to build is a bench bug"
+)]
+
+use grippo_testkit::corpus;
+#[path = "common/instr.rs"]
+mod instr;
+#[path = "../benches/common/sinks.rs"]
+mod sinks;
+
+use std::process::ExitCode;
+use std::time::Instant;
+
+use base64::Engine;
+use grippo::convert;
+use grippo::expr::{Outcome, Program};
+use grippo::format::msgpack::Msgpack;
+use grippo::format::ndjson::Ndjson;
+use grippo::format::protobuf::Protobuf;
+use grippo::framing::otlp_pool;
+use grippo::framing::{FrameState, FramingConfig, FramingPlan};
+use grippo::parse::{Fields, Parser};
+use instr::{Arm, Iteration};
+use prost::Message;
+use prost_reflect::DynamicMessage;
+use sinks::{Kind, RowSink, Schema};
+
+/// A JSON value as the `MessagePack` value that spells it.
+fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
+    use serde_json::Value;
+    match value {
+        Value::Null => rmpv::Value::Nil,
+        Value::Bool(b) => rmpv::Value::Boolean(*b),
+        Value::Number(n) => n.as_i64().map_or_else(
+            || {
+                n.as_u64().map_or_else(
+                    || rmpv::Value::F64(n.as_f64().unwrap_or(0.0)),
+                    rmpv::Value::from,
+                )
+            },
+            rmpv::Value::from,
+        ),
+        Value::String(s) => rmpv::Value::String(s.clone().into()),
+        Value::Array(a) => rmpv::Value::Array(a.iter().map(msgpack_of).collect()),
+        Value::Object(o) => rmpv::Value::Map(
+            o.iter()
+                .map(|(k, v)| (rmpv::Value::String(k.clone().into()), msgpack_of(v)))
+                .collect(),
+        ),
+    }
+}
+
+/// Each flat JSON record of the corpus with 12 to 20 fields, as `MessagePack`.
+fn msgpack_records() -> Vec<Vec<u8>> {
+    let ndjson = Ndjson::new();
+    let mut out = Vec::new();
+    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        let mut fields = Fields::new();
+        if ndjson.parse(r.bytes, &mut fields).is_err() {
+            return;
+        }
+        let flat = !fields.iter().any(|(name, _)| name.contains('.'));
+        if !flat || !(12..=20).contains(&fields.len()) {
+            return;
+        }
+        let value: serde_json::Value = serde_json::from_slice(r.bytes).unwrap();
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &msgpack_of(&value)).unwrap();
+        out.push(bytes);
+    });
+    assert!(!out.is_empty(), "the corpus has no flat JSON record");
+    out
+}
+
+/// An OTLP/JSON logs export as protobuf `LogsData`: its hex ids as the bytes they
+/// spell.
+fn otlp_wire(json: &str) -> Vec<u8> {
+    let ids = regex::Regex::new(r#""(traceId|spanId|parentSpanId)":\s*"([0-9a-fA-F]*)""#).unwrap();
+    let proto_json = ids.replace_all(json, |c: &regex::Captures<'_>| {
+        let bytes: Vec<u8> = (0..c[2].len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&c[2][i..i + 2], 16).unwrap())
+            .collect();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        format!(r#""{}":"{b64}""#, &c[1])
+    });
+    let descriptor = otlp_pool()
+        .get_message_by_name("opentelemetry.proto.logs.v1.LogsData")
+        .unwrap();
+    let mut de = serde_json::Deserializer::from_str(&proto_json);
+    DynamicMessage::deserialize(descriptor, &mut de)
+        .unwrap()
+        .encode_to_vec()
+}
+
+/// Each log record of the corpus's OTLP logs and events examples, as the
+/// protobuf frame a receiver cuts it into.
+fn otlp_records() -> Vec<Vec<u8>> {
+    let plan = FramingPlan::new(FramingConfig::OtlpProtobuf).unwrap();
+    let mut out = Vec::new();
+    for tag in ["otlp-logs", "otlp-events"] {
+        corpus::for_each_record(tag, |r| {
+            let wire = otlp_wire(std::str::from_utf8(r.bytes).unwrap());
+            let mut frames = Vec::new();
+            plan.frame(
+                &wire,
+                &mut FrameState::default(),
+                Instant::now(),
+                &mut frames,
+            )
+            .unwrap();
+            out.extend(frames.into_iter().map(|f| f.bytes.into_owned()));
+        });
+    }
+    assert!(!out.is_empty(), "the corpus has no OTLP log record");
+    out
+}
+
+/// Whether `name` reads as a CEL path: identifiers joined by dots.
+fn is_path(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            part.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+}
+
+/// The numeric filter: `int(column) >` the column's median, on the first
+/// integer column of the schema that reads as a path.
+fn numeric_filter(parsed: &[Fields<'_>], schema: &Schema) -> Program {
+    let mut names: Vec<&str> = parsed
+        .iter()
+        .flat_map(|f| f.iter().map(|(n, _)| n))
+        .filter(|n| is_path(n) && schema.kind(n) == Kind::Int)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let column = names.first().expect("the records have an integer column");
+    let mut values: Vec<i64> = parsed
+        .iter()
+        .filter_map(|f| f.get(column))
+        .filter_map(|v| convert::parse_int(std::str::from_utf8(&v.bytes).ok()?).ok())
+        .collect();
+    values.sort_unstable();
+    let median = values[values.len() / 2];
+    Program::compile(&format!("int({column}) > {median}")).unwrap()
+}
+
+/// A source's records and the parser that reads each.
+fn source(name: &str) -> (Vec<Vec<u8>>, Vec<Box<dyn Parser>>) {
+    if name == "msgpack" {
+        let records = msgpack_records();
+        let parsers = records
+            .iter()
+            .map(|_| Box::new(Msgpack::new()) as Box<dyn Parser>)
+            .collect();
+        (records, parsers)
+    } else {
+        let records = otlp_records();
+        let parsers = records
+            .iter()
+            .map(|_| {
+                let parser = Protobuf::otlp("opentelemetry.proto.logs.v1.LogRecord").unwrap();
+                Box::new(parser) as Box<dyn Parser>
+            })
+            .collect();
+        (records, parsers)
+    }
+}
+
+fn arm(name: &'static str, sink: &'static str) -> Arm {
+    Arm::new(format!("{name}-{sink}"), move || {
+        let (records, parsers) = source(name);
+        eprintln!("instr_w6 {name}: {} records", records.len());
+        let parsed: Vec<Fields<'_>> = records
+            .iter()
+            .zip(&parsers)
+            .map(|(bytes, parser)| {
+                let mut f = Fields::new();
+                parser.parse(bytes, &mut f).unwrap();
+                f
+            })
+            .collect();
+        let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
+        let filter = numeric_filter(&parsed, schema);
+        drop(parsed);
+        let n = records.len();
+        let iteration: Iteration = if sink == "typed" {
+            let mut out = RowSink::new(schema);
+            Box::new(move |i: usize| {
+                parsers[i % n].parse(&records[i % n], &mut out).unwrap();
+                out.end_row();
+                out.held() as u64
+            })
+        } else {
+            Box::new(move |i: usize| {
+                let mut fields = Fields::new();
+                parsers[i % n].parse(&records[i % n], &mut fields).unwrap();
+                fields.len() as u64 + u64::from(filter.eval_record(&fields) == Outcome::True)
+            })
+        };
+        iteration
+    })
+}
+
+fn main() -> ExitCode {
+    let arms: Vec<Arm> = ["msgpack", "otlp"]
+        .into_iter()
+        .flat_map(|name| {
+            ["typed", "fields"]
+                .into_iter()
+                .map(move |sink| arm(name, sink))
+        })
+        .collect();
+    instr::run("instr_w6", &arms)
+}

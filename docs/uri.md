@@ -1,0 +1,78 @@
+# URIs
+
+URI references split into parts, the Java reading of them, and percent-decoding. Every part is a span of the text, and nothing allocates unless an escape is decoded.
+
+| Module | Feature | Source | Entry point |
+| --- | --- | --- | --- |
+| `grippo::uri` | `uri` | `crates/grippo/src/sub/text/uri/mod.rs` | `split(text)`, `extension(path)` |
+| `grippo::uri::java` | `uri` | `crates/grippo/src/sub/text/uri/java.rs` | `parts(text)` |
+| `grippo::uri::percent` | `uri` | `crates/grippo/src/sub/text/uri/percent.rs` | `decode(text, mode)` |
+
+```rust
+use grippo::uri::java::{parts, Reading};
+use grippo::uri::extension;
+
+let p = parts("https://u@ex.com:8443/a/b.php?q=1#f").unwrap();
+assert_eq!(p.reading, Reading::Uri);
+assert_eq!((p.scheme, p.username(), p.host, p.port), (Some("https"), Some("u"), Some("ex.com"), Some(8443)));
+assert_eq!(p.decoded_path().as_deref().and_then(extension), Some("php"));
+assert!(parts("89.160.20.156:8080/maf.html").is_none());
+```
+
+`split` is RFC 3986's generic split with nothing checked: scheme, user info, host, port, path, query and fragment. Any text splits, and a bare host or a relative reference comes back as a path. `host` is `Some` whenever there's a `//` authority, even an empty one. A colon starts the port only after a bracketed host's closing bracket.
+
+`extension` is the text after the last dot of a path's last segment. A path with no `/` has none, so `subdomain.domain.tld` has no extension.
+
+## The Java reading
+
+`java::parts` reads a reference the way `java.net.URI` does and falls back to `java.net.URL` where `URI` throws. `None` means both throw, or the text is empty. `reading` says which parser took it.
+
+| Input | reading | Parts |
+| --- | --- | --- |
+| `/config/` | Uri | path `/config/` |
+| `subdomain.domain.tld` | Uri | path `subdomain.domain.tld` |
+| `https://bob:hunter2@example.com:8443/a?b=1#c` | Uri | every part, port 8443 |
+| `http://010.1.1.1/a` | Uri | host `010.1.1.1` |
+| `http://my_host.example.com/a` | Uri | no host, path `/a` |
+| `mongodb://m1:27017,m2:27018/?replicaSet=rs0` | Uri | scheme, path `/`, query, no host or port |
+| `http://example.com:80-/a` | Uri | no host or port, path `/a` |
+| `http://[fe80::1%25eth0]/a` | Uri | host `[fe80::1%25eth0]` |
+| `http://example.com/admin/..%2F..%2Ffile` | Uri | path decoded to `/admin/../../file` |
+| `blob:chrome-extension://abcdef/1234` | Opaque | scheme only |
+| `http://h/a b` | Url | path `/a b` |
+| `http://example.com/a[1]?q=x%20y` | Url | query `q=x%20y`, not decoded |
+| `"https:// "` | Url | scheme, empty path, no host |
+| `89.160.20.156:8080/maf.html` | none | |
+| `"http://h:80-/ "` | none | |
+
+A quoted input ends in a space, and the quotes aren't part of it.
+
+The `URI` rules:
+
+- Every character is in RFC 2396's legal set, or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket, where the query does.
+- The first colon before any `/`, `?` or `#` has a scheme name in front of it.
+- A bracket in the authority is legal only as a host's IPv6 literal.
+- The authority is server-based when its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal, and its port is digits only. Otherwise it's a registry authority, which has no host or port. User info is reported either way.
+- A scheme whose remainder doesn't start with `/` is opaque: only the scheme and fragment are set.
+
+The `URL` fallback reads the text with characters at or below a space trimmed off both ends. It needs one of `http`, `https`, `file`, `ftp`, `jar` or `mailto`, a bracketed host that is an IPv6 address, and a port that is empty or digits. It takes any non-empty host as written.
+
+The path is `Some("")` where an authority has no path, and `None` where neither is there. `port` is set only where it reads as a `u32`.
+
+`decoded_path` and `decoded_query` return what `getPath` and `getQuery` return: decoded once under `Reading::Uri`, with bad UTF-8 as U+FFFD, and as written under `Reading::Url`. They borrow when there's no escape. The raw spans are `path` and `query`.
+
+## Percent-decoding
+
+`percent::decode` takes a `Mode` with three settings: what `+` decodes to, what a `%` without two hex digits does, and what decoded bytes that aren't UTF-8 do. `%XX` takes exactly two hex digits, so `%+5` is a bad escape. It returns borrowed text when nothing changes.
+
+| Input | `Mode::FORM` | `Mode::URI` | `Mode::LENIENT` |
+| --- | --- | --- | --- |
+| `a+b` | `a b` | `a+b` | `a+b` |
+| `a%20b` | `a b` | `a b` | `a b` |
+| `%C3%A9` | U+00E9 | U+00E9 | U+00E9 |
+| `100%` | `BadEscape { at: 3 }` | `BadEscape { at: 3 }` | `100%` |
+| `%+5` | `BadEscape { at: 0 }` | `BadEscape { at: 0 }` | `%+5` |
+| `%FF` | U+FFFD | U+FFFD | U+FFFD |
+| `abc` | borrowed | borrowed | borrowed |
+
+`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails: a bad escape stays as written. Any other mix is a `Mode` literal: `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.

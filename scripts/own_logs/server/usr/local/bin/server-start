@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Starts each service, rsyslog first so nothing logs to a missing socket.
+set -euo pipefail
+rsyslogd
+sleep 1
+cron
+/usr/sbin/sshd
+named -u bind
+dovecot
+postfix start
+vsftpd /etc/vsftpd.conf &
+logger -t ownserver "services started"
+exec sleep infinity

@@ -1,0 +1,6 @@
+# Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
+# BIND logging timestamp: `dd-Mon-yyyy hh:mm:ss.mmm`.
+BIND9_TIMESTAMP %{MONTHDAY}-%{MONTH}-%{YEAR} %{TIME}
+
+# BIND query log (category queries): `client [@0xaddr] ip#port (qname): [view name: ]query: qname class type flags (local-ip)`. The flags are one token such as `+E(0)`.
+BIND9 %{BIND9_TIMESTAMP:timestamp} queries: %{LOGLEVEL:loglevel}: client(?: @0x[0-9A-Fa-f]+)? %{IP:clientip}#%{POSINT:clientport} \(%{DATA:query}\): (?:view %{NOTSPACE}: )?query: %{NOTSPACE:query} %{NOTSPACE:queryclass} %{NOTSPACE:querytype} %{NOTSPACE:queryflags} \(%{IP:dns}\)

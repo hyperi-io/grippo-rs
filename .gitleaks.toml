@@ -1,0 +1,16 @@
+# Project gitleaks allowlist: https://github.com/gitleaks/gitleaks#configuration
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test data made of fake secrets"
+paths = [
+    '''tests/fixtures/scrub/gitleaks_vectors\.json''', # gitleaks' own true and false positive vectors
+    '''tests/corpus/''', # third-party sample data, kept as published
+    '''src/decode/text_tests\.rs''', # gitleaks' own aws-access-token true positive, hidden in an -EncodedCommand
+    '''crates/grippo/src/up_tests/decode_scrub\.rs''', # the same key, where the test lives in the workspace
+]
+regexes = [
+    '''q8f3k2l9m1n4b7v6''', # the fake quoted cookie token in the scrub field tests
+]

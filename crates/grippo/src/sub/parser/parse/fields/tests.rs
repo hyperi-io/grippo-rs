@@ -1,0 +1,536 @@
+//! Where `Fields` keeps each value, and what open, close, rollback, set,
+//! rename and retain leave behind. The corpus reference in the record module holds
+//! the reads to the record this one replaced.
+
+use std::borrow::Cow;
+
+use proptest::prelude::*;
+
+use super::*;
+
+fn rows<'f>(fields: &'f Fields<'_>) -> Vec<(&'f str, &'f [u8], Hint)> {
+    (0..fields.len())
+        .filter_map(|i| Some((fields.name_at(i)?, fields.bytes_at(i)?, fields.hint_at(i)?)))
+        .collect()
+}
+
+#[test]
+fn a_value_is_kept_in_the_input_the_arena_or_as_a_far_borrow() {
+    let input = b"host=web01 msg=hello";
+    let far = vec![b'x'; 100];
+    let near = b"short";
+    let mut fields = FieldBuffers::new().open(input);
+    fields.field("host", FieldValue::borrowed(&input[5..10], Hint::Text));
+    fields.field("far", FieldValue::borrowed(&far, Hint::Text));
+    fields.field("near", FieldValue::borrowed(near, Hint::Text));
+    fields.field("owned", FieldValue::owned(b"made".to_vec(), Hint::Text));
+    fields.field_copy("copied", b"lent for a call", Hint::Text);
+    assert_eq!(fields.span_at(0), Some(5..10));
+    assert_eq!(fields.span_at(1), None);
+    assert!(std::ptr::eq(fields.bytes_at(1).unwrap(), far.as_slice()));
+    assert!(std::ptr::eq(fields.bytes_at(2).unwrap(), near.as_slice()));
+    let owned = fields.bytes_at(3).unwrap().as_ptr_range();
+    let copied = fields.bytes_at(4).unwrap().as_ptr();
+    assert_eq!(owned.end, copied, "both copies sit in the one arena");
+    let lent: Vec<bool> = (0..fields.len()).map(|i| fields.lent_at(i)).collect();
+    assert_eq!(lent, [true, true, true, false, false]);
+    assert_eq!(
+        rows(&fields),
+        [
+            ("host", &b"web01"[..], Hint::Text),
+            ("far", &far[..], Hint::Text),
+            ("near", &near[..], Hint::Text),
+            ("owned", &b"made"[..], Hint::Text),
+            ("copied", &b"lent for a call"[..], Hint::Text),
+        ]
+    );
+}
+
+#[test]
+fn a_prefix_joins_the_name_and_drops_the_dot_before_a_quoted_key() {
+    let mut fields = Fields::new();
+    fields.push_prefix("labels.");
+    fields.field(r#"["app.kind"]"#, FieldValue::borrowed(b"web", Hint::Text));
+    fields.field("plain", FieldValue::borrowed(b"x", Hint::Text));
+    fields.pop_prefix();
+    fields.field("after", FieldValue::borrowed(b"y", Hint::Text));
+    let names: Vec<&str> = fields.iter().map(|(n, _)| n).collect();
+    assert_eq!(names, [r#"labels["app.kind"]"#, "labels.plain", "after"]);
+}
+
+#[test]
+fn a_number_is_its_text_and_the_number_beside_it() {
+    let mut fields = Fields::new();
+    fields.number("i", Number::Int(-7));
+    fields.field("t", FieldValue::borrowed(b"7", Hint::Int));
+    fields.number("f", Number::Float(1.0));
+    fields.number("u", Number::UInt(u64::MAX));
+    assert_eq!(
+        rows(&fields),
+        [
+            ("i", &b"-7"[..], Hint::Int),
+            ("t", &b"7"[..], Hint::Int),
+            ("f", &b"1.0"[..], Hint::Float),
+            ("u", &b"18446744073709551615"[..], Hint::Int),
+        ]
+    );
+    let numbers: Vec<Option<Number>> = (0..4).map(|i| fields.number_at(i)).collect();
+    assert_eq!(
+        numbers,
+        [
+            Some(Number::Int(-7)),
+            None,
+            Some(Number::Float(1.0)),
+            Some(Number::UInt(u64::MAX))
+        ]
+    );
+    fields.set(0, b"masked", Hint::Text);
+    assert_eq!(fields.number_at(0), None, "a set value is text");
+    assert_eq!(fields.number_at(2), Some(Number::Float(1.0)));
+}
+
+/// A rollback to every mark, with values in every home and a set value past
+/// later ones in the arena, keeps every byte a kept field reads.
+#[test]
+fn a_rollback_cuts_back_to_the_mark_and_no_further() {
+    let input = b"a=1 b=22 c=333";
+    let far = vec![b'f'; 67];
+    let build = || {
+        let mut f = FieldBuffers::new().open(input);
+        f.field("a", FieldValue::borrowed(&input[2..3], Hint::Int));
+        f.field("far", FieldValue::borrowed(&far, Hint::Text));
+        f.field(
+            "arena",
+            FieldValue::owned(b"rewritten".to_vec(), Hint::Text),
+        );
+        f.number("n", Number::Int(42));
+        f.field("far2", FieldValue::borrowed(&far[1..], Hint::Text));
+        f.field("c", FieldValue::borrowed(&input[11..14], Hint::Int));
+        f
+    };
+    let full = build();
+    for keep in 0..=full.len() {
+        for set_first in [false, true] {
+            let mut f = build();
+            if set_first {
+                f.set(0, b"set past the rest", Hint::Text);
+            }
+            let before: Vec<(String, Vec<u8>, Hint)> = rows(&f)[..keep]
+                .iter()
+                .map(|&(n, b, h)| (n.to_owned(), b.to_vec(), h))
+                .collect();
+            let mark = SinkMark(keep);
+            f.rollback(mark);
+            assert_eq!(f.mark(), mark);
+            f.field("z", FieldValue::owned(b"after".to_vec(), Hint::Text));
+            f.number("y", Number::Int(9));
+            let after: Vec<(String, Vec<u8>, Hint)> = rows(&f)
+                .iter()
+                .map(|&(n, b, h)| (n.to_owned(), b.to_vec(), h))
+                .collect();
+            assert_eq!(&after[..keep], &before[..], "keep {keep}, set {set_first}");
+            assert_eq!(after.len(), keep + 2);
+            assert_eq!(f.number_at(keep + 1), Some(Number::Int(9)));
+            let natives = (0..keep).filter(|&i| f.number_at(i).is_some()).count();
+            assert_eq!(natives, usize::from(keep > 3), "keep {keep}");
+        }
+    }
+}
+
+#[test]
+fn a_rename_moves_the_names_after_it() {
+    let cases: &[(&[(usize, &str)], [&str; 3])] = &[
+        (
+            &[(1, "a much longer name"), (0, ""), (9, "past the end")],
+            ["", "a much longer name", "ccc"],
+        ),
+        (&[(2, "c")], ["a", "bb", "c"]),
+        (&[(2, "")], ["a", "bb", ""]),
+        (&[(1, ""), (2, "")], ["a", "", ""]),
+        (&[(2, "longer than ccc")], ["a", "bb", "longer than ccc"]),
+    ];
+    for (renames, want) in cases {
+        let mut fields = Fields::new();
+        for name in ["a", "bb", "ccc"] {
+            fields.field(name, FieldValue::borrowed(b"v", Hint::Text));
+        }
+        for &(i, name) in *renames {
+            fields.rename(i, name);
+        }
+        let names: Vec<&str> = fields.iter().map(|(n, _)| n).collect();
+        assert_eq!(names, want, "{renames:?}");
+        fields.field("d", FieldValue::borrowed(b"v", Hint::Text));
+        assert_eq!(fields.name_at(3), Some("d"), "{renames:?}");
+    }
+}
+
+#[test]
+fn retain_keeps_names_values_and_numbers_in_step() {
+    let input = b"0123456789";
+    let mut fields = FieldBuffers::new().open(input);
+    fields.field("drop.a", FieldValue::borrowed(&input[0..2], Hint::Text));
+    fields.number("keep.n", Number::Int(5));
+    fields.number("drop.n", Number::Int(6));
+    fields.field("keep.s", FieldValue::borrowed(&input[4..9], Hint::Text));
+    fields.number("keep.m", Number::Float(2.5));
+    fields.retain(|name, _| name.starts_with("keep."));
+    assert_eq!(
+        rows(&fields),
+        [
+            ("keep.n", &b"5"[..], Hint::Int),
+            ("keep.s", &b"45678"[..], Hint::Text),
+            ("keep.m", &b"2.5"[..], Hint::Float),
+        ]
+    );
+    let numbers: Vec<Option<Number>> = (0..3).map(|i| fields.number_at(i)).collect();
+    assert_eq!(
+        numbers,
+        [Some(Number::Int(5)), None, Some(Number::Float(2.5))]
+    );
+    assert_eq!(fields.span_at(1), Some(4..9));
+}
+
+/// Buffers moved from record to record keep their room, and a record opened
+/// on them holds nothing of the one before.
+#[test]
+fn closed_buffers_open_empty_with_their_room_kept() {
+    let mut buffers = FieldBuffers::new();
+    let far = vec![b'z'; 128];
+    let mut room = None;
+    for round in 0..4 {
+        let line = format!("k{round}=v{round}");
+        let mut fields = buffers.open(line.as_bytes());
+        assert!(fields.is_empty(), "round {round}");
+        fields.push_prefix("p.");
+        fields.field("k", FieldValue::borrowed(&line.as_bytes()[3..], Hint::Text));
+        fields.field("far", FieldValue::borrowed(&far, Hint::Text));
+        fields.field("own", FieldValue::owned(vec![b'o'; 300], Hint::Text));
+        fields.number("n", Number::Int(round));
+        assert_eq!(fields.name_at(0), Some("p.k"));
+        assert_eq!(fields.bytes_at(0), Some(format!("v{round}").as_bytes()));
+        buffers = fields.close();
+        let now = (
+            buffers.names.capacity(),
+            buffers.arena.capacity(),
+            buffers.values.capacity(),
+            buffers.far.capacity(),
+        );
+        assert!(now.3 > 0, "the far list's room comes back");
+        if let Some(before) = room {
+            assert_eq!(now, before, "round {round} grew no buffer");
+        }
+        room = Some(now);
+        assert!(buffers.names.is_empty() && buffers.prefixes.current().is_empty());
+    }
+}
+
+#[test]
+fn text_over_a_str_input_slices_it_and_any_other_is_checked() {
+    let input = "naïve=über";
+    let mut fields = FieldBuffers::new().open_str(input);
+    fields.field(
+        "a",
+        FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
+    );
+    // A span that cuts a character in two isn't text.
+    fields.field(
+        "cut",
+        FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
+    );
+    fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
+    assert_eq!(fields.text_at(0), Some(Ok("über")));
+    assert!(matches!(fields.text_at(1), Some(Err(_))));
+    assert!(matches!(fields.text_at(2), Some(Err(_))));
+    assert_eq!(fields.text_at(3), None);
+}
+
+#[test]
+fn into_owned_copies_every_borrow_and_reads_the_same() {
+    let input = b"one two";
+    let far = vec![b'f'; 64];
+    let mut fields = FieldBuffers::new().open(input);
+    fields.field("a", FieldValue::borrowed(&input[..3], Hint::Text));
+    fields.field("b", FieldValue::borrowed(&far, Hint::Json));
+    fields.number("n", Number::Int(1));
+    let want: Vec<(String, Vec<u8>, Hint)> = rows(&fields)
+        .iter()
+        .map(|&(n, b, h)| (n.to_owned(), b.to_vec(), h))
+        .collect();
+    let owned: Fields<'static> = fields.clone().into_owned();
+    drop(far);
+    let got: Vec<(String, Vec<u8>, Hint)> = rows(&owned)
+        .iter()
+        .map(|&(n, b, h)| (n.to_owned(), b.to_vec(), h))
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(owned.span_at(0), None);
+    assert_eq!(owned.number_at(2), Some(Number::Int(1)));
+    assert!(owned.lent_at(0));
+}
+
+/// A record written into another sink gives it what the first held: input
+/// spans lent, a number as a number, the rest copied.
+#[test]
+fn write_to_hands_each_field_on_as_it_was_kept() {
+    let input = b"lent";
+    let mut fields = FieldBuffers::new().open(input);
+    fields.field("a", FieldValue::borrowed(input, Hint::Text));
+    fields.field("b", FieldValue::owned(b"made".to_vec(), Hint::Text));
+    fields.number("n", Number::Float(0.5));
+    let mut out = FieldBuffers::new().open(input);
+    out.push_prefix("p.");
+    fields.write_to(&mut out);
+    assert_eq!(
+        rows(&out),
+        [
+            ("p.a", &b"lent"[..], Hint::Text),
+            ("p.b", &b"made"[..], Hint::Text),
+            ("p.n", &b"0.5"[..], Hint::Float),
+        ]
+    );
+    assert_eq!(out.span_at(0), Some(0..4));
+    assert_eq!(out.number_at(2), Some(Number::Float(0.5)));
+    assert!(!out.lent_at(1));
+}
+
+#[test]
+fn get_and_get_all_read_by_full_name_and_equality_ignores_where_bytes_are() {
+    let input = b"x y";
+    let mut a = FieldBuffers::new().open(input);
+    let mut b = Fields::new();
+    for f in [&mut a, &mut b] {
+        f.field("t", FieldValue::borrowed(&input[..1], Hint::Text));
+        f.field("t", FieldValue::borrowed(&input[2..], Hint::Text));
+    }
+    assert_eq!(a, b);
+    assert_eq!(a.get("t").map(|v| v.bytes), Some(Cow::Borrowed(&b"x"[..])));
+    let all: Vec<Vec<u8>> = a.get_all("t").map(|v| v.bytes.into_owned()).collect();
+    assert_eq!(all, [b"x".to_vec(), b"y".to_vec()]);
+    assert!(a.get("u").is_none());
+    b.set(1, b"z", Hint::Text);
+    assert_ne!(a, b);
+    assert_eq!(format!("{b:?}").matches("\"t\"").count(), 2);
+}
+
+fn name_work() -> usize {
+    NAME_WORK.with(std::cell::Cell::get)
+}
+
+#[test]
+fn rename_each_renames_in_one_pass_and_a_same_length_name_in_place() {
+    let mut fields = Fields::new();
+    for name in ["a", "bb", "ccc", "dddd"] {
+        fields.field(name, FieldValue::borrowed(b"v", Hint::Text));
+    }
+    let before = name_work();
+    fields.rename_each(|i, name| (i % 2 == 1).then(|| name.to_uppercase()));
+    assert_eq!(
+        name_work() - before,
+        6,
+        "only the two new names are written"
+    );
+    fields.rename_each(|i, _| match i {
+        0 => Some("a much longer name"),
+        2 => Some(""),
+        _ => None,
+    });
+    let names: Vec<&str> = fields.names().collect();
+    assert_eq!(names, ["a much longer name", "BB", "", "DDDD"]);
+    fields.field("e", FieldValue::borrowed(b"v", Hint::Text));
+    assert_eq!(fields.name_at(4), Some("e"));
+}
+
+/// Renaming a tenth of the fields does about ten times the work for ten times
+/// the fields, where renaming them one at a time does about a hundred.
+#[test]
+fn renaming_many_fields_grows_linearly() {
+    let wide = |n: usize| {
+        let mut fields = Fields::new();
+        for i in 0..n {
+            fields.field(
+                &format!("field{i:05}"),
+                FieldValue::borrowed(b"v", Hint::Text),
+            );
+        }
+        fields
+    };
+    let bulk = |n: usize| {
+        let mut fields = wide(n);
+        let before = name_work();
+        fields.rename_each(|i, _| i.is_multiple_of(10).then(|| format!("renamed.{i}")));
+        assert_eq!(fields.name_at(10), Some("renamed.10"));
+        name_work() - before
+    };
+    let (small, mid, big) = (bulk(100), bulk(1_000), bulk(10_000));
+    assert!(mid <= small * 12 && big <= mid * 12, "{small} {mid} {big}");
+    let one_at_a_time = |n: usize| {
+        let mut fields = wide(n);
+        let before = name_work();
+        for i in (0..n).step_by(10) {
+            fields.rename(i, &format!("renamed.{i}"));
+        }
+        name_work() - before
+    };
+    let (small, mid) = (one_at_a_time(100), one_at_a_time(1_000));
+    assert!(
+        mid > small * 50,
+        "the measure sees quadratic work: {small} {mid}"
+    );
+}
+
+static INPUT: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_";
+static FAR: &[u8] = b"far borrow bytes kept as they are, outside of the input buffer ..";
+
+#[derive(Debug, Clone)]
+enum Op {
+    Input(usize, usize),
+    Far(usize),
+    Owned(usize),
+    Number(i64),
+    Set(usize, usize),
+    Retain(u64),
+    Rename(usize, usize),
+    Mark,
+    Rollback,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => (0..48usize, 0..16usize).prop_map(|(s, l)| Op::Input(s, l)),
+        2 => (0..64usize).prop_map(Op::Far),
+        2 => (0..40usize).prop_map(Op::Owned),
+        1 => any::<i64>().prop_map(Op::Number),
+        3 => (any::<usize>(), 0..40usize).prop_map(|(i, l)| Op::Set(i, l)),
+        1 => any::<u64>().prop_map(Op::Retain),
+        1 => (0..3usize, 0..6usize).prop_map(|(s, l)| Op::Rename(s, l)),
+        2 => Just(Op::Mark),
+        2 => Just(Op::Rollback),
+    ]
+}
+
+/// The arena bytes and far entries the fields read, by a scan.
+fn live(fields: &Fields<'_>) -> (usize, usize) {
+    let arena = fields
+        .b
+        .values
+        .iter()
+        .filter(|v| v.home & WHERE == IN_ARENA);
+    let far = fields.b.values.iter().filter(|v| v.home & WHERE == IN_FAR);
+    (arena.map(|v| v.len).sum(), far.count())
+}
+
+fn apply(
+    fields: &mut Fields<'static>,
+    model: &mut Vec<(String, Vec<u8>)>,
+    marks: &mut Vec<usize>,
+    op: &Op,
+    n: usize,
+) {
+    let name = format!("f{n}");
+    match *op {
+        Op::Input(s, l) => {
+            fields.field(&name, FieldValue::borrowed(&INPUT[s..s + l], Hint::Text));
+            model.push((name, INPUT[s..s + l].to_vec()));
+        }
+        Op::Far(l) => {
+            fields.field(&name, FieldValue::borrowed(&FAR[..l], Hint::Text));
+            model.push((name, FAR[..l].to_vec()));
+        }
+        Op::Owned(l) => {
+            fields.field(&name, FieldValue::owned(vec![b'o'; l], Hint::Text));
+            model.push((name, vec![b'o'; l]));
+        }
+        Op::Number(x) => {
+            fields.number(&name, Number::Int(x));
+            model.push((name, x.to_string().into_bytes()));
+        }
+        Op::Set(i, l) if !model.is_empty() => {
+            let i = i % model.len();
+            fields.set(i, &vec![b's'; l], Hint::Text);
+            model[i].1 = vec![b's'; l];
+        }
+        Op::Set(..) => {}
+        Op::Retain(mask) => {
+            let mut i = 0;
+            fields.retain(|_, _| {
+                i += 1;
+                (mask >> ((i - 1) % 64)) & 1 == 1
+            });
+            let mut i = 0;
+            model.retain(|_| {
+                i += 1;
+                (mask >> ((i - 1) % 64)) & 1 == 1
+            });
+        }
+        Op::Rename(stride, l) => {
+            let new = |i: usize| {
+                i.is_multiple_of(stride + 1)
+                    .then(|| format!("r{}{i}", "x".repeat(l)))
+            };
+            fields.rename_each(|i, _| new(i));
+            for (i, (name, _)) in model.iter_mut().enumerate() {
+                if let Some(new) = new(i) {
+                    *name = new;
+                }
+            }
+        }
+        Op::Mark => marks.push(model.len()),
+        Op::Rollback => {
+            if let Some(mark) = marks.pop() {
+                fields.rollback(SinkMark(mark));
+                model.truncate(mark);
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1_000))]
+
+    /// Any run of writes, sets, renames, retains and rollbacks reads as a plain
+    /// list of names and bytes would, and holds no more than twice the bytes
+    /// its fields read, plus the slack a record keeps.
+    #[test]
+    fn storage_stays_bounded_by_what_the_fields_read(ops in prop::collection::vec(op(), 1..200)) {
+        let mut fields = FieldBuffers::new().open(INPUT);
+        let (mut model, mut marks) = (Vec::new(), Vec::new());
+        for (n, op) in ops.iter().enumerate() {
+            apply(&mut fields, &mut model, &mut marks, op, n);
+            let got: Vec<(String, Vec<u8>)> = fields
+                .iter()
+                .map(|(name, value)| (name.to_owned(), value.bytes.into_owned()))
+                .collect();
+            prop_assert_eq!(&got, &model, "after {:?}", op);
+            let (arena, far) = live(&fields);
+            prop_assert_eq!(fields.b.arena.len() - fields.b.dead, arena, "after {:?}", op);
+            prop_assert_eq!(fields.far.len() - fields.b.dead_far, far, "after {:?}", op);
+            let held = fields.b.arena.len() + fields.far.len() * FAR_BYTES;
+            let live = arena + far * FAR_BYTES;
+            let slack = DEAD_FLOOR + DEAD_A_FIELD * fields.len();
+            prop_assert!(held <= 2 * live + slack, "{} held, {} live, after {:?}", held, live, op);
+        }
+    }
+}
+
+/// A set and a rollback over and over, or a write and a retain, holds the
+/// arena to what the fields read.
+#[test]
+fn repeated_sets_rollbacks_and_retains_reclaim_their_bytes() {
+    let mut fields = FieldBuffers::new().open(INPUT);
+    fields.field("kept", FieldValue::owned(vec![b'k'; 32], Hint::Text));
+    for _ in 0..10_000 {
+        let mark = fields.mark();
+        fields.field("tried", FieldValue::owned(vec![b't'; 64], Hint::Text));
+        fields.set(1, &[b's'; 64], Hint::Text);
+        fields.set(0, &[b'k'; 32], Hint::Text);
+        fields.rollback(mark);
+        fields.field("gone", FieldValue::borrowed(&FAR[..8], Hint::Text));
+        fields.retain(|name, _| name != "gone");
+    }
+    assert_eq!(rows(&fields), [("kept", &[b'k'; 32][..], Hint::Text)]);
+    let held = fields.b.arena.len() + fields.far.len() * FAR_BYTES;
+    assert!(
+        held <= 2 * 32 + DEAD_FLOOR + DEAD_A_FIELD,
+        "{held} bytes held"
+    );
+}

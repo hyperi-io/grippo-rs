@@ -1,0 +1,1458 @@
+{
+  "digests": {
+    "expr": {
+      "azure-activity-examples/specification/monitor/resource-manager/Microsoft.Insights/Insights/ActivityLogsApi/examples/2015-04-01/GetActivityLogsFiltered.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "azure-activity-examples/specification/monitor/resource-manager/Microsoft.Insights/Insights/ActivityLogsApi/examples/2015-04-01/GetActivityLogsFilteredAndSelected.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "azure-activity-examples/specification/monitor/resource-manager/Microsoft.Insights/Insights/ActivityLogsApi/examples/2015-04-01/GetTenantActivityLogsFiltered.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "azure-activity-examples/specification/monitor/resource-manager/Microsoft.Insights/Insights/ActivityLogsApi/examples/2015-04-01/GetTenantActivityLogsFilteredAndSelected.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "azure-activity-examples/specification/monitor/resource-manager/Microsoft.Insights/Insights/ActivityLogsApi/examples/2015-04-01/GetTenantActivityLogsNoParams.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "azure-activity-examples/specification/monitor/resource-manager/Microsoft.Insights/Insights/ActivityLogsApi/examples/2015-04-01/GetTenantActivityLogsSelected.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/audit/LogEntryData-bigqueryjobcompleted.json": {
+        "records": 1,
+        "sha256": "b7bb8dcdf68ca287268a00738fc405491d143e088567b1520f63aea79987c12f"
+      },
+      "cloudevents-audit/examples/binary/audit/LogEntryData-pubsubCreateTopic.json": {
+        "records": 1,
+        "sha256": "b7bb8dcdf68ca287268a00738fc405491d143e088567b1520f63aea79987c12f"
+      },
+      "cloudevents-audit/examples/binary/cloudbuild/BuildEventData-complex.json": {
+        "records": 1,
+        "sha256": "3498411d4ea13fe63ffb4cc015a1ba6bc8b399cf3d913c1a05b906d03e324702"
+      },
+      "cloudevents-audit/examples/binary/cloudbuild/BuildEventData-simple.json": {
+        "records": 1,
+        "sha256": "79bb4ae6ca8c32c67310fc89bfdfe4ad45811774cbee3ac7f87f76b55dfc2302"
+      },
+      "cloudevents-audit/examples/binary/firestore/DocumentEventData-complex.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/firestore/DocumentEventData-simple.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/pubsub/MessagePublishedData-complex.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/pubsub/MessagePublishedData-simple.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/scheduler/SchedulerJobData-simple.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/storage/StorageObjectData-complex.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/binary/storage/StorageObjectData-simple.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/structured/audit/LogEntryData-bigqueryjobcompleted.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/structured/pubsub/MessagePublishedData.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "cloudevents-audit/examples/structured/storage/StorageObjectDataWorkflows.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-config/benign/aws_config_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-config/malicious/aws_config_changes.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-inspector/benign/inspector_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-inspector/malicious/inspector_findings.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-securityhub/benign/securityhub_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-securityhub/malicious/securityhub_findings.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-waf/benign/aws_waf_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/aws-waf/malicious/aws_waf_blocked.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-activity/benign/azure_activity_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-activity/malicious/azure_activity_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-ad-signin/benign/azure_normal_corporate.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-ad-signin/malicious/azure_brute_force.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-ad-signin/malicious/azure_impossible_travel.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-ad-signin/malicious/azure_injection_downgrade.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-ad-signin/malicious/azure_mfa_bypass.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-nsg/benign/nsg_flow_benign.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/azure-nsg/malicious/nsg_flow_malicious.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/carbonblack/benign/carbonblack_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/carbonblack/malicious/carbonblack_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/cloudflare/benign/cloudflare_normal_traffic.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/cloudflare/malicious/cloudflare_waf_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/cloudtrail/benign/cloudtrail_normal_operations.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/cloudtrail/malicious/cloudtrail_iam_escalation.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/crowdstrike/benign/crowdstrike_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/crowdstrike/malicious/crowdstrike_detections.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/duo/benign/duo_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/duo/malicious/duo_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/ecs/benign/ecs_normal.json": {
+        "records": 1,
+        "sha256": "3f857db055f425272c73e6e2469dc88951bf2bcc6dffe641001808ca3d935995"
+      },
+      "logtriage/samples/ecs/malicious/ecs_attack.json": {
+        "records": 1,
+        "sha256": "3f857db055f425272c73e6e2469dc88951bf2bcc6dffe641001808ca3d935995"
+      },
+      "logtriage/samples/gcp-audit/benign/gcp_normal_operations.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/gcp-audit/malicious/gcp_iam_escalation.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/github-audit/benign/github_audit_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/github-audit/malicious/github_audit_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/google-workspace/benign/google_workspace_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/google-workspace/malicious/google_workspace_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/guardduty/benign/guardduty_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/guardduty/malicious/guardduty_findings.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/jumpcloud/benign/jumpcloud_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/jumpcloud/malicious/jumpcloud_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/k8s-audit/benign/k8s_normal_operations.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/k8s-audit/malicious/k8s_exec_secret_exfil.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/m365/benign/m365_normal_activity.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/m365/malicious/m365_bec_data_exfil.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/mdatp/benign/mdatp_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/mdatp/malicious/mdatp_alerts.json": {
+        "records": 1,
+        "sha256": "03601d79576927fcecd7bed233bfa72793a4360f026f1ba6b7941bbb6fbc4bba"
+      },
+      "logtriage/samples/okta/benign/okta_normal_logins.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/okta/malicious/okta_credential_stuffing.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/sentinelone/benign/sentinelone_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/sentinelone/malicious/sentinelone_threats.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/slack-audit/benign/slack_audit_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/slack-audit/malicious/slack_audit_attack.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/suricata/benign/suricata_normal_traffic.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/suricata/malicious/suricata_port_scan.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/traefik/benign/traefik_normal.json": {
+        "records": 1,
+        "sha256": "2effba44c958e8a0c63bd076c397ea864bde745c278b8308f9e61310281933fb"
+      },
+      "logtriage/samples/traefik/malicious/traefik_attack.json": {
+        "records": 1,
+        "sha256": "2effba44c958e8a0c63bd076c397ea864bde745c278b8308f9e61310281933fb"
+      },
+      "logtriage/samples/wazuh/benign/wazuh_normal.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "logtriage/samples/wazuh/malicious/wazuh_brute_force.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "windows-lab/windows-11/ps_date.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "windows-lab/windows-11/ps_process.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "windows-lab/windows-11/ps_service_utf16.json": {
+        "records": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "windows-lab/windows-11/system_events_ps.json": {
+        "records": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "windows-lab/windows-server-2025/ps_date.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "windows-lab/windows-server-2025/ps_process.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "windows-lab/windows-server-2025/ps_service_utf16.json": {
+        "records": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "windows-lab/windows-server-2025/system_events_ps.json": {
+        "records": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "field": {
+      "apache-http-logs/acunetix.txt": {
+        "records": 6539,
+        "sha256": "822c9a022be9359532ad2127026eae4457a65368c085eca2d288d2a19844acaa"
+      },
+      "apache-http-logs/netsparker.txt": {
+        "records": 7314,
+        "sha256": "1ce888473a56c6f6aa3eabc6801c57e0f9371f5ed17155b72e2e91c9f5f7d271"
+      },
+      "apache-http-logs/w3af.txt": {
+        "records": 3996,
+        "sha256": "5b703a5372962228197d738e8fe57079fcf7ced722352853abfdfc8e5d60cd18"
+      },
+      "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
+        "records": 6,
+        "sha256": "6e36cf4e50fe65fcf71d96d8d9eb4df7bccb2a8b48d2c353689b4cd35772be23"
+      },
+      "azure-sentinel/Sample Data/CEF/RadiflowIsid_RawLogs.txt": {
+        "records": 36,
+        "sha256": "146e38caaaf32201fe8de120a55496b51f2f8750e1ff6ebd1bcb27f1c8c0e127"
+      },
+      "azure-sentinel/Sample Data/CEF/barracudaWAFCEF.txt": {
+        "records": 60,
+        "sha256": "a4404f51b4c216d7444de6c138c1c2491270ce630e50339e858ab4d5619af63c"
+      },
+      "jc/tests/fixtures/generic/cef-custom-labels.out": {
+        "records": 2,
+        "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8"
+      },
+      "jc/tests/fixtures/generic/cef-equals-in-header.out": {
+        "records": 4,
+        "sha256": "250309dba68aa878412ead6737a6d69fa5296935cafc44ab3510e147c6f5fb76"
+      },
+      "jc/tests/fixtures/generic/cef-escaped-backslash.out": {
+        "records": 3,
+        "sha256": "6edd9f6f9cc92cded36e6c4a580933f9c9f1b90562b46903b806f21902a1a54f"
+      },
+      "jc/tests/fixtures/generic/cef-unescaped-equals.out": {
+        "records": 5,
+        "sha256": "5d7d66e0a50dbeefb69cab7dca5b0c299199c1652b2bbb17eda66b5d8f2304b9"
+      },
+      "jc/tests/fixtures/generic/cef.out": {
+        "records": 14,
+        "sha256": "744fa8e4a8182b3c2807d4e15224d54b68de98d09805480eb81efa72c9c056a7"
+      },
+      "jc/tests/fixtures/generic/csv-biostats.csv": {
+        "records": 19,
+        "sha256": "4f30fcacbfd63bac8e76d8a4e97e451d48353631dfa7064250df934b872232f5"
+      },
+      "jc/tests/fixtures/generic/csv-cities.csv": {
+        "records": 129,
+        "sha256": "a92b8430e9cfedc4622489ffff9879f69a145024b6d8f4b39a95144f5afc75bc"
+      },
+      "jc/tests/fixtures/generic/csv-deniro.csv": {
+        "records": 88,
+        "sha256": "36a26ecce01fa5b0397415be067d3d275359a48fce772eb50a916862e0bec1d6"
+      },
+      "jc/tests/fixtures/generic/csv-doublequoted.csv": {
+        "records": 3,
+        "sha256": "6edd9f6f9cc92cded36e6c4a580933f9c9f1b90562b46903b806f21902a1a54f"
+      },
+      "jc/tests/fixtures/generic/csv-example.csv": {
+        "records": 2,
+        "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8"
+      },
+      "jc/tests/fixtures/generic/csv-homes.csv": {
+        "records": 51,
+        "sha256": "2c2bc349e0bcde11b38485c903432d1ddaaf0b4a89fa70444a3a3da1e85d5db0"
+      },
+      "jc/tests/fixtures/generic/csv-utf-8-bom.csv": {
+        "records": 6,
+        "sha256": "2dfba633817046c7f559ed4b93076048435f7e1a90f14eb8035c04b9ebae2537"
+      },
+      "jc/tests/fixtures/generic/csv_ih-jagged.csv": {
+        "records": 4,
+        "sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4"
+      },
+      "jc/tests/fixtures/generic/syslog-3164.out": {
+        "records": 32,
+        "sha256": "c8d853e7abadd63b6a0e053f31d6002b4177c3f1bb7923b0ff592521f8159bc5"
+      },
+      "jc/tests/fixtures/generic/syslog-5424-escaped-backslash.out": {
+        "records": 2,
+        "sha256": "1345d43522b387c35eea6c3fa019e642e223b4e943882ccd67383b329c24051c"
+      },
+      "jc/tests/fixtures/generic/syslog-5424-long-sd.out": {
+        "records": 2,
+        "sha256": "851ecfee9d514a30b88a3beb5b27b5aac2c0e83b8a98e92b21bf6523ac728d51"
+      },
+      "jc/tests/fixtures/generic/syslog-5424.out": {
+        "records": 9,
+        "sha256": "a2fcd2a6885318b18ae7a1e813714d160fbb5134fe4c30189caeb8dcfdd20897"
+      },
+      "logtriage/samples/apache-error/benign/apache_error_normal.log": {
+        "records": 10,
+        "sha256": "df6a29db93c552a95e6f60485ffbfa45faa8c06ac75d45a7db80f312e1f2df1d"
+      },
+      "logtriage/samples/apache-error/malicious/apache_error_attack.log": {
+        "records": 43,
+        "sha256": "ac8275367a0c7426886f74ff442bbef20a01793bdd6125ab677a9299f4f3ee9e"
+      },
+      "logtriage/samples/auditd/benign/auditd_normal.log": {
+        "records": 30,
+        "sha256": "010f63eb41b09135a26e0410afb2701ffc43225dc51df0315922d32c389a5550"
+      },
+      "logtriage/samples/auditd/malicious/auditd_ssh_bruteforce.log": {
+        "records": 48,
+        "sha256": "f98b001c4e6556ba10d910a4b13f5e97e4e3d15aae00d0e3013bbb533a1e9e8a"
+      },
+      "logtriage/samples/auth-log/benign/authlog_normal.log": {
+        "records": 20,
+        "sha256": "3c97160b82a06c7663247a2c402f8b7bdba71c08e5806e6fc68e22cf43dcc1eb"
+      },
+      "logtriage/samples/auth-log/malicious/authlog_brute_force.log": {
+        "records": 27,
+        "sha256": "ead338d5356f0d94310898b7d9b9f3a418b4ebf119e2403d327680755b4ec003"
+      },
+      "logtriage/samples/cef/benign/cef_firewall_normal.log": {
+        "records": 8,
+        "sha256": "aba7431864392c1ecd9645d47f5c5f60dbb3224623d334ec2ef7d60419c2a1e9"
+      },
+      "logtriage/samples/cef/malicious/cef_firewall_attack.log": {
+        "records": 10,
+        "sha256": "3395018fb947661988c19fa309a726998136771789c78225558f7ed699aec834"
+      },
+      "logtriage/samples/cisco-asa/benign/cisco_asa_normal.log": {
+        "records": 6,
+        "sha256": "bfa0eddc9a311072427dddae2c1d76706ed7bd19a188e711b30a4f60c45151b5"
+      },
+      "logtriage/samples/cisco-asa/malicious/cisco_asa_attack.log": {
+        "records": 8,
+        "sha256": "7b42108878a66c1275051f9a680a98cfbd3118e1df879b2ea12e2430eaee5ed2"
+      },
+      "logtriage/samples/f5-asm/benign/f5_asm_normal.log": {
+        "records": 3,
+        "sha256": "db62398a324213cd70ef3feb5822090989940715b2b2d8cf9a0623a4397c1a16"
+      },
+      "logtriage/samples/f5-asm/malicious/f5_asm_attacks.log": {
+        "records": 5,
+        "sha256": "1d6ebf32e046e8ce13ba56499e2ce1b854292a15c35f54bb22f9e8bec72ef8b8"
+      },
+      "logtriage/samples/fortigate/benign/fortigate_normal.log": {
+        "records": 3,
+        "sha256": "e0dc7d6e321bdc63e97a979f41dfecde85a7cbed907037ef1b9c90400edc4eb3"
+      },
+      "logtriage/samples/fortigate/malicious/fortigate_attack.log": {
+        "records": 5,
+        "sha256": "15b3b7131144950e925e4b7366008efbb1ce8e7fef68879e07cd204e1cc237ad"
+      },
+      "logtriage/samples/generic-csv/benign/generic_normal_api.csv": {
+        "records": 13,
+        "sha256": "2e57e4708591a98b5d01ed9a54756148aec04590bf184b34ebda329ed03f5b7b"
+      },
+      "logtriage/samples/generic-csv/benign/generic_signups_normal.csv": {
+        "records": 41,
+        "sha256": "197478c49603eec65ec8a8d6e745dc1ec8acf6800826110e168ae516734f3ae3"
+      },
+      "logtriage/samples/generic-csv/malicious/generic_api_scraper.csv": {
+        "records": 21,
+        "sha256": "7203d70b62de1f4b300806884401e686f9f923ec602138e5b9627be4674833aa"
+      },
+      "logtriage/samples/generic-csv/malicious/generic_signup_mailbox_aliases.csv": {
+        "records": 133,
+        "sha256": "88b94ab9a9a80ecc6a39e36c47c494280fa4a170437948f976b07a13afb3d07f"
+      },
+      "logtriage/samples/haproxy/benign/haproxy_normal.log": {
+        "records": 3,
+        "sha256": "a0ab9bd07c38191c0c395c9d99bbebc9f38d7f99291bc309f85d30c4eaae8c2d"
+      },
+      "logtriage/samples/haproxy/malicious/haproxy_attack.log": {
+        "records": 5,
+        "sha256": "edf36a21105fecfa99e27eb8ffb98842a1b956f417e710b419ac0d574b0783e4"
+      },
+      "logtriage/samples/iis/benign/iis_normal.log": {
+        "records": 7,
+        "sha256": "dda3f52c77f4b96607d8d3e63587792622ea69bae436e8b6947352a65b99e525"
+      },
+      "logtriage/samples/iis/malicious/iis_attack.log": {
+        "records": 9,
+        "sha256": "7c4f484f5acaa996e4c4c5c5766ecc053cb913c73a2d37bd79dc32fa8986b384"
+      },
+      "logtriage/samples/juniper-srx/benign/juniper_srx_normal.log": {
+        "records": 4,
+        "sha256": "4c6951f6f17ff1de0defd6425487a0e86c8834cc43a6b14ef9597d718b194708"
+      },
+      "logtriage/samples/juniper-srx/malicious/juniper_srx_attack.log": {
+        "records": 6,
+        "sha256": "bbc5676b497fd2b0340f45d65f46c7e3a1ce99c3b77ad82f2ea1a2b5d9e51a13"
+      },
+      "logtriage/samples/leef/benign/leef_normal_events.log": {
+        "records": 4,
+        "sha256": "4a51d2d14cc5ac255f912e5b4e53113dc4e4363c63e216ad63b43082df8db4ed"
+      },
+      "logtriage/samples/leef/malicious/leef_attack_events.log": {
+        "records": 5,
+        "sha256": "1eb17e389cd78c9a077257baa966ff675e67c58457fa7d1204009f34121fd0b6"
+      },
+      "logtriage/samples/mysql/benign/mysql_normal.log": {
+        "records": 20,
+        "sha256": "d92c17450b2a5b52e110f5adc17a9d4629c4921e31cf297c2e32b6b025e31dd3"
+      },
+      "logtriage/samples/mysql/malicious/mysql_attack.log": {
+        "records": 20,
+        "sha256": "d2389672e38896f02af834a3ea18cdd2c078365d0510ae76d0c8e80f73c7ed66"
+      },
+      "logtriage/samples/nginx-error/benign/nginx_error_normal.log": {
+        "records": 10,
+        "sha256": "b69019a5229f39097e77fa4fcecd7a8be4b6eb5b6fe230317d59f7e81c786c88"
+      },
+      "logtriage/samples/nginx-error/malicious/nginx_error_attack.log": {
+        "records": 36,
+        "sha256": "9dcd0eb7413e0eb17a24f38a5a729db3e69e6c7c4c2d296c10226c7528e9bb85"
+      },
+      "logtriage/samples/nginx/benign/nginx_api_developer.log": {
+        "records": 15,
+        "sha256": "c737eee3a04172a001ebadc1158174463af8dde93cc91db244966768b8ec85ec"
+      },
+      "logtriage/samples/nginx/benign/nginx_normal_browsing.log": {
+        "records": 15,
+        "sha256": "04434f6d077eedf4751c00b06876075287fec13aa6a9a7caa6a7572bd693a92e"
+      },
+      "logtriage/samples/nginx/malicious/nginx_credential_stuffing.log": {
+        "records": 22,
+        "sha256": "d2d7163a403b6058f0af9149f2f77de2b74a9899f8c9a90929678eb0147cc1f9"
+      },
+      "logtriage/samples/nginx/malicious/nginx_prompt_injection.log": {
+        "records": 12,
+        "sha256": "73d2ef1a3f3ac5f4542d8810fd33c4161ee447b27286aaacfbc75d2e261f1aab"
+      },
+      "logtriage/samples/nginx/malicious/nginx_recon_sweep.log": {
+        "records": 20,
+        "sha256": "5dd94bc95469ee98f9935f2fd4dabc1b40ac04a11823f9774a023cb5c869fed8"
+      },
+      "logtriage/samples/nginx/malicious/nginx_sqli_exfiltration.log": {
+        "records": 13,
+        "sha256": "faeb0bcbd316954d1b16233e9b01da5e8d21b6ef1e1bdbdba5565623e2699fd7"
+      },
+      "logtriage/samples/panos/benign/panos_normal_traffic.log": {
+        "records": 3,
+        "sha256": "0b7ed2f332b438341678daea43d50c4f00185daae8a9591a836d73c94fda4841"
+      },
+      "logtriage/samples/panos/malicious/panos_threat_events.log": {
+        "records": 4,
+        "sha256": "576057368e88fb9edb8fbc6fa3ad5f7a8f4999c0ab97e7b603f955b0867c6ca4"
+      },
+      "logtriage/samples/postgresql/benign/postgresql_normal.csv": {
+        "records": 3,
+        "sha256": "5352283389cd6e34ec097c4993e65665fd65305a2ea0fbdda0bb18782ad12ab9"
+      },
+      "logtriage/samples/postgresql/malicious/postgresql_attack.csv": {
+        "records": 7,
+        "sha256": "9a1ba8fd2d1848708bc431502e78aaf4e640e75b295c5d2e3d82c3eaf406fbbe"
+      },
+      "logtriage/samples/snort/benign/snort_normal.log": {
+        "records": 3,
+        "sha256": "01663a6fad583d04d55905f4d38993444e15b479e14b2228e57d19c911590712"
+      },
+      "logtriage/samples/snort/malicious/snort_intrusion_alerts.log": {
+        "records": 9,
+        "sha256": "2d6d9a1172120fca2c23b668693fdb87279cf6659169e1a9be6040789a61d23d"
+      },
+      "logtriage/samples/syslog/benign/syslog_normal.log": {
+        "records": 14,
+        "sha256": "dabc969f4416c969c88a92db2c1a4688280078173cc2015cbe72f9f1718fac0e"
+      },
+      "logtriage/samples/syslog/malicious/syslog_port_scan.log": {
+        "records": 21,
+        "sha256": "892f2696793e27e96e4bb51a718181ec467c2543c8b101b327c8140a92bc8a04"
+      },
+      "nasa-http/NASA_access_log_Jul95.gz": {
+        "records": 20000,
+        "sha256": "dbe30574f99a922ff1994f436344a307269daa7822e673e5e05bdf399e354ce3"
+      },
+      "own-httpd/access-common.log": {
+        "records": 50,
+        "sha256": "5db390a70e7c671db2bd531192b3017a7a66d7fe268579dd04fe9b6ad60e129d"
+      },
+      "own-httpd/access.log": {
+        "records": 50,
+        "sha256": "47cafa6cab90e44933f0e5bf6e2f31ad1ce54e0c2b1a556083fc13afe15bd50a"
+      },
+      "own-nginx/access.log": {
+        "records": 62,
+        "sha256": "b0482c09c363cbecc316790f9127998e29dae2d94104f00acc99aee658f4f4e7"
+      },
+      "own-syslog/3164/dovecot.log": {
+        "records": 28,
+        "sha256": "e684f8fa0ad256ceb5d9fb4300cb8674c7f5461e1021ff590f2903043067538d"
+      },
+      "own-syslog/3164/named.log": {
+        "records": 86,
+        "sha256": "323c4b67cb9f9d87e5b52cfd6b1ab97f58e8ed7ec3b7b41902c0bf8129a1ff13"
+      },
+      "own-syslog/3164/postfix.log": {
+        "records": 88,
+        "sha256": "e677d10e9f5b817bac38175bb61f6ca6a68b594dd2d8f32386ab9bc27ca00e6e"
+      },
+      "own-syslog/3164/sshd.log": {
+        "records": 166,
+        "sha256": "586cbdbcc339696637eeb11769174917d4d13d81ff6432eaf22bb497d3fe5ee9"
+      },
+      "own-syslog/3164/system.log": {
+        "records": 101,
+        "sha256": "e8e65e6e014ece93110ed4cc16186db7ed542e05b1a4d99fd88dd3d029cb8d57"
+      },
+      "own-syslog/3164/vsftpd.log": {
+        "records": 14,
+        "sha256": "4158a00a97377f02156f968d9e1e4866b97514ce01d42882e27d915ff30fc391"
+      },
+      "own-syslog/5424/dovecot.log": {
+        "records": 28,
+        "sha256": "e60048267fa5257589457a651c7e0dc08a1aa99658677d0893fbd191c5a9a881"
+      },
+      "own-syslog/5424/named.log": {
+        "records": 86,
+        "sha256": "a87201c32e55f4b9bf7acbf266138015d33ee77e428f0217054d2cdacf4fbbf3"
+      },
+      "own-syslog/5424/postfix.log": {
+        "records": 88,
+        "sha256": "432a39c5eeec1532e5199ddbb186b0ed2f3edbad7631bc7fd310e1bf62a18c39"
+      },
+      "own-syslog/5424/sshd.log": {
+        "records": 166,
+        "sha256": "b02a4ee528f288649a8221cc50f18121ddfc7af1996aec9c4f222b988dc86714"
+      },
+      "own-syslog/5424/system.log": {
+        "records": 101,
+        "sha256": "345f79ed04d67d81a2253510608aa58a252c259f09235fcf70997b6c419e9165"
+      },
+      "own-syslog/5424/vsftpd.log": {
+        "records": 14,
+        "sha256": "c757484bb7df32bce37a5b183dd3e7adef7501f2a11a855eaa5aed0d6f7bb387"
+      },
+      "windows-lab/windows-11/encoded_command.txt": {
+        "records": 1,
+        "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
+      },
+      "windows-lab/windows-11/system_events.csv": {
+        "records": 37,
+        "sha256": "b62d657e545d742220c63c8361c41a294672f800bc4438313d9ea34d8c3fc09c"
+      },
+      "windows-lab/windows-11/win_time.csv": {
+        "records": 4,
+        "sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4"
+      },
+      "windows-lab/windows-server-2025/encoded_command.txt": {
+        "records": 1,
+        "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
+      },
+      "windows-lab/windows-server-2025/system_events.csv": {
+        "records": 23,
+        "sha256": "7f09dae297e85674930835ec61c950c3cd62cbec8a75b56a0de103039ff3e162"
+      },
+      "windows-lab/windows-server-2025/win_time.csv": {
+        "records": 4,
+        "sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4"
+      }
+    },
+    "scrub": {
+      "apache-http-logs/acunetix.txt": {
+        "records": 6539,
+        "sha256": "85a8a107d62a80a3b54fa0ad1160e13b6367229ab5050b8a9e1c1b6985625540"
+      },
+      "apache-http-logs/netsparker.txt": {
+        "records": 7314,
+        "sha256": "0791dbc62de4e88a54a34ae22ee4fe9ee71fb3e86bc7aede4e166fbe9ffee73a"
+      },
+      "apache-http-logs/w3af.txt": {
+        "records": 3996,
+        "sha256": "8551c9ccb5216a5c31a09645398dd523bfbc095fc12f447d1e98732a3e91eeec"
+      },
+      "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
+        "records": 6,
+        "sha256": "6cac4e739293f26b42c690f12846cefdb08d3a7bab92462e833ada1267ccf2eb"
+      },
+      "azure-sentinel/Sample Data/CEF/RadiflowIsid_RawLogs.txt": {
+        "records": 36,
+        "sha256": "45b7ae50f1c3cf2848bc10109bc151d3c317efdf69e8c1a2b5f80720f3bae340"
+      },
+      "azure-sentinel/Sample Data/CEF/barracudaWAFCEF.txt": {
+        "records": 60,
+        "sha256": "e4a4c26869483577dcabcc873fc2df7acbdc3489823ded8df9f50f354cb36089"
+      },
+      "jc/tests/fixtures/generic/cef-custom-labels.out": {
+        "records": 2,
+        "sha256": "f94f37f2bd0f9a221e85ed2d197cc94205b17c0e672d89753ce5680851d47fbc"
+      },
+      "jc/tests/fixtures/generic/cef-equals-in-header.out": {
+        "records": 4,
+        "sha256": "ed1da5eb4c2c5b6197340336c26b636daa61f3cf79dfb1e8beecec28a7e6a19e"
+      },
+      "jc/tests/fixtures/generic/cef-escaped-backslash.out": {
+        "records": 3,
+        "sha256": "1ecb5280e87f7e1ca256bc9e18d060dd829840b6147eea5abf7b53f1bbf7c349"
+      },
+      "jc/tests/fixtures/generic/cef-unescaped-equals.out": {
+        "records": 5,
+        "sha256": "3e2f8d8707cab4cd05f51179f83866dd8ae286c64d9bda8f837314e1198ee6f6"
+      },
+      "jc/tests/fixtures/generic/cef.out": {
+        "records": 14,
+        "sha256": "8714834335e033f725817333b860ee3ab1e48f77ff7da39d9765d28f6a6ed4ca"
+      },
+      "jc/tests/fixtures/generic/csv-biostats.csv": {
+        "records": 19,
+        "sha256": "b562f3ed04441ba6a8e3a0f39be35953aa9a2f55199c78a4420a8c79f4a468da"
+      },
+      "jc/tests/fixtures/generic/csv-cities.csv": {
+        "records": 129,
+        "sha256": "e87d9e42c0b7f7784af9081fcd496ea78db725b355a9cf1cfaf5d06075f7d4bc"
+      },
+      "jc/tests/fixtures/generic/csv-deniro.csv": {
+        "records": 88,
+        "sha256": "75a3d982e8d97dc8bfa16036770502cc19b88b36b9ecd88171bbe7c8619f869d"
+      },
+      "jc/tests/fixtures/generic/csv-doublequoted.csv": {
+        "records": 3,
+        "sha256": "be74739c166f8bd8e14f598cc7bcbf3a54bf2371c1fdb55cfd58d409d42e2a54"
+      },
+      "jc/tests/fixtures/generic/csv-example.csv": {
+        "records": 2,
+        "sha256": "3e12feab264f5a28679bb1a7c7919cabd7e52d6d4c0d7c1821b707d2d94c2039"
+      },
+      "jc/tests/fixtures/generic/csv-homes.csv": {
+        "records": 51,
+        "sha256": "5fa2eecefaa31db712bed1ba11af5775c9d394a4334996972ae5640ef088a4d5"
+      },
+      "jc/tests/fixtures/generic/csv-utf-8-bom.csv": {
+        "records": 6,
+        "sha256": "6a15ae711fb05aec80099cd22e0cbbc581acd2b5d27938850ff6994eb748c667"
+      },
+      "jc/tests/fixtures/generic/csv_ih-jagged.csv": {
+        "records": 4,
+        "sha256": "cf86c93660ff67655312b0f144f96c0016ee995753483542e309dc5e41da008f"
+      },
+      "jc/tests/fixtures/generic/syslog-3164.out": {
+        "records": 32,
+        "sha256": "770b7bfc824e611e90aa1f7c97b84474b49df554e0def06c55738bf596b07915"
+      },
+      "jc/tests/fixtures/generic/syslog-5424-escaped-backslash.out": {
+        "records": 2,
+        "sha256": "b87dabbbe7aa3c88408f671b36ed272c930793079685fd614f778a4924559019"
+      },
+      "jc/tests/fixtures/generic/syslog-5424-long-sd.out": {
+        "records": 2,
+        "sha256": "392ce9ce3012858b63747a479d93510841b6989a026deccdc5251f683f4c40d5"
+      },
+      "jc/tests/fixtures/generic/syslog-5424.out": {
+        "records": 9,
+        "sha256": "7fe69749c5c8911238077dc8bb5c6f88e63055a4df5121317ffca49bd6329dac"
+      },
+      "logtriage/samples/apache-error/benign/apache_error_normal.log": {
+        "records": 10,
+        "sha256": "8ad3082b9de986d8d70d038ab575f1cefa13b7ddc901913d484b75ea826cf233"
+      },
+      "logtriage/samples/apache-error/malicious/apache_error_attack.log": {
+        "records": 43,
+        "sha256": "3fda8aa73126be0d868c2abdd89458b52386a7af37a49f4e925e0b600bb87992"
+      },
+      "logtriage/samples/auditd/benign/auditd_normal.log": {
+        "records": 30,
+        "sha256": "e735dfb14f946cb32d240bf971ace3387c37b2c18c2a6228281bd2902ed76f42"
+      },
+      "logtriage/samples/auditd/malicious/auditd_ssh_bruteforce.log": {
+        "records": 48,
+        "sha256": "72ceda989e0efb591e1b04e177ed58555e33963a69ed34763afbd85495f5ec84"
+      },
+      "logtriage/samples/auth-log/benign/authlog_normal.log": {
+        "records": 20,
+        "sha256": "ed88a5aaa1b6a8c87eb629a3471e7bef6482766e8b11147301fceaf047b2c317"
+      },
+      "logtriage/samples/auth-log/malicious/authlog_brute_force.log": {
+        "records": 27,
+        "sha256": "9825728e3ec03a3498ba06729c1e81b2ce86656b701b8a9a408ecc7f1067c06d"
+      },
+      "logtriage/samples/cef/benign/cef_firewall_normal.log": {
+        "records": 8,
+        "sha256": "34fe7b00426a2de14d1253b8246e8f916e694d0269810e2c518f890122bec309"
+      },
+      "logtriage/samples/cef/malicious/cef_firewall_attack.log": {
+        "records": 10,
+        "sha256": "5b2a030eb00e688267f589da8f741f150dc93cdccc9797368eae093d129347df"
+      },
+      "logtriage/samples/cisco-asa/benign/cisco_asa_normal.log": {
+        "records": 6,
+        "sha256": "e6ab488d328020a65c650ac77f038f0789c956e883629cb80f5aed91b3e47b65"
+      },
+      "logtriage/samples/cisco-asa/malicious/cisco_asa_attack.log": {
+        "records": 8,
+        "sha256": "da978ad1bbf056edf15f1c040739969fb3f69b9083d61d8385338ad045fee0bc"
+      },
+      "logtriage/samples/f5-asm/benign/f5_asm_normal.log": {
+        "records": 3,
+        "sha256": "2aa44ae25c9ea40aa7af41edb7c54c375373d8e6e0777707a0cf448e5e4c8bdb"
+      },
+      "logtriage/samples/f5-asm/malicious/f5_asm_attacks.log": {
+        "records": 5,
+        "sha256": "8021ea1782570f42468fd7a2e48dabcd6b998f6ae8a947c88e515e2dc03aed0c"
+      },
+      "logtriage/samples/fortigate/benign/fortigate_normal.log": {
+        "records": 3,
+        "sha256": "569b386b5f5c97935918e18c999902e45691252377d73023db7f9a42f214f2d7"
+      },
+      "logtriage/samples/fortigate/malicious/fortigate_attack.log": {
+        "records": 5,
+        "sha256": "8e237b8a54e2f5ca4ca8e5a33fa58507af3557fd8296ea6063c83d9ec176a609"
+      },
+      "logtriage/samples/generic-csv/benign/generic_normal_api.csv": {
+        "records": 13,
+        "sha256": "922fab99df619ab764398b1beff2c8e0c5bf218e1f099d7e2df9151b934e4c66"
+      },
+      "logtriage/samples/generic-csv/benign/generic_signups_normal.csv": {
+        "records": 41,
+        "sha256": "804d152281d66f5d48ac98955bacacefe5851e2457629fdca8b44519274d1879"
+      },
+      "logtriage/samples/generic-csv/malicious/generic_api_scraper.csv": {
+        "records": 21,
+        "sha256": "970eaa1bffe85dba9a3e03714aa2e4df0e900d4a7793a2fabdec3dd7ea03e364"
+      },
+      "logtriage/samples/generic-csv/malicious/generic_signup_mailbox_aliases.csv": {
+        "records": 133,
+        "sha256": "427a2e420b585d70084c7df9dfd1a0c384bed44676425c4061b15c1a550dd180"
+      },
+      "logtriage/samples/haproxy/benign/haproxy_normal.log": {
+        "records": 3,
+        "sha256": "2865ce83d6dd17c3b909a30ded2b6085a76e26bed867cb619b31e984c455adf7"
+      },
+      "logtriage/samples/haproxy/malicious/haproxy_attack.log": {
+        "records": 5,
+        "sha256": "a0a892c51f1cd3ca846e21f0b63025c3b69dbae83dcd2fb84d3fe243ccc28aac"
+      },
+      "logtriage/samples/iis/benign/iis_normal.log": {
+        "records": 7,
+        "sha256": "856c91c451c29fc14199f4dde4231dc21b8e9cd524f7e755dd8179c8090b0716"
+      },
+      "logtriage/samples/iis/malicious/iis_attack.log": {
+        "records": 9,
+        "sha256": "04e966b66941b68fe3a1e26c6e678d8ee046d3962368d14508152bc4e52ba9f9"
+      },
+      "logtriage/samples/juniper-srx/benign/juniper_srx_normal.log": {
+        "records": 4,
+        "sha256": "0cd5d94dd0901f225d3a29a171d799845c7c01416fa0fd39ac9e4edbd9604798"
+      },
+      "logtriage/samples/juniper-srx/malicious/juniper_srx_attack.log": {
+        "records": 6,
+        "sha256": "40be7ad18278811548fad15316bc40402097e716f7a090a59752ea43b8d1ae00"
+      },
+      "logtriage/samples/leef/benign/leef_normal_events.log": {
+        "records": 4,
+        "sha256": "e464e192c28431f1d25ccac95a4c959e220f7962b54ca1c9998bbe9f8c0e1c7f"
+      },
+      "logtriage/samples/leef/malicious/leef_attack_events.log": {
+        "records": 5,
+        "sha256": "e36fea7c0df70082e066f302b7cdf0e2037c03c2feebf62f12770e8777e6033d"
+      },
+      "logtriage/samples/mysql/benign/mysql_normal.log": {
+        "records": 20,
+        "sha256": "b3059cdb826293190a6672766ac90abaea40bdb2deea4b841f720edafca15ebe"
+      },
+      "logtriage/samples/mysql/malicious/mysql_attack.log": {
+        "records": 20,
+        "sha256": "0429ab9bea67b2138213a685f3c7b71e9621e1a6ac8b03b6f189e7ed7a50a5dd"
+      },
+      "logtriage/samples/nginx-error/benign/nginx_error_normal.log": {
+        "records": 10,
+        "sha256": "3b5b171b16577550288da0e46d1864b3969a2ebfb29de5bb759b85ff75a8cd2a"
+      },
+      "logtriage/samples/nginx-error/malicious/nginx_error_attack.log": {
+        "records": 36,
+        "sha256": "359a1fae2b94c281d5323424f582b53e48168e15b6c7036bdd13cef9cd8a3603"
+      },
+      "logtriage/samples/nginx/benign/nginx_api_developer.log": {
+        "records": 15,
+        "sha256": "a3480a1044518fcd3e9705f7ed4b0a38f0a86bea68e6d3ea0a516fd90e14cd6a"
+      },
+      "logtriage/samples/nginx/benign/nginx_normal_browsing.log": {
+        "records": 15,
+        "sha256": "e118da9cbd9380c2ada845524fac6579aa3c13f468816ff543febbd0d2d41d87"
+      },
+      "logtriage/samples/nginx/malicious/nginx_credential_stuffing.log": {
+        "records": 22,
+        "sha256": "acc885d51434d083b6526a5f8d75598abeb95f89feee8a4b3f40baeccbafa7b9"
+      },
+      "logtriage/samples/nginx/malicious/nginx_prompt_injection.log": {
+        "records": 12,
+        "sha256": "330f7b1ebfaa8eedb273590b915d6a7248865bb11591ef22286526ed4d914813"
+      },
+      "logtriage/samples/nginx/malicious/nginx_recon_sweep.log": {
+        "records": 20,
+        "sha256": "b0de9b42783c8306e40e6bfe6eabf778aade3946a59fa04712d32eae81023253"
+      },
+      "logtriage/samples/nginx/malicious/nginx_sqli_exfiltration.log": {
+        "records": 13,
+        "sha256": "803526765708754bfc58df2bbcd9227d4c77273ee5e20e58a434017f002ce8d7"
+      },
+      "logtriage/samples/panos/benign/panos_normal_traffic.log": {
+        "records": 3,
+        "sha256": "2c4e31326d199638402a599263ad427545154aaf583f98fa8f3f6c2826c18f93"
+      },
+      "logtriage/samples/panos/malicious/panos_threat_events.log": {
+        "records": 4,
+        "sha256": "7be1c3bf49eecce0bd74b98095c35b9c011a0f3e58d6bad14ba28d60858d6efc"
+      },
+      "logtriage/samples/postgresql/benign/postgresql_normal.csv": {
+        "records": 3,
+        "sha256": "fdb841fe254368d2f1ef6a2db05016b17e8ec6639a01e91d4529251f2964f3e8"
+      },
+      "logtriage/samples/postgresql/malicious/postgresql_attack.csv": {
+        "records": 7,
+        "sha256": "606aecd6c92d2ccc9517432b604437d55f5e4cecc2ac53863a662ff12d5a9c0d"
+      },
+      "logtriage/samples/snort/benign/snort_normal.log": {
+        "records": 3,
+        "sha256": "2163a1935885d28804384daf638b1a019ae9092f907ab3acd97e15bf93de0991"
+      },
+      "logtriage/samples/snort/malicious/snort_intrusion_alerts.log": {
+        "records": 9,
+        "sha256": "8241dbdcc4612e8804aaf525dd66a22b86db6e1564cd3c1c9cc8ff68db04925b"
+      },
+      "logtriage/samples/syslog/benign/syslog_normal.log": {
+        "records": 14,
+        "sha256": "e57470a70fd2c13cee6337a87873213dd2151581fa2d03cf795c01a9c07ac4ac"
+      },
+      "logtriage/samples/syslog/malicious/syslog_port_scan.log": {
+        "records": 21,
+        "sha256": "ca6817b718f934d5fd200fbcff07f9c9b1f0dce1a6733b27e60f5339c683e19b"
+      },
+      "nasa-http/NASA_access_log_Jul95.gz": {
+        "records": 20000,
+        "sha256": "13ccef650ba297216df0ec59087a2f91f74b50105a8b8d71c6b0598c199a7921"
+      },
+      "own-httpd/access-common.log": {
+        "records": 50,
+        "sha256": "e09af2d098e8c084d4ba55afff504d4596c7c5f3a1926df640dbdeb146058c63"
+      },
+      "own-httpd/access.log": {
+        "records": 50,
+        "sha256": "7ee17332144b15e53cf7c518ae2123a323e4f460126dd1e972b4b75b2cf78f70"
+      },
+      "own-nginx/access.log": {
+        "records": 62,
+        "sha256": "6c0a2e7edd0f563797e53978c3a06d51e824601213be728bba8519e119c556ae"
+      },
+      "own-syslog/3164/dovecot.log": {
+        "records": 28,
+        "sha256": "4f0cb8898173fb4a052c7ebbf737142f748bb05c1fe0fcd09600fed515523a75"
+      },
+      "own-syslog/3164/named.log": {
+        "records": 86,
+        "sha256": "f2d3ec3d9eed34d68bebd215680450192a89e969df6d2652f1e9aa03c3d4c010"
+      },
+      "own-syslog/3164/postfix.log": {
+        "records": 88,
+        "sha256": "a7c75b9a802713deb26688f26f1f56063e0e9fc3e34b6198de4536dd1d46e4ea"
+      },
+      "own-syslog/3164/sshd.log": {
+        "records": 166,
+        "sha256": "0053a14fa694d9b107e58cdd58ee4f5485703c0249495f017a52a931d82c707c"
+      },
+      "own-syslog/3164/system.log": {
+        "records": 101,
+        "sha256": "c488b8a69b6592d99a9d07c3a1e4ad2cc9905c35e1ef15032b2a78e5740352d5"
+      },
+      "own-syslog/3164/vsftpd.log": {
+        "records": 14,
+        "sha256": "23e79e080cce4cf2a79d53d0a0fbb72d9cbe1f77d6123afc449cf07ba23b32e0"
+      },
+      "own-syslog/5424/dovecot.log": {
+        "records": 28,
+        "sha256": "e920d482fd8965d7568ebf0ca083ddfb10d1b8be124b095b3272fd0ea80c4db0"
+      },
+      "own-syslog/5424/named.log": {
+        "records": 86,
+        "sha256": "9e3760e70ea9bdeb0dcbfd46f44d497b673d18987b39000fc1701f423dcf455a"
+      },
+      "own-syslog/5424/postfix.log": {
+        "records": 88,
+        "sha256": "79f7def62fa77259933e3409e39f97cda97e2a4bc03c69908ce6352a8b9ad794"
+      },
+      "own-syslog/5424/sshd.log": {
+        "records": 166,
+        "sha256": "567d92cc119fee6170302e80145c2407e25b410ef7d99695c683910780c3e84f"
+      },
+      "own-syslog/5424/system.log": {
+        "records": 101,
+        "sha256": "46659da3dc80f4f580028f3b9ed7ab7c240706806bede033c6de28a599665f0e"
+      },
+      "own-syslog/5424/vsftpd.log": {
+        "records": 14,
+        "sha256": "46664dd5bda3da31dd822c7177a1c5acced4e4f8504fdc843ac5a5d90edb0de3"
+      },
+      "windows-lab/windows-11/encoded_command.txt": {
+        "records": 1,
+        "sha256": "55951f667e87795ec847b6969bd538e0e48b734b9c6bd34a0f588edd0e719be5"
+      },
+      "windows-lab/windows-11/system_events.csv": {
+        "records": 37,
+        "sha256": "07c8ce49b69fe1b1939845ddc394a4e716e92959a49bf7219a13ac3b01f9d00c"
+      },
+      "windows-lab/windows-11/win_time.csv": {
+        "records": 4,
+        "sha256": "8fa555a200d52aa2d3a2a99371c24a1c74425bb7bbbe40af3fcf5782736e24c9"
+      },
+      "windows-lab/windows-server-2025/encoded_command.txt": {
+        "records": 1,
+        "sha256": "55951f667e87795ec847b6969bd538e0e48b734b9c6bd34a0f588edd0e719be5"
+      },
+      "windows-lab/windows-server-2025/system_events.csv": {
+        "records": 23,
+        "sha256": "22140446e6061709cdd82837336b980b0ef7a58dff74d73fd2e9ae2874200fd2"
+      },
+      "windows-lab/windows-server-2025/win_time.csv": {
+        "records": 4,
+        "sha256": "8fa555a200d52aa2d3a2a99371c24a1c74425bb7bbbe40af3fcf5782736e24c9"
+      }
+    },
+    "strmatch": {
+      "apache-http-logs/acunetix.txt": {
+        "records": 6539,
+        "sha256": "5bc7a43ac138a2c7ddcadf1caa6b3236102245ad0b536790409c096a3354ec16"
+      },
+      "apache-http-logs/netsparker.txt": {
+        "records": 7314,
+        "sha256": "d168e684a6c77f9f3eb6e37c5a8e57fac5227644d99a297609302b5b7bf305bc"
+      },
+      "apache-http-logs/w3af.txt": {
+        "records": 3996,
+        "sha256": "a4c97a621021ed229ccf3a7e745c0c42f717304c3b6f6292a0b7ef0b644bfb4c"
+      },
+      "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
+        "records": 6,
+        "sha256": "33a57ab5cdca28ce637d0cad19e4c61d7c9bdd0e07eeee1488666176740c0b18"
+      },
+      "azure-sentinel/Sample Data/CEF/RadiflowIsid_RawLogs.txt": {
+        "records": 36,
+        "sha256": "04553dec576376c2140baad0d5f5415c708c66b8ff61c471f180de5bb2c0482d"
+      },
+      "azure-sentinel/Sample Data/CEF/barracudaWAFCEF.txt": {
+        "records": 60,
+        "sha256": "0448c4e6a1c1963b72676a3d7f2e86dfe139f1663e4e24956c983760b7397956"
+      },
+      "jc/tests/fixtures/generic/cef-custom-labels.out": {
+        "records": 2,
+        "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca"
+      },
+      "jc/tests/fixtures/generic/cef-equals-in-header.out": {
+        "records": 4,
+        "sha256": "5ec02297f14cec2395155ece0a6c9b71d58c9e9236ae1d9c2b08b811c0e92723"
+      },
+      "jc/tests/fixtures/generic/cef-escaped-backslash.out": {
+        "records": 3,
+        "sha256": "5d89f056865052bcb89c910d2d62872e029fb273c3db03f8968a52a41593c1b5"
+      },
+      "jc/tests/fixtures/generic/cef-unescaped-equals.out": {
+        "records": 5,
+        "sha256": "0f14f42e80bb9235f1c3fb20eebc875956983cdd010fe762bd101a4e7661a526"
+      },
+      "jc/tests/fixtures/generic/cef.out": {
+        "records": 14,
+        "sha256": "d827555ea05581bcc6c7c83541abfb27fe4bee5951752a61601739d268533456"
+      },
+      "jc/tests/fixtures/generic/csv-biostats.csv": {
+        "records": 19,
+        "sha256": "97d364e2d3d35f030a038c41bbadc42d0c15fa8d79ba569987e19fddb2e80f9a"
+      },
+      "jc/tests/fixtures/generic/csv-cities.csv": {
+        "records": 129,
+        "sha256": "365759dbea6f25e45ac46b3115a705974811f4cb2912df697390b9b8e3ce60ce"
+      },
+      "jc/tests/fixtures/generic/csv-deniro.csv": {
+        "records": 88,
+        "sha256": "07fa8a94dd06b17cdd8a23295f9687cd861be80591e8ab912dafabf21117f264"
+      },
+      "jc/tests/fixtures/generic/csv-doublequoted.csv": {
+        "records": 3,
+        "sha256": "5d89f056865052bcb89c910d2d62872e029fb273c3db03f8968a52a41593c1b5"
+      },
+      "jc/tests/fixtures/generic/csv-example.csv": {
+        "records": 2,
+        "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca"
+      },
+      "jc/tests/fixtures/generic/csv-homes.csv": {
+        "records": 51,
+        "sha256": "ab6753c1f6fb2e648cee6c8d8149d59e9806508fc14e15f9f01c924cd94b4d42"
+      },
+      "jc/tests/fixtures/generic/csv-utf-8-bom.csv": {
+        "records": 6,
+        "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca"
+      },
+      "jc/tests/fixtures/generic/csv_ih-jagged.csv": {
+        "records": 4,
+        "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+      },
+      "jc/tests/fixtures/generic/syslog-3164.out": {
+        "records": 32,
+        "sha256": "0d6fea22b01fd9ed144034b91a1adcb876f952810e590842e4db472eba6b0af6"
+      },
+      "jc/tests/fixtures/generic/syslog-5424-escaped-backslash.out": {
+        "records": 2,
+        "sha256": "b037fd89a4ab8959d7e5ea7da9591ebbb084892d581a61e419fcc41f9b473243"
+      },
+      "jc/tests/fixtures/generic/syslog-5424-long-sd.out": {
+        "records": 2,
+        "sha256": "b037fd89a4ab8959d7e5ea7da9591ebbb084892d581a61e419fcc41f9b473243"
+      },
+      "jc/tests/fixtures/generic/syslog-5424.out": {
+        "records": 9,
+        "sha256": "eb60b1235aae8015e9d6cfb6dfc34cc78166ddc0a941acc84a43958667c72406"
+      },
+      "logtriage/samples/apache-error/benign/apache_error_normal.log": {
+        "records": 10,
+        "sha256": "c4510f14d2d653d2c6a120c335b7416bd98a59e18dc9ca572f85cf853cb492b7"
+      },
+      "logtriage/samples/apache-error/malicious/apache_error_attack.log": {
+        "records": 43,
+        "sha256": "c6626a6ada2f5e941ab2d932a44ffe8cff69234cc275341f33c705965dbb3a7a"
+      },
+      "logtriage/samples/auditd/benign/auditd_normal.log": {
+        "records": 30,
+        "sha256": "b081d1eb4f697225680d54f6c1bc67ddd044e4e75e51be4e48f1e67ee6ab7a76"
+      },
+      "logtriage/samples/auditd/malicious/auditd_ssh_bruteforce.log": {
+        "records": 48,
+        "sha256": "05d131883d5832a36d6b57da7401ac640e107cc7392aa01438be41ad894c598e"
+      },
+      "logtriage/samples/auth-log/benign/authlog_normal.log": {
+        "records": 20,
+        "sha256": "a92714ea0e09ec624fea12f67709a68e3a45ffd424969aa17fc494d5999400a6"
+      },
+      "logtriage/samples/auth-log/malicious/authlog_brute_force.log": {
+        "records": 27,
+        "sha256": "bea80e3c9f77ecc312ebadae10c210248f2b051d5f98510cc1c534a43a42304b"
+      },
+      "logtriage/samples/cef/benign/cef_firewall_normal.log": {
+        "records": 8,
+        "sha256": "e15e424db4cbeefc64f51cb213d50eef93fee88abb4566c39e7a46a5b9dd899d"
+      },
+      "logtriage/samples/cef/malicious/cef_firewall_attack.log": {
+        "records": 10,
+        "sha256": "452790514d056279948fbcb4bc257078d9baa3d746013d9691291c7dfb73bd06"
+      },
+      "logtriage/samples/cisco-asa/benign/cisco_asa_normal.log": {
+        "records": 6,
+        "sha256": "33a57ab5cdca28ce637d0cad19e4c61d7c9bdd0e07eeee1488666176740c0b18"
+      },
+      "logtriage/samples/cisco-asa/malicious/cisco_asa_attack.log": {
+        "records": 8,
+        "sha256": "51a85683c1766bd0c4073534033cf2c95576e4030e87499bf0d450e4a525fa80"
+      },
+      "logtriage/samples/f5-asm/benign/f5_asm_normal.log": {
+        "records": 3,
+        "sha256": "272f15123bae0c61f2736a58028dbbe0914e423174e902e3a4dc16c22fb8a26a"
+      },
+      "logtriage/samples/f5-asm/malicious/f5_asm_attacks.log": {
+        "records": 5,
+        "sha256": "77d7c6bebfaff0f6c6e0e79b5d053178a1fe28f8ab9175b4d521e475d0adfc02"
+      },
+      "logtriage/samples/fortigate/benign/fortigate_normal.log": {
+        "records": 3,
+        "sha256": "1800d69b966fecb759a2dfc59496e35b387ccf105f924f7440aa5a5c276598a5"
+      },
+      "logtriage/samples/fortigate/malicious/fortigate_attack.log": {
+        "records": 5,
+        "sha256": "2cd49454ace493d0d0c2d0652fcb89e97b4bbd3286166784130e00cb078122ed"
+      },
+      "logtriage/samples/generic-csv/benign/generic_normal_api.csv": {
+        "records": 13,
+        "sha256": "9b26ca7f29612f650ee42a9d77a95a890967967032e6a979d70b50af332c95f7"
+      },
+      "logtriage/samples/generic-csv/benign/generic_signups_normal.csv": {
+        "records": 41,
+        "sha256": "0d2c0de012eed677fea79eae1823420f8c8eb8f38386768411797461dcf2c2ab"
+      },
+      "logtriage/samples/generic-csv/malicious/generic_api_scraper.csv": {
+        "records": 21,
+        "sha256": "df188573db875fd1787aca9358a599696bd05b18c18f74f2e13066f3b1ec03e5"
+      },
+      "logtriage/samples/generic-csv/malicious/generic_signup_mailbox_aliases.csv": {
+        "records": 133,
+        "sha256": "c0682308013af8e7f1dc51d00c759646247f0532cec944b9c8fa92470704d9a6"
+      },
+      "logtriage/samples/haproxy/benign/haproxy_normal.log": {
+        "records": 3,
+        "sha256": "f6d370eb51e29a600d533cc2fda45538ba8ba029db65e9c686ce0ee8ecf0e8fa"
+      },
+      "logtriage/samples/haproxy/malicious/haproxy_attack.log": {
+        "records": 5,
+        "sha256": "e8b0e75f94d97794b5f948c3835c24753e3e816c0b1bdcb4c14d58cf4dffc6c4"
+      },
+      "logtriage/samples/iis/benign/iis_normal.log": {
+        "records": 7,
+        "sha256": "456b16d97e24be25f6ec73f195c5c2bdf88e0297d3d2ffcf6779679db6a04d17"
+      },
+      "logtriage/samples/iis/malicious/iis_attack.log": {
+        "records": 9,
+        "sha256": "b163a9768ae39ff60c68898bb31caf52475c2b55a5cbdcb4c37a9b44606bc92f"
+      },
+      "logtriage/samples/juniper-srx/benign/juniper_srx_normal.log": {
+        "records": 4,
+        "sha256": "5c2e334365ac5ac297e4d1a98e389d4e97bcb0f869d0649221fb45b8c50bc7af"
+      },
+      "logtriage/samples/juniper-srx/malicious/juniper_srx_attack.log": {
+        "records": 6,
+        "sha256": "d65e80f5423229ac95a25de29b6e389271deac12beff19bf2f38d018ae0253e8"
+      },
+      "logtriage/samples/leef/benign/leef_normal_events.log": {
+        "records": 4,
+        "sha256": "99473fb7d6e58eb6b9713ab629d7107ea40635664f0a8f9ec4d5e0a377784b15"
+      },
+      "logtriage/samples/leef/malicious/leef_attack_events.log": {
+        "records": 5,
+        "sha256": "a76f74b6f658fef838ea7102e76306e4b94ce640085fe3ac0b053a43ee6b6266"
+      },
+      "logtriage/samples/mysql/benign/mysql_normal.log": {
+        "records": 20,
+        "sha256": "7f4bb6ddbdd4c583f4069ec8038c21ebce6ad6f5fca9874dde580b80629bfd5c"
+      },
+      "logtriage/samples/mysql/malicious/mysql_attack.log": {
+        "records": 20,
+        "sha256": "a4d93f556eaed26a52ea1f316273ff52fa53e71928c9755e0bd973765d27d9fa"
+      },
+      "logtriage/samples/nginx-error/benign/nginx_error_normal.log": {
+        "records": 10,
+        "sha256": "e7d0e551c51c2abddbbdabf74e62b32eade2453db3c4ba81302d45b4b9438407"
+      },
+      "logtriage/samples/nginx-error/malicious/nginx_error_attack.log": {
+        "records": 36,
+        "sha256": "220a191b22886844b959431c944da523ab13b5c660373633ed46a3b050734f72"
+      },
+      "logtriage/samples/nginx/benign/nginx_api_developer.log": {
+        "records": 15,
+        "sha256": "b250a8dd78ae9dbe8a0a627348791f8c619fca9b587c74c732645688893de935"
+      },
+      "logtriage/samples/nginx/benign/nginx_normal_browsing.log": {
+        "records": 15,
+        "sha256": "663cd217e5b683658d960390e5bff5744aa170400f753e5165be6d0be62ece01"
+      },
+      "logtriage/samples/nginx/malicious/nginx_credential_stuffing.log": {
+        "records": 22,
+        "sha256": "f43235b6c20f0d81ddf8dddebdce5272782f3aeb4c0f41ea4e5cd68559d4ba92"
+      },
+      "logtriage/samples/nginx/malicious/nginx_prompt_injection.log": {
+        "records": 12,
+        "sha256": "a7fdce2ced39d429e0cefe187243a10cdce820043286ee712bf5328679ee7ab2"
+      },
+      "logtriage/samples/nginx/malicious/nginx_recon_sweep.log": {
+        "records": 20,
+        "sha256": "6d0588aa2e34871171f431ba4ac502533fda8d5ad25afeb79018e4103ff59627"
+      },
+      "logtriage/samples/nginx/malicious/nginx_sqli_exfiltration.log": {
+        "records": 13,
+        "sha256": "a65edad53f75fafdf8749a5fe20ee657c90ac5354cd2df5edaeee953dabfe401"
+      },
+      "logtriage/samples/panos/benign/panos_normal_traffic.log": {
+        "records": 3,
+        "sha256": "5c760ceba4f3258b4fe8a31c4da5815c33e2ed289fcfcf5393d347285ca98aa3"
+      },
+      "logtriage/samples/panos/malicious/panos_threat_events.log": {
+        "records": 4,
+        "sha256": "c5d61bb76ab29b02ef64e702130886b205ddc784d8b2ebe802e05f104fdeec4f"
+      },
+      "logtriage/samples/postgresql/benign/postgresql_normal.csv": {
+        "records": 3,
+        "sha256": "d716a4339fc97cc075e95d29aec8e34f2cbb4cdd78ca0476d285eb5018b13bfe"
+      },
+      "logtriage/samples/postgresql/malicious/postgresql_attack.csv": {
+        "records": 7,
+        "sha256": "89d7e64b7fac2a34bf16132d330030907769f849e1a23e70115c93fb28cf4f65"
+      },
+      "logtriage/samples/snort/benign/snort_normal.log": {
+        "records": 3,
+        "sha256": "1e1074f9c29479c65842c6cd2503f3b1f3620d0d49111d08ed38aed5f2b504df"
+      },
+      "logtriage/samples/snort/malicious/snort_intrusion_alerts.log": {
+        "records": 9,
+        "sha256": "fdebabb1685adafa5d9e9debad4ac3a35078b981087dbc3234e559e766dffd81"
+      },
+      "logtriage/samples/syslog/benign/syslog_normal.log": {
+        "records": 14,
+        "sha256": "3e0fd562a57b12010d1c53fc42af715a74e3d8d97bd975238162c0c0cbf6367d"
+      },
+      "logtriage/samples/syslog/malicious/syslog_port_scan.log": {
+        "records": 21,
+        "sha256": "c4caa861f127aeab1a4b40d3e8f4a814bda5e5e5032c7d7a641f22b47c707804"
+      },
+      "nasa-http/NASA_access_log_Jul95.gz": {
+        "records": 20000,
+        "sha256": "c2189b31e6c5fc9e55ab1796de65b3341edb1531fb8eff44e3fa4498b2097315"
+      },
+      "own-httpd/access-common.log": {
+        "records": 50,
+        "sha256": "eefc24379b6f59f3af66f25bfff1ec8a10f5a83cfb675ae8f93731060b9a5c61"
+      },
+      "own-httpd/access.log": {
+        "records": 50,
+        "sha256": "eefc24379b6f59f3af66f25bfff1ec8a10f5a83cfb675ae8f93731060b9a5c61"
+      },
+      "own-nginx/access.log": {
+        "records": 62,
+        "sha256": "f0845ca4aee1d7d2b4f6b12d68d42deb7b0ec10764085c01ee627d792c33aa78"
+      },
+      "own-syslog/3164/dovecot.log": {
+        "records": 28,
+        "sha256": "face3c16d23a43ce91ca7f842cc38042533e751a1af66f970f48f5d30f2b4bf9"
+      },
+      "own-syslog/3164/named.log": {
+        "records": 86,
+        "sha256": "e01cd7a1f5e9c5e0fe18e8b735ee349f37c4ef78fca834441d67dd0bd9797d8c"
+      },
+      "own-syslog/3164/postfix.log": {
+        "records": 88,
+        "sha256": "feb3c65cf8493807ca2e6b288b2ae74bb738b0360e308e2d9dc9ffac09c43bae"
+      },
+      "own-syslog/3164/sshd.log": {
+        "records": 166,
+        "sha256": "40ab63a9bda1244176dd86a7185ace2343389b9f701f59eb7d2af3d393229747"
+      },
+      "own-syslog/3164/system.log": {
+        "records": 101,
+        "sha256": "c58bbec3678e82cca822e3f1d7df6e13dafd752f792420fb859f600b4d7c7fb3"
+      },
+      "own-syslog/3164/vsftpd.log": {
+        "records": 14,
+        "sha256": "bddca5da27b8b27d301f34d0009fa868ecddeaf100b62f79e92f78e1a111b67b"
+      },
+      "own-syslog/5424/dovecot.log": {
+        "records": 28,
+        "sha256": "face3c16d23a43ce91ca7f842cc38042533e751a1af66f970f48f5d30f2b4bf9"
+      },
+      "own-syslog/5424/named.log": {
+        "records": 86,
+        "sha256": "e01cd7a1f5e9c5e0fe18e8b735ee349f37c4ef78fca834441d67dd0bd9797d8c"
+      },
+      "own-syslog/5424/postfix.log": {
+        "records": 88,
+        "sha256": "feb3c65cf8493807ca2e6b288b2ae74bb738b0360e308e2d9dc9ffac09c43bae"
+      },
+      "own-syslog/5424/sshd.log": {
+        "records": 166,
+        "sha256": "40ab63a9bda1244176dd86a7185ace2343389b9f701f59eb7d2af3d393229747"
+      },
+      "own-syslog/5424/system.log": {
+        "records": 101,
+        "sha256": "c58bbec3678e82cca822e3f1d7df6e13dafd752f792420fb859f600b4d7c7fb3"
+      },
+      "own-syslog/5424/vsftpd.log": {
+        "records": 14,
+        "sha256": "bddca5da27b8b27d301f34d0009fa868ecddeaf100b62f79e92f78e1a111b67b"
+      },
+      "windows-lab/windows-11/encoded_command.txt": {
+        "records": 1,
+        "sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
+      },
+      "windows-lab/windows-11/system_events.csv": {
+        "records": 37,
+        "sha256": "a3bd32bdd8e401253295409f137548a448804a0e5305fcb779135f8508f77657"
+      },
+      "windows-lab/windows-11/win_time.csv": {
+        "records": 4,
+        "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+      },
+      "windows-lab/windows-server-2025/encoded_command.txt": {
+        "records": 1,
+        "sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
+      },
+      "windows-lab/windows-server-2025/system_events.csv": {
+        "records": 23,
+        "sha256": "568031bbb6786c4fcc5896b78760ec8890331a074327f75a63416bfbf708c7bc"
+      },
+      "windows-lab/windows-server-2025/win_time.csv": {
+        "records": 4,
+        "sha256": "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1"
+      }
+    }
+  },
+  "fields": [
+    "IPV4",
+    "IPV6",
+    "MAC",
+    "UUID",
+    "EMAILADDRESS"
+  ],
+  "filters": [
+    "level == \"error\"",
+    "severity == \"high\"",
+    "status == 200",
+    "has(message)",
+    "host.name == \"web-1\"",
+    "a < b",
+    "size(tags) > 1"
+  ],
+  "json_tags": [
+    "json"
+  ],
+  "patterns": [
+    "^\\d{4}-\\d{2}-\\d{2}",
+    "error|fail|denied",
+    "\\b\\d{1,3}(\\.\\d{1,3}){3}\\b",
+    "(?i)password",
+    "^<\\d+>",
+    "GET /",
+    "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[a-z]{2,}",
+    "AKIA"
+  ],
+  "text_tags": [
+    "text",
+    "syslog",
+    "kv",
+    "access",
+    "cef",
+    "w3c",
+    "csv"
+  ]
+}

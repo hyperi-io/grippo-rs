@@ -1,0 +1,3 @@
+postmaster: root
+root: alice
+ghost: nosuchuser

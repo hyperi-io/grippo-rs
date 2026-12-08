@@ -1,0 +1,487 @@
+1 == 1
+-1 == 1
+dyn(1) == 1u
+dyn(2) == 1u
+dyn(1) == 1.0
+dyn(2) == 1.0
+2u == 2u
+1u == 2u
+dyn(1u) == 1
+dyn(2u) == 1
+dyn(1u) == 1.0
+dyn(2u) == 1.0
+1.0 == 1.0e+0
+-1.0 == 1.0
+0.0/0.0 == 0.0/0.0
+0.0/0.0 == 1.0
+1.0 == 0.0/0.0
+dyn(1) == 0.0/0.0
+dyn(0.0/0.0) == 1
+dyn(1u) == 0.0/0.0
+dyn(0.0/0.0) == 1u
+dyn(1.0) == 1
+dyn(2.0) == 1
+dyn(1.0) == 1u
+dyn(2.0) == 1u
+-0.0 == 0.0
+0.0 == -0.0
+dyn(-0.0) == 0
+dyn(0) == -0.0
+dyn(-0.0) == 0u
+dyn(0u) == -0.0
+'' == ""
+'a' == 'b'
+'abc' == r'abc'
+'abc' == 'ABC'
+'ίσος' == 'ίσος'
+'a' == 'à'
+'Am\u00E9lie' == 'Ame\u0301lie'
+null == null
+true == true
+false == true
+b'ÿ' == b'\303\277'
+b'abc' == b'abcd'
+[] == []
+[null] == [null]
+['1', '2', null] == ['1', '2', '3']
+[1, 2, 3] == [1, 2, 3]
+[1.0, 2.0, 3] == [1u, 2, 3u]
+[1.0, 2.1] == [1u, 2]
+[0.0/0.0] == [0.0/0.0]
+[[0.0/0.0]] == [[0.0/0.0]]
+[{'k': [0.0/0.0]}] == [{'k': [0.0/0.0]}]
+[-0.0] == [0.0]
+[-0.0, 1] == [0, 1.0]
+[-0.0, 1u] == [0u, 1.0]
+[[-0.0, 1]] == [[0, 1u]]
+[1, 2, 3] == [1, 3, 2]
+['case'] == ['cAse']
+['one'] == [2, 3]
+[1, 'dos', 3] == [1, 2, 4]
+{} == {}
+{'k': null} == {'k': null}
+{'k': 1, 'j': 2} == {'k': 1, 'j': null}
+{'k':'v'} == {"k":"v"}
+{'k':1.0} == {'k':1e+0}
+{'k': 0.0/0.0} == {'k': 0.0/0.0}
+{'k': [0.0/0.0, {'a': 1.0}]} == {'k': [0.0/0.0, {'a': 1.0}]}
+{'k': -0.0} == {'k': 0.0}
+{1: -0.0, 2: 0} == {1: 0, 2: -0.0}
+{1: -0.0, 2: 0u} == {1: 0u, 2: -0.0}
+{'k': [-0.0, {'a': -0.0, 'b': 1}]} == {'k': [0, {'a': 0u, 'b': 1.0}]}
+{1: 1.0, 2u: 3u} == {1u: 1, 2: 3.0}
+{'k':'v'} == {'k':'v1'}
+{'k':'v','k1':'v1'} == {'k':'v'}
+{'k1':'v1','k2':'v2'} == {'k2':'v2','k1':'v1'}
+{'key':'value'} == {'Key':'value'}
+{'k1': 1, 'k2': 'dos', 'k3': 3} == {'k1': 1, 'k2': 2, 'k3': 4}
+1.0 == 1
+[1] == [1.0]
+{'k':'v', 1:1} == {'k':'v', 1:'v1'}
+dyn(google.protobuf.Value{}) == null
+dyn(false) == null
+dyn(b'') == null
+dyn(2.1) == null
+dyn(duration('0s')) == null
+dyn(1) == null
+dyn([]) == null
+dyn({}) == null
+dyn(TestAllTypes{}) == null
+dyn('') == null
+dyn(timestamp(0)) == null
+[1, 2, null] == [1, null, 3]
+{1:'hello', 2:'world'} == {1:'goodbye', 2:null}
+dyn(1) == 2u
+dyn(1) == 2.0
+dyn(1u) == 2
+dyn(1u) == 120
+dyn(1.0) == 2
+dyn(1.0) == 2u
+google.protobuf.BoolValue{value: true} == true
+google.protobuf.BoolValue{} == false
+google.protobuf.BoolValue{} != null
+TestAllTypes{}.single_bool_wrapper == null
+google.protobuf.BytesValue{value: b'set'} == b'set'
+google.protobuf.BytesValue{} == b''
+google.protobuf.BytesValue{} != null
+TestAllTypes{}.single_bytes_wrapper == null
+google.protobuf.DoubleValue{value: -1.175494e-40} == -1.175494e-40
+google.protobuf.DoubleValue{} == 0.0
+google.protobuf.DoubleValue{} != null
+TestAllTypes{}.single_double_wrapper == null
+google.protobuf.FloatValue{value: -1.5} == -1.5
+google.protobuf.FloatValue{} == 0.0
+google.protobuf.FloatValue{} != null
+TestAllTypes{}.single_float_wrapper == null
+google.protobuf.Int32Value{value: 123} == 123
+google.protobuf.Int32Value{} == 0
+google.protobuf.Int32Value{} != null
+TestAllTypes{}.single_int32_wrapper == null
+google.protobuf.Int64Value{value: 2147483650} == 2147483650
+google.protobuf.Int64Value{} == 0
+google.protobuf.Int64Value{} != null
+TestAllTypes{}.single_int64_wrapper == null
+google.protobuf.StringValue{value: 'set'} == 'set'
+google.protobuf.StringValue{} == ''
+google.protobuf.StringValue{} != null
+TestAllTypes{}.single_string_wrapper == null
+google.protobuf.UInt32Value{value: 42u} == 42u
+google.protobuf.UInt32Value{} == 0u
+google.protobuf.UInt32Value{} != null
+TestAllTypes{}.single_uint32_wrapper == null
+google.protobuf.UInt64Value{value: 4294967296u} == 4294967296u
+google.protobuf.UInt64Value{} == 0u
+google.protobuf.UInt64Value{} != null
+TestAllTypes{}.single_uint64_wrapper == null
+TestAllTypes{single_int64: 1234, single_string: '1234'} == TestAllTypes{single_int64: 1234, single_string: '1234'}
+TestAllTypes{single_int64: 1234} == TestAllTypes{single_string: '1234'}
+TestAllTypes{single_double: double('NaN')} == TestAllTypes{single_double: double('NaN')}
+dyn(TestAllTypes{}) == dyn(NestedTestAllTypes{})
+24 != 42
+1 != 1
+dyn(24) != 24.1
+dyn(1) != 1.0
+dyn(24) != 42u
+dyn(1) != 1u
+1u != 2u
+99u != 99u
+dyn(1u) != 2.0
+dyn(99u) != 99.0
+9.0e+3 != 9001.0
+0.0/0.0 != 0.0/0.0
+0.0/0.0 != 1.0
+1.0 != 0.0/0.0
+dyn(1) != 0.0/0.0
+dyn(0.0/0.0) != 1
+dyn(1u) != 0.0/0.0
+dyn(0.0/0.0) != 1u
+1.0 != 1e+0
+dyn(9000) != 9001.0
+dyn(1) != 1e+0
+dyn(9000u) != 9001.0
+dyn(1u) != 1e+0
+-0.0 != 0.0
+0.0 != -0.0
+dyn(-0.0) != 0
+dyn(0) != -0.0
+dyn(-0.0) != 0u
+dyn(0u) != -0.0
+'abc' != ''
+'abc' != 'abc'
+'résumé' != 'resume'
+'ίδιο' != 'ίδιο'
+b'\x00\xFF' != b'ÿ'
+b'\303\277' != b'ÿ'
+false != true
+true != true
+null != null
+[] != [1]
+[] != []
+[true, false, true] != [true, true, false]
+[false, true] != [false, true]
+[[]] != [[]]
+[0.0/0.0] != [0.0/0.0]
+[[0.0/0.0]] != [[0.0/0.0]]
+[{'k': [0.0/0.0]}] != [{'k': [0.0/0.0]}]
+[-0.0] != [0.0]
+[-0.0, 1] != [0, 1.0]
+[-0.0, 1u] != [0u, 1.0]
+[[-0.0, 1]] != [[0, 1u]]
+{'k':'v'} != {'k':'v1'}
+{'k':true} != {'k1':true}
+{1:1.0} != {1:1.0}
+{'k': 0.0/0.0} != {'k': 0.0/0.0}
+{'k': [0.0/0.0, {'a': 1.0}]} != {'k': [0.0/0.0, {'a': 1.0}]}
+{'k': -0.0} != {'k': 0.0}
+{1: -0.0, 2: 0} != {1: 0, 2: -0.0}
+{1: -0.0, 2: 0u} != {1: 0u, 2: -0.0}
+{'k': [-0.0, {'a': -0.0, 'b': 1}]} != {'k': [0, {'a': 0u, 'b': 1.0}]}
+{'a':'b','c':'d'} != {'c':'d','a':'b'}
+2u != 2
+TestAllTypes{single_int64: 1234, single_string: '1234'} != TestAllTypes{single_int64: 1234, single_string: '1234'}
+TestAllTypes{single_int64: 1234} != TestAllTypes{single_string: '1234'}
+TestAllTypes{single_double: double('NaN')} != TestAllTypes{single_double: double('NaN')}
+dyn(TestAllTypes{}) != dyn(NestedTestAllTypes{})
+-1 < 0
+0 < 0
+0u < 1u
+2u < 2u
+1.0 < 1.0000001
+-0.0 < 0.0
+0.0 < -0.0
+dyn(-0.0) < 0
+dyn(0) < -0.0
+dyn(-0.0) < 0u
+dyn(0u) < -0.0
+0.0/0.0 < 0.0/0.0
+0.0/0.0 < 1.0
+1.0 < 0.0/0.0
+dyn(0.0/0.0) < 1
+dyn(1) < 0.0/0.0
+dyn(0.0/0.0) < 1u
+dyn(1u) < 0.0/0.0
+'a' < 'b'
+'' < 'a'
+'Abc' < 'aBC'
+'abc' < 'abcd'
+'a' < '\u00E1'
+'' < ''
+'abc' < 'abc'
+'a' < 'AB'
+'f' < '\u1EBF'
+b'a' < b'b'
+b'abc' < b'abc'
+b'á' < b'b'
+false < true
+true < true
+true < false
+[0] < [1]
+{0:'a'} < {1:'b'}
+null < null
+'foo' < 1024
+dyn(1) < 2u
+dyn(1) < 2.0
+dyn(1u) < 2
+dyn(1u) < 2.0
+dyn(1.0) < 2
+dyn(1.0) < 2u
+dyn(1) < 1u
+dyn(1) < 1.0
+dyn(1u) < 1
+dyn(1u) < 1.0
+dyn(1.0) < 1
+dyn(1.0) < 1u
+dyn(1) < 9223372036854775808u
+dyn(-1) < 0u
+dyn(9223372036854775807) < 9223372036854775808.0
+dyn(9223372036854775807) < 9223372036854777857.0
+dyn(9223372036854775807) < -9223372036854777857.0
+dyn(-9223372036854775808) < -9223372036854775809.0
+dyn(1u) < -9223372036854775808
+dyn(9223372036854775808u) < 1
+dyn(18446744073709551615u) < -1.0
+dyn(18446744073709551615u) < 18446744073709590000.0
+dyn(18446744073709553665.0) < 18446744073709551615u
+dyn(9223372036854775808.0) < 9223372036854775807
+dyn(-9223372036854775809.0) < -9223372036854775808
+42 > -42
+0 > 0
+48u > 46u
+0u > 999u
+1e+1 > 1e+0
+.99 > 9.9e-1
+-0.0 > 0.0
+0.0 > -0.0
+dyn(-0.0) > 0
+dyn(0) > -0.0
+dyn(-0.0) > 0u
+dyn(0u) > -0.0
+0.0/0.0 > 0.0/0.0
+0.0/0.0 > 1.0
+1.0 > 0.0/0.0
+dyn(0.0/0.0) > 1
+dyn(1) > 0.0/0.0
+dyn(0.0/0.0) > 1u
+dyn(1u) > 0.0/0.0
+'abc' > 'aBc'
+'A' > ''
+'' > ''
+'α' > 'omega'
+b'\x01' > b'\x00'
+b'\x00' > b''
+b'\x00\x01' > b'\x01'
+true > false
+false > true
+true > true
+null > null
+[1] > [0]
+{1:'b'} > {0:'a'}
+'foo' > 1024
+dyn(2) > 1u
+dyn(2) > 1.0
+dyn(2u) > 1
+dyn(2u) > 1.0
+dyn(2.0) > 1
+dyn(2.0) > 1u
+dyn(1) > 1u
+dyn(1) > 1.0
+dyn(1u) > 1
+dyn(1u) > 1.0
+dyn(1.0) > 1
+dyn(1.0) > 1u
+dyn(1) > 9223372036854775808u
+dyn(-1) > 0u
+dyn(9223372036854775807) > 9223372036854775808.0
+dyn(-9223372036854775808) > -9223372036854775809.0
+dyn(-9223372036854775808) > -9223372036854777857.0
+dyn(1u) > -1
+dyn(9223372036854775808u) > 1
+dyn(9223372036854775807u) > -1.0
+dyn(18446744073709551615u) > 18446744073709590000.0
+dyn(18446744073709553665.0) > 18446744073709551615u
+dyn(9223372036854775808.0) > 9223372036854775807
+dyn(-9223372036854775809.0) > -9223372036854775808
+0 <= 1
+1 <= 1
+1 <= -1
+0u <= 1u
+1u <= 1u
+1u <= 0u
+0.0 <= 0.1e-31
+0.0 <= 0e-1
+1.0 <= 0.99
+-0.0 <= 0.0
+0.0 <= -0.0
+dyn(-0.0) <= 0
+dyn(0) <= -0.0
+dyn(-0.0) <= 0u
+dyn(0u) <= -0.0
+0.0/0.0 <= 0.0/0.0
+0.0/0.0 <= 1.0
+1.0 <= 0.0/0.0
+dyn(0.0/0.0) <= 1
+dyn(1) <= 0.0/0.0
+dyn(0.0/0.0) <= 1u
+dyn(1u) <= 0.0/0.0
+'' <= ''
+'' <= 'a'
+'a' <= ''
+'aBc' <= 'abc'
+'α' <= 'α'
+'a' <= 'α'
+'α' <= 'a'
+b'' <= b'\x00'
+b'\x01\x00' <= b'\x01'
+false <= true
+false <= false
+true <= false
+null <= null
+[0] <= [0]
+{0:'a'} <= {1:'b'}
+'foo' <= 1024
+dyn(1) <= 2u
+dyn(1) <= 2.0
+dyn(1u) <= 2
+dyn(1u) <= 2.0
+dyn(1.0) <= 2
+dyn(1.0) <= 2u
+dyn(2) <= 1u
+dyn(2) <= 1.0
+dyn(2u) <= 1
+dyn(2u) <= 1.0
+dyn(2.0) <= 1
+dyn(2.0) <= 1u
+dyn(1) <= 9223372036854775808u
+dyn(-1) <= 0u
+dyn(9223372036854775807) <= 9223372036854775808.0
+dyn(-9223372036854775808) <= -9223372036854775809.0
+dyn(-9223372036854775808) <= -9223372036854777857.0
+dyn(1u) <= -9223372036854775808
+dyn(9223372036854775808u) <= 1
+dyn(18446744073709551615u) <= -1.0
+dyn(18446744073709551615u) <= 18446744073709590000.0
+dyn(18446744073709553665.0) <= 18446744073709551615u
+dyn(9223372036854775808.0) <= 9223372036854775807
+dyn(-9223372036854775809.0) <= -9223372036854775808
+0 >= -1
+999 >= 999
+999 >= 1000
+1u >= 0u
+0u >= 0u
+1u >= 10u
+1e+1 >= 1e+0
+9.80665 >= 9.80665e+0
+0.9999 >= 1.0
+-0.0 >= 0.0
+0.0 >= -0.0
+dyn(-0.0) >= 0
+dyn(0) >= -0.0
+dyn(-0.0) >= 0u
+dyn(0u) >= -0.0
+0.0/0.0 >= 0.0/0.0
+0.0/0.0 >= 1.0
+1.0 >= 0.0/0.0
+dyn(0.0/0.0) >= 1
+dyn(1) >= 0.0/0.0
+dyn(0.0/0.0) >= 1u
+dyn(1u) >= 0.0/0.0
+'' >= ''
+'a' >= ''
+'' >= 'a'
+'abcd' >= 'abc'
+'abc' >= 'abd'
+'τ' >= 'τ'
+'τ' >= 't'
+'t' >= 'τ'
+b'\x00' >= b''
+b'' >= b'\x00'
+b'\x00\x01' >= b'\x01\x00'
+true >= false
+true >= true
+false >= true
+null >= null
+['y'] >= ['x']
+{1:'b'} >= {0:'a'}
+'foo' >= 1.0
+dyn(2) >= 1u
+dyn(2) >= 1.0
+dyn(2u) >= 1
+dyn(2u) >= 1.0
+dyn(2.0) >= 1
+dyn(2.0) >= 1u
+dyn(0) >= 1u
+dyn(0) >= 1.0
+dyn(0u) >= 1
+dyn(0u) >= 1.0
+dyn(0.0) >= 1
+dyn(0.0) >= 1u
+dyn(1) >= 9223372036854775808u
+dyn(-1) >= 0u
+dyn(9223372036854775807) >= 9223372036854775808.0
+dyn(9223372036854775807) >= 9223372036854777857.0
+dyn(-9223372036854775808) >= -9223372036854775809.0
+dyn(-9223372036854775808) >= -9223372036854777857.0
+dyn(1u) >= -1
+dyn(9223372036854775808u) >= 1
+dyn(9223372036854775807u) >= -1.0
+dyn(18446744073709551615u) >= 18446744073709553665.0
+dyn(18446744073709553665.0) >= 18446744073709551615u
+dyn(9223372036854775808.0) >= 9223372036854775807
+dyn(-9223372036854775809.0) >= -9223372036854775808
+'empty' in []
+'elem' in ['elem', 'elemA', 'elemB']
+'not' in ['elem1', 'elem2', 'elem3']
+'elem' in [1, 'elem', 2]
+'elem' in [1u, 'str', 2, b'bytes']
+0.0/0.0 in [0.0/0.0]
+[0.0/0.0] in [[0.0/0.0]]
+{'a': 0.0/0.0} in [{'a': 0.0/0.0}]
+-0.0 in [0.0]
+-0.0 in [0, 1.0]
+-0.0 in [0u, 1.0]
+0 in [-0.0, 1]
+0u in [-0.0, 1u]
+[-0.0] in [[0.0]]
+{'a': -0.0} in [{'a': 0.0}]
+'empty' in {}
+'key' in {'key':'1', 'other':'2'}
+'key' in {'lock':1, 'gate':2}
+'key' in {3:3.0, 'key':2u}
+'key' in {1u:'str', 2:b'bytes'}
+dyn(0.0/0.0) in {1: 'a', 2u: 'b'}
+dyn(-0.0) in {0: 'a', 1u: 'b'}
+dyn(-0.0) in {0u: 'a', 1: 'b'}
+x > b'\x00'
+123 <= x
+false < x
+x != 9.8
+{'a':'b','c':'d'} != x
+x == null
+[1, 2] == x
+'abcd' >= x
+999u == x
+null < x
+x == x
+x != x
+[x] == [x]
+[x] != [x]

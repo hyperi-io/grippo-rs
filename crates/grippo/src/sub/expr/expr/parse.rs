@@ -1,0 +1,832 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/parse.rs
+// Purpose:   The lowerable CEL subset parsed to a tree, or why it can't be
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! The CEL subset grippo lowers, parsed to [`Ast`]. Text outside the subset
+//! is a [`Refusal`] naming the first form that left it.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use crate::sub::core::{Classify, ErrorClass};
+
+use super::lex::{self, Tok, Token};
+
+/// A field path, one segment a name: `a.b["c-d"]` is `["a", "b", "c-d"]`,
+/// and the count of leading segments written as names and dots, 2 there,
+/// which cel also reads as one root name such as `a.b`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Path(pub(super) Vec<String>, pub(super) usize);
+
+impl Path {
+    /// The first `len` segments, as written.
+    pub(super) fn prefix(&self, len: usize) -> Self {
+        Self(self.0[..len].to_vec(), self.1.min(len))
+    }
+
+    /// The root name cel reads the whole path as, when it's two or more
+    /// segments written as names and dots: `a.b.c` reads root key `a.b.c`.
+    pub(super) fn joined(&self) -> Option<String> {
+        (self.0.len() >= 2 && self.0.len() <= self.1).then(|| self.0.join("."))
+    }
+}
+
+impl Path {
+    /// The selections and indexes after the root name.
+    const fn steps(&self) -> usize {
+        self.0.len().saturating_sub(1)
+    }
+}
+
+/// A literal operand.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Lit {
+    Str(String),
+    Int(i64),
+    Uint(u64),
+    Double(f64),
+    Bool(bool),
+    Null,
+}
+
+/// A comparison, written field first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cmp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl Cmp {
+    /// The comparison with its operands swapped: `3 < f` is `f > 3`.
+    const fn flipped(self) -> Self {
+        match self {
+            Self::Eq => Self::Eq,
+            Self::Ne => Self::Ne,
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+        }
+    }
+}
+
+/// A string method taking one string literal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Method {
+    StartsWith,
+    EndsWith,
+    Contains,
+    Matches,
+}
+
+/// A function cel applies to a field before a comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Func {
+    /// `size(x)`.
+    Size,
+    /// `x.size()`, one operand level deeper than `size(x)` to cel's parser.
+    SizeMethod,
+    /// `int(x)`.
+    Int,
+}
+
+/// The parsed subset.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Ast {
+    Or(Vec<Self>),
+    And(Vec<Self>),
+    Not(Box<Self>),
+    Const(bool),
+    /// The path, and the span of the `has` token for a refusal.
+    Has(Path, Range<usize>),
+    Cmp(Path, Cmp, Lit),
+    /// `size()` or `int()` of a field, compared with a literal.
+    Call(Func, Path, Cmp, Lit),
+    Method(Path, Method, String),
+    In(Path, Vec<Lit>),
+}
+
+/// The first form outside the subset, or text cel itself rejects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Refusal {
+    /// Byte range of the form in the expression text.
+    pub span: Range<usize>,
+    /// What the form is. For text cel's parser rejects, cel's messages, one
+    /// a line.
+    pub why: Cow<'static, str>,
+    /// [`ErrorClass::Malformed`] for text that isn't an expression,
+    /// [`ErrorClass::Refused`] for a form outside what runs.
+    pub class: ErrorClass,
+}
+
+impl Classify for Refusal {
+    fn class(&self) -> ErrorClass {
+        self.class
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} at bytes {}..{}",
+            self.why, self.span.start, self.span.end
+        )
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// CEL's reserved words, which can't name a field.
+pub(super) const RESERVED: &[&str] = &[
+    "as",
+    "break",
+    "const",
+    "continue",
+    "else",
+    "false",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "let",
+    "loop",
+    "package",
+    "namespace",
+    "null",
+    "return",
+    "true",
+    "var",
+    "void",
+    "while",
+];
+
+/// Whether `tok` names a field: a name cel doesn't reserve, or any name in
+/// backticks.
+pub(super) fn is_name(tok: &Tok<'_>) -> bool {
+    match tok {
+        Tok::Ident(w) => !RESERVED.contains(w),
+        Tok::Quoted(_) => true,
+        _ => false,
+    }
+}
+
+/// Parses `text`, the whole of it, as the subset.
+pub(super) fn parse(text: &str) -> Result<Ast, Refusal> {
+    let tokens = lex::tokens(text).map_err(|e| Refusal {
+        span: e.span,
+        why: e.why.into(),
+        class: ErrorClass::Malformed,
+    })?;
+    let mut p = Parser {
+        tokens: &tokens,
+        at: 0,
+        len: text.len(),
+        depth: 0,
+        in_then: false,
+    };
+    let ast = p.or()?;
+    if let Some(t) = p.peek() {
+        return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
+    }
+    if ast_depth(&ast) > MAX_OPERAND_DEPTH {
+        return Err(Refusal {
+            class: ErrorClass::Limit,
+            ..refuse(0..text.len(), "operators nested deeper than cel compiles")
+        });
+    }
+    Ok(ast)
+}
+
+/// A value expression: a predicate, a ternary, a sum, a literal or a field.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Value {
+    Pred(Ast),
+    Cond(Ast, Box<Self>, Box<Self>),
+    Add(Vec<Self>),
+    Lit(Lit),
+    Field(Path),
+}
+
+/// Parses `text`, the whole of it, as a value expression.
+pub(super) fn parse_value(text: &str) -> Result<Value, Refusal> {
+    let tokens = lex::tokens(text).map_err(|e| Refusal {
+        span: e.span,
+        why: e.why.into(),
+        class: ErrorClass::Malformed,
+    })?;
+    let mut p = Parser {
+        tokens: &tokens,
+        at: 0,
+        len: text.len(),
+        depth: 0,
+        in_then: false,
+    };
+    let v = p.value()?;
+    if let Some(t) = p.peek() {
+        return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
+    }
+    if operand_depth(&v) > MAX_OPERAND_DEPTH {
+        return Err(Refusal {
+            class: ErrorClass::Limit,
+            ..refuse(0..text.len(), "operators nested deeper than cel compiles")
+        });
+    }
+    Ok(v)
+}
+
+/// Each field path `text` reads as the subset, as a predicate and as a
+/// value, repeats included. Empty when neither parses it.
+pub(super) fn paths(text: &str) -> Vec<Path> {
+    let mut out = Vec::new();
+    if let Ok(ast) = parse(text) {
+        ast_paths(&ast, &mut out);
+    }
+    if let Ok(v) = parse_value(text) {
+        value_paths(&v, &mut out);
+    }
+    out
+}
+
+fn ast_paths(ast: &Ast, out: &mut Vec<Path>) {
+    match ast {
+        Ast::Or(terms) | Ast::And(terms) => terms.iter().for_each(|t| ast_paths(t, out)),
+        Ast::Not(inner) => ast_paths(inner, out),
+        Ast::Const(_) => {}
+        Ast::Has(path, _)
+        | Ast::Cmp(path, ..)
+        | Ast::Call(_, path, ..)
+        | Ast::Method(path, ..)
+        | Ast::In(path, _) => out.push(path.clone()),
+    }
+}
+
+fn value_paths(v: &Value, out: &mut Vec<Path>) {
+    match v {
+        Value::Pred(ast) => ast_paths(ast, out),
+        Value::Cond(cond, then, other) => {
+            ast_paths(cond, out);
+            value_paths(then, out);
+            value_paths(other, out);
+        }
+        Value::Add(terms) => terms.iter().for_each(|t| value_paths(t, out)),
+        Value::Lit(_) => {}
+        Value::Field(path) => out.push(path.clone()),
+    }
+}
+
+/// The most operand levels cel's parser nests before the text fails to compile.
+const MAX_OPERAND_DEPTH: usize = 96;
+
+/// The operand levels cel's parser nests to read `v`: one per `+`, per part of
+/// a ternary, per path step and per side of a comparison.
+fn operand_depth(v: &Value) -> usize {
+    match v {
+        Value::Pred(ast) => ast_depth(ast),
+        Value::Cond(cond, then, other) => {
+            1 + ast_depth(cond)
+                .max(operand_depth(then))
+                .max(operand_depth(other))
+        }
+        Value::Add(terms) => terms
+            .iter()
+            .enumerate()
+            .map(|(j, term)| terms.len() - j.max(1) + operand_depth(term))
+            .max()
+            .unwrap_or(0),
+        Value::Lit(_) => 0,
+        Value::Field(path) => path.steps(),
+    }
+}
+
+/// [`operand_depth`] of a predicate. cel counts a receiver as an operand and
+/// a global call's arguments as none, so `x.size()` is a level deeper than
+/// `size(x)`.
+fn ast_depth(ast: &Ast) -> usize {
+    match ast {
+        Ast::Or(terms) | Ast::And(terms) => terms.iter().map(ast_depth).max().unwrap_or(0),
+        Ast::Not(inner) => ast_depth(inner),
+        Ast::Const(_) => 0,
+        Ast::Has(path, _) => path.steps(),
+        Ast::Method(path, ..)
+        | Ast::Cmp(path, ..)
+        | Ast::In(path, _)
+        | Ast::Call(Func::Int | Func::Size, path, ..) => 1 + path.steps(),
+        Ast::Call(Func::SizeMethod, path, ..) => 2 + path.steps(),
+    }
+}
+
+/// The `expr` levels cel's grammar opens inside a leaf, past the
+/// parentheses around it: one for a global call's arguments, and one for an
+/// index's, a method call's or a list's elements.
+fn leaf_nesting(ast: &Ast) -> usize {
+    match ast {
+        Ast::Has(path, _) | Ast::Call(Func::Int | Func::Size, path, ..) => 1 + indexed(path),
+        Ast::Method(..) => 1,
+        Ast::In(path, lits) => indexed(path).max(usize::from(!lits.is_empty())),
+        Ast::Cmp(path, ..) | Ast::Call(Func::SizeMethod, path, ..) => indexed(path),
+        Ast::Not(inner) => leaf_nesting(inner),
+        Ast::Or(terms) | Ast::And(terms) => terms.iter().map(leaf_nesting).max().unwrap_or(0),
+        Ast::Const(_) => 0,
+    }
+}
+
+/// 1 when `path` has an index step, `a["b"]`, whose key cel reads as an `expr`.
+const fn indexed(path: &Path) -> usize {
+    if path.1 < path.0.len() { 1 } else { 0 }
+}
+
+struct Parser<'t, 'a> {
+    tokens: &'t [Token<'a>],
+    at: usize,
+    len: usize,
+    /// Parentheses and else-branches open around the parser.
+    depth: usize,
+    /// Reading a then-branch outside any parentheses.
+    in_then: bool,
+}
+
+/// The most parentheses and else-branches cel's parser nests below the root.
+const MAX_NESTING: usize = 95;
+
+impl<'a> Parser<'_, 'a> {
+    fn peek(&self) -> Option<&Token<'a>> {
+        self.tokens.get(self.at)
+    }
+
+    fn peek_tok(&self, ahead: usize) -> Option<&Tok<'a>> {
+        self.tokens.get(self.at + ahead).map(|t| &t.tok)
+    }
+
+    fn here(&self) -> Range<usize> {
+        self.peek().map_or(self.len..self.len, |t| t.span.clone())
+    }
+
+    fn eat(&mut self, tok: &Tok<'_>) -> bool {
+        if self.peek_tok(0) == Some(tok) {
+            self.at += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Runs `step` one level down, refused past [`MAX_NESTING`] so deep text
+    /// can't overflow the stack.
+    fn nested<T>(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        if self.depth == MAX_NESTING {
+            return Err(Refusal {
+                class: ErrorClass::Limit,
+                ..refuse(self.here(), "nesting deeper than cel compiles")
+            });
+        }
+        let in_then = std::mem::replace(&mut self.in_then, false);
+        self.depth += 1;
+        let out = step(self);
+        self.depth -= 1;
+        self.in_then = in_then;
+        out
+    }
+
+    fn expect(&mut self, tok: &Tok<'_>, why: &'static str) -> Result<(), Refusal> {
+        if self.eat(tok) {
+            Ok(())
+        } else {
+            Err(self.wanted(why))
+        }
+    }
+
+    /// The refusal where a token is needed: [`ErrorClass::Malformed`] when
+    /// the text ends there, since no CEL expression does.
+    fn wanted(&self, why: &'static str) -> Refusal {
+        let class = if self.peek().is_none() {
+            ErrorClass::Malformed
+        } else {
+            ErrorClass::Refused
+        };
+        Refusal {
+            class,
+            ..refuse(self.here(), why)
+        }
+    }
+
+    /// A ternary when a predicate is followed by `?`, a predicate alone, or a
+    /// sum of fields and literals.
+    fn value(&mut self) -> Result<Value, Refusal> {
+        let start = self.at;
+        let pred = self.or();
+        if let Err(r) = &pred
+            && r.class == ErrorClass::Limit
+        {
+            return pred.map(Value::Pred);
+        }
+        if let Ok(cond) = pred {
+            if self.peek_tok(0) == Some(&Tok::Question) {
+                if self.in_then {
+                    return Err(refuse(
+                        self.here(),
+                        "a ternary in a then-branch with no parentheses",
+                    ));
+                }
+                self.at += 1;
+                self.in_then = true;
+                let then = self.value();
+                self.in_then = false;
+                let then = then?;
+                self.expect(&Tok::Colon, "a ternary with no `:`")?;
+                let other = self.nested(Self::value)?;
+                return Ok(Value::Cond(cond, Box::new(then), Box::new(other)));
+            }
+            if matches!(self.peek_tok(0), None | Some(Tok::Colon | Tok::RParen)) {
+                return Ok(Value::Pred(cond));
+            }
+        }
+        self.at = start;
+        let mut terms = vec![self.atom()?];
+        while self.eat(&Tok::Plus) {
+            terms.push(self.atom()?);
+        }
+        Ok(if terms.len() == 1 {
+            terms.remove(0)
+        } else {
+            Value::Add(terms)
+        })
+    }
+
+    fn atom(&mut self) -> Result<Value, Refusal> {
+        if self.eat(&Tok::LParen) {
+            let inner = self.nested(Self::value)?;
+            self.expect(&Tok::RParen, "an unclosed parenthesis")?;
+            return Ok(inner);
+        }
+        match self.peek_tok(0) {
+            Some(tok) if is_name(tok) => {
+                let start = self.here();
+                let path = self.path()?;
+                if self.depth + indexed(&path) > MAX_NESTING {
+                    return Err(Refusal {
+                        class: ErrorClass::Limit,
+                        ..refuse(start, "nesting deeper than cel compiles")
+                    });
+                }
+                if self.peek_tok(0) == Some(&Tok::Dot) {
+                    return Err(refuse(
+                        self.here(),
+                        "a method in a value outside the subset",
+                    ));
+                }
+                Ok(Value::Field(path))
+            }
+            _ => self.lit().map(Value::Lit),
+        }
+    }
+
+    fn or(&mut self) -> Result<Ast, Refusal> {
+        let mut terms = vec![self.and()?];
+        while self.eat(&Tok::OrOr) {
+            terms.push(self.and()?);
+        }
+        Ok(if terms.len() == 1 {
+            terms.remove(0)
+        } else {
+            Ast::Or(terms)
+        })
+    }
+
+    fn and(&mut self) -> Result<Ast, Refusal> {
+        let mut terms = vec![self.unary()?];
+        while self.eat(&Tok::AndAnd) {
+            terms.push(self.unary()?);
+        }
+        Ok(if terms.len() == 1 {
+            terms.remove(0)
+        } else {
+            Ast::And(terms)
+        })
+    }
+
+    fn unary(&mut self) -> Result<Ast, Refusal> {
+        // cel reads a run of `!`s as a loop, and `!!x` is `x` for a bool or
+        // an error, so only the run's parity is kept.
+        let mut negate = false;
+        let mut negated = false;
+        while self.eat(&Tok::Not) {
+            negate = !negate;
+            negated = true;
+        }
+        let bare = self.peek_tok(0) != Some(&Tok::LParen);
+        let at = self.here();
+        let inner = self.operand_of_not()?;
+        // In cel `!` binds tighter than a comparison, a call's comparison and
+        // `in`, so `!x == 1` is `(!x) == 1`, which the lowering has no form for.
+        if negated && bare && matches!(inner, Ast::Cmp(..) | Ast::Call(..) | Ast::In(..)) {
+            return Err(refuse(at, "a `!` before a comparison, which binds looser"));
+        }
+        Ok(if negate {
+            Ast::Not(Box::new(inner))
+        } else {
+            inner
+        })
+    }
+
+    fn operand_of_not(&mut self) -> Result<Ast, Refusal> {
+        if self.eat(&Tok::LParen) {
+            let inner = self.nested(Self::or)?;
+            self.expect(&Tok::RParen, "an unclosed parenthesis")?;
+            return Ok(inner);
+        }
+        self.leaf()
+    }
+
+    /// A leaf, refused past cel's nesting limit with the levels its own
+    /// calls, indexes and lists open.
+    fn leaf(&mut self) -> Result<Ast, Refusal> {
+        let start = self.here();
+        let ast = self.leaf_form()?;
+        if self.depth + leaf_nesting(&ast) > MAX_NESTING {
+            return Err(Refusal {
+                class: ErrorClass::Limit,
+                ..refuse(start, "nesting deeper than cel compiles")
+            });
+        }
+        Ok(ast)
+    }
+
+    fn leaf_form(&mut self) -> Result<Ast, Refusal> {
+        let start = self.here();
+        match self.peek_tok(0) {
+            Some(Tok::Ident("has")) if self.peek_tok(1) == Some(&Tok::LParen) => {
+                self.at += 2;
+                let path = self.path()?;
+                let named_last =
+                    matches!(self.tokens[self.at - 1].tok, Tok::Ident(_) | Tok::Quoted(_));
+                let before = &self.tokens[self.at - 2].tok;
+                // A bare name is a root field, lowered only with `Options::root_presence`.
+                let bare = path.0.len() == 1 && *before == Tok::LParen;
+                if !named_last || !(bare || *before == Tok::Dot) {
+                    return Err(refuse(start, "has() on an index, which cel refuses"));
+                }
+                self.expect(&Tok::RParen, "has() takes one field path")?;
+                return Ok(Ast::Has(path, start));
+            }
+            // `matches(field, "re")` is `field.matches("re")`.
+            Some(Tok::Ident("matches")) if self.peek_tok(1) == Some(&Tok::LParen) => {
+                self.at += 2;
+                let path = self.path()?;
+                self.expect(
+                    &Tok::Comma,
+                    "matches() takes a field path and a string literal",
+                )?;
+                return self.string_call(path, Method::Matches);
+            }
+            Some(Tok::Ident("true" | "false")) if !matches!(self.peek_tok(1), Some(t) if cmp_of(t).is_some()) =>
+            {
+                let v = self.peek_tok(0) == Some(&Tok::Ident("true"));
+                self.at += 1;
+                return Ok(Ast::Const(v));
+            }
+            Some(tok) if is_name(tok) => {}
+            _ => {
+                let lit = self.lit()?;
+                let Some(cmp) = self.peek_tok(0).and_then(cmp_of) else {
+                    return Err(refuse(start, "a literal with no comparison"));
+                };
+                self.at += 1;
+                let (func, path) = self.operand()?;
+                return Ok(match func {
+                    Some(func) => Ast::Call(func, path, cmp.flipped(), lit),
+                    None => Ast::Cmp(path, cmp.flipped(), lit),
+                });
+            }
+        }
+        let (func, path) = self.operand()?;
+        if let Some(func) = func {
+            let Some(cmp) = self.peek_tok(0).and_then(cmp_of) else {
+                return Err(refuse(start, "size() or int() with no comparison"));
+            };
+            self.at += 1;
+            return Ok(Ast::Call(func, path, cmp, self.lit()?));
+        }
+        if self.peek_tok(0) == Some(&Tok::Dot) {
+            return self.method(path);
+        }
+        if self.peek_tok(0) == Some(&Tok::Ident("in")) {
+            self.at += 1;
+            self.expect(&Tok::LBracket, "`in` over anything but a list literal")?;
+            let mut lits = Vec::new();
+            if !self.eat(&Tok::RBracket) {
+                loop {
+                    lits.push(self.lit()?);
+                    if self.eat(&Tok::RBracket) {
+                        break;
+                    }
+                    self.expect(&Tok::Comma, "a malformed list literal")?;
+                    if self.eat(&Tok::RBracket) {
+                        break;
+                    }
+                }
+            }
+            return Ok(Ast::In(path, lits));
+        }
+        let Some(cmp) = self.peek_tok(0).and_then(cmp_of) else {
+            if self.peek_tok(0) == Some(&Tok::LParen) {
+                return Err(refuse(start, "a function call outside the subset"));
+            }
+            let span = if self.peek().is_some() {
+                self.here()
+            } else {
+                start
+            };
+            return Err(refuse(
+                span,
+                "a bare field, or a field in a form outside the subset",
+            ));
+        };
+        self.at += 1;
+        if matches!(self.peek_tok(0), Some(tok) if is_name(tok)) {
+            return Err(refuse(self.here(), "a comparison between two fields"));
+        }
+        let lit = self.lit()?;
+        Ok(Ast::Cmp(path, cmp, lit))
+    }
+
+    fn method(&mut self, path: Path) -> Result<Ast, Refusal> {
+        self.at += 1;
+        let span = self.here();
+        let method = match self.peek_tok(0) {
+            Some(Tok::Ident("startsWith")) => Method::StartsWith,
+            Some(Tok::Ident("endsWith")) => Method::EndsWith,
+            Some(Tok::Ident("contains")) => Method::Contains,
+            Some(Tok::Ident("matches")) => Method::Matches,
+            _ => {
+                return Err(Refusal {
+                    span,
+                    ..self.wanted("a method outside the lowered subset")
+                });
+            }
+        };
+        self.at += 1;
+        self.expect(&Tok::LParen, "a method name with no call")?;
+        self.string_call(path, method)
+    }
+
+    /// The string literal and `)` of `method`'s call on `path`.
+    fn string_call(&mut self, path: Path, method: Method) -> Result<Ast, Refusal> {
+        let Some(Tok::Str(arg)) = self.peek_tok(0).cloned() else {
+            return Err(self.wanted("a string method takes one string literal"));
+        };
+        self.at += 1;
+        self.expect(&Tok::RParen, "a string method takes one string literal")?;
+        Ok(Ast::Method(path, method, arg.into_owned()))
+    }
+
+    /// A field, `size(field)`, `field.size()` or `int(field)`.
+    fn operand(&mut self) -> Result<(Option<Func>, Path), Refusal> {
+        let func = match (self.peek_tok(0), self.peek_tok(1)) {
+            (Some(Tok::Ident("size")), Some(Tok::LParen)) => Some(Func::Size),
+            (Some(Tok::Ident("int")), Some(Tok::LParen)) => Some(Func::Int),
+            _ => None,
+        };
+        if func.is_some() {
+            self.at += 2;
+            let path = self.path()?;
+            self.expect(&Tok::RParen, "size() and int() take one field path")?;
+            return Ok((func, path));
+        }
+        let path = self.path()?;
+        let size = [Tok::Dot, Tok::Ident("size"), Tok::LParen, Tok::RParen];
+        if (0..size.len()).all(|i| self.peek_tok(i) == Some(&size[i])) {
+            self.at += size.len();
+            return Ok((Some(Func::SizeMethod), path));
+        }
+        Ok((None, path))
+    }
+
+    fn path(&mut self) -> Result<Path, Refusal> {
+        let mut segs = Vec::new();
+        let mut named = 1;
+        match self.peek_tok(0) {
+            Some(tok @ (Tok::Ident(w) | Tok::Quoted(w))) if is_name(tok) => {
+                segs.push((*w).to_owned());
+                self.at += 1;
+            }
+            _ => return Err(self.wanted("a field path")),
+        }
+        loop {
+            match (self.peek_tok(0), self.peek_tok(1), self.peek_tok(2)) {
+                (Some(Tok::Dot), Some(Tok::Ident(_)), Some(Tok::LParen)) => break,
+                // A quoted name, reserved word or not, is cel's only where it
+                // selects a field.
+                (Some(Tok::Dot), Some(tok @ (Tok::Ident(w) | Tok::Quoted(w))), _)
+                    if matches!(tok, Tok::Quoted(_)) || !RESERVED.contains(w) =>
+                {
+                    if named == segs.len() {
+                        named += 1;
+                    }
+                    segs.push((*w).to_owned());
+                    self.at += 2;
+                }
+                (Some(Tok::LBracket), Some(Tok::Str(s)), Some(Tok::RBracket)) => {
+                    segs.push(s.to_string());
+                    self.at += 3;
+                }
+                (Some(Tok::Dot | Tok::LBracket), _, _) => {
+                    let class = if self.unclosed_step() {
+                        ErrorClass::Malformed
+                    } else {
+                        ErrorClass::Refused
+                    };
+                    return Err(Refusal {
+                        class,
+                        ..refuse(self.here(), "a path step outside the subset")
+                    });
+                }
+                _ => break,
+            }
+        }
+        Ok(Path(segs, named))
+    }
+
+    /// The path step at the parser ends the text: a `.` with nothing after
+    /// it, or a `[` whose `]` never comes.
+    fn unclosed_step(&self) -> bool {
+        let rest = &self.tokens[self.at..];
+        match rest.first().map(|t| &t.tok) {
+            Some(Tok::Dot) => rest.len() == 1,
+            Some(Tok::LBracket) => {
+                let mut open = 0_usize;
+                for t in rest {
+                    match t.tok {
+                        Tok::LBracket => open += 1,
+                        Tok::RBracket => open -= 1,
+                        _ => {}
+                    }
+                    if open == 0 {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn lit(&mut self) -> Result<Lit, Refusal> {
+        let span = self.here();
+        let negative = self.eat(&Tok::Minus);
+        let lit = match (self.peek_tok(0).cloned(), negative) {
+            // `wrapping_neg` keeps `i64::MIN`, which the lexer gives only after a `-`.
+            (Some(Tok::Int(n)), _) => Lit::Int(if negative { n.wrapping_neg() } else { n }),
+            (Some(Tok::Double(d)), _) => Lit::Double(if negative { -d } else { d }),
+            (Some(Tok::Uint(u)), false) => Lit::Uint(u),
+            (Some(Tok::Str(s)), false) => Lit::Str(s.into_owned()),
+            (Some(Tok::Ident("true")), false) => Lit::Bool(true),
+            (Some(Tok::Ident("false")), false) => Lit::Bool(false),
+            (Some(Tok::Ident("null")), false) => Lit::Null,
+            (Some(Tok::Bytes), false) => {
+                return Err(refuse(span, "a bytes literal"));
+            }
+            _ => {
+                return Err(Refusal {
+                    span,
+                    ..self.wanted("a literal")
+                });
+            }
+        };
+        self.at += 1;
+        Ok(lit)
+    }
+}
+
+const fn cmp_of(tok: &Tok<'_>) -> Option<Cmp> {
+    Some(match tok {
+        Tok::EqEq => Cmp::Eq,
+        Tok::Ne => Cmp::Ne,
+        Tok::Lt => Cmp::Lt,
+        Tok::Le => Cmp::Le,
+        Tok::Gt => Cmp::Gt,
+        Tok::Ge => Cmp::Ge,
+        _ => return None,
+    })
+}
+
+const fn refuse(span: Range<usize>, why: &'static str) -> Refusal {
+    Refusal {
+        span,
+        why: Cow::Borrowed(why),
+        class: ErrorClass::Refused,
+    }
+}

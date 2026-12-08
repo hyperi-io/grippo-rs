@@ -1,0 +1,18 @@
+GlobalEnum.GAZ
+TestAllTypes.NestedEnum.BAR
+GlobalEnum.GOO
+GlobalEnum.GAR == 1
+TestAllTypes.NestedEnum.BAR + 3
+type(GlobalEnum.GOO)
+type(TestAllTypes.NestedEnum.BAZ)
+TestAllTypes{}.standalone_enum
+type(TestAllTypes{}.standalone_enum)
+TestAllTypes{standalone_enum: TestAllTypes.NestedEnum.BAZ}
+TestAllTypes{standalone_enum: 1}
+TestAllTypes{standalone_enum: 5000000000}
+TestAllTypes{standalone_enum: -7000000000}
+TestAllTypes{}.repeated_nested_enum
+TestAllTypes{standalone_enum: TestAllTypes.NestedEnum.FOO}.standalone_enum in [0]
+x.standalone_enum
+TestAllTypes{standalone_enum: 99}
+TestAllTypes{standalone_enum: -1}

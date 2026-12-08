@@ -1,0 +1,3 @@
+# A debug build's test hook, which a release wheel doesn't have.
+grippo._grippo._panic
+grippo._grippo.__all__

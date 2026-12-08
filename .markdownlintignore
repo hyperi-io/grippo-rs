@@ -1,0 +1,7 @@
+# Build outputs
+target/
+dist/
+build/
+
+# Generated files (semantic-release manages CHANGELOG)
+CHANGELOG.md

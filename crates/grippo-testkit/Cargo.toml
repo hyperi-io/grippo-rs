@@ -1,0 +1,26 @@
+# Project:   grippo
+# File:      crates/grippo-testkit/Cargo.toml
+# Purpose:   Crate manifest for the test helpers the grippo crates share
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[package]
+name = "grippo-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Test helpers the grippo crates share: the real-world corpus, the false-positive counts and the Windows lab."
+publish = false
+license.workspace = true
+
+[dependencies]
+toml = { workspace = true, features = ["parse", "serde", "std"] }
+flate2 = { workspace = true, features = ["rust_backend"] }
+proptest = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

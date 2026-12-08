@@ -1,0 +1,513 @@
+{"delimiter": ",", "line": " \"b ,\",, ba..1,\"  ,\"", "fields": ["b ,", "", "ba..1", "  ,"]}
+{"delimiter": ",", "line": "  ., .1b-a ", "fields": [".", ".1b-a "]}
+{"delimiter": ",", "line": "\"bb\"\"\",\"\"\"\"\"\" ,   a...-a", "fields": ["bb\"", "\"\" ", "a...-a"]}
+{"delimiter": ",", "line": "\"\"x", "fields": ["x"]}
+{"delimiter": ",", "line": "1b1a . ,   bb, ", "fields": ["1b1a . ", "bb", ""]}
+{"delimiter": ",", "line": "  \" ,abb,\" , \";\"\" b\",  ,  ", "fields": [" ,abb, ", ";\" b", "", ""]}
+{"delimiter": ",", "line": "   ,1 ", "fields": ["", "1 "]}
+{"delimiter": ",", "line": "\" ba a\" ,  \"\" ", "fields": [" ba a ", " "]}
+{"delimiter": ",", "line": "aa  a,\"\" ", "fields": ["aa  a", " "]}
+{"delimiter": ",", "line": "1 -. ,   \"\",  b ,\"\"", "fields": ["1 -. ", "", "b ", ""]}
+{"delimiter": ",", "line": "\";,, ;\"x,--. ", "fields": [";,, ;x", "--. "]}
+{"delimiter": ",", "line": "   \"b,;a,\" ,..b ,    b 1b.", "fields": ["b,;a, ", "..b ", "b 1b."]}
+{"delimiter": ",", "line": "\"b, a\" ,   ,,  ,  \"\" ", "fields": ["b, a ", "", "", "", " "]}
+{"delimiter": ",", "line": " .--,\",\"\"\"\"b\" ,  -,--1, ", "fields": [".--", ",\"\"b ", "-", "--1", ""]}
+{"delimiter": ",", "line": " 1aa", "fields": ["1aa"]}
+{"delimiter": ",", "line": "\" \" ,,.a.a1b", "fields": ["  ", "", ".a.a1b"]}
+{"delimiter": ",", "line": "\",,\" ,   a1--b ,\"\" ,  -a,b1a ", "fields": [",, ", "a1--b ", " ", "-a", "b1a "]}
+{"delimiter": ",", "line": "  1aba,  1", "fields": ["1aba", "1"]}
+{"delimiter": ",", "line": " ,   - 1--a,\";\"\",;;\" ", "fields": ["", "- 1--a", ";\",;; "]}
+{"delimiter": ",", "line": " ,-1ab-a,\"; ;,,a\"", "fields": ["", "-1ab-a", "; ;,,a"]}
+{"delimiter": ",", "line": "   \"\"x", "fields": ["x"]}
+{"delimiter": ",", "line": "1a ,-11b, b", "fields": ["1a ", "-11b", "b"]}
+{"delimiter": ",", "line": " ba., ", "fields": ["ba.", ""]}
+{"delimiter": ",", "line": " .-  -,a1, ,   \"\"", "fields": [".-  -", "a1", "", ""]}
+{"delimiter": ",", "line": "  aa ,   1.b,  \"\"\"\", \" ,\"x, .", "fields": ["aa ", "1.b", "\"", " ,x", "."]}
+{"delimiter": ",", "line": " ,  ", "fields": ["", ""]}
+{"delimiter": ",", "line": " .,\"  \"\",\" ", "fields": [".", "  \", "]}
+{"delimiter": ",", "line": "  ", "fields": [""]}
+{"delimiter": ",", "line": ",   \";\",   ,  ", "fields": ["", ";", "", ""]}
+{"delimiter": ",", "line": " .-,   bbba11", "fields": [".-", "bbba11"]}
+{"delimiter": ",", "line": " ba ,    ,   - ,\",a;a\" ", "fields": ["ba ", "", "- ", ",a;a "]}
+{"delimiter": ",", "line": "\" ,\",   a1ba ,  -a , \",a,,a\",\"\"\"\"x", "fields": [" ,", "a1ba ", "-a ", ",a,,a", "\"x"]}
+{"delimiter": ",", "line": " \";\"\"ab;\",\", b ,b\"x,a., ", "fields": [";\"ab;", ", b ,bx", "a.", ""]}
+{"delimiter": ",", "line": "1,  \"a,b\"\" \",", "fields": ["1", "a,b\" ", ""]}
+{"delimiter": ",", "line": " \"\"x,  \" \"x", "fields": ["x", " x"]}
+{"delimiter": ",", "line": "    1.1 .,a..--1,  \";\",", "fields": ["1.1 .", "a..--1", ";", ""]}
+{"delimiter": ",", "line": "  ,  -.a.1-,,,   \"\"\"b,\"", "fields": ["", "-.a.1-", "", "", "\"b,"]}
+{"delimiter": ",", "line": "  -", "fields": ["-"]}
+{"delimiter": ",", "line": "\"a b\"\";,\"x,a-a-b, \"a ,a\",  \"  \"x, 1", "fields": ["a b\";,x", "a-a-b", "a ,a", "  x", "1"]}
+{"delimiter": ",", "line": "  ,, .1b,   \"a,;\"x, . ba-. ", "fields": ["", "", ".1b", "a,;x", ". ba-. "]}
+{"delimiter": ",", "line": ",,   \",a\",", "fields": ["", "", ",a", ""]}
+{"delimiter": ",", "line": "\";b; \",  ", "fields": [";b; ", ""]}
+{"delimiter": ",", "line": "  ,   \"aa\"", "fields": ["", "aa"]}
+{"delimiter": ",", "line": "\"b;bb;a\" ,\";ab\"\",\"", "fields": ["b;bb;a ", ";ab\","]}
+{"delimiter": ",", "line": "-a- ", "fields": ["-a- "]}
+{"delimiter": ",", "line": "   \" ,,a\",\",;\"x", "fields": [" ,,a", ",;x"]}
+{"delimiter": ",", "line": "\", \",   \"\",   1abb-., b11b ,   ", "fields": [", ", "", "1abb-.", "b11b ", ""]}
+{"delimiter": ",", "line": "  \" ba\"x,,1-", "fields": [" bax", "", "1-"]}
+{"delimiter": ",", "line": "\",a\"", "fields": [",a"]}
+{"delimiter": ",", "line": " \"   b\"x,\";,a\",    a ,b.b-.-, a ", "fields": ["   bx", ";,a", "a ", "b.b-.-", "a "]}
+{"delimiter": ",", "line": "   ,  \";;\"\"\"x,  ,.--, \"\"", "fields": ["", ";;\"x", "", ".--", ""]}
+{"delimiter": ",", "line": "   1b-- ,b -,  a1a..1", "fields": ["1b-- ", "b -", "a1a..1"]}
+{"delimiter": ",", "line": " ,   -b1b ,  \"a;;a\"\"\",--1 1", "fields": ["", "-b1b ", "a;;a\"", "--1 1"]}
+{"delimiter": ",", "line": " 1b., \"a;, ;\" ,\",,,\"\";\",\",\"\",,\",", "fields": ["1b.", "a;, ; ", ",,,\";", ",\",,", ""]}
+{"delimiter": ",", "line": "   \" ,aa,\",  -a-ba, a , ,    1--ab ", "fields": [" ,aa,", "-a-ba", "a ", "", "1--ab "]}
+{"delimiter": ",", "line": "    bbb a, ,  , a1.a1,  \"\"", "fields": ["bbb a", "", "", "a1.a1", ""]}
+{"delimiter": ",", "line": " \"  a,\",  \"\"\"a\",.1-b- , -1  ,   - ", "fields": ["  a,", "\"a", ".1-b- ", "-1  ", "- "]}
+{"delimiter": ",", "line": "\" ba\"", "fields": [" ba"]}
+{"delimiter": ",", "line": " , \"a  ,b\"x,,\",b\"\"\"\"\"x,- b. ", "fields": ["", "a  ,bx", "", ",b\"\"x", "- b. "]}
+{"delimiter": ",", "line": "\"a\"x,,\",ab\"\",\"x,b.  ", "fields": ["ax", "", ",ab\",x", "b.  "]}
+{"delimiter": ",", "line": "b-a ,1-a-.,   \" ;;\",\";\", b 1a", "fields": ["b-a ", "1-a-.", " ;;", ";", "b 1a"]}
+{"delimiter": ",", "line": ",\"; ,\",\" \"\"\" ", "fields": ["", "; ,", " \" "]}
+{"delimiter": ",", "line": "  \"\", \",  ,\"\"\" ,  1-", "fields": ["", ",  ,\" ", "1-"]}
+{"delimiter": ",", "line": " b. ba,   bb ,  \";a,,, \",  a,  b1a", "fields": ["b. ba", "bb ", ";a,,, ", "a", "b1a"]}
+{"delimiter": ",", "line": "   \" ; \"\" a\",   \" ,  \"\" \",  --b-.,   \" a\" ,1b ", "fields": [" ; \" a", " ,  \" ", "--b-.", " a ", "1b "]}
+{"delimiter": ",", "line": "   \", \"x, ,, ", "fields": [", x", "", "", ""]}
+{"delimiter": ",", "line": "   b.1  ,\";\"", "fields": ["b.1  ", ";"]}
+{"delimiter": ",", "line": "   ,  -,..1ba,  b.b .", "fields": ["", "-", "..1ba", "b.b ."]}
+{"delimiter": ",", "line": "\"aaa,\"\" \"", "fields": ["aaa,\" "]}
+{"delimiter": ",", "line": "  , \",aba\"x,   a. b-,   ", "fields": ["", ",abax", "a. b-", ""]}
+{"delimiter": ",", "line": ",   ab ,a1 ,, \" b\"", "fields": ["", "ab ", "a1 ", "", " b"]}
+{"delimiter": ",", "line": " \"\"", "fields": [""]}
+{"delimiter": ",", "line": "   ,  aa ,1 .. ,   ---b,   bba-", "fields": ["", "aa ", "1 .. ", "---b", "bba-"]}
+{"delimiter": ",", "line": "a-.1", "fields": ["a-.1"]}
+{"delimiter": ";", "line": "\"b,\"\"b\"x;1  ;   ;\";a ;\"\"\"x;...a-a", "fields": ["b,\"bx", "1  ", "", ";a ;\"x", "...a-a"]}
+{"delimiter": ";", "line": "\",\"\",\"\";b\";  ..a;\",a;\" ", "fields": [",\",\";b", "..a", ",a; "]}
+{"delimiter": ";", "line": " a ; b.a;.11a;   b", "fields": ["a ", "b.a", ".11a", "b"]}
+{"delimiter": ";", "line": "  ; ;  - ;  a--a  ;  ", "fields": ["", "", "- ", "a--a  ", ""]}
+{"delimiter": ";", "line": " \"b\"\" \";\"\"", "fields": ["b\" ", ""]}
+{"delimiter": ";", "line": " \"\";  a b", "fields": ["", "a b"]}
+{"delimiter": ";", "line": "\"\";   a--;a.-1-b", "fields": ["", "a--", "a.-1-b"]}
+{"delimiter": ";", "line": "   1;    b ;;  1-;  ", "fields": ["1", "b ", "", "1-", ""]}
+{"delimiter": ";", "line": "  ;  ;   a ;  .ba;   \";b\"", "fields": ["", "", "a ", ".ba", ";b"]}
+{"delimiter": ";", "line": ";   ;   b ;;  \",;;,,\" ", "fields": ["", "", "b ", "", ",;;,, "]}
+{"delimiter": ";", "line": " \"a,, ;\"", "fields": ["a,, ;"]}
+{"delimiter": ";", "line": "   1a;aa; \" ,;\" ;\"\"", "fields": ["1a", "aa", " ,; ", ""]}
+{"delimiter": ";", "line": "  a.b;   \"aa\"\"b;\";\"\";\"ba\" ", "fields": ["a.b", "aa\"b;", "", "ba "]}
+{"delimiter": ";", "line": ".b . .", "fields": [".b . ."]}
+{"delimiter": ";", "line": " \"\" ", "fields": [" "]}
+{"delimiter": ";", "line": "  \",b\"", "fields": [",b"]}
+{"delimiter": ";", "line": ";\";;\"", "fields": ["", ";;"]}
+{"delimiter": ";", "line": " b1 .;   a1b ;   ;;  a", "fields": ["b1 .", "a1b ", "", "", "a"]}
+{"delimiter": ";", "line": "  \",ab; ;\"x;11a1.. ;abb ;  \" b\"x", "fields": [",ab; ;x", "11a1.. ", "abb ", " bx"]}
+{"delimiter": ";", "line": ";   ", "fields": ["", ""]}
+{"delimiter": ";", "line": "  \"\"\",;\"; b;\"\"\"\"x;  \"\";   a1 ", "fields": ["\",;", "b", "\"x", "", "a1 "]}
+{"delimiter": ";", "line": "1aaa;;   ", "fields": ["1aaa", "", ""]}
+{"delimiter": ";", "line": "  -1;b ;b1a1 ;\" ; ;,\"; ", "fields": ["-1", "b ", "b1a1 ", " ; ;,", ""]}
+{"delimiter": ";", "line": "bb -11; \"b\"\"a,\"\",\"x;   -a ;   .  ", "fields": ["bb -11", "b\"a,\",x", "-a ", ".  "]}
+{"delimiter": ";", "line": "bb  ;", "fields": ["bb  ", ""]}
+{"delimiter": ";", "line": "\"\"; ; . ; ;  ", "fields": ["", "", ". ", "", ""]}
+{"delimiter": ";", "line": "  \"\"x;  \"\"\"\"\";,\";    ", "fields": ["x", "\"\";,", ""]}
+{"delimiter": ";", "line": "b1.  ;\"b;\";\"a;\" ;  \";,\"x;   \"ba\"", "fields": ["b1.  ", "b;", "a; ", ";,x", "ba"]}
+{"delimiter": ";", "line": " ;   11", "fields": ["", "11"]}
+{"delimiter": ";", "line": ";  \"bb\"x; a  .1; 1.b 1b", "fields": ["", "bbx", "a  .1", "1.b 1b"]}
+{"delimiter": ";", "line": "   \"\"x; \",b ;\"\" \"x;-b", "fields": ["x", ",b ;\" x", "-b"]}
+{"delimiter": ";", "line": "  \"a\"\", \"\"\" ", "fields": ["a\", \" "]}
+{"delimiter": ";", "line": "  ;\"a, ;\"; 11b.-; \"a,;\";   \" ,\"", "fields": ["", "a, ;", "11b.-", "a,;", " ,"]}
+{"delimiter": ";", "line": "  ;\"a\"\"\" ;  a- -1 ;a1", "fields": ["", "a\" ", "a- -1 ", "a1"]}
+{"delimiter": ";", "line": "   \"a\";b.  - ; ;   ", "fields": ["a", "b.  - ", "", ""]}
+{"delimiter": ";", "line": "  ;  ;   - ; \"\"", "fields": ["", "", "- ", ""]}
+{"delimiter": ";", "line": ";;   ;\"\"\"\"", "fields": ["", "", "", "\""]}
+{"delimiter": ";", "line": "   -1 ;   ;  b -;bb. ", "fields": ["-1 ", "", "b -", "bb. "]}
+{"delimiter": ";", "line": "  ; 1.a .; a- b;   ", "fields": ["", "1.a .", "a- b", ""]}
+{"delimiter": ";", "line": "  \"\"\"a\" ;  ;\"b; \"\"\";.;", "fields": ["\"a ", "", "b; \"", ".", ""]}
+{"delimiter": ";", "line": "-a ;1 ;; 1a 1", "fields": ["-a ", "1 ", "", "1a 1"]}
+{"delimiter": ";", "line": " \";\";\";a\" ;  ..;  a1", "fields": [";", ";a ", "..", "a1"]}
+{"delimiter": ";", "line": "   \"a,; \";   \";\"\";,,a\";   1. aa ", "fields": ["a,; ", ";\";,,a", "1. aa "]}
+{"delimiter": ";", "line": "  ", "fields": [""]}
+{"delimiter": ";", "line": "\"a\" ;   \";,, ba\" ; b.. ; \";;;;a\" ;  ", "fields": ["a ", ";,, ba ", "b.. ", ";;;;a ", ""]}
+{"delimiter": ";", "line": "-11b", "fields": ["-11b"]}
+{"delimiter": ";", "line": "  \"a\"\"\";\"\"\";ba,\"x;\" aaa;;\";  1.;\"\" ", "fields": ["a\"", "\";ba,x", " aaa;;", "1.", " "]}
+{"delimiter": ";", "line": "  \"bb\"", "fields": ["bb"]}
+{"delimiter": ";", "line": "   ", "fields": [""]}
+{"delimiter": ";", "line": "\"\";\";\"x; ", "fields": ["", ";x", ""]}
+{"delimiter": ";", "line": "  \";ab\";;    1", "fields": [";ab", "", "1"]}
+{"delimiter": ";", "line": "  1a-.ba ; \",,b \";aaab1 ;11a -;  \" ;;\" ", "fields": ["1a-.ba ", ",,b ", "aaab1 ", "11a -", " ;; "]}
+{"delimiter": ";", "line": "  a.b;  b;  b-", "fields": ["a.b", "b", "b-"]}
+{"delimiter": ";", "line": "   ;   .ba;", "fields": ["", ".ba", ""]}
+{"delimiter": ";", "line": "  \"\"\";;b\"", "fields": ["\";;b"]}
+{"delimiter": ";", "line": "\"\"\"   ;\";   \";; ;\"\"b\";\"\"\"\"x", "fields": ["\"   ;", ";; ;\"b", "\"x"]}
+{"delimiter": ";", "line": "   \", \"\",\";1 .1 ;1b ;  ..b-;\"\"x", "fields": [", \",", "1 .1 ", "1b ", "..b-", "x"]}
+{"delimiter": ";", "line": "    -b1.a", "fields": ["-b1.a"]}
+{"delimiter": ";", "line": "   -.;   \";;;;;\"; a1 ;\"\"\"b,,a\"\"\" ", "fields": ["-.", ";;;;;", "a1 ", "\"b,,a\" "]}
+{"delimiter": ";", "line": " - -;   ;   \"bba; \"x;\",, ;;\"", "fields": ["- -", "", "bba; x", ",, ;;"]}
+{"delimiter": ";", "line": " ;  b.-a.;; \"\"\"\"\";a\" ", "fields": ["", "b.-a.", "", "\"\";a "]}
+{"delimiter": ";", "line": " .ba.", "fields": [".ba."]}
+{"delimiter": ";", "line": ";   ;  \" \"\"; ,\"", "fields": ["", "", " \"; ,"]}
+{"delimiter": ";", "line": "   \"\"\"b\" ;   \"aa;a;\" ; \";;\";   \"a;,\";   \" \"\";\"x", "fields": ["\"b ", "aa;a; ", ";;", "a;,", " \";x"]}
+{"delimiter": ";", "line": "   \"\"\",a ,\" ;  a .;b 1 a ", "fields": ["\",a , ", "a .", "b 1 a "]}
+{"delimiter": ";", "line": "   .aaa;   \";;\"\";,;\";;  \";;b  ;\"x;\"bb;;\"\";\"", "fields": [".aaa", ";;\";,;", "", ";;b  ;x", "bb;;\";"]}
+{"delimiter": ";", "line": "   ; ", "fields": ["", ""]}
+{"delimiter": ";", "line": "  11 - ", "fields": ["11 - "]}
+{"delimiter": ";", "line": "   a ; \",ba;\";\";\";   1 ", "fields": ["a ", ",ba;", ";", "1 "]}
+{"delimiter": ";", "line": ".-- ;\"\"\"a\";\"\"\",;;b\" ", "fields": [".-- ", "\"a", "\",;;b "]}
+{"delimiter": ";", "line": "  a ;  ", "fields": ["a ", ""]}
+{"delimiter": ";", "line": "   11", "fields": ["11"]}
+{"delimiter": ";", "line": "   -a--b ;  ; \" ;;\"\", \"", "fields": ["-a--b ", "", " ;;\", "]}
+{"delimiter": ";", "line": "bb; .ba.a. ", "fields": ["bb", ".ba.a. "]}
+{"delimiter": ";", "line": "\"\" ", "fields": [" "]}
+{"delimiter": ";", "line": "  \"\"\";;ba\"\"\";   \";a\"\"\";   ;   b1  b ;\"\"\"aaa\"", "fields": ["\";;ba\"", ";a\"", "", "b1  b ", "\"aaa"]}
+{"delimiter": ";", "line": "\",,;\"\"\"\"\"", "fields": [",,;\"\""]}
+{"delimiter": ";", "line": " .ab;   --. b-", "fields": [".ab", "--. b-"]}
+{"delimiter": ";", "line": " 1--bb", "fields": ["1--bb"]}
+{"delimiter": ";", "line": ". ", "fields": [". "]}
+{"delimiter": "\t", "line": "\";\t\tab;\" \t  \"b\t\t\" \t \",\"\"b b\t\" \t\"\"\"aa\"\"\"", "fields": [";\t\tab; ", "b\t\t ", ",\"b b\t ", "\"aa\""]}
+{"delimiter": "\t", "line": "    1-.\t  a1\t  ", "fields": ["1-.", "a1", ""]}
+{"delimiter": "\t", "line": ".a\t \"\"", "fields": [".a", ""]}
+{"delimiter": "\t", "line": "\"\"\" ,,\"x\t \t  a", "fields": ["\" ,,x", "", "a"]}
+{"delimiter": "\t", "line": "   \"a,a\"\"\"\t  a1 b  ", "fields": ["a,a\"", "a1 b  "]}
+{"delimiter": "\t", "line": "\t\t\"\"\"\"\"\"\t  \"\"", "fields": ["", "", "\"\"", ""]}
+{"delimiter": "\t", "line": " a \t \",aa;\"x", "fields": ["a ", ",aa;x"]}
+{"delimiter": "\t", "line": "  a.b-\t  1.b\t--ab ", "fields": ["a.b-", "1.b", "--ab "]}
+{"delimiter": "\t", "line": " b11\t   \"\"\"aa \"x", "fields": ["b11", "\"aa x"]}
+{"delimiter": "\t", "line": "  \t \t .a ", "fields": ["", "", ".a "]}
+{"delimiter": "\t", "line": "  \t  \"\"\t.a1-\t\"ba\"\"a b\"", "fields": ["", "", ".a1-", "ba\"a b"]}
+{"delimiter": "\t", "line": ".-.a\t   \t  \"   \t,\"", "fields": [".-.a", "", "   \t,"]}
+{"delimiter": "\t", "line": "   .a.", "fields": [".a."]}
+{"delimiter": "\t", "line": "\",\" \t   a.1ab \t\t   .a-1", "fields": [", ", "a.1ab ", "", ".a-1"]}
+{"delimiter": "\t", "line": " \",\t\t\"\t\";a \"x\tbbbbb ", "fields": [",\t\t", ";a x", "bbbbb "]}
+{"delimiter": "\t", "line": "1b.a1 \t   bbb.--\t \" a,\" \t\"\"\",a, ;\" ", "fields": ["1b.a1 ", "bbb.--", " a, ", "\",a, ; "]}
+{"delimiter": "\t", "line": "\t\"\ta\" ", "fields": ["", "\ta "]}
+{"delimiter": "\t", "line": " aa b-", "fields": ["aa b-"]}
+{"delimiter": "\t", "line": " ..b\t \", \"", "fields": ["..b", ", "]}
+{"delimiter": "\t", "line": "\"\"\"\t\t b \"x\t   \"\"", "fields": ["\"\t\t b x", ""]}
+{"delimiter": "\t", "line": " a.1bb\t \"\ta,b\"\"\"", "fields": ["a.1bb", "\ta,b\""]}
+{"delimiter": "\t", "line": "  ", "fields": [""]}
+{"delimiter": "\t", "line": " a", "fields": ["a"]}
+{"delimiter": "\t", "line": " \" \t\"\"\"x\t\t\";\"x", "fields": [" \t\"x", "", ";x"]}
+{"delimiter": "\t", "line": "   \t\"b\" \t   \t", "fields": ["", "b ", "", ""]}
+{"delimiter": "\t", "line": "\t   \"\t \"\"\" ", "fields": ["", "\t \" "]}
+{"delimiter": "\t", "line": " 1a1\t\"a;;\"\t\"b,\"\"\"\"a \"", "fields": ["1a1", "a;;", "b,\"\"a "]}
+{"delimiter": "\t", "line": "  . bb\t   1. 1\t \t \"a;b,\"\t ", "fields": [". bb", "1. 1", "", "a;b,", ""]}
+{"delimiter": "\t", "line": "   \",b \"\t\"\"\"\t \"\t\t   ", "fields": [",b ", "\"\t ", "", ""]}
+{"delimiter": "\t", "line": " ", "fields": [""]}
+{"delimiter": "\t", "line": "1 a.  \t-b  \t.1-1", "fields": ["1 a.  ", "-b  ", ".1-1"]}
+{"delimiter": "\t", "line": "\"\t\t,\" \t   --b  \t\"a\t\t\"\t \",\"", "fields": ["\t\t, ", "--b  ", "a\t\t", ","]}
+{"delimiter": "\t", "line": "bb-11 \t  \"b\ta,\"x\t  \" ;a,b\t\"\t\"\t\"", "fields": ["bb-11 ", "b\ta,x", " ;a,b\t", "\t"]}
+{"delimiter": "\t", "line": "   .b1--\t \",, \ta\"\t\"  \"", "fields": [".b1--", ",, \ta", "  "]}
+{"delimiter": "\t", "line": "\"\"\"a  \t \"\t  \t- \t aa.\t   \";ba\"x", "fields": ["\"a  \t ", "", "- ", "aa.", ";bax"]}
+{"delimiter": "\t", "line": "\"\"\"\"", "fields": ["\""]}
+{"delimiter": "\t", "line": "a", "fields": ["a"]}
+{"delimiter": "\t", "line": " \";b ,\"\t   \"\"\t  \",\t\"\"\" \t  \",aa,b;\"", "fields": [";b ,", "", ",\t\" ", ",aa,b;"]}
+{"delimiter": "\t", "line": "   \t-", "fields": ["", "-"]}
+{"delimiter": "\t", "line": " a.-\t .a", "fields": ["a.-", ".a"]}
+{"delimiter": "\t", "line": "   \"\"\", \"\t  ", "fields": ["\", ", ""]}
+{"delimiter": "\t", "line": " \"\t\"\"\"\"\"\t\t", "fields": ["\t\"\"", "", ""]}
+{"delimiter": "\t", "line": "  b. .- \t  1 a-1a\t   \"\"\",b,;\" \t\"\"", "fields": ["b. .- ", "1 a-1a", "\",b,; ", ""]}
+{"delimiter": "\t", "line": "  \";b\t\"\"\"\"\"x\t", "fields": [";b\t\"\"x", ""]}
+{"delimiter": "\t", "line": "\"\" \t.1b.a. \t \"\t;,\"\t   \"\"\t  \"\t;a,\"\"\t\"", "fields": [" ", ".1b.a. ", "\t;,", "", "\t;a,\"\t"]}
+{"delimiter": "\t", "line": "-b1 .1", "fields": ["-b1 .1"]}
+{"delimiter": "\t", "line": ". 11 1 \t   . -\t  a- .1a", "fields": [". 11 1 ", ". -", "a- .1a"]}
+{"delimiter": "\t", "line": " .a\t \t   ", "fields": [".a", "", ""]}
+{"delimiter": "\t", "line": ".\t\t\"\"", "fields": [".", "", ""]}
+{"delimiter": "\t", "line": " \";,\"\"\"\t\";\"\"\"\" b\" \t   \t   \"\"\"\"\"\"\t", "fields": [";,\"", ";\"\" b ", "", "\"\"", ""]}
+{"delimiter": "\t", "line": " b111 \t  ba-   \t-bb-\tba1 \t -b-1 ", "fields": ["b111 ", "ba-   ", "-bb-", "ba1 ", "-b-1 "]}
+{"delimiter": "\t", "line": "-1..\t.ab  \t", "fields": ["-1..", ".ab  ", ""]}
+{"delimiter": "\t", "line": " \" \t,a\"\t-\t   11.  1\t   ", "fields": [" \t,a", "-", "11.  1", ""]}
+{"delimiter": "\t", "line": ".ab.ba\t  \t  ", "fields": [".ab.ba", "", ""]}
+{"delimiter": "\t", "line": "  \"\t  a\" ", "fields": ["\t  a "]}
+{"delimiter": "\t", "line": " .a1\t\t\"\"x\tb.1a", "fields": [".a1", "", "x", "b.1a"]}
+{"delimiter": "\t", "line": "  \";\"x\t   \"a,\"x\t11b.\t ", "fields": [";x", "a,x", "11b.", ""]}
+{"delimiter": "\t", "line": "\t  \t", "fields": ["", "", ""]}
+{"delimiter": "\t", "line": "  1b\t \"a\" \t   -ba ", "fields": ["1b", "a ", "-ba "]}
+{"delimiter": "\t", "line": "  \" \t\"\t  \";b \t\"\t   aaaa ", "fields": [" \t", ";b \t", "aaaa "]}
+{"delimiter": "\t", "line": "\";\"\t  \"\"\"\"\" \t\"\t \"ab\"\t  11\t.. a1b", "fields": [";", "\"\" \t", "ab", "11", ".. a1b"]}
+{"delimiter": "\t", "line": "   .", "fields": ["."]}
+{"delimiter": "\t", "line": "  \t   \",b\ta\"\" \"\t   \"\t\"", "fields": ["", ",b\ta\" ", "\t"]}
+{"delimiter": "\t", "line": " \"\ta,\"\t  \"\"\" ,a,\"\t   \t\"a,b;\t\" ", "fields": ["\ta,", "\" ,a,", "", "a,b;\t "]}
+{"delimiter": "\t", "line": "\",bb\" \t\t\"\"\"\ta\"x\t  .aaa ", "fields": [",bb ", "", "\"\tax", ".aaa "]}
+{"delimiter": "\t", "line": "   \"\"x\t  \t   \t\"\t,\"\t", "fields": ["x", "", "", "\t,", ""]}
+{"delimiter": "\t", "line": "   -.-1.1\t   1b \t\t.-1 b ", "fields": ["-.-1.1", "1b ", "", ".-1 b "]}
+{"delimiter": "\t", "line": "   \"\"\t\"\t\"\"\tb\"x\t\t   1 a1 ", "fields": ["", "\t\"\tbx", "", "1 a1 "]}
+{"delimiter": "\t", "line": " \"b\"\",\t\"x\t   \t  .", "fields": ["b\",\tx", "", "."]}
+{"delimiter": "\t", "line": "   -", "fields": ["-"]}
+{"delimiter": "\t", "line": "  - a. \t   \"b\tb;\"\t   b\t ", "fields": ["- a. ", "b\tb;", "b", ""]}
+{"delimiter": "\t", "line": "   ", "fields": [""]}
+{"delimiter": "\t", "line": "a", "fields": ["a"]}
+{"delimiter": "\t", "line": "\"\"\",\"\",\"\" \"x\t.1bba\t", "fields": ["\",\",\" x", ".1bba", ""]}
+{"delimiter": "\t", "line": "b \t -1.\t\";;a\"\t\t \";ba,\"\"\"", "fields": ["b ", "-1.", ";;a", "", ";ba,\""]}
+{"delimiter": "\t", "line": " \t   a", "fields": ["", "a"]}
+{"delimiter": "\t", "line": "\" ,\"", "fields": [" ,"]}
+{"delimiter": "\t", "line": "\"\t \"\t  \"\"\"b;\"\t  \"\tbb\t;\"\"\" \t \"ab \"\t   -.", "fields": ["\t ", "\"b;", "\tbb\t;\" ", "ab ", "-."]}
+{"delimiter": "\t", "line": " \t   \"  b \"x\t -.bb-\t  bbb-1a \t.", "fields": ["", "  b x", "-.bb-", "bbb-1a ", "."]}
+{"delimiter": " ", "line": " a-b  . -", "fields": ["a-b", ".", "-"]}
+{"delimiter": " ", "line": "     aa.", "fields": ["aa."]}
+{"delimiter": " ", "line": "\"    \"   \";\"\" ,\"", "fields": ["    ", ";\" ,"]}
+{"delimiter": " ", "line": "\" a\"    ", "fields": [" a", ""]}
+{"delimiter": " ", "line": "-b  \"a,  \"\"\"", "fields": ["-b", "a,  \""]}
+{"delimiter": " ", "line": " \"\"     aaaa1-    .a     ", "fields": ["", "aaaa1-", ".a", ""]}
+{"delimiter": " ", "line": "  \" \"    1.-- \";\"\" \"   \"b, \"", "fields": [" ", "1.--", ";\" ", "b, "]}
+{"delimiter": " ", "line": "  \";;b b\"\"\"   \"; \" ", "fields": [";;b b\"", "; ", ""]}
+{"delimiter": " ", "line": " \" \"\" ,\"x    b1ab. b- \" a,  ;\" ", "fields": [" \" ,x", "b1ab.", "b-", " a,  ;", ""]}
+{"delimiter": " ", "line": "\"\"\"\"\"\"       \"b    \"x \"\"x", "fields": ["\"\"", "b    x", "x"]}
+{"delimiter": " ", "line": " --     -ab1     b.a   ", "fields": ["--", "-ab1", "b.a", ""]}
+{"delimiter": " ", "line": "   ", "fields": [""]}
+{"delimiter": " ", "line": "   \", b\"\"\"x \"\"\", b\"", "fields": [", b\"x", "\", b"]}
+{"delimiter": " ", "line": "   1.-b   a ", "fields": ["1.-b", "a", ""]}
+{"delimiter": " ", "line": " \"\"\",,\"", "fields": ["\",,"]}
+{"delimiter": " ", "line": "   \", \"\"\"x", "fields": [", \"x"]}
+{"delimiter": " ", "line": "\";\"\"b \"   \"; \"\"\"   a-aa", "fields": [";\"b ", "; \"", "a-aa"]}
+{"delimiter": " ", "line": "bb     11-b-  .b     .b1", "fields": ["bb", "11-b-", ".b", ".b1"]}
+{"delimiter": " ", "line": " -bbaab  a.b1 -.--b1     ", "fields": ["-bbaab", "a.b1", "-.--b1", ""]}
+{"delimiter": " ", "line": "\",,\"\"\" - \"\"x    bb1  ..1.b1", "fields": [",,\"", "-", "x", "bb1", "..1.b1"]}
+{"delimiter": " ", "line": "      \", bb \" b.-", "fields": [", bb ", "b.-"]}
+{"delimiter": " ", "line": " \" \"\"a a\"", "fields": [" \"a a"]}
+{"delimiter": " ", "line": "   \";  \"   \"a \"\"b \"   \"a;b\"", "fields": [";  ", "a \"b ", "a;b"]}
+{"delimiter": " ", "line": "   b", "fields": ["b"]}
+{"delimiter": " ", "line": "   \" a b,\" ", "fields": [" a b,", ""]}
+{"delimiter": " ", "line": "        .11-  a ", "fields": [".11-", "a", ""]}
+{"delimiter": " ", "line": "    .ba.b- ", "fields": [".ba.b-", ""]}
+{"delimiter": " ", "line": " ...ab \",a\"\"  \"x  a ", "fields": ["...ab", ",a\"  x", "a", ""]}
+{"delimiter": " ", "line": "- \",aa ;a\"      .-..1- ", "fields": ["-", ",aa ;a", ".-..1-", ""]}
+{"delimiter": " ", "line": "   1-bb-1 -.-- ", "fields": ["1-bb-1", "-.--", ""]}
+{"delimiter": " ", "line": "   \"a\"\"b ;\"    ba.b 1bb-", "fields": ["a\"b ;", "ba.b", "1bb-"]}
+{"delimiter": " ", "line": "\"\"\",a b\"    bb", "fields": ["\",a b", "bb"]}
+{"delimiter": " ", "line": "\"\"  .b-ab-     b1-  b.    \"a;\" ", "fields": ["", ".b-ab-", "b1-", "b.", "a;", ""]}
+{"delimiter": " ", "line": "  \"\"\";, \" a1b1-b   b1.a", "fields": ["\";, ", "a1b1-b", "b1.a"]}
+{"delimiter": " ", "line": " aa \"\"\"b,a,\" ..1-.1 \", ,;;\"", "fields": ["aa", "\"b,a,", "..1-.1", ", ,;;"]}
+{"delimiter": " ", "line": "  b.  \" a b\"\"a\"", "fields": ["b.", " a b\"a"]}
+{"delimiter": " ", "line": "-.bb  ", "fields": ["-.bb", ""]}
+{"delimiter": " ", "line": "-1    1     \",\"\" a\"", "fields": ["-1", "1", ",\" a"]}
+{"delimiter": " ", "line": " \";, b,\" 1.1aab    \"\"  -111.  \"b\"x", "fields": [";, b,", "1.1aab", "", "-111.", "bx"]}
+{"delimiter": " ", "line": "1ba.", "fields": ["1ba."]}
+{"delimiter": " ", "line": "  ", "fields": [""]}
+{"delimiter": " ", "line": "a11b.a \"\"   aa-1bb ", "fields": ["a11b.a", "", "aa-1bb", ""]}
+{"delimiter": " ", "line": ".-1b11", "fields": [".-1b11"]}
+{"delimiter": " ", "line": " \"\"    .   1-   ", "fields": ["", ".", "1-", ""]}
+{"delimiter": " ", "line": "b-.   \"a,\"x", "fields": ["b-.", "a,x"]}
+{"delimiter": " ", "line": "   b1.b", "fields": ["b1.b"]}
+{"delimiter": " ", "line": " \";\"x \"bb\"x abb    \"b;\"  ..a..b", "fields": [";x", "bbx", "abb", "b;", "..a..b"]}
+{"delimiter": " ", "line": "\" ,\"\" \"x   \"a  ;,\"", "fields": [" ,\" x", "a  ;,"]}
+{"delimiter": " ", "line": " \"\"\"a ,\"   ", "fields": ["\"a ,", ""]}
+{"delimiter": " ", "line": "  -a.1a \" \"   ", "fields": ["-a.1a", " ", ""]}
+{"delimiter": " ", "line": "  b.1b.    \"\"\" \"\",\"  b..b     baaa", "fields": ["b.1b.", "\" \",", "b..b", "baaa"]}
+{"delimiter": " ", "line": " 1.b.  11b1  1.    . ", "fields": ["1.b.", "11b1", "1.", ".", ""]}
+{"delimiter": " ", "line": "  \"a\"\"b b \" 1.-  b1 ..a1.1", "fields": ["a\"b b ", "1.-", "b1", "..a1.1"]}
+{"delimiter": " ", "line": " 1    \"a\" ", "fields": ["1", "a", ""]}
+{"delimiter": " ", "line": " ", "fields": [""]}
+{"delimiter": " ", "line": "  ..1--  -ab--.     \",b\"  \";;\"", "fields": ["..1--", "-ab--.", ",b", ";;"]}
+{"delimiter": " ", "line": "\"abb,\"    ", "fields": ["abb,", ""]}
+{"delimiter": " ", "line": "..b   b  ", "fields": ["..b", "b", ""]}
+{"delimiter": " ", "line": " .    \";,\" -b.a", "fields": [".", ";,", "-b.a"]}
+{"delimiter": " ", "line": "     a. .a--b", "fields": ["a.", ".a--b"]}
+{"delimiter": " ", "line": " -b..1    a \"\"x", "fields": ["-b..1", "a", "x"]}
+{"delimiter": " ", "line": "    aab11a ", "fields": ["aab11a", ""]}
+{"delimiter": " ", "line": "\"a b\"\"a;\"x", "fields": ["a b\"a;x"]}
+{"delimiter": " ", "line": "\"a ; \" ", "fields": ["a ; ", ""]}
+{"delimiter": " ", "line": "  \"\"\", \"  \" \"   \"a;b\"x   \"b \"  ba..-1", "fields": ["\", ", " ", "a;bx", "b ", "ba..-1"]}
+{"delimiter": " ", "line": " \";\" -1.b     b1..- ", "fields": [";", "-1.b", "b1..-", ""]}
+{"delimiter": " ", "line": " \"\"\",a ;\"", "fields": ["\",a ;"]}
+{"delimiter": " ", "line": " \",;a \"", "fields": [",;a "]}
+{"delimiter": " ", "line": "\"\"\"b,\"   \"    \"x \",;bb\"  \"\"x", "fields": ["\"b,", "    x", ",;bb", "x"]}
+{"delimiter": " ", "line": "   - ", "fields": ["-", ""]}
+{"delimiter": " ", "line": "a-11.    \"\"\"\"   \" ,\"   \"\"", "fields": ["a-11.", "\"", " ,", ""]}
+{"delimiter": " ", "line": "   \" \" ", "fields": [" ", ""]}
+{"delimiter": " ", "line": "   \",\"x", "fields": [",x"]}
+{"delimiter": " ", "line": "\"a,bb  \" .", "fields": ["a,bb  ", "."]}
+{"delimiter": " ", "line": "  \"; ;\"\"  \" ", "fields": ["; ;\"  ", ""]}
+{"delimiter": " ", "line": "a", "fields": ["a"]}
+{"delimiter": " ", "line": "11b", "fields": ["11b"]}
+{"delimiter": "|", "line": " .|   -.a-1|   \" \"|| ", "fields": [".", "-.a-1", " ", "", ""]}
+{"delimiter": "|", "line": "  | ", "fields": ["", ""]}
+{"delimiter": "|", "line": "1a1- |b | 1 ", "fields": ["1a1- ", "b ", "1 "]}
+{"delimiter": "|", "line": "  ", "fields": [""]}
+{"delimiter": "|", "line": "  | \"b|,\"|", "fields": ["", "b|,", ""]}
+{"delimiter": "|", "line": "a b-1 |\"baa\"x|   ", "fields": ["a b-1 ", "baax", ""]}
+{"delimiter": "|", "line": " --b|-- ", "fields": ["--b", "-- "]}
+{"delimiter": "|", "line": "   \";\"", "fields": [";"]}
+{"delimiter": "|", "line": "   \"b;|\"\"ab\"", "fields": ["b;|\"ab"]}
+{"delimiter": "|", "line": "  1 -|  \"\"|\"\" |  \",|b ; \" ", "fields": ["1 -", "", " ", ",|b ;  "]}
+{"delimiter": "|", "line": "   .1||   baa.|", "fields": [".1", "", "baa.", ""]}
+{"delimiter": "|", "line": ".1|\" ,;b\"|    |  a-b  ", "fields": [".1", " ,;b", "", "a-b  "]}
+{"delimiter": "|", "line": " -ab.|   ba1|   \"b \"\"|bb\"||", "fields": ["-ab.", "ba1", "b \"|bb", "", ""]}
+{"delimiter": "|", "line": "1..a |   \"|a,\"\"|\"", "fields": ["1..a ", "|a,\"|"]}
+{"delimiter": "|", "line": "  \",\"|   \",|a|b\"", "fields": [",", ",|a|b"]}
+{"delimiter": "|", "line": "|  \"\"\" ;\" |  \"\" |\"\"x", "fields": ["", "\" ; ", " ", "x"]}
+{"delimiter": "|", "line": "|    1.a-|\"\"x|\"a ;b;|\"x", "fields": ["", "1.a-", "x", "a ;b;|x"]}
+{"delimiter": "|", "line": "ab1| \"\"x|aa1-||   1-b1b", "fields": ["ab1", "x", "aa1-", "", "1-b1b"]}
+{"delimiter": "|", "line": "\"a\"\",\"\"\"|\"|\"\"\"\"\"|a1b |\",\"|1-1 ", "fields": ["a\",\"", "|\"\"", "a1b ", ",", "1-1 "]}
+{"delimiter": "|", "line": " .1a1 |   \"b  ,,\"|   \"  |b\"|   \"|\"|   .-1 ", "fields": [".1a1 ", "b  ,,", "  |b", "|", ".-1 "]}
+{"delimiter": "|", "line": " | -.b.a | 1b1|  -a.b |   .1. .1 ", "fields": ["", "-.b.a ", "1b1", "-a.b ", ".1. .1 "]}
+{"delimiter": "|", "line": " 1--- 1|| ", "fields": ["1--- 1", "", ""]}
+{"delimiter": "|", "line": "   ||  \"\"\";;,|;\" ", "fields": ["", "", "\";;,|; "]}
+{"delimiter": "|", "line": "\"\"\";b;,\"|b ", "fields": ["\";b;,", "b "]}
+{"delimiter": "|", "line": " 1|.b ", "fields": ["1", ".b "]}
+{"delimiter": "|", "line": "b 1|   \" \"|   -a|  |", "fields": ["b 1", " ", "-a", "", ""]}
+{"delimiter": "|", "line": "    - 1 |\"|b\"\" ,\"|   1a.a- ", "fields": ["- 1 ", "|b\" ,", "1a.a- "]}
+{"delimiter": "|", "line": " \",|||a,\"|   \"\"\"  b \" || ", "fields": [",|||a,", "\"  b  ", "", ""]}
+{"delimiter": "|", "line": " a1||  1  1b-|   \"|\"\"\"|\"\"\"; abb\"", "fields": ["a1", "", "1  1b-", "|\"", "\"; abb"]}
+{"delimiter": "|", "line": "a- |  |. b1 | |  \",\"", "fields": ["a- ", "", ". b1 ", "", ","]}
+{"delimiter": "|", "line": "  \"\"|  \"b\" ", "fields": ["", "b "]}
+{"delimiter": "|", "line": "\"\"\", \"\",\"x|  ", "fields": ["\", \",x", ""]}
+{"delimiter": "|", "line": "|\"\"|", "fields": ["", "", ""]}
+{"delimiter": "|", "line": "  \";;a,b\" |\"\"x|   \" \"\"\"|   - .b.|   -    a", "fields": [";;a,b ", "x", " \"", "- .b.", "-    a"]}
+{"delimiter": "|", "line": "   \" b, \"\"\" |  \";;|\"|  \"\"\",\"|a a", "fields": [" b, \" ", ";;|", "\",", "a a"]}
+{"delimiter": "|", "line": "   \"\"\"\"|  |   1a. b", "fields": ["\"", "", "1a. b"]}
+{"delimiter": "|", "line": "   a.", "fields": ["a."]}
+{"delimiter": "|", "line": " 1|1.111| -|   \"|,|\" ", "fields": ["1", "1.111", "-", "|,| "]}
+{"delimiter": "|", "line": "   1 a 1b |  - 11b |.1 |\"b\"\";| \"|", "fields": ["1 a 1b ", "- 11b ", ".1 ", "b\";| ", ""]}
+{"delimiter": "|", "line": "   \"aa\"|ab | \";\" |   \"|a\" ", "fields": ["aa", "ab ", "; ", "|a "]}
+{"delimiter": "|", "line": "\"\"", "fields": [""]}
+{"delimiter": "|", "line": "   |  \" ;a,bb\"x|  \" a,b\"\" \"x|1b--.  |   ba.--", "fields": ["", " ;a,bbx", " a,b\" x", "1b--.  ", "ba.--"]}
+{"delimiter": "|", "line": "| ba- |\"\"|  \"\"", "fields": ["", "ba- ", "", ""]}
+{"delimiter": "|", "line": " \" ,, a\"x| ..b.1 |   \",|a\"x", "fields": [" ,, ax", "..b.1 ", ",|ax"]}
+{"delimiter": "|", "line": "   |.a|  -|ab  |\"\"\";,\"x", "fields": ["", ".a", "-", "ab  ", "\";,x"]}
+{"delimiter": "|", "line": "   ba  b.|  |1 -a|--b- . |  b 1", "fields": ["ba  b.", "", "1 -a", "--b- . ", "b 1"]}
+{"delimiter": "|", "line": "  \"\"\"| \"\",b\"|   a.b.a| |   ", "fields": ["\"| \",b", "a.b.a", "", ""]}
+{"delimiter": "|", "line": "  \"\"", "fields": [""]}
+{"delimiter": "|", "line": " \"b|\"\"\"| |ba.a|   ", "fields": ["b|\"", "", "ba.a", ""]}
+{"delimiter": "|", "line": "  \"\"x|a. | 1 |   b.1b|  \"\"\"\"\"| \"", "fields": ["x", "a. ", "1 ", "b.1b", "\"\"| "]}
+{"delimiter": "|", "line": "\"\"\"a\"x|  \" \"", "fields": ["\"ax", " "]}
+{"delimiter": "|", "line": " || |   1b-.|", "fields": ["", "", "", "1b-.", ""]}
+{"delimiter": "|", "line": "b-|   | |\"\"\";b\"", "fields": ["b-", "", "", "\";b"]}
+{"delimiter": "|", "line": " \"\"\"\"", "fields": ["\""]}
+{"delimiter": "|", "line": "   \"\"|  |a- ", "fields": ["", "", "a- "]}
+{"delimiter": "|", "line": "  ab.| ", "fields": ["ab.", ""]}
+{"delimiter": "|", "line": "  b.1-b1 |  \"|,\"\"\"|  ", "fields": ["b.1-b1 ", "|,\"", ""]}
+{"delimiter": "|", "line": "  .. |   -b1b|  abb|  ab1.. ", "fields": [".. ", "-b1b", "abb", "ab1.. "]}
+{"delimiter": "|", "line": "|   |   \"\"\",\"\"\"\"\" | \",\"", "fields": ["", "", "\",\"\" ", ","]}
+{"delimiter": "|", "line": " \"; ,\"|aaa 1  |   \"  |\"\";a\"|  \"bba, ,\"", "fields": ["; ,", "aaa 1  ", "  |\";a", "bba, ,"]}
+{"delimiter": "|", "line": " b .|   1  - |1b-1|  b  |  -1  ", "fields": ["b .", "1  - ", "1b-1", "b  ", "-1  "]}
+{"delimiter": "|", "line": "   \"\"\"a,;a\"|\",|b aa\"| \" ||\" |b.b- |", "fields": ["\"a,;a", ",|b aa", " || ", "b.b- ", ""]}
+{"delimiter": "|", "line": "   |  \";;|\"\",\" |1 |\"a\" ", "fields": ["", ";;|\", ", "1 ", "a "]}
+{"delimiter": "|", "line": "\"b | \"\"\" |\"\"", "fields": ["b | \" ", ""]}
+{"delimiter": "|", "line": "   | \"b|b;\" |  \",,\"\"|\"\"\"x| -", "fields": ["", "b|b; ", ",,\"|\"x", "-"]}
+{"delimiter": "|", "line": "   -.a|  |  \",,;a\"|   ", "fields": ["-.a", "", ",,;a", ""]}
+{"delimiter": "|", "line": "\"\" ", "fields": [" "]}
+{"delimiter": "|", "line": "   b..1|\",a\" | - aa.", "fields": ["b..1", ",a ", "- aa."]}
+{"delimiter": "|", "line": "   \"b,,\"x| b| 11 - |\"b||\" ", "fields": ["b,,x", "b", "11 - ", "b|| "]}
+{"delimiter": "|", "line": "  | -- a |  |..1 | ", "fields": ["", "-- a ", "", "..1 ", ""]}
+{"delimiter": "|", "line": " \"\"|\" b\"", "fields": ["", " b"]}
+{"delimiter": "|", "line": "bb a.b |   \"\"", "fields": ["bb a.b ", ""]}
+{"delimiter": "|", "line": "a  |.a1a . |  11. |\" \"", "fields": ["a  ", ".a1a . ", "11. ", " "]}
+{"delimiter": "|", "line": "1. |  1-1|  ", "fields": ["1. ", "1-1", ""]}
+{"delimiter": "|", "line": "  bb ", "fields": ["bb "]}
+{"delimiter": "|", "line": "\"\"\"|;\"x|| ", "fields": ["\"|;x", "", ""]}
+{"delimiter": "|", "line": "  b 1", "fields": ["b 1"]}
+{"delimiter": "|", "line": "\" b ba|\"| .|", "fields": [" b ba|", ".", ""]}
+{"delimiter": "|", "line": "   \"a|\"\"\"\"b\"\"\"", "fields": ["a|\"\"b\""]}
+{"delimiter": "|", "line": "    --| |", "fields": ["--", "", ""]}
+{"delimiter": ",", "line": "\"Year\", \"Score\", \"Title\"", "fields": ["Year", "Score", "Title"]}
+{"delimiter": ",", "line": "1968,  86, \"Greetings\"", "fields": ["1968", "86", "Greetings"]}
+{"delimiter": ",", "line": "1970,  17, \"Bloody Mama\"", "fields": ["1970", "17", "Bloody Mama"]}
+{"delimiter": ",", "line": "1970,  73, \"Hi, Mom!\"", "fields": ["1970", "73", "Hi, Mom!"]}
+{"delimiter": ",", "line": "1971,  40, \"Born to Win\"", "fields": ["1971", "40", "Born to Win"]}
+{"delimiter": ",", "line": "1973,  98, \"Mean Streets\"", "fields": ["1973", "98", "Mean Streets"]}
+{"delimiter": ",", "line": "1973,  88, \"Bang the Drum Slowly\"", "fields": ["1973", "88", "Bang the Drum Slowly"]}
+{"delimiter": ",", "line": "1974,  97, \"The Godfather, Part II\"", "fields": ["1974", "97", "The Godfather, Part II"]}
+{"delimiter": ",", "line": "1976,  41, \"The Last Tycoon\"", "fields": ["1976", "41", "The Last Tycoon"]}
+{"delimiter": ",", "line": "1976,  99, \"Taxi Driver\"", "fields": ["1976", "99", "Taxi Driver"]}
+{"delimiter": ",", "line": "1977,  47, \"1900\"", "fields": ["1977", "47", "1900"]}
+{"delimiter": ",", "line": "1977,  67, \"New York, New York\"", "fields": ["1977", "67", "New York, New York"]}
+{"delimiter": ",", "line": "1978,  93, \"The Deer Hunter\"", "fields": ["1978", "93", "The Deer Hunter"]}
+{"delimiter": ",", "line": "1980,  97, \"Raging Bull\"", "fields": ["1980", "97", "Raging Bull"]}
+{"delimiter": ",", "line": "1981,  75, \"True Confessions\"", "fields": ["1981", "75", "True Confessions"]}
+{"delimiter": ",", "line": "1983,  90, \"The King of Comedy\"", "fields": ["1983", "90", "The King of Comedy"]}
+{"delimiter": ",", "line": "1984,  89, \"Once Upon a Time in America\"", "fields": ["1984", "89", "Once Upon a Time in America"]}
+{"delimiter": ",", "line": "1984,  60, \"Falling in Love\"", "fields": ["1984", "60", "Falling in Love"]}
+{"delimiter": ",", "line": "1985,  98, \"Brazil\"", "fields": ["1985", "98", "Brazil"]}
+{"delimiter": ",", "line": "1986,  65, \"The Mission\"", "fields": ["1986", "65", "The Mission"]}
+{"delimiter": ",", "line": "1987, 100, \"Dear America: Letters Home From Vietnam\"", "fields": ["1987", "100", "Dear America: Letters Home From Vietnam"]}
+{"delimiter": ",", "line": "1987,  80, \"The Untouchables\"", "fields": ["1987", "80", "The Untouchables"]}
+{"delimiter": ",", "line": "1987,  78, \"Angel Heart\"", "fields": ["1987", "78", "Angel Heart"]}
+{"delimiter": ",", "line": "1988,  96, \"Midnight Run\"", "fields": ["1988", "96", "Midnight Run"]}
+{"delimiter": ",", "line": "1989,  64, \"Jacknife\"", "fields": ["1989", "64", "Jacknife"]}
+{"delimiter": ",", "line": "1989,  47, \"We're No Angels\"", "fields": ["1989", "47", "We're No Angels"]}
+{"delimiter": ",", "line": "1990,  88, \"Awakenings\"", "fields": ["1990", "88", "Awakenings"]}
+{"delimiter": ",", "line": "1990,  29, \"Stanley & Iris\"", "fields": ["1990", "29", "Stanley & Iris"]}
+{"delimiter": ",", "line": "1990,  96, \"Goodfellas\"", "fields": ["1990", "96", "Goodfellas"]}
+{"delimiter": ",", "line": "1991,  76, \"Cape Fear\"", "fields": ["1991", "76", "Cape Fear"]}
+{"delimiter": ",", "line": "1991,  69, \"Mistress\"", "fields": ["1991", "69", "Mistress"]}
+{"delimiter": ",", "line": "1991,  65, \"Guilty by Suspicion\"", "fields": ["1991", "65", "Guilty by Suspicion"]}
+{"delimiter": ",", "line": "1991,  71, \"Backdraft\"", "fields": ["1991", "71", "Backdraft"]}
+{"delimiter": ",", "line": "1992,  87, \"Thunderheart\"", "fields": ["1992", "87", "Thunderheart"]}
+{"delimiter": ",", "line": "1992,  67, \"Night and the City\"", "fields": ["1992", "67", "Night and the City"]}
+{"delimiter": ",", "line": "1993,  75, \"This Boy's Life\"", "fields": ["1993", "75", "This Boy's Life"]}
+{"delimiter": ",", "line": "1993,  78, \"Mad Dog and Glory\"", "fields": ["1993", "78", "Mad Dog and Glory"]}
+{"delimiter": ",", "line": "1993,  96, \"A Bronx Tale\"", "fields": ["1993", "96", "A Bronx Tale"]}
+{"delimiter": ",", "line": "1994,  39, \"Mary Shelley's Frankenstein\"", "fields": ["1994", "39", "Mary Shelley's Frankenstein"]}
+{"delimiter": ",", "line": "1995,  80, \"Casino\"", "fields": ["1995", "80", "Casino"]}
+{"delimiter": ",", "line": "\"LatD\", \"LatM\", \"LatS\", \"NS\", \"LonD\", \"LonM\", \"LonS\", \"EW\", \"City\", \"State\"", "fields": ["LatD", "LatM", "LatS", "NS", "LonD", "LonM", "LonS", "EW", "City", "State"]}
+{"delimiter": ",", "line": "   41,    5,   59, \"N\",     80,   39,    0, \"W\", \"Youngstown\", OH", "fields": ["41", "5", "59", "N", "80", "39", "0", "W", "Youngstown", "OH"]}
+{"delimiter": ",", "line": "   42,   52,   48, \"N\",     97,   23,   23, \"W\", \"Yankton\", SD", "fields": ["42", "52", "48", "N", "97", "23", "23", "W", "Yankton", "SD"]}
+{"delimiter": ",", "line": "   46,   35,   59, \"N\",    120,   30,   36, \"W\", \"Yakima\", WA", "fields": ["46", "35", "59", "N", "120", "30", "36", "W", "Yakima", "WA"]}
+{"delimiter": ",", "line": "   42,   16,   12, \"N\",     71,   48,    0, \"W\", \"Worcester\", MA", "fields": ["42", "16", "12", "N", "71", "48", "0", "W", "Worcester", "MA"]}
+{"delimiter": ",", "line": "   43,   37,   48, \"N\",     89,   46,   11, \"W\", \"Wisconsin Dells\", WI", "fields": ["43", "37", "48", "N", "89", "46", "11", "W", "Wisconsin Dells", "WI"]}
+{"delimiter": ",", "line": "   36,    5,   59, \"N\",     80,   15,    0, \"W\", \"Winston-Salem\", NC", "fields": ["36", "5", "59", "N", "80", "15", "0", "W", "Winston-Salem", "NC"]}
+{"delimiter": ",", "line": "   49,   52,   48, \"N\",     97,    9,    0, \"W\", \"Winnipeg\", MB", "fields": ["49", "52", "48", "N", "97", "9", "0", "W", "Winnipeg", "MB"]}
+{"delimiter": ",", "line": "   39,   11,   23, \"N\",     78,    9,   36, \"W\", \"Winchester\", VA", "fields": ["39", "11", "23", "N", "78", "9", "36", "W", "Winchester", "VA"]}
+{"delimiter": ",", "line": "   34,   14,   24, \"N\",     77,   55,   11, \"W\", \"Wilmington\", NC", "fields": ["34", "14", "24", "N", "77", "55", "11", "W", "Wilmington", "NC"]}
+{"delimiter": ",", "line": "   39,   45,    0, \"N\",     75,   33,    0, \"W\", \"Wilmington\", DE", "fields": ["39", "45", "0", "N", "75", "33", "0", "W", "Wilmington", "DE"]}
+{"delimiter": ",", "line": "   48,    9,    0, \"N\",    103,   37,   12, \"W\", \"Williston\", ND", "fields": ["48", "9", "0", "N", "103", "37", "12", "W", "Williston", "ND"]}
+{"delimiter": ",", "line": "   41,   15,    0, \"N\",     77,    0,    0, \"W\", \"Williamsport\", PA", "fields": ["41", "15", "0", "N", "77", "0", "0", "W", "Williamsport", "PA"]}
+{"delimiter": ",", "line": "   37,   40,   48, \"N\",     82,   16,   47, \"W\", \"Williamson\", WV", "fields": ["37", "40", "48", "N", "82", "16", "47", "W", "Williamson", "WV"]}
+{"delimiter": ",", "line": "   33,   54,    0, \"N\",     98,   29,   23, \"W\", \"Wichita Falls\", TX", "fields": ["33", "54", "0", "N", "98", "29", "23", "W", "Wichita Falls", "TX"]}
+{"delimiter": ",", "line": "   37,   41,   23, \"N\",     97,   20,   23, \"W\", \"Wichita\", KS", "fields": ["37", "41", "23", "N", "97", "20", "23", "W", "Wichita", "KS"]}
+{"delimiter": ",", "line": "   40,    4,   11, \"N\",     80,   43,   12, \"W\", \"Wheeling\", WV", "fields": ["40", "4", "11", "N", "80", "43", "12", "W", "Wheeling", "WV"]}
+{"delimiter": ",", "line": "   26,   43,   11, \"N\",     80,    3,    0, \"W\", \"West Palm Beach\", FL", "fields": ["26", "43", "11", "N", "80", "3", "0", "W", "West Palm Beach", "FL"]}
+{"delimiter": ",", "line": "   47,   25,   11, \"N\",    120,   19,   11, \"W\", \"Wenatchee\", WA", "fields": ["47", "25", "11", "N", "120", "19", "11", "W", "Wenatchee", "WA"]}
+{"delimiter": ",", "line": "   41,   25,   11, \"N\",    122,   23,   23, \"W\", \"Weed\", CA", "fields": ["41", "25", "11", "N", "122", "23", "23", "W", "Weed", "CA"]}
+{"delimiter": ",", "line": "   31,   13,   11, \"N\",     82,   20,   59, \"W\", \"Waycross\", GA", "fields": ["31", "13", "11", "N", "82", "20", "59", "W", "Waycross", "GA"]}
+{"delimiter": ",", "line": "   44,   57,   35, \"N\",     89,   38,   23, \"W\", \"Wausau\", WI", "fields": ["44", "57", "35", "N", "89", "38", "23", "W", "Wausau", "WI"]}
+{"delimiter": ",", "line": "   42,   21,   36, \"N\",     87,   49,   48, \"W\", \"Waukegan\", IL", "fields": ["42", "21", "36", "N", "87", "49", "48", "W", "Waukegan", "IL"]}
+{"delimiter": ",", "line": "   44,   54,    0, \"N\",     97,    6,   36, \"W\", \"Watertown\", SD", "fields": ["44", "54", "0", "N", "97", "6", "36", "W", "Watertown", "SD"]}
+{"delimiter": ",", "line": "   43,   58,   47, \"N\",     75,   55,   11, \"W\", \"Watertown\", NY", "fields": ["43", "58", "47", "N", "75", "55", "11", "W", "Watertown", "NY"]}
+{"delimiter": ",", "line": "   42,   30,    0, \"N\",     92,   20,   23, \"W\", \"Waterloo\", IA", "fields": ["42", "30", "0", "N", "92", "20", "23", "W", "Waterloo", "IA"]}
+{"delimiter": ",", "line": "   41,   32,   59, \"N\",     73,    3,    0, \"W\", \"Waterbury\", CT", "fields": ["41", "32", "59", "N", "73", "3", "0", "W", "Waterbury", "CT"]}
+{"delimiter": ",", "line": "   38,   53,   23, \"N\",     77,    1,   47, \"W\", \"Washington\", DC", "fields": ["38", "53", "23", "N", "77", "1", "47", "W", "Washington", "DC"]}
+{"delimiter": ",", "line": "   41,   50,   59, \"N\",     79,    8,   23, \"W\", \"Warren\", PA", "fields": ["41", "50", "59", "N", "79", "8", "23", "W", "Warren", "PA"]}
+{"delimiter": ",", "line": "   46,    4,   11, \"N\",    118,   19,   48, \"W\", \"Walla Walla\", WA", "fields": ["46", "4", "11", "N", "118", "19", "48", "W", "Walla Walla", "WA"]}
+{"delimiter": ",", "line": "   31,   32,   59, \"N\",     97,    8,   23, \"W\", \"Waco\", TX", "fields": ["31", "32", "59", "N", "97", "8", "23", "W", "Waco", "TX"]}
+{"delimiter": ",", "line": "   38,   40,   48, \"N\",     87,   31,   47, \"W\", \"Vincennes\", IN", "fields": ["38", "40", "48", "N", "87", "31", "47", "W", "Vincennes", "IN"]}
+{"delimiter": ",", "line": "   28,   48,   35, \"N\",     97,    0,   36, \"W\", \"Victoria\", TX", "fields": ["28", "48", "35", "N", "97", "0", "36", "W", "Victoria", "TX"]}
+{"delimiter": ",", "line": "   32,   20,   59, \"N\",     90,   52,   47, \"W\", \"Vicksburg\", MS", "fields": ["32", "20", "59", "N", "90", "52", "47", "W", "Vicksburg", "MS"]}
+{"delimiter": ",", "line": "   49,   16,   12, \"N\",    123,    7,   12, \"W\", \"Vancouver\", BC", "fields": ["49", "16", "12", "N", "123", "7", "12", "W", "Vancouver", "BC"]}
+{"delimiter": ",", "line": "   46,   55,   11, \"N\",     98,    0,   36, \"W\", \"Valley City\", ND", "fields": ["46", "55", "11", "N", "98", "0", "36", "W", "Valley City", "ND"]}
+{"delimiter": ",", "line": "   30,   49,   47, \"N\",     83,   16,   47, \"W\", \"Valdosta\", GA", "fields": ["30", "49", "47", "N", "83", "16", "47", "W", "Valdosta", "GA"]}
+{"delimiter": ",", "line": "   43,    6,   36, \"N\",     75,   13,   48, \"W\", \"Utica\", NY", "fields": ["43", "6", "36", "N", "75", "13", "48", "W", "Utica", "NY"]}
+{"delimiter": ",", "line": "   39,   54,    0, \"N\",     79,   43,   48, \"W\", \"Uniontown\", PA", "fields": ["39", "54", "0", "N", "79", "43", "48", "W", "Uniontown", "PA"]}
+{"delimiter": ",", "line": "   32,   20,   59, \"N\",     95,   18,    0, \"W\", \"Tyler\", TX", "fields": ["32", "20", "59", "N", "95", "18", "0", "W", "Tyler", "TX"]}
+{"delimiter": ",", "line": "\"Sell\", \"List\", \"Living\", \"Rooms\", \"Beds\", \"Baths\", \"Age\", \"Acres\", \"Taxes\"", "fields": ["Sell", "List", "Living", "Rooms", "Beds", "Baths", "Age", "Acres", "Taxes"]}
+{"delimiter": ",", "line": "142, 160, 28, 10, 5, 3,  60, 0.28,  3167", "fields": ["142", "160", "28", "10", "5", "3", "60", "0.28", "3167"]}
+{"delimiter": ",", "line": "175, 180, 18,  8, 4, 1,  12, 0.43,  4033", "fields": ["175", "180", "18", "8", "4", "1", "12", "0.43", "4033"]}
+{"delimiter": ",", "line": "129, 132, 13,  6, 3, 1,  41, 0.33,  1471", "fields": ["129", "132", "13", "6", "3", "1", "41", "0.33", "1471"]}
+{"delimiter": ",", "line": "138, 140, 17,  7, 3, 1,  22, 0.46,  3204", "fields": ["138", "140", "17", "7", "3", "1", "22", "0.46", "3204"]}
+{"delimiter": ",", "line": "232, 240, 25,  8, 4, 3,   5, 2.05,  3613", "fields": ["232", "240", "25", "8", "4", "3", "5", "2.05", "3613"]}
+{"delimiter": ",", "line": "135, 140, 18,  7, 4, 3,   9, 0.57,  3028", "fields": ["135", "140", "18", "7", "4", "3", "9", "0.57", "3028"]}
+{"delimiter": ",", "line": "150, 160, 20,  8, 4, 3,  18, 4.00,  3131", "fields": ["150", "160", "20", "8", "4", "3", "18", "4.00", "3131"]}
+{"delimiter": ",", "line": "207, 225, 22,  8, 4, 2,  16, 2.22,  5158", "fields": ["207", "225", "22", "8", "4", "2", "16", "2.22", "5158"]}
+{"delimiter": ",", "line": "271, 285, 30, 10, 5, 2,  30, 0.53,  5702", "fields": ["271", "285", "30", "10", "5", "2", "30", "0.53", "5702"]}
+{"delimiter": ",", "line": " 89,  90, 10,  5, 3, 1,  43, 0.30,  2054", "fields": ["89", "90", "10", "5", "3", "1", "43", "0.30", "2054"]}
+{"delimiter": ",", "line": "153, 157, 22,  8, 3, 3,  18, 0.38,  4127", "fields": ["153", "157", "22", "8", "3", "3", "18", "0.38", "4127"]}
+{"delimiter": ",", "line": " 87,  90, 16,  7, 3, 1,  50, 0.65,  1445", "fields": ["87", "90", "16", "7", "3", "1", "50", "0.65", "1445"]}
+{"delimiter": ",", "line": "234, 238, 25,  8, 4, 2,   2, 1.61,  2087", "fields": ["234", "238", "25", "8", "4", "2", "2", "1.61", "2087"]}
+{"delimiter": ",", "line": "106, 116, 20,  8, 4, 1,  13, 0.22,  2818", "fields": ["106", "116", "20", "8", "4", "1", "13", "0.22", "2818"]}
+{"delimiter": ",", "line": "175, 180, 22,  8, 4, 2,  15, 2.06,  3917", "fields": ["175", "180", "22", "8", "4", "2", "15", "2.06", "3917"]}
+{"delimiter": ",", "line": "165, 170, 17,  8, 4, 2,  33, 0.46,  2220", "fields": ["165", "170", "17", "8", "4", "2", "33", "0.46", "2220"]}
+{"delimiter": ",", "line": "166, 170, 23,  9, 4, 2,  37, 0.27,  3498", "fields": ["166", "170", "23", "9", "4", "2", "37", "0.27", "3498"]}
+{"delimiter": ",", "line": "136, 140, 19,  7, 3, 1,  22, 0.63,  3607", "fields": ["136", "140", "19", "7", "3", "1", "22", "0.63", "3607"]}
+{"delimiter": ",", "line": "148, 160, 17,  7, 3, 2,  13, 0.36,  3648", "fields": ["148", "160", "17", "7", "3", "2", "13", "0.36", "3648"]}
+{"delimiter": ",", "line": "151, 153, 19,  8, 4, 2,  24, 0.34,  3561", "fields": ["151", "153", "19", "8", "4", "2", "24", "0.34", "3561"]}
+{"delimiter": ",", "line": "180, 190, 24,  9, 4, 2,  10, 1.55,  4681", "fields": ["180", "190", "24", "9", "4", "2", "10", "1.55", "4681"]}
+{"delimiter": ",", "line": "293, 305, 26,  8, 4, 3,   6, 0.46,  7088", "fields": ["293", "305", "26", "8", "4", "3", "6", "0.46", "7088"]}
+{"delimiter": ",", "line": "167, 170, 20,  9, 4, 2,  46, 0.46,  3482", "fields": ["167", "170", "20", "9", "4", "2", "46", "0.46", "3482"]}
+{"delimiter": ",", "line": "190, 193, 22,  9, 5, 2,  37, 0.48,  3920", "fields": ["190", "193", "22", "9", "5", "2", "37", "0.48", "3920"]}
+{"delimiter": ",", "line": "184, 190, 21,  9, 5, 2,  27, 1.30,  4162", "fields": ["184", "190", "21", "9", "5", "2", "27", "1.30", "4162"]}
+{"delimiter": ",", "line": "157, 165, 20,  8, 4, 2,   7, 0.30,  3785", "fields": ["157", "165", "20", "8", "4", "2", "7", "0.30", "3785"]}
+{"delimiter": ",", "line": "110, 115, 16,  8, 4, 1,  26, 0.29,  3103", "fields": ["110", "115", "16", "8", "4", "1", "26", "0.29", "3103"]}
+{"delimiter": ",", "line": "135, 145, 18,  7, 4, 1,  35, 0.43,  3363", "fields": ["135", "145", "18", "7", "4", "1", "35", "0.43", "3363"]}
+{"delimiter": ",", "line": "567, 625, 64, 11, 4, 4,   4, 0.85, 12192", "fields": ["567", "625", "64", "11", "4", "4", "4", "0.85", "12192"]}
+{"delimiter": ",", "line": "180, 185, 20,  8, 4, 2,  11, 1.00,  3831", "fields": ["180", "185", "20", "8", "4", "2", "11", "1.00", "3831"]}
+{"delimiter": ",", "line": "183, 188, 17,  7, 3, 2,  16, 3.00,  3564", "fields": ["183", "188", "17", "7", "3", "2", "16", "3.00", "3564"]}
+{"delimiter": ",", "line": "185, 193, 20,  9, 3, 2,  56, 6.49,  3765", "fields": ["185", "193", "20", "9", "3", "2", "56", "6.49", "3765"]}
+{"delimiter": ",", "line": "152, 155, 17,  8, 4, 1,  33, 0.70,  3361", "fields": ["152", "155", "17", "8", "4", "1", "33", "0.70", "3361"]}
+{"delimiter": ",", "line": "148, 153, 13,  6, 3, 2,  22, 0.39,  3950", "fields": ["148", "153", "13", "6", "3", "2", "22", "0.39", "3950"]}
+{"delimiter": ",", "line": "152, 159, 15,  7, 3, 1,  25, 0.59,  3055", "fields": ["152", "159", "15", "7", "3", "1", "25", "0.59", "3055"]}
+{"delimiter": ",", "line": "146, 150, 16,  7, 3, 1,  31, 0.36,  2950", "fields": ["146", "150", "16", "7", "3", "1", "31", "0.36", "2950"]}
+{"delimiter": ",", "line": "170, 190, 24, 10, 3, 2,  33, 0.57,  3346", "fields": ["170", "190", "24", "10", "3", "2", "33", "0.57", "3346"]}
+{"delimiter": ",", "line": "127, 130, 20,  8, 4, 1,  65, 0.40,  3334", "fields": ["127", "130", "20", "8", "4", "1", "65", "0.40", "3334"]}
+{"delimiter": ",", "line": "265, 270, 36, 10, 6, 3,  33, 1.20,  5853", "fields": ["265", "270", "36", "10", "6", "3", "33", "1.20", "5853"]}
+{"delimiter": ",", "line": "A,B", "fields": ["A", "B"]}
+{"delimiter": ",", "line": "1,\"this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this\"", "fields": ["1", "this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this is 1024 bytes long field this"]}
+{"delimiter": ",", "line": "2,\"this is a field with \"\" in it\"", "fields": ["2", "this is a field with \" in it"]}

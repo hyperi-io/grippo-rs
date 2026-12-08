@@ -1,0 +1,4 @@
+# Files compiled in with include_str! must read the same on every platform.
+* text=auto eol=lf
+# Real-world test data stays byte for byte as published, CRLF lines included.
+tests/corpus/** -text

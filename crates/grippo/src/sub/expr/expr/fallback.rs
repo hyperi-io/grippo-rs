@@ -1,0 +1,1155 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/fallback.rs
+// Purpose:   CEL text outside the lowered subset run on cel-rust over a record
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! The `expr-cel` fallback: text the lowering refuses, compiled and run by
+//! cel-rust. Each field path the text reads, and each `has()` of one, is
+//! read by the lowering and handed to cel as a variable, so it means what it
+//! means lowered.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::fmt;
+use std::iter::{once, repeat_n};
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
+
+use crate::sub::core::{ErrorClass, Value};
+use cel::ExecutionError;
+use cel::common::ast::{
+    EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue, SourceInfo, operators,
+};
+use cel::objects::{Key, Map};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
+use crate::sub::expr::record::Record;
+
+use super::lex::{self, Mode, Tok, Token};
+use super::names::names;
+use super::parse::{Ast, Path, RESERVED, Refusal};
+use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
+use super::value::{EvalError, read_error};
+
+/// The most brackets cel takes inside one another: each opens an `expr`
+/// level, and cel's parser takes 96.
+const MAX_BRACKETS: usize = 96;
+
+/// The most brackets of any kind `text` opens inside one another, literals
+/// and comments aside.
+fn bracket_depth(text: &str) -> usize {
+    let Ok(tokens) = lex::tokens_with(text, Mode::Lenient) else {
+        return 0;
+    };
+    let brace =
+        |t: &lex::Token<'_>, b: u8| t.tok == Tok::Other && text.as_bytes()[t.span.start] == b;
+    let (mut depth, mut most) = (0_usize, 0);
+    for t in &tokens {
+        if matches!(t.tok, Tok::LParen | Tok::LBracket) || brace(t, b'{') {
+            depth += 1;
+            most = most.max(depth);
+        } else if matches!(t.tok, Tok::RParen | Tok::RBracket) || brace(t, b'}') {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    most
+}
+
+/// `text` parsed as the fallback runs it: cel's standard macros, and
+/// backtick-quoted field names, as the lowering reads them.
+pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
+    parser().parse(text)
+}
+
+/// The parser the fallback reads text with, expanding the environment's
+/// macros. cel's optional syntax, `a.?b`, stays off, as cel's own parser has it.
+fn parser() -> cel::parser::Parser {
+    env()
+        .parser()
+        .enable_optional_syntax(false)
+        .enable_ident_escape_syntax(true)
+}
+
+/// The environment every fallback program runs in, built once: cel's
+/// standard library, timestamps and durations, and the two-variable
+/// comprehensions, such as `m.all(k, v, v > 0)`.
+fn env() -> &'static Arc<cel::Env> {
+    &built().0
+}
+
+/// [`env`], and why grippo's timestamps and durations aren't in it, when
+/// they aren't. Then the fallback compiles nothing, since cel's own would
+/// answer some text differently.
+fn built() -> &'static (Arc<cel::Env>, Option<String>) {
+    static ENV: OnceLock<(Arc<cel::Env>, Option<String>)> = OnceLock::new();
+    ENV.get_or_init(|| build(cel::Env::stdlib()))
+}
+
+/// The fallback's environment from `env`, cel's standard one, and why
+/// grippo's timestamps and durations aren't in it, when they aren't.
+pub(super) fn build(mut env: cel::Env) -> (Arc<cel::Env>, Option<String>) {
+    let fault = if env.function("timestamp").is_some() {
+        Some(CHRONO_ON.to_owned())
+    } else {
+        super::time::register(&mut env)
+            .err()
+            .map(|e| format!("grippo's timestamp() and duration() didn't register: {e}"))
+    };
+    // A library added once to a new environment declares nothing twice.
+    let _ = env.add_extension(cel::extensions::two_var_comprehensions);
+    (Arc::new(env), fault)
+}
+
+/// Why the fallback refuses all text when cel's chrono feature is on.
+pub(super) const CHRONO_ON: &str = "cel's chrono feature is on in this build, so cel's timestamp() \
+    and duration() would replace grippo's and answer differently: turn off cel's default \
+    features in the crate that depends on cel";
+
+/// CEL text cel-rust compiled, and the lowering's reads that bind it.
+#[derive(Debug)]
+pub(super) struct CelProgram {
+    /// cel's tree, each field path and `has()` it reads written as a variable.
+    expr: IdedExpr,
+    /// The lowering's reads of those paths and `has()` tests.
+    reads: Program,
+    /// Each variable, and the read that gives its value.
+    vars: Vec<(String, Read)>,
+    /// The frame `reads` fills for one record.
+    frame: usize,
+    text: Box<str>,
+}
+
+/// The lowering's read behind one variable.
+#[derive(Debug)]
+enum Read {
+    /// A field path's slot: the variable is the value there.
+    Field(usize),
+    /// A `has()` test: the variable is its answer.
+    Has(Node),
+}
+
+impl CelProgram {
+    /// Compiles `text` on cel-rust.
+    ///
+    /// # Errors
+    ///
+    /// A [`Refusal`] for text cel doesn't compile, or for a `matches()` call
+    /// without `Options::allow_regex`.
+    pub(super) fn compile(text: &str, options: &Options) -> Result<Self, Refusal> {
+        if let Some(why) = &built().1 {
+            return Err(Refusal {
+                span: 0..text.len(),
+                why: Cow::Borrowed(why.as_str()),
+                class: ErrorClass::Refused,
+            });
+        }
+        // cel's parser recurses a level a bracket before it counts its limit.
+        if bracket_depth(text) > MAX_BRACKETS {
+            return Err(Refusal {
+                span: 0..text.len(),
+                why: Cow::Borrowed("nesting deeper than cel compiles"),
+                class: ErrorClass::Limit,
+            });
+        }
+        let (source, written) = rewrite(text, options.root_presence);
+        let (mut expr, info) = parser()
+            .parse_with_source_info(&source)
+            .map_err(|e| parse_refusal(text, &source, &e))?;
+        let tokens = lex::tokens_with(&source, Mode::Lenient).unwrap_or_default();
+        let mut walk = Walk {
+            wants: Vec::new(),
+            bound: Vec::new(),
+            tokens: &tokens,
+            info: &info,
+            written: &written,
+            tested: vec![false; written.len()],
+            regex: false,
+            refused: None,
+        };
+        walk.expr(&mut expr);
+        let untested = walk.tested.iter().position(|t| !t);
+        if let Some(span) = walk
+            .refused
+            .or_else(|| untested.map(|at| written[at].span.clone()))
+        {
+            return Err(Refusal {
+                span,
+                why: Cow::Borrowed("text cel doesn't compile"),
+                class: ErrorClass::Malformed,
+            });
+        }
+        if walk.regex && !options.allow_regex {
+            let span = names(text)
+                .ok()
+                .and_then(|n| n.calls.into_iter().find(|c| c.name == "matches"))
+                .map_or(0..text.len(), |c| c.span);
+            return Err(Refusal {
+                span,
+                why: Cow::Borrowed("matches(), which runs only with Options::allow_regex"),
+                class: ErrorClass::Refused,
+            });
+        }
+        // Each path adds at most one slot per segment, and one probe.
+        let max = walk
+            .wants
+            .iter()
+            .map(|(_, w)| w.len())
+            .sum::<usize>()
+            .max(1);
+        let mut lower = Lower::new(options, text.len(), max);
+        let vars = walk
+            .wants
+            .into_iter()
+            .map(|(name, want)| -> Result<(String, Read), Refusal> {
+                let read = match want {
+                    Want::Field(path) => Read::Field(lower.read(&path)?),
+                    Want::Has(path) => Read::Has(lower.node(Ast::Has(path, 0..text.len()))?),
+                };
+                Ok((name, read))
+            })
+            .collect::<Result<_, Refusal>>()?;
+        Ok(Self {
+            expr,
+            reads: Program::from_lower(lower),
+            vars,
+            frame: 2 * max,
+            text: text.into(),
+        })
+    }
+
+    /// The text's result on `record` as a filter: a value that isn't a bool
+    /// is a type mismatch.
+    pub(super) fn outcome<'a, R: Record<'a>>(&self, record: R) -> Outcome {
+        match self.run(record) {
+            Ok(cel::Value::Bool(true)) => Outcome::True,
+            Ok(cel::Value::Bool(false)) => Outcome::False,
+            Ok(_) => Outcome::Error(EvalError::TypeMismatch),
+            Err(kind) => Outcome::Error(kind),
+        }
+    }
+
+    /// The text's value on `record`. A list or map is compact JSON with its
+    /// keys sorted.
+    pub(super) fn value<'a, R: Record<'a>>(&self, record: R) -> Result<Value<'a>, EvalError> {
+        Ok(match self.run(record)? {
+            cel::Value::String(s) => Value::Str(Cow::Owned(Arc::unwrap_or_clone(s))),
+            cel::Value::Int(n) => Value::Int(n),
+            cel::Value::UInt(n) => Value::UInt(n),
+            cel::Value::Float(n) => Value::Float(n),
+            cel::Value::Bool(b) => Value::Bool(b),
+            cel::Value::Null => Value::Null,
+            v @ cel::Value::List(_) => {
+                let mut out = String::new();
+                write_json(&v, &mut out)?;
+                Value::List(Cow::Owned(out))
+            }
+            v @ cel::Value::Map(_) => {
+                let mut out = String::new();
+                write_json(&v, &mut out)?;
+                Value::Map(Cow::Owned(out))
+            }
+            // Bytes, a timestamp, a duration: a value grippo's Value doesn't hold.
+            _ => return Err(EvalError::TypeMismatch),
+        })
+    }
+
+    /// Binds each variable whose read succeeds. One that fails is left
+    /// unbound, so it's an error only where cel uses it, and that error is
+    /// the read's.
+    fn run<'a, R: Record<'a>>(&self, record: R) -> Result<cel::Value, EvalError> {
+        let (mut stacked, mut heaped);
+        let frame: &mut Frame<R::At> = if self.frame <= FRAME {
+            stacked = [None; FRAME];
+            &mut stacked[..self.frame]
+        } else {
+            heaped = vec![None; self.frame];
+            &mut heaped
+        };
+        self.reads.prefill(record, &mut *frame);
+        // A root scope, since cel looks an absolute name such as `.a` up there only.
+        let mut ctx = cel::Context::with_env(Arc::clone(env()));
+        let mut missed: Vec<(&str, EvalError)> = Vec::new();
+        let mut src = record;
+        for (name, read) in &self.vars {
+            let got = match read {
+                Read::Field(slot) => self
+                    .reads
+                    .resolve(*slot, &mut src, &mut *frame)
+                    .and_then(|at| whole(record, at)),
+                Read::Has(node) => match self.reads.node(node, &mut src, &mut *frame) {
+                    Outcome::True => Ok(cel::Value::Bool(true)),
+                    Outcome::False => Ok(cel::Value::Bool(false)),
+                    Outcome::Error(kind) => Err(kind),
+                },
+            };
+            match got {
+                Ok(value) => ctx.add_variable_from_value(name.as_str(), value),
+                Err(kind) => missed.push((name.as_str(), kind)),
+            }
+        }
+        ctx.resolve(&self.expr).map_err(|e| error_kind(&e, &missed))
+    }
+}
+
+/// The [`EvalError`] the lowering gives for the same failure, `missed`
+/// holding why each unbound variable is unbound.
+fn error_kind(error: &ExecutionError, missed: &[(&str, EvalError)]) -> EvalError {
+    match error {
+        ExecutionError::UndeclaredReference(name) => {
+            let name = name.strip_prefix('.').unwrap_or(name);
+            missed
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(EvalError::Undeclared, |&(_, kind)| kind)
+        }
+        ExecutionError::NoSuchKey(_) => EvalError::MissingField,
+        // A field selected, or a string key indexed, below a value that isn't a map.
+        ExecutionError::NoSuchOverload(o)
+            if o.function() == "_._"
+                || (o.function() == "_[_]"
+                    && o.argument_types().get(1).is_some_and(|t| t == "string")) =>
+        {
+            EvalError::MissingField
+        }
+        ExecutionError::Overflow(..) => EvalError::Overflow,
+        ExecutionError::FunctionError { message, .. } if message.ends_with("overflow") => {
+            EvalError::Overflow
+        }
+        ExecutionError::FunctionError { function, message }
+            if matches!(function.as_str(), "int" | "uint" | "double")
+                && message.contains("parse error") =>
+        {
+            EvalError::Conversion
+        }
+        ExecutionError::NoSuchOverload(_)
+        | ExecutionError::UnsupportedTargetType { .. }
+        | ExecutionError::NotSupportedAsMethod { .. }
+        | ExecutionError::UnexpectedType { .. }
+        | ExecutionError::ValuesNotComparable(..)
+        | ExecutionError::UnsupportedBinaryOperator(..)
+        | ExecutionError::UnsupportedIndex(..)
+        | ExecutionError::UnsupportedKeyType(_)
+        | ExecutionError::InvalidArgumentCount { .. }
+        | ExecutionError::MissingArgumentOrTarget => EvalError::TypeMismatch,
+        ExecutionError::DivisionByZero(_)
+        | ExecutionError::RemainderByZero(_)
+        | ExecutionError::IndexOutOfBounds(_) => EvalError::OutOfRange,
+        ExecutionError::FunctionError { .. } => EvalError::Function,
+        ExecutionError::DuplicateKey(_) => EvalError::DuplicateKey,
+        _ => EvalError::Other,
+    }
+}
+
+impl fmt::Display for CelProgram {
+    /// The text cel runs, as `cel(...)`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cel({})", self.text)
+    }
+}
+
+/// The refusal of `text` cel's parser rejects as `source`, the text
+/// [`rewrite`] wrote with every byte length kept: each of cel's messages a
+/// line of `why`, and the span the character its first error is at.
+fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal {
+    // A macro error counts its column in bytes and never shows in a parse
+    // with no macros. Grammar and token errors count characters and do.
+    let first = errors.errors.first();
+    let grammar = macroless().parse(source).err();
+    let bytes = first.is_some_and(|e| {
+        !grammar
+            .as_ref()
+            .is_some_and(|g| g.errors.iter().any(|m| m.msg == e.msg && m.pos == e.pos))
+    });
+    // The rewritten text keeps each byte where it was, so its byte offset is
+    // the text's.
+    let at = first
+        .map_or(0, |e| offset(source, e.pos, bytes))
+        .min(text.len());
+    // A byte offset inside a character starts at that character.
+    let at = (0..=at)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
+    let why: Vec<&str> = errors.errors.iter().map(|e| e.msg.as_str()).collect();
+    Refusal {
+        span: at..end,
+        why: Cow::Owned(why.join("\n")),
+        class: parse_class(errors),
+    }
+}
+
+/// `refusal`, the lowering's of `text`, with cel's parse errors in place of
+/// its own when it's malformed and cel's parser rejects the text too.
+pub(super) fn malformed(text: &str, root_presence: bool, refusal: Refusal) -> Refusal {
+    if refusal.class != ErrorClass::Malformed || bracket_depth(text) > MAX_BRACKETS {
+        return refusal;
+    }
+    let (source, _) = rewrite(text, root_presence);
+    match parse(&source) {
+        Err(errors) => parse_refusal(text, &source, &errors),
+        Ok(_) => refusal,
+    }
+}
+
+/// The fallback's parser with no macros, so `has(x)` and `m.all(k, v, p)`
+/// are the calls they're written as.
+fn macroless() -> cel::parser::Parser {
+    cel::Env::default()
+        .parser()
+        .enable_optional_syntax(false)
+        .enable_ident_escape_syntax(true)
+}
+
+/// The byte offset of cel's 1-based line and column, counted in bytes or
+/// in characters.
+fn offset(text: &str, (line, column): (isize, isize), bytes: bool) -> usize {
+    let (Ok(line), Ok(column)) = (usize::try_from(line), usize::try_from(column)) else {
+        return 0;
+    };
+    let start: usize = text
+        .split_inclusive('\n')
+        .take(line.saturating_sub(1))
+        .map(str::len)
+        .sum();
+    let rest = &text[start.min(text.len())..];
+    let column = column.saturating_sub(1);
+    start
+        + if bytes {
+            column.min(rest.len())
+        } else {
+            rest.char_indices()
+                .nth(column)
+                .map_or(rest.len(), |(i, _)| i)
+        }
+}
+
+/// Text cel doesn't compile, written into the text it compiles as a variable.
+struct Written {
+    var: String,
+    /// The field it names.
+    name: String,
+    span: Range<usize>,
+    kind: Kind,
+}
+
+/// What a [`Written`] variable stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `has(name)` on a bare name, under `Options::root_presence`. `quoted`
+    /// when the name is in backticks.
+    Has { quoted: bool },
+    /// A backtick-quoted name where a field's first name goes.
+    Field,
+}
+
+/// `text` with each `has(name)` on a bare name, under `root_presence`, and
+/// each backtick-quoted root name written as a variable of the same length.
+/// Line breaks are kept, so cel's error positions still point into `text`.
+fn rewrite(text: &str, root_presence: bool) -> (Cow<'_, str>, Vec<Written>) {
+    let Ok(tokens) = lex::tokens_with(text, Mode::Lenient) else {
+        return (Cow::Borrowed(text), Vec::new());
+    };
+    let taken: Vec<&str> = tokens
+        .iter()
+        .filter_map(|t| match t.tok {
+            Tok::Ident(w) | Tok::Quoted(w) => Some(w),
+            _ => None,
+        })
+        .collect();
+    // Three bytes, the length of `has`, that no name in the text spells.
+    let mut vars = (0..36 * 36)
+        .filter_map(|n| {
+            Some(format!(
+                "_{}{}",
+                char::from_digit(n / 36, 36)?,
+                char::from_digit(n % 36, 36)?
+            ))
+        })
+        .filter(|v| !taken.contains(&v.as_str()));
+    let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
+    let (mut out, mut done, mut written) = (String::new(), 0, Vec::new());
+    let mut i = 0;
+    while i < tokens.len() {
+        // A name after a `.` is a field selected, or a method's, never a root.
+        let after_dot = i.checked_sub(1).is_some_and(|j| tok(j) == Some(&Tok::Dot));
+        let found = match (tok(i), tok(i + 1), tok(i + 2), tok(i + 3)) {
+            (
+                Some(Tok::Ident("has")),
+                Some(Tok::LParen),
+                Some(arg @ (Tok::Ident(name) | Tok::Quoted(name))),
+                Some(Tok::RParen),
+            ) if root_presence
+                && !after_dot
+                && (matches!(arg, Tok::Quoted(_)) || !RESERVED.contains(name)) =>
+            {
+                let quoted = matches!(arg, Tok::Quoted(_));
+                Some((name, 4, Kind::Has { quoted }))
+            }
+            // A quoted name before `(` is a function's, which cel refuses.
+            (Some(Tok::Quoted(name)), next, ..) if !after_dot && next != Some(&Tok::LParen) => {
+                Some((name, 1, Kind::Field))
+            }
+            _ => None,
+        };
+        let Some((name, len, kind)) = found else {
+            i += 1;
+            continue;
+        };
+        let Some(var) = vars.next() else {
+            break;
+        };
+        let span = tokens[i].span.start..tokens[i + len - 1].span.end;
+        out.push_str(&text[done..span.start]);
+        out.push_str(&var);
+        for c in text[span.start + var.len()..span.end].chars() {
+            if c == '\n' {
+                out.push('\n');
+            } else {
+                out.extend(repeat_n(' ', c.len_utf8()));
+            }
+        }
+        done = span.end;
+        written.push(Written {
+            var,
+            name: (*name).to_owned(),
+            span,
+            kind,
+        });
+        i += len;
+    }
+    if written.is_empty() {
+        return (Cow::Borrowed(text), written);
+    }
+    out.push_str(&text[done..]);
+    (Cow::Owned(out), written)
+}
+
+/// What a variable holds: a field path's value, or a `has()` of one.
+#[derive(PartialEq, Eq)]
+enum Want {
+    Field(Path),
+    Has(Path),
+}
+
+impl Want {
+    const fn len(&self) -> usize {
+        match self {
+            Self::Field(path) | Self::Has(path) => path.0.len(),
+        }
+    }
+}
+
+/// Writes each field path cel's tree reads, and each `has()` of one, as a
+/// variable, scoped as cel's own reference walk scopes names.
+struct Walk<'b> {
+    /// Each variable and what it holds, in the order first read.
+    wants: Vec<(String, Want)>,
+    /// The names the enclosing comprehensions bind.
+    bound: Vec<String>,
+    /// The tokens of the text cel parsed, and where each expression starts.
+    tokens: &'b [Token<'b>],
+    info: &'b SourceInfo,
+    written: &'b [Written],
+    /// Which of `written` cel reads as an expression. One it reads as a name
+    /// a macro binds, a function or a field is text cel refuses.
+    tested: Vec<bool>,
+    regex: bool,
+    /// A bare `has()` cel refuses: of a name a comprehension binds, or
+    /// written where a macro binds a name.
+    refused: Option<Range<usize>>,
+}
+
+/// What a field path's root names.
+enum Root {
+    /// A record field, by its name.
+    Field(String),
+    /// A `has()` [`rewrite`] wrote, which the walk reads as one variable.
+    Has,
+    /// A comprehension's variable, or one of cel's own.
+    Bound,
+}
+
+/// What [`Walk::read`] made of one node.
+enum Seen {
+    /// No read: walk the node's children.
+    Not,
+    /// A comprehension's variable, which cel resolves itself.
+    Kept,
+    /// A read to write as this variable.
+    Var(String),
+}
+
+impl Walk<'_> {
+    fn expr(&mut self, e: &mut IdedExpr) {
+        match self.read(e) {
+            Seen::Not => {}
+            Seen::Kept => return,
+            Seen::Var(name) => {
+                e.expr = Expr::Ident(name);
+                return;
+            }
+        }
+        match &mut e.expr {
+            Expr::Ident(name) => {
+                let written = self.written;
+                let Some(at) = written.iter().position(|w| w.var == *name) else {
+                    return;
+                };
+                let w = &written[at];
+                let Kind::Has { quoted } = w.kind else {
+                    return;
+                };
+                self.tested[at] = true;
+                // A quoted name is a field even where a comprehension binds it.
+                if !quoted && self.bound.contains(&w.name) {
+                    self.refused.get_or_insert_with(|| w.span.clone());
+                    return;
+                }
+                *name = self.var(Want::Has(Path(vec![w.name.clone()], 1)));
+            }
+            Expr::Call(call) => {
+                // `.matches(a, "x")` calls `matches` too: a leading dot makes
+                // the name absolute.
+                self.regex |= function(&call.func_name, call.target.as_deref()) == "matches";
+                if let Some(target) = &mut call.target
+                    && namespaced(target, &call.func_name).is_none()
+                {
+                    self.expr(target);
+                }
+                let typed = typed_against(&call.func_name, &call.args);
+                for arg in &mut call.args {
+                    if typed && self.type_name(arg) {
+                        continue;
+                    }
+                    match &mut arg.expr {
+                        Expr::List(list) if typed && call.func_name == operators::IN => {
+                            for item in &mut list.elements {
+                                if !self.type_name(item) {
+                                    self.expr(item);
+                                }
+                            }
+                        }
+                        _ => self.expr(arg),
+                    }
+                }
+            }
+            Expr::Comprehension(c) => {
+                let binders = once(&c.iter_var)
+                    .chain(&c.iter_var2)
+                    .chain(once(&c.accu_var));
+                for binder in binders {
+                    if let Some(w) = self.written.iter().find(|w| w.var == *binder) {
+                        self.refused.get_or_insert_with(|| w.span.clone());
+                    }
+                }
+                self.expr(&mut c.iter_range);
+                self.expr(&mut c.accu_init);
+                let outer = self.bound.len();
+                self.bound.push(c.accu_var.clone());
+                self.expr(&mut c.result);
+                self.bound.push(c.iter_var.clone());
+                if let Some(second) = &c.iter_var2 {
+                    self.bound.push(second.clone());
+                }
+                self.expr(&mut c.loop_cond);
+                self.expr(&mut c.loop_step);
+                self.bound.truncate(outer);
+            }
+            Expr::List(list) => {
+                for item in &mut list.elements {
+                    self.expr(item);
+                }
+            }
+            Expr::Map(map) => self.entries(&mut map.entries),
+            Expr::Struct(s) => self.entries(&mut s.entries),
+            Expr::Select(select) => self.expr(&mut select.operand),
+            Expr::Literal(_) | Expr::Unspecified => {}
+        }
+    }
+
+    fn entries(&mut self, entries: &mut [IdedEntryExpr]) {
+        for entry in entries {
+            match &mut entry.expr {
+                EntryExpr::StructField(field) => self.expr(&mut field.value),
+                EntryExpr::MapEntry(pair) => {
+                    self.expr(&mut pair.key);
+                    self.expr(&mut pair.value);
+                }
+            }
+        }
+    }
+
+    /// A field path read from the record at `e`, or a `has()` of one.
+    fn read(&mut self, e: &IdedExpr) -> Seen {
+        if let Expr::Select(s) = &e.expr
+            && s.test
+        {
+            let Some((root, mut keys, named)) = chain(&s.operand) else {
+                return Seen::Not;
+            };
+            let Root::Field(root) = self.root(root) else {
+                return Seen::Not;
+            };
+            // `has(a.b)` reads `b` as a name when all before it are names.
+            let named = named + usize::from(named == keys.len() + 1);
+            keys.push(&s.field);
+            return Seen::Var(self.var(Want::Has(path(&root, &keys, named))));
+        }
+        let Some((root, keys, named)) = chain(e) else {
+            return Seen::Not;
+        };
+        match self.root(root) {
+            // Every free name is a field, so a field cel would read as a type
+            // when it's absent, such as `string`, is still the record's. A
+            // type name a `type()` is compared with is the one exception.
+            Root::Field(root) => Seen::Var(self.var(Want::Field(path(&root, &keys, named)))),
+            Root::Has => Seen::Not,
+            Root::Bound => Seen::Kept,
+        }
+    }
+
+    /// What the name at a field path's root reads. A quoted name [`rewrite`]
+    /// wrote is the field it names, as written, and counts as read.
+    fn root(&mut self, name: &str) -> Root {
+        if let Some(at) = self.written.iter().position(|w| w.var == name) {
+            let w = &self.written[at];
+            if w.kind != Kind::Field {
+                return Root::Has;
+            }
+            self.tested[at] = true;
+            return Root::Field(w.name.clone());
+        }
+        if name.starts_with('@') || self.bound.iter().any(|b| b == name) {
+            return Root::Bound;
+        }
+        // An unquoted leading dot is cel's absolute form of the name.
+        Root::Field(name.strip_prefix('.').unwrap_or(name).to_owned())
+    }
+
+    /// Whether `e` names a type the environment registers, `int` or
+    /// `google.protobuf.Duration`, by names and dots alone, its root bound by
+    /// no comprehension and no segment written in backticks.
+    fn type_name(&self, e: &IdedExpr) -> bool {
+        let Some((root, keys, named)) = chain(e) else {
+            return false;
+        };
+        if named != keys.len() + 1
+            || root.starts_with('@')
+            || self.bound.iter().any(|b| b == root)
+            || self.written.iter().any(|w| w.var == root)
+            || self.quoted_below(e)
+        {
+            return false;
+        }
+        let name = once(root.strip_prefix('.').unwrap_or(root))
+            .chain(keys)
+            .collect::<Vec<&str>>()
+            .join(".");
+        env().types().find_type(&name).is_some()
+    }
+
+    /// Whether a field selected in the chain `e` is written in backticks, as
+    /// `` b `` in `` a.`b` ``: the token after the selection's `.`, where cel
+    /// keeps its offset, is a quoted name. A selection with no `.` token
+    /// there counts as quoted, so it stays a field.
+    fn quoted_below(&self, e: &IdedExpr) -> bool {
+        let mut at = e;
+        while let Expr::Select(s) = &at.expr {
+            let field = self
+                .info
+                .offset_for(at.id)
+                .and_then(|(dot, _)| usize::try_from(dot).ok())
+                .and_then(|dot| {
+                    self.tokens
+                        .binary_search_by_key(&dot, |t| t.span.start)
+                        .ok()
+                })
+                .filter(|&i| self.tokens[i].tok == Tok::Dot)
+                .and_then(|i| self.tokens.get(i + 1));
+            if field.is_none_or(|t| matches!(t.tok, Tok::Quoted(_))) {
+                return true;
+            }
+            at = &s.operand;
+        }
+        false
+    }
+
+    /// The variable holding `want`, named as cel text can't spell a name.
+    fn var(&mut self, want: Want) -> String {
+        if let Some((n, _)) = self.wants.iter().find(|(_, w)| *w == want) {
+            return n.clone();
+        }
+        let n = format!("@grippo{}", self.wants.len());
+        self.wants.push((n.clone(), want));
+        n
+    }
+}
+
+/// Whether the operator `func` compares a `type()` call with its other
+/// operand, as `type(x) == int` and `type(x) in [int, uint]` do, so a bare
+/// type name there is cel's type and not a field.
+fn typed_against(func: &str, args: &[IdedExpr]) -> bool {
+    let is_type_call = |e: &IdedExpr| {
+        matches!(&e.expr, Expr::Call(c) if c.target.is_none()
+            && c.func_name.strip_prefix('.').unwrap_or(&c.func_name) == "type")
+    };
+    match func {
+        operators::EQUALS | operators::NOT_EQUALS => args.iter().any(is_type_call),
+        operators::IN => args.first().is_some_and(is_type_call),
+        _ => false,
+    }
+}
+
+/// The qualified name `target.name(..)` calls when the environment registers
+/// a function under it, as `optional.of(1)` calls `optional.of`. cel decides
+/// that by the name alone, before any variable of the target's name.
+fn namespaced(target: &IdedExpr, name: &str) -> Option<String> {
+    let (root, keys, named) = chain(target)?;
+    if named != keys.len() + 1 {
+        return None;
+    }
+    let root = root.strip_prefix('.').unwrap_or(root);
+    let qualified = once(root)
+        .chain(keys)
+        .chain(once(name))
+        .collect::<Vec<&str>>()
+        .join(".");
+    env()
+        .function(&qualified)
+        .is_some_and(|f| f.overloads().any(|o| !o.is_member_function()))
+        .then_some(qualified)
+}
+
+/// The function a call cel parsed resolves to: the qualified name for a
+/// namespaced call, else its name, a leading dot, which makes it absolute,
+/// dropped.
+fn function(func_name: &str, target: Option<&IdedExpr>) -> String {
+    target
+        .and_then(|t| namespaced(t, func_name))
+        .unwrap_or_else(|| func_name.strip_prefix('.').unwrap_or(func_name).to_owned())
+}
+
+/// The path of `keys` below the root field `root`.
+fn path(root: &str, keys: &[&str], named: usize) -> Path {
+    Path(
+        once(root)
+            .chain(keys.iter().copied())
+            .map(str::to_owned)
+            .collect(),
+        named,
+    )
+}
+
+/// An identifier with the fields selected and string keys indexed below it:
+/// the identifier, the keys, and how many leading segments are names joined
+/// by dots, which cel also reads as one qualified name.
+fn chain(e: &IdedExpr) -> Option<(&str, Vec<&str>, usize)> {
+    let mut steps: Vec<(&str, bool)> = Vec::new();
+    let mut at = e;
+    loop {
+        match &at.expr {
+            Expr::Ident(name) => {
+                steps.reverse();
+                let named = 1 + steps.iter().take_while(|&&(_, n)| n).count();
+                return Some((name, steps.into_iter().map(|(k, _)| k).collect(), named));
+            }
+            Expr::Select(s) if !s.test => {
+                steps.push((&s.field, true));
+                at = &s.operand;
+            }
+            Expr::Call(c) if c.func_name == operators::INDEX && c.target.is_none() => {
+                let [operand, key] = c.args.as_slice() else {
+                    return None;
+                };
+                let Expr::Literal(LiteralValue::String(key)) = &key.expr else {
+                    return None;
+                };
+                steps.push((key.inner(), false));
+                at = operand;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// The value at `at`, typed as grippo types it: an int, then a uint, then a
+/// double. A list or an object is read from its text as JSON.
+fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalError> {
+    Ok(match record.scalar(at).map_err(read_error)? {
+        Some(Value::Str(s)) => cel::Value::String(Arc::new(s.into_owned())),
+        Some(Value::Int(n)) => cel::Value::Int(n),
+        Some(Value::UInt(n)) => cel::Value::UInt(n),
+        Some(Value::Float(n)) => cel::Value::Float(n),
+        Some(Value::Bool(b)) => cel::Value::Bool(b),
+        Some(Value::Null) => cel::Value::Null,
+        None => {
+            let text = record.text(at).map_err(read_error)?;
+            let mut json = serde_json::Deserializer::from_str(&text);
+            let value = Seed.deserialize(&mut json);
+            value
+                .and_then(|v| json.end().map(|()| v))
+                .map_err(|_| EvalError::Malformed)?
+        }
+        // A kind the core crate adds later, which cel has no value for yet.
+        Some(_) => return Err(EvalError::TypeMismatch),
+    })
+}
+
+/// JSON read straight into a cel value, numbers by grippo's rule and the
+/// first of two equal keys kept, as the record's own reads keep it.
+struct CelVisitor;
+
+impl<'de> Visitor<'de> for CelVisitor {
+    type Value = cel::Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(cel::Value::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(cel::Value::Int(v))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(i64::try_from(v).map_or(cel::Value::UInt(v), cel::Value::Int))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        Ok(cel::Value::Float(v))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(cel::Value::String(Arc::new(v.to_owned())))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+        Ok(cel::Value::String(Arc::new(v)))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(cel::Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(item) = seq.next_element_seed(Seed)? {
+            items.push(item);
+        }
+        Ok(cel::Value::List(Arc::new(items)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        let mut map: HashMap<Key, cel::Value> = HashMap::new();
+        while let Some(key) = access.next_key::<String>()? {
+            let value = access.next_value_seed(Seed)?;
+            map.entry(Key::from(key)).or_insert(value);
+        }
+        Ok(cel::Value::Map(Map { map: Arc::new(map) }))
+    }
+}
+
+/// [`CelVisitor`] for one value.
+struct Seed;
+
+impl<'de> DeserializeSeed<'de> for Seed {
+    type Value = cel::Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(CelVisitor)
+    }
+}
+
+/// `v` as compact JSON, a map's keys sorted. [`EvalError::OutOfRange`] for a
+/// double JSON can't hold, [`EvalError::TypeMismatch`] for a value of a type
+/// JSON doesn't have, and [`EvalError::DuplicateKey`] for two map keys that
+/// spell the same JSON key.
+fn write_json(v: &cel::Value, out: &mut String) -> Result<(), EvalError> {
+    match v {
+        cel::Value::Null => out.push_str("null"),
+        cel::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        cel::Value::Int(n) => out.push_str(&n.to_string()),
+        cel::Value::UInt(n) => out.push_str(&n.to_string()),
+        cel::Value::Float(n) => {
+            let n = serde_json::Number::from_f64(*n).ok_or(EvalError::OutOfRange)?;
+            out.push_str(&n.to_string());
+        }
+        cel::Value::String(s) => out.push_str(&quoted(s)?),
+        cel::Value::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(item, out)?;
+            }
+            out.push(']');
+        }
+        cel::Value::Map(map) => {
+            let mut members: Vec<(String, &cel::Value)> = map
+                .map
+                .iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        Key::String(s) => s.as_str().to_owned(),
+                        Key::Int(n) => n.to_string(),
+                        Key::Uint(n) => n.to_string(),
+                        Key::Bool(b) => b.to_string(),
+                    };
+                    (key, v)
+                })
+                .collect();
+            members.sort_by(|a, b| a.0.cmp(&b.0));
+            // Keys `1`, `1u`, `"1"` all spell `"1"`: one JSON member would lose the other.
+            if members.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+                return Err(EvalError::DuplicateKey);
+            }
+            out.push('{');
+            for (i, (key, value)) in members.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&quoted(key)?);
+                out.push(':');
+                write_json(value, out)?;
+            }
+            out.push('}');
+        }
+        _ => return Err(EvalError::TypeMismatch),
+    }
+    Ok(())
+}
+
+/// `s` as a JSON string.
+fn quoted(s: &str) -> Result<String, EvalError> {
+    serde_json::to_string(s).map_err(|_| EvalError::Other)
+}
+
+/// What the fallback makes of `text`, rewritten under `root_presence` as
+/// [`CelProgram::compile`] rewrites it and walked by the same [`Walk`]: each
+/// field path it reads, by its keys, in the order cel's tree reads them, and
+/// each named call. `None` when cel doesn't parse the text, or it nests
+/// deeper than [`CelProgram::compile`] parses.
+pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
+    if bracket_depth(text) > MAX_BRACKETS {
+        return None;
+    }
+    let (source, written) = rewrite(text, root_presence);
+    let (mut expr, info) = parser().parse_with_source_info(&source).ok()?;
+    let mut out = Reads::default();
+    calls(&expr, &info, &mut out);
+    let tokens = lex::tokens_with(&source, Mode::Lenient).unwrap_or_default();
+    let mut walk = Walk {
+        wants: Vec::new(),
+        bound: Vec::new(),
+        tokens: &tokens,
+        info: &info,
+        written: &written,
+        tested: vec![false; written.len()],
+        regex: false,
+        refused: None,
+    };
+    walk.expr(&mut expr);
+    out.fields = walk
+        .wants
+        .into_iter()
+        .map(|(_, Want::Field(p) | Want::Has(p))| p.0)
+        .collect();
+    Some(out)
+}
+
+/// See [`reads`].
+#[derive(Debug, Default)]
+pub(super) struct Reads {
+    pub(super) fields: Vec<Vec<String>>,
+    pub(super) calls: Vec<TreeCall>,
+    /// Each name a comprehension binds.
+    #[cfg(test)]
+    pub(super) bound: Vec<String>,
+}
+
+/// A named call in cel's tree.
+#[derive(Debug)]
+pub(super) struct TreeCall {
+    /// The byte offset of its `(` in the text.
+    pub(super) open: usize,
+    /// The function it resolves to.
+    pub(super) function: String,
+    /// Whether it's called on a value.
+    pub(super) method: bool,
+}
+
+/// Each named call in `e`, and in a test each name a comprehension in it
+/// binds. An operator's name starts with no letter.
+fn calls(e: &IdedExpr, info: &SourceInfo, out: &mut Reads) {
+    match &e.expr {
+        Expr::Call(call) => {
+            let target = call.target.as_deref();
+            let named = call
+                .func_name
+                .trim_start_matches('.')
+                .starts_with(|c: char| c.is_ascii_alphabetic());
+            if named && let Some((open, _)) = info.offset_for(e.id) {
+                let namespace = target.and_then(|t| namespaced(t, &call.func_name));
+                out.calls.push(TreeCall {
+                    open: open as usize,
+                    method: target.is_some() && namespace.is_none(),
+                    function: namespace.unwrap_or_else(|| function(&call.func_name, None)),
+                });
+            }
+            for e in target.into_iter().chain(&call.args) {
+                calls(e, info, out);
+            }
+        }
+        Expr::Comprehension(c) => {
+            #[cfg(test)]
+            {
+                out.bound.push(c.iter_var.clone());
+                out.bound.extend(c.iter_var2.clone());
+            }
+            for e in [
+                &c.iter_range,
+                &c.accu_init,
+                &c.loop_cond,
+                &c.loop_step,
+                &c.result,
+            ] {
+                calls(e, info, out);
+            }
+        }
+        Expr::List(list) => {
+            for e in &list.elements {
+                calls(e, info, out);
+            }
+        }
+        Expr::Map(map) => {
+            for entry in &map.entries {
+                entry_calls(entry, info, out);
+            }
+        }
+        Expr::Struct(s) => {
+            for entry in &s.entries {
+                entry_calls(entry, info, out);
+            }
+        }
+        Expr::Select(select) => calls(&select.operand, info, out),
+        Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+    }
+}
+
+fn entry_calls(entry: &IdedEntryExpr, info: &SourceInfo, out: &mut Reads) {
+    match &entry.expr {
+        EntryExpr::StructField(field) => calls(&field.value, info, out),
+        EntryExpr::MapEntry(pair) => {
+            calls(&pair.key, info, out);
+            calls(&pair.value, info, out);
+        }
+    }
+}

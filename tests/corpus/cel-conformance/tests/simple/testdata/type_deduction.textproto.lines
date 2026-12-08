@@ -1,0 +1,106 @@
+true
+42
+42u
+0.1
+"test"
+b"test"
+null
+[1]
+{'abc': 123}
+TestAllTypes{single_int64: 1}
+TestAllTypes{single_int64: 1}.single_int64
+TestAllTypes{}.repeated_int64
+TestAllTypes{}.map_bool_int64
+TestAllTypes{}.standalone_enum
+TestAllTypes{}.repeated_nested_enum
+TestAllTypes{}.map_int32_enum
+['foo'][0]
+{'abc': 123}['abc']
+('foo' + 'bar').startsWith('foo')
+fn('abc', 123)
+[[], [[]], [[[]]], [[[[]]]]]
+[[[[[]]]], [], [[[]]]]
+msg.repeated_nested_message.map(x, x).map(y, y.bb)
+([] + msg.repeated_nested_message + [])[0].bb
+([].map(x,x))[0].foo
+[msg.single_int64_wrapper, msg.single_string_wrapper]
+[optional.none(), optional.of(1)]
+[optional.of(1), optional.none()]
+[optional.of(1), optional.of(dyn(1))]
+[optional.of(dyn(1)), optional.of(1)]
+true ? optional.of(dyn(1)) : optional.of(1)
+[msg.single_int64_wrapper, msg.single_int64]
+[msg.single_int64, msg.single_int64_wrapper]
+[msg.single_int64_wrapper, msg.single_int64, dyn(1)]
+[dyn(1), msg.single_int64_wrapper, msg.single_int64]
+msg.single_int64_wrapper + 1
+msg.single_int64_wrapper == null
+false ? msg.single_int64_wrapper : null
+true ? msg.single_int64_wrapper : 42
+false ? null : msg.single_int64_wrapper
+true ? 42 : msg.single_int64_wrapper
+[msg.single_int64_wrapper, 1, null]
+[1, msg.single_int64_wrapper, null]
+[1, null, msg.single_int64_wrapper]
+[[msg.single_int64_wrapper], [1], [null]]
+[[1], [msg.single_int64_wrapper], [null]]
+[tuple(1, 2u, 3.0), tuple(dyn(1), dyn(2u), dyn(3.0))][0]
+sort(tuple(dyn(1), 2u, 3.0))
+tuple(1, 2u, 3.0) == tuple(1, dyn(2u), dyn(3.0))
+tuple(dyn(1), dyn(2u), 3.0) == tuple(1, 2u, 3.0)
+[msg, null][0]
+[msg.single_duration, null][0]
+[msg.single_timestamp, null][0]
+[optional.of(1), null][0]
+cast('hello', int)
+cast(123, string)
+first_elem_type('data', type([1]))
+unwrap_type(type(int))
+type({}) == map
+type([1]) == list
+type(1) != type(1u)
+type(1) == type(1u)
+[].map(x, x.map(y, y))
+{}.map(k, k.map(y, y))
+[].all(x, x.all(y, y == 1) && x == 1)
+[].map(i, i.map(j, j > 1))
+[].map(i, i.map(j, j > 1)) == [[]]
+[int, bool, double]
+true ? type(1) : type(1u)
+[type([]), int]
+[int, type([])]
+[[type(1)], [type(1u)]]
+([] + [[type(1)]]) + [[type([])]]
+dyn(optional.of('foo')).orValue(1)
+dyn(optional.of(optional.of([2]))).orValue([1])[0]
+dyn(optional.of(['a'])).orValue({0: 1})[0]
+dyn(optional.of([2])).orValue(optional.of([1]))[0]
+dyn(optional.of(optional.of(['a']))).orValue([1])[?0]
+['a'] + dyn([1])
+dyn([1]) + ['a']
+dyn(optional.of('foo')).orValue(1).size()
+false ? {dyn(1): 1} : {'b': dyn('c')}
+true ? {'b': dyn('c')} : {dyn(1): 1}
+optional.none().optMap(v, v).orValue('1')
+dyn(optional.none()).optMap(v, v).orValue('1')
+dyn(optional.of(1)).optMap(v, v).orValue('1')
+optional.none().optFlatMap(v, optional.of(v)).orValue('1')
+dyn(optional.of(1)).optFlatMap(v, optional.of(v)).orValue('1')
+dyn(optional.of(optional.of(1))).optFlatMap(v, v).orValue('1')
+[{dyn(1): 1}, {'b': dyn('c')}, {'a': 1}]
+dyn(optional.of('foo')).or(optional.of(1))
+optional.of(1).or(dyn(optional.of('foo')))
+optional.none().or(dyn(optional.of('foo')))
+dyn(optional.of('foo')).value()
+first_elem_type('data', dyn(int))
+[[]].map(xs, (xs == [1] && xs == dyn(1)) ? xs : xs)
+[].map(x, (x == 1 && [dyn(1), x].size() > 0) ? x : x)
+[msg.single_any, msg.single_any]
+true ? msg.single_any : msg.single_any
+[msg.single_any, 1]
+[1, msg.single_any]
+[msg.single_any, dyn(1)]
+[dyn(1), msg.single_any]
+true ? msg.single_any : 1
+false ? 1 : msg.single_any
+msg.single_any.orValue(1)

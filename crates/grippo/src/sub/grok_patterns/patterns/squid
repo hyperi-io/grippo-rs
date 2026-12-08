@@ -1,0 +1,3 @@
+# Changed from the upstream grok pattern library (Apache-2.0), see LICENSES.
+# Squid native access.log: `time elapsed client code/status bytes method URL user hierarchy/server type`. The elapsed time is padded, and the client is an address or a host name.
+SQUID3 %{NUMBER:timestamp}\s+%{NUMBER:duration}\s%{IPORHOST:client_address}\s%{WORD:cache_result}/%{NONNEGINT:status_code}\s%{NUMBER:bytes}\s%{WORD:request_method}\s%{NOTSPACE:url}\s(?:%{NOTSPACE:user}|-)\s%{WORD:hierarchy_code}/(?:%{IPORHOST:server}|-)\s%{NOTSPACE:content_type}

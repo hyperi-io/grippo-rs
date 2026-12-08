@@ -1,0 +1,32 @@
+[Wed Dec 02 02:33:15.444054 2026] [alias:warn] [pid 1:tid 1] AH00671: The ScriptAlias directive in /usr/local/apache2/conf/own.conf at line 14 will probably never match because it overlaps an earlier ScriptAlias.
+[Wed Dec 02 02:33:15.446321 2026] [mpm_event:notice] [pid 1:tid 1] AH00489: Apache/2.4.71 (Unix) configured -- resuming normal operations
+[Wed Dec 02 02:33:15.446335 2026] [mpm_event:info] [pid 1:tid 1] AH00490: Server built: Nov 24 2026 04:15:33
+[Wed Dec 02 02:33:15.446351 2026] [core:notice] [pid 1:tid 1] AH00094: Command line: 'httpd -D FOREGROUND'
+[Wed Dec 02 02:37:02.069292 2026] [core:info] [pid 9:tid 18] [client 203.0.113.13:58044] AH00128: File does not exist: /usr/local/apache2/htdocs/missing.html, referer: https://search.example.net/?q=example
+[Wed Dec 02 02:37:02.087246 2026] [core:info] [pid 11:tid 31] [client 2001:db8:a::14:47218] AH00128: File does not exist: /usr/local/apache2/htdocs/missing.html
+[Wed Dec 02 02:37:02.101506 2026] [core:info] [pid 9:tid 34] [client 2001:db8:a::14:47220] AH00128: File does not exist: /usr/local/apache2/htdocs/robots.txt
+[Wed Dec 02 02:37:02.114883 2026] [core:info] [pid 9:tid 29] [client 192.0.2.15:48820] AH00128: File does not exist: /usr/local/apache2/htdocs/robots.txt, referer: https://www.example.org/start
+[Wed Dec 02 02:37:02.128157 2026] [core:info] [pid 9:tid 37] [client 192.0.2.15:48822] AH00128: File does not exist: /usr/local/apache2/htdocs/favicon.ico, referer: https://www.example.org/start
+[Wed Dec 02 02:37:02.144237 2026] [core:info] [pid 9:tid 44] [client 198.51.100.11:44808] AH00128: File does not exist: /usr/local/apache2/htdocs/favicon.ico, referer: https://search.example.net/?q=example
+[Wed Dec 02 02:37:02.186173 2026] [core:info] [pid 11:tid 42] [client 203.0.113.12:36856] AH00128: File does not exist: /usr/local/apache2/htdocs/phpmyadmin/index.php
+[Wed Dec 02 02:37:02.198784 2026] [core:info] [pid 11:tid 50] [client 2001:db8:a::13:35652] AH00128: File does not exist: /usr/local/apache2/htdocs/phpmyadmin/index.php, referer: https://www.example.org/start
+[Wed Dec 02 02:37:02.212275 2026] [core:info] [pid 11:tid 51] [client 2001:db8:a::13:35656] AH00128: File does not exist: /usr/local/apache2/htdocs/wp-login.php, referer: https://www.example.org/start
+[Wed Dec 02 02:37:02.225571 2026] [core:info] [pid 11:tid 55] [client 192.0.2.14:37458] AH00128: File does not exist: /usr/local/apache2/htdocs/wp-login.php, referer: https://search.example.net/?q=example
+[Wed Dec 02 02:37:02.237971 2026] [core:info] [pid 9:tid 57] [client 192.0.2.14:37464] AH00128: File does not exist: /usr/local/apache2/htdocs/.env, referer: https://search.example.net/?q=example
+[Wed Dec 02 02:37:02.257333 2026] [core:info] [pid 11:tid 52] [client 198.51.100.15:44656] AH00128: File does not exist: /usr/local/apache2/htdocs/.env
+[Wed Dec 02 02:37:02.341403 2026] [core:info] [pid 11:tid 16] [client 2001:db8:a::12:53846] AH00128: File does not exist: /usr/local/apache2/htdocs/admin/, referer: https://search.example.net/?q=example
+[Wed Dec 02 02:37:02.362181 2026] [core:info] [pid 9:tid 58] [client 192.0.2.13:59576] AH00128: File does not exist: /usr/local/apache2/htdocs/admin/
+[Wed Dec 02 02:37:02.377401 2026] [core:info] [pid 9:tid 67] [client 192.0.2.13:59582] AH00128: File does not exist: /usr/local/apache2/htdocs/index.php
+[Wed Dec 02 02:37:02.390792 2026] [core:info] [pid 11:tid 27] [client 198.51.100.14:57760] AH00128: File does not exist: /usr/local/apache2/htdocs/index.php, referer: https://www.example.org/start
+[Wed Dec 02 02:37:02.404570 2026] [core:error] [pid 11:tid 35] [client 192.0.2.16:57432] AH10244: invalid URI path (/../../etc/passwd)
+[Wed Dec 02 02:37:02.418431 2026] [core:error] [pid 11:tid 38] [client 198.51.100.16:42252] AH10244: invalid URI path (/%2e%2e/%2e%2e/etc/passwd)
+[Wed Dec 02 02:37:07.505866 2026] [core:error] [pid 10:tid 24] (104)Connection reset by peer: [client 203.0.113.16:42744] AH00574: ap_content_length_filter: apr_bucket_read() failed
+[Wed Dec 02 02:37:18.170642 2026] [auth_basic:error] [pid 11:tid 59] [client 198.51.100.17:54924] AH01617: user alice: authentication failure for "/protected/": Password Mismatch
+[Wed Dec 02 02:37:18.186895 2026] [auth_basic:error] [pid 11:tid 62] [client 203.0.113.17:46228] AH01618: user mallory not found: /protected/
+[Wed Dec 02 02:37:18.235405 2026] [authz_core:error] [pid 10:tid 25] [client 192.0.2.18:48566] AH01630: client denied by server configuration: /usr/local/apache2/htdocs/private/secret.html
+crash.sh: cannot open the report database
+[Wed Dec 02 02:37:18.255127 2026] [cgid:error] [pid 10:tid 43] [client 198.51.100.18:50886] End of script output before headers: crash.sh
+[Wed Dec 02 02:37:18.268583 2026] [cgid:error] [pid 11:tid 21] [client 203.0.113.18:35068] AH01264: stderr from /usr/local/apache2/cgi-bin/missing.sh: script not found or unable to stat
+[Wed Dec 02 02:37:22.902270 2026] [core:error] [pid 10:tid 69] [client 203.0.113.15:52539] AH00135: Invalid method in request FOO / HTTP/1.1
+[Wed Dec 02 02:37:26.414494 2026] [core:info] [pid 10:tid 79] [client 2001:db8:a::15:51183] AH00026: found %2f (encoded '/') in URI path (/%00), returning 404
+[Wed Dec 02 02:37:28.220260 2026] [core:info] [pid 10:tid 81] [client 198.51.100.15:37393] AH00565: request failed: client's request-line exceeds LimitRequestLine (longer than 8190)

@@ -1,0 +1,332 @@
+#  Project:   grippo
+#  File:      grippo-py/tests/test_threads.py
+#  Purpose:   Long calls release the GIL, threads share the objects, and memory stays flat
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""Which calls release the GIL, read from a counter and never from a clock.
+
+Every release in the binding goes through one helper that counts it, and
+`grippo._detached_calls()` reads the count. A test reads it before a call and
+after, and the difference says whether that call let go of the GIL. A call keeps
+the GIL while its work is cheap. Text of 4096 bytes or more releases it, and so
+does a short text that gives `LiteralSet.find_all` more than 128 candidate matches, rejected ones included. The tail
+holds a smoke test for four threads and a memory test over repeated calls.
+"""
+
+import sys
+import sysconfig
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from grippo import (
+    Field,
+    LiteralSet,
+    Program,
+    ProgramSet,
+    Scrubber,
+    StrMatcher,
+    _detached_calls,
+)
+
+GIL_BUILD = not sysconfig.get_config_var("Py_GIL_DISABLED")
+
+LINE = "2026-12-06T10:00:00Z web-1 sshd[411]: from 10.1.2.3 mac 00:1b:63:84:45:e6\n"
+
+SCRUBBER = Scrubber()
+MATCHER = StrMatcher(r"\d{1,3}(\.\d{1,3}){3} .* never")
+IPV4 = Field("IPV4")
+LITERALS = LiteralSet(["sshd", "mac", "10.1.2.3", "never"])
+# Every run of `a` is a literal, so a text of `a` matches at each start many times over.
+DENSE = LiteralSet(["a" * n for n in range(1, 65)])
+# A comprehension is outside what grippo lowers, so it runs on cel-rust.
+CEL = Program.compile("a.all(x, x > 0)", fallback=True)
+CEL_SET = ProgramSet.compile(["a.all(x, x > 0)"], fallback=True)
+
+# The text length where a call bounded by its text starts to release the GIL.
+CUTOFF = 4096
+
+
+QUIET = "2026-12-06T10:00:00Z web-1 kernel: link up, queue depth nominal, no errors\n"
+# Candidate matches, accepted or not, a short text may give `LiteralSet.find_all` before it releases the GIL.
+CANDIDATE_BUDGET = 128
+
+
+def text(length: int) -> str:
+    return (LINE * (length // len(LINE) + 1))[:length]
+
+
+def quiet(length: int) -> str:
+    """Text with no address, mac or literal in it, so a scan finds nothing."""
+    return (QUIET * (length // len(QUIET) + 1))[:length]
+
+
+def dense_hits(length: int) -> int:
+    """The hits `DENSE` finds in `length` letters `a`: each start matches up to 64 times."""
+    return sum(min(64, length - start) for start in range(length))
+
+
+def released(call: Callable[[], object]) -> int:
+    """Return how many times `call` released the GIL."""
+    before = _detached_calls()
+    call()
+    return _detached_calls() - before
+
+
+# Calls over text with nothing to find: the GIL is held below the cutoff.
+BOUNDED = {
+    "StrMatcher.is_match": lambda t: MATCHER.is_match(t),
+    "Field.scan": lambda t: IPV4.scan(t),
+    "Field.find_all": lambda t: IPV4.find_all(t),
+    "LiteralSet.find_all": lambda t: LITERALS.find_all(t),
+}
+# The scrubbers release the GIL whatever the length.
+ALWAYS = {
+    "Scrubber.scrub_text": lambda t: SCRUBBER.scrub_text(t),
+    "Scrubber.scrub_text_or_none": lambda t: SCRUBBER.scrub_text_or_none(t),
+    "Scrubber.scrub_value": lambda t: SCRUBBER.scrub_value({"msg": t}),
+}
+
+LENGTHS = [0, 1, 64, CUTOFF - 1, CUTOFF, CUTOFF + 1, 4 * CUTOFF]
+
+
+@pytest.mark.parametrize("length", LENGTHS)
+@pytest.mark.parametrize("name", BOUNDED)
+def test_a_call_keeps_the_gil_while_its_work_is_cheap(name: str, length: int) -> None:
+    assert released(lambda: BOUNDED[name](quiet(length))) == int(length >= CUTOFF)
+
+
+@pytest.mark.parametrize("length", LENGTHS)
+@pytest.mark.parametrize("name", ALWAYS)
+def test_a_scrubber_always_releases_the_gil(name: str, length: int) -> None:
+    assert released(lambda: ALWAYS[name](text(length))) == 1
+
+
+@pytest.mark.parametrize("length", [0, 1, 15, 16, 64, CUTOFF - 1, CUTOFF])
+def test_a_short_text_releases_the_gil_once_its_hits_pass_the_budget(
+    length: int,
+) -> None:
+    """Dense overlap: 120 hits at 15 letters keep the GIL, and 136 at 16 release it once."""
+    hits = dense_hits(length)
+    expected = int(hits > CANDIDATE_BUDGET or length >= CUTOFF)
+    found: list[tuple[int, int, int]] = []
+    assert released(lambda: found.extend(DENSE.find_all("a" * length))) == expected
+    assert len(found) == -(-length // 64)
+    if length:
+        assert found[0] == (0, min(length, 64), min(length, 64) - 1)
+
+
+@pytest.mark.parametrize(
+    ("copies", "releases"), [(0, 0), (1, 0), (50, 0), (64, 0), (65, 1), (200, 1)]
+)
+def test_rejected_candidates_count_toward_the_budget(
+    copies: int, releases: int
+) -> None:
+    """Each copy of a literal matches `aa` at 2 starts, and the boundary rejects every match.
+
+    64 copies give 128 candidates and keep the GIL, 65 give 130 and release it once.
+    Every candidate is rejected, so the result is empty either way.
+    """
+    rejecting = LiteralSet(["a"] * copies, boundary=True)
+    found: list[tuple[int, int, int]] = []
+    assert released(lambda: found.extend(rejecting.find_all("aa"))) == releases
+    assert found == []
+
+
+REPLACEMENT = "\ufffd"
+ON_REPLACEMENT = LiteralSet([REPLACEMENT])
+REPLACEMENT_MATCHER = StrMatcher(REPLACEMENT)
+# Each call, and its answer for a text whose lone surrogate, or U+FFFD, is at index `at`
+# and is followed by "10.1.2.3". The first two match only where U+FFFD sits.
+SURROGATE_CALLS = {
+    "LiteralSet.find_all on U+FFFD": (
+        lambda t: ON_REPLACEMENT.find_all(t),
+        lambda at: [(at, at + 1, 0)],
+    ),
+    "StrMatcher.is_match on U+FFFD": (
+        lambda t: REPLACEMENT_MATCHER.is_match(t),
+        lambda at: True,
+    ),
+    "Field.find_all on the address": (
+        lambda t: IPV4.find_all(t),
+        lambda at: [(at + 1, at + 9)],
+    ),
+    "Field.scan on the address": (
+        lambda t: IPV4.scan(t, t.index("10.1.2.3")),
+        lambda at: at + 9,
+    ),
+}
+ENCODED_LENGTHS = [64, CUTOFF - 1, CUTOFF, 4 * CUTOFF]
+
+
+def surrogate_text(encoded_length: int) -> tuple[str, str, int]:
+    """Return a text with a lone surrogate, its U+FFFD twin, and the surrogate's index.
+
+    Each is exactly `encoded_length` bytes encoded, since the surrogate and U+FFFD are 3 bytes.
+    """
+    tail = "10.1.2.3"
+    filler = quiet(encoded_length - 3 - len(tail))
+    text = filler + "\ud800" + tail
+    twin = filler + REPLACEMENT + tail
+    assert len(text.encode("utf-8", "surrogatepass")) == encoded_length
+    assert len(twin.encode("utf-8")) == encoded_length
+    return text, twin, len(filler)
+
+
+@pytest.mark.parametrize("encoded_length", ENCODED_LENGTHS)
+@pytest.mark.parametrize("name", SURROGATE_CALLS)
+def test_a_lone_surrogate_gives_the_replacement_answer_and_the_same_release(
+    name: str, encoded_length: int
+) -> None:
+    """Python hands over the bytes under the GIL, and Rust replaces the surrogate released.
+
+    The text is `encoded_length` bytes in all, so 4095 keeps the GIL and 4096 releases it.
+    A surrogate left unreplaced finds nothing on the first two calls. The text and
+    its twin give the same explicit answer and the same release count.
+    """
+    call, expected_at = SURROGATE_CALLS[name]
+    text, twin, at = surrogate_text(encoded_length)
+    for each in (text, twin):
+        answer: list[object] = []
+        releases = released(lambda: answer.append(call(each)))
+        assert releases == int(encoded_length >= CUTOFF)
+        assert answer == [expected_at(at)]
+
+
+class Hooked(str):
+    """A `str` whose own `encode` returns bytes that are not its text."""
+
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:  # ty: ignore[invalid-method-override]
+        return b"hooked"
+
+
+@pytest.mark.parametrize("encoded_length", [64, CUTOFF])
+@pytest.mark.parametrize("name", SURROGATE_CALLS)
+def test_a_str_subclass_cannot_hook_how_the_text_is_encoded(
+    name: str, encoded_length: int
+) -> None:
+    """The text is encoded by `str.encode` itself, so an override of `encode` is ignored."""
+    call, expected_at = SURROGATE_CALLS[name]
+    text, _, at = surrogate_text(encoded_length)
+    assert call(Hooked(text)) == call(text) == expected_at(at)
+
+
+class CleanHooked(str):
+    """A `str` whose `encode` returns clean bytes while its text holds secrets."""
+
+    def encode(self, encoding: str = "utf-8", errors: str = "strict") -> bytes:  # ty: ignore[invalid-method-override]
+        return b"nothing to see here"
+
+
+@pytest.mark.parametrize("surrogate", ["", "\ud800"])
+def test_a_str_subclass_cannot_hide_text_from_scrub_text(surrogate: str) -> None:
+    text = CleanHooked(f"{surrogate}password=hunter2 mail bob@example.com")
+    out, report = SCRUBBER.scrub_text(text)
+    assert "hunter2" not in out
+    assert "bob@example.com" not in out
+    assert report.changed
+
+
+@pytest.mark.parametrize("surrogate", ["", "\ud800"])
+def test_a_str_subclass_cannot_hide_text_from_scrub_text_or_none(
+    surrogate: str,
+) -> None:
+    text = CleanHooked(f"{surrogate}password=hunter2 mail bob@example.com")
+    out = SCRUBBER.scrub_text_or_none(text)
+    assert out is not None
+    assert "hunter2" not in out
+    assert "bob@example.com" not in out
+
+
+@pytest.mark.parametrize("length", LENGTHS)
+def test_a_call_that_stops_at_the_first_character_never_releases_the_gil(
+    length: int,
+) -> None:
+    assert released(lambda: IPV4.fullmatch(text(length))) == 0
+
+
+CEL_CALLS = {
+    "Program.eval": lambda record: CEL.eval(record),
+    "Program.matches": lambda record: CEL.matches(record),
+    "ProgramSet.matching": lambda record: CEL_SET.matching(record),
+}
+
+
+@pytest.mark.parametrize("name", CEL_CALLS)
+def test_a_cel_call_releases_the_gil(name: str) -> None:
+    """Known gap: expr.rs runs CEL with the GIL held, so this call xfails.
+
+    The call runs and must succeed, and the count must be 0 or 1. A call that
+    now releases it fails the test, and that is the day to assert it like the rest.
+    """
+    count = released(lambda: CEL_CALLS[name]('{"a": [1, 2, 3]}'))
+    if count == 1:
+        pytest.fail(f"{name} now releases the GIL: assert it like the others")
+    assert count == 0
+    pytest.xfail("expr.rs has no detach yet: CEL calls hold the GIL")
+
+
+def test_one_scrubber_in_four_threads_gives_one_answer() -> None:
+    text = LINE * 200 + "password=hunter2hunter2\n"
+    expected = SCRUBBER.scrub_text(text)[0]
+    seen: list[str] = []
+
+    def work() -> None:
+        for _ in range(50):
+            seen.append(SCRUBBER.scrub_text(text)[0])
+
+    pool = [threading.Thread(target=work) for _ in range(4)]
+    for thread in pool:
+        thread.start()
+    for thread in pool:
+        thread.join()
+    assert len(seen) == 200
+    assert set(seen) == {expected}
+    assert "hunter2hunter2" not in expected
+
+
+@pytest.mark.skipif(GIL_BUILD, reason="only a free-threaded build can drop the GIL")
+def test_importing_grippo_leaves_the_gil_off() -> None:
+    assert sys._is_gil_enabled() is False  # noqa: SLF001
+
+
+def resident_kib() -> int:
+    for row in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+        if row.startswith("VmRSS:"):
+            return int(row.split()[1])
+    raise AssertionError("no VmRSS")
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="reads /proc/self/status"
+)
+@pytest.mark.parametrize(
+    "name",
+    ["scrub_text", "scrub_value", "StrMatcher", "Field", "LiteralSet", "Program"],
+)
+def test_repeated_calls_keep_memory_flat(name: str) -> None:
+    text = LINE * 3 + "token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+    record = '{"a": "y", "b": [1, 2, {"c": null}]}'
+    calls: dict[str, Callable[[], object]] = {
+        "scrub_text": lambda: SCRUBBER.scrub_text(text),
+        "scrub_value": lambda: SCRUBBER.scrub_value({"msg": text, "k": [text, 1]}),
+        "StrMatcher": lambda: StrMatcher("[a-z]+@[a-z]+").is_match(text),
+        "Field": lambda: (Field("IPV4").find_all(text), Field("MAC").scan(text, 0)),
+        "LiteralSet": lambda: LiteralSet(["sshd", "mac"]).find_all(text),
+        "Program": lambda: (
+            Program.compile('a == "y"').eval(record),
+            ProgramSet.compile(['a == "y"', 'a != "z"']).matching(record),
+        ),
+    }
+    call = calls[name]
+    for _ in range(1_000):
+        call()
+    before = resident_kib()
+    for _ in range(6_000):
+        call()
+    grown = resident_kib() - before
+    assert grown < 2_048, f"{name} grew {grown} KiB over 6000 calls"
