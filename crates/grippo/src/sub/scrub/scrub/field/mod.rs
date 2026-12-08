@@ -1078,8 +1078,9 @@ fn masked_already(value: &str, mask: Mask<'_>) -> bool {
 /// The end of a token an earlier pass wrote as the value at `at`: bare,
 /// escaped as `cover` writes it, inside one pair of quotes or inside `\"`
 /// quotes, or `None`. It counts only where `word_end`, the flag pass's end of
-/// a bare run, stops right after it, so a value that only starts with it, as
-/// `"[MASK]"x` does, is masked whole, and a mask holding a space is one value.
+/// a shell word, stops right after it, so a value that only starts with it,
+/// as `"[MASK]"x` does, is masked whole, and a mask holding a space is one
+/// value.
 fn mask_end(
     text: &str,
     at: usize,
@@ -2016,6 +2017,59 @@ impl<'a> Strings<'a> {
     }
 }
 
+/// The end of the shell word at `at`: bare runs `word_end` ends and quoted
+/// pieces with no blank between them, one argument as a shell joins them, so
+/// `"abc""hunter2"` and `abc"hunter2"` are one value. A piece is `'...'`, or
+/// `"..."` as the string holding it writes it, by [`InQuote::holds_quote`]. A
+/// bare run ends where a piece opens, and a quote that never closes by
+/// `limit` reads on as bare text, so `don't` is one value.
+fn joined_end(
+    text: &str,
+    at: usize,
+    quote: InQuote,
+    limit: usize,
+    word_end: impl Fn(usize) -> usize,
+) -> usize {
+    let bytes = text.as_bytes();
+    let mut end = at;
+    loop {
+        // The byte at `limit` closes the string holding the flag.
+        let (open, close) = match bytes.get(end).filter(|_| end < limit) {
+            Some(b'"') if quote == InQuote::Outside => (1, quoted_value_end(text, end, false)),
+            Some(b'\'') => (1, quoted_value_end(text, end, false)),
+            Some(b'\\') => {
+                let run = bytes[end..].iter().take_while(|&&b| b == b'\\').count();
+                if bytes.get(end + run) == Some(&b'"') && quote.holds_quote(run) {
+                    let close = quote_end_after(text, end + run + 1, |r| quote.holds_quote(r));
+                    (run + 1, close)
+                } else {
+                    (0, None)
+                }
+            }
+            _ => (0, None),
+        };
+        let next = if let Some(close) = close.filter(|&close| close <= limit) {
+            close
+        } else {
+            let run = word_end(end + open);
+            piece_at(bytes, end + open, run, quote).unwrap_or(run)
+        };
+        if next <= end {
+            return end;
+        }
+        end = next;
+    }
+}
+
+/// Where the first quote in `bytes[from..to]` that [`InQuote::holds_quote`]
+/// takes starts, backslashes included.
+fn piece_at(bytes: &[u8], from: usize, to: usize, quote: InQuote) -> Option<usize> {
+    memchr::memchr_iter(b'"', bytes.get(from..to)?).find_map(|i| {
+        let run = backslash_run(&bytes[from..from + i]);
+        quote.holds_quote(run).then(|| from + i - run)
+    })
+}
+
 /// The end of a bare value at `from` in the string `quote` says holds it: a
 /// character `stop` takes, or the `"` closing that string. A `\"` inside a
 /// `"` string is a quote in the value, and an unescaped `"` always ends it,
@@ -2043,8 +2097,8 @@ fn bare_value_end(text: &str, from: usize, quote: InQuote, stop: impl Fn(char) -
 /// names a credential replaced by `mask`, as in `--password hunter2` and
 /// `-api-key hunter2`.
 ///
-/// The value is the next word after blanks, quoted, `\"` quoted or bare,
-/// unless it is a flag itself. It ends by the close of a string holding the
+/// The value is the next shell word after blanks, quoted, `\"` quoted, bare
+/// or pieces of each joined, unless it is a flag itself. It ends by the close of a string holding the
 /// flag, as [`Strings`] finds it, and a bare value also at a `\"`, which
 /// closes a string inside a JSON string. After a flag naming an authorization
 /// header, or a value that is an authentication scheme, the next word is
@@ -2076,8 +2130,10 @@ fn mask_flags<'a>(
         let cover = writes.cover(mask, text, value_start);
         let limit = strings.close_after(value_start).unwrap_or(text.len());
         let quote = writes.quote(text, value_start);
-        let word_end = |at: usize| bare_value_end(text, at, quote, is_space).min(limit);
-        if let Some(masked) = mask_end(text, value_start, mask, cover, word_end) {
+        let word_end =
+            |at: usize| bare_value_end(text, at, quote, |c| is_space(c) || c == '\'').min(limit);
+        let shell_word_end = move |at: usize| joined_end(text, at, quote, limit, word_end);
+        if let Some(masked) = mask_end(text, value_start, mask, cover, shell_word_end) {
             from = masked;
             continue;
         }
@@ -2085,18 +2141,7 @@ fn mask_flags<'a>(
         if found == NameMatch::None {
             continue;
         }
-        let mut value_end = match bytes[value_start] {
-            b'"' | b'\'' => match quoted_value_end(text, value_start, false) {
-                Some(close) if close <= limit => word_end(close),
-                _ => word_end(value_start + 1),
-            },
-            b'\\' if text[value_start..].starts_with("\\\"") => {
-                escaped_quoted_end(text, value_start + 2)
-                    .filter(|&close| close <= limit)
-                    .map_or_else(|| word_end(value_start + 2), word_end)
-            }
-            _ => word_end(value_start),
-        };
+        let mut value_end = shell_word_end(value_start);
         if value_end <= value_start
             || (found == NameMatch::Plural && is_number(&bytes[value_start..value_end]))
         {
@@ -2107,7 +2152,7 @@ fn mask_flags<'a>(
             || is_auth_scheme(&text[value_start..value_end])
         {
             let next = scan_until(text, value_end, |c| !is_blank(c));
-            let end = word_end(next);
+            let end = shell_word_end(next);
             if next > value_end && end > next && bytes[next] != b'-' {
                 value_end = end;
             }
@@ -2767,6 +2812,12 @@ fn backslash_run(bytes: &[u8]) -> usize {
 /// characters start at `from`, as [`closes_inner_string`] reads it, or `None`
 /// when a line ends first.
 fn escaped_quoted_end(text: &str, from: usize) -> Option<usize> {
+    quote_end_after(text, from, closes_inner_string)
+}
+
+/// The end of the first `"` after `from` whose backslash run, counted from
+/// `from`, `closes` takes, or `None` when a line ends first.
+fn quote_end_after(text: &str, from: usize, closes: impl Fn(usize) -> bool) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = from;
     while let Some(found) = memchr::memchr2(b'"', b'\n', &bytes[at..]) {
@@ -2774,7 +2825,7 @@ fn escaped_quoted_end(text: &str, from: usize) -> Option<usize> {
         if bytes[quote] == b'\n' {
             return None;
         }
-        if closes_inner_string(backslash_run(&bytes[from..quote])) {
+        if closes(backslash_run(&bytes[from..quote])) {
             return Some(quote + 1);
         }
         at = quote + 1;
@@ -3645,6 +3696,19 @@ enum InQuote {
     Plain,
     /// A `\"` string inside a `"` one, as in a JSON string.
     Escaped,
+}
+
+impl InQuote {
+    /// Whether a `"` after `run` backslashes in this string decodes to a bare
+    /// `"` of the text it holds: `\"` in a `"` string, and `\\\"`, decoded
+    /// twice, in a `\"` one. Outside any string a bare `"` is read as is.
+    const fn holds_quote(self, run: usize) -> bool {
+        match self {
+            Self::Outside => false,
+            Self::Plain => closes_inner_string(run),
+            Self::Escaped => run % 8 == 3,
+        }
+    }
 }
 
 impl Enclosed {

@@ -1481,6 +1481,13 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
             format!("run --password \"{mask}\"hunter2 now"),
             format!("run --password '{mask}'hunter2 now"),
             "run --password \"abc\"hunter2 now".to_owned(),
+            // Pieces a shell joins into one argument: hand rows, as no
+            // corpus record holds one.
+            "run --password \"abc\"\"hunter2\" now".to_owned(),
+            "run --password abc\"hunter2\" now".to_owned(),
+            "run --password 'abc'hunter2 now".to_owned(),
+            "run --password abc\"x hunter2\" now".to_owned(),
+            format!("run --password \"{mask}\"\"hunter2\" now"),
             format!("GET /x?sig={mask},hunter2&y=1"),
         ]) {
             masked_in_json_strings(&matcher, mask, &msg);
@@ -1502,6 +1509,16 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
             "run --password hunter2 now".to_owned(),
             format!("run --password \"{mask}\"hunter2 now"),
             format!("run --password '{mask}'hunter2 now"),
+            format!("run --password \"{mask}\"\"hunter2\" now"),
+            "run --password \"abc\"\"hunter2\" now".to_owned(),
+            "run --password abc\"hunter2\" now".to_owned(),
+            "run --password \"abc\"'hunter2' now".to_owned(),
+            "run --password abc'x hunter2' now".to_owned(),
+            "run --password abc\"x hunter2\" now".to_owned(),
+            "run --password don'thunter2 now".to_owned(),
+            // A string holding the flag closes the value.
+            "'run --password hunter2' now".to_owned(),
+            format!("'run --password {mask}' and 'run --password hunter2'"),
         ] {
             let out = mask_text(&text, &matcher, mask);
             assert!(
