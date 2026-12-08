@@ -1264,7 +1264,7 @@ fn regex_kind(re: &str) -> RegexKind {
 /// them.
 #[test]
 #[ignore = "a report, run by hand"]
-fn rule_kind_histogram() {
+fn by_hand_rule_kind_histogram() {
     let config = RuleConfig::from_toml(GITLEAKS).unwrap();
     let mut counts = BTreeMap::new();
     let mut other = Vec::new();

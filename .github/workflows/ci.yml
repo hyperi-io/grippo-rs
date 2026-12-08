@@ -19,7 +19,7 @@ on:
       - "docs/**"
       - "**.md"
   pull_request:
-    branches: [main]
+    branches: [main, beta]
   workflow_dispatch:
     inputs:
       tag:

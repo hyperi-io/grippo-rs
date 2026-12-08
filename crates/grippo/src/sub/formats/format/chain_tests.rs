@@ -1717,7 +1717,7 @@ fn public_sample_lines_parse_as_recorded() {
 /// with the outcomes counted and printed.
 #[test]
 #[ignore = "needs GRIPPO_LINES, a local file of real log lines"]
-fn real_lines_through_auto_star() {
+fn by_hand_real_lines_through_auto_star() {
     let path = std::env::var_os("GRIPPO_LINES").unwrap();
     let text = std::fs::read_to_string(path).unwrap();
     let lines: Vec<String> = text

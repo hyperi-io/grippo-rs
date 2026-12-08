@@ -941,7 +941,7 @@ fn recount(date: &str) -> (Vec<Row>, Counts) {
 
 /// Every published field row is what a recount of the committed corpus gives,
 /// from the same values taken. A scanner change that moves any decision, or a
-/// hand-edited row, fails here until `count_the_fields` runs again.
+/// hand-edited row, fails here until `by_hand_count_the_fields` runs again.
 #[test]
 fn the_field_table_is_the_recount() {
     let (rows, counts) = recount("");
@@ -952,7 +952,7 @@ fn the_field_table_is_the_recount() {
 /// `fp/field.tsv` and `fp/field.counts.tsv`.
 #[test]
 #[ignore = "a count run: GRIPPO_FP_OUT=field.tsv writes the table and its counts"]
-fn count_the_fields() {
+fn by_hand_count_the_fields() {
     let (rows, counts) = recount(&count::today());
     count::write_published("field.tsv", &rows, &counts);
 }

@@ -883,7 +883,7 @@ fn read(dir: &Path, name: &str) -> String {
 /// `GRIPPO_UAP_CORE` set to a checkout, and says so where it is unset.
 #[test]
 #[ignore = "needs a uap-core checkout named by GRIPPO_UAP_CORE"]
-fn uap_core_test_files_agree() {
+fn by_hand_uap_core_test_files_agree() {
     let Some(dir) = std::env::var_os("GRIPPO_UAP_CORE") else {
         eprintln!("skipped: GRIPPO_UAP_CORE is unset");
         return;
