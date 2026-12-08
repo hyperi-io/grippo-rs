@@ -4533,6 +4533,105 @@ fn an_exception_below_a_named_container_reads_either_path() {
     assert_named_rows(&cases, &roots);
 }
 
+/// An exception reaches a value through six nested renamed containers, by
+/// every name and by a mix of names and keys, and through a renamed
+/// container above `only_fields`. With no exception the value masks.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn an_exception_reads_any_depth_of_names_and_names_above_the_scope() {
+    use serde_json::json;
+
+    let mask = CREDENTIAL_MASK;
+    let keys = json!({"api_key": "abc123", "other": "x"});
+    let mut deep = keys.clone();
+    for name in ["n6", "n5", "n4", "n3", "n2", "n1"] {
+        deep = json!({"name": name, "value": deep});
+    }
+    let record = json!({ "pair": deep });
+    let api_key = "/pair/value/value/value/value/value/value/api_key";
+    for (except, want) in [
+        (&["pair.n1.n2.n3.n4.n5.n6.api_key"][..], "abc123"),
+        (&["pair.value.n2.value.n4.value.n6.api_key"], "abc123"),
+        (&["pair.n1.value.n3.value.n5.value.api_key"], "abc123"),
+        (
+            &["pair.value.value.value.value.value.value.api_key"],
+            "abc123",
+        ),
+        (&["pair.n1.n2.n3.n4.n5.n7.api_key"], mask),
+        (&[], mask),
+    ] {
+        let s = policy_of(Layers::ALL, &[], except);
+        let (got, _) = scrubbed_three_ways(&s, &record);
+        assert_eq!(got.pointer(api_key), Some(&json!(want)), "{except:?}");
+    }
+    let record = json!({"pair": {"name": "alias", "value": {"conf": keys}}});
+    for (except, want) in [
+        (&["pair.alias.conf.api_key"][..], "abc123"),
+        (&["pair.value.conf.api_key"], "abc123"),
+        (&[], mask),
+    ] {
+        let s = policy_of(Layers::ALL, &["pair.value.conf"], except);
+        let (got, _) = scrubbed_three_ways(&s, &record);
+        assert_eq!(
+            got.pointer("/pair/value/conf/api_key"),
+            Some(&json!(want)),
+            "{except:?}"
+        );
+    }
+    // A named container below a credential one above the scope is masked
+    // whole, whatever exception is set.
+    let record = json!({"secret": {"pair": {"name": "alias", "value": {"conf": keys}}}});
+    for except in [&["unrelated.path"][..], &[]] {
+        let s = policy_of(Layers::ALL, &["secret.pair.value.conf"], except);
+        let (got, _) = scrubbed_three_ways(&s, &record);
+        assert_eq!(
+            got.pointer("/secret/pair/value/conf"),
+            Some(&json!(mask)),
+            "{except:?}: {got}"
+        );
+    }
+}
+
+/// On AWS WAF records, whose request headers are name and value pairs, an
+/// exception on a header's name or on its record path keeps the
+/// `Authorization` value, in scope or not, and with none it masks.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn an_exception_reads_a_real_header_name() {
+    let bytes = crate::sub::scrub::shared_tests::corpus::file_bytes(
+        "logtriage",
+        "samples/aws-waf/benign/aws_waf_normal.json",
+    );
+    let mut records = 0;
+    for line in bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+        let record: serde_json::Value = serde_json::from_slice(line).unwrap();
+        let headers = record["httpRequest"]["headers"].as_array().unwrap();
+        let Some(at) = headers.iter().position(|h| h["name"] == "Authorization") else {
+            continue;
+        };
+        records += 1;
+        let pointer = format!("/httpRequest/headers/{at}/value");
+        let token = &headers[at]["value"];
+        for (only, except, kept) in [
+            (&[][..], &["httpRequest.headers.Authorization"][..], true),
+            (&[], &["httpRequest.headers.value"], true),
+            (
+                &["httpRequest.headers"],
+                &["httpRequest.headers.Authorization"],
+                true,
+            ),
+            (&[], &[], false),
+            (&["httpRequest.headers"], &[], false),
+        ] {
+            let s = policy_of(Layers::ALL, only, except);
+            let (got, _) = scrubbed_three_ways(&s, &record);
+            let value = got.pointer(&pointer).unwrap();
+            assert_eq!(value == token, kept, "{only:?} {except:?}: {value}");
+        }
+    }
+    assert!(records >= 2, "{records}");
+}
+
 /// Every value of a `headers` list masks, as `headers_value` names a
 /// credential. An exception on a header's name keeps that header's value,
 /// and one on the record path, `headers.value`, keeps them all.
