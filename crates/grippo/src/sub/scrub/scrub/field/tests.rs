@@ -1519,6 +1519,13 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
             // A string holding the flag closes the value.
             "'run --password hunter2' now".to_owned(),
             format!("'run --password {mask}' and 'run --password hunter2'"),
+            // A shell's escaped quote outside any string: hand rows, as no
+            // corpus record holds one.
+            "run --password abc\\\"hunter2 now".to_owned(),
+            "run --password abc\\\"x\\\"hunter2 now".to_owned(),
+            format!("run --password {mask}\\\"hunter2 now"),
+            format!("run --password {mask}\"hunter2\" now"),
+            format!("run --password {mask}hunter2 now"),
         ] {
             let out = mask_text(&text, &matcher, mask);
             assert!(
@@ -1526,6 +1533,37 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
                 "{mask:?}: {out}"
             );
             assert_eq!(mask_text(&out, &matcher, mask), out, "{mask:?}");
+        }
+        // Escaped JSON outside any string: its `\"` close, then a blank or
+        // punctuation, still ends the value. Hand rows, as no corpus record
+        // holds escaped JSON outside a string.
+        for (text, want) in [
+            (
+                "{\\\"cmd\\\":\\\"run --password hunter2\\\"}",
+                format!("{{\\\"cmd\\\":\\\"run --password {mask}\\\"}}"),
+            ),
+            (
+                "{\\\"cmd\\\":\\\"run --password hunter2\\\",\\\"n\\\":1}",
+                format!("{{\\\"cmd\\\":\\\"run --password {mask}\\\",\\\"n\\\":1}}"),
+            ),
+            (
+                "cmd=\\\"run --password hunter2\\\" n=1",
+                format!("cmd=\\\"run --password {mask}\\\" n=1"),
+            ),
+            (
+                "[\\\"run --password hunter2\\\"]",
+                format!("[\\\"run --password {mask}\\\"]"),
+            ),
+            (
+                "[\\\"bearer hunter2xyz\\\"]",
+                format!("[\\\"bearer {mask}\\\"]"),
+            ),
+            (
+                "f(\\\"bearer hunter2xyz\\\"); status=ok",
+                format!("f(\\\"bearer {mask}\\\"); status=ok"),
+            ),
+        ] {
+            assert_eq!(mask_text(text, &matcher, mask), want, "{mask:?}");
         }
     }
 }
