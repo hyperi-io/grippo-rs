@@ -1076,27 +1076,32 @@ fn masked_already(value: &str, mask: Mask<'_>) -> bool {
 }
 
 /// The end of a token an earlier pass wrote as the value at `at`: bare,
-/// inside one pair of quotes or inside `\"` quotes, or `None`. A bare token
-/// ends the value only when what follows isn't a letter, digit or `_`, since
-/// one that is carries on a longer value that is masked whole.
-fn mask_end(text: &str, at: usize, mask: Mask<'_>) -> Option<usize> {
+/// escaped as `cover` writes it, inside one pair of quotes or inside `\"`
+/// quotes, or `None`. It counts only where `word_end`, the flag pass's end of
+/// a bare run, stops right after it, so a value that only starts with it, as
+/// `"[MASK]"x` does, is masked whole, and a mask holding a space is one value.
+fn mask_end(
+    text: &str,
+    at: usize,
+    mask: Mask<'_>,
+    cover: Cover,
+    word_end: impl Fn(usize) -> usize,
+) -> Option<usize> {
     let rest = text.get(at..)?;
-    let quote = match rest.as_bytes() {
-        [b'\\', b'"', ..] => "\\\"",
-        [b'"', ..] => "\"",
-        [b'\'', ..] => "'",
-        _ => "",
+    let end = if let Some(len) = cover.escaped_at(mask, rest) {
+        at + len
+    } else {
+        let quote = match rest.as_bytes() {
+            [b'\\', b'"', ..] => "\\\"",
+            [b'"', ..] => "\"",
+            [b'\'', ..] => "'",
+            _ => "",
+        };
+        let inner = &rest[quote.len()..];
+        let after = &inner[mask.token_at(inner)?..];
+        text.len() - after.strip_prefix(quote)?.len()
     };
-    let inner = &rest[quote.len()..];
-    let after = &inner[mask.token_at(inner)?..];
-    if quote.is_empty() {
-        let ends = after
-            .chars()
-            .next()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-        return ends.then(|| text.len() - after.len());
-    }
-    Some(text.len() - after.strip_prefix(quote)?.len())
+    (word_end(end) == end).then_some(end)
 }
 
 /// The end of a bare token an earlier pass wrote as the value at `at`.
@@ -1116,7 +1121,8 @@ fn bare_mask_end(
     enclosed: Enclosed,
 ) -> Option<usize> {
     let rest = text.get(at..)?;
-    let after = &rest[mask.token_at(rest)?..];
+    let escaped = Cover::Mask.inside(enclosed.quote).escaped_at(mask, rest);
+    let after = &rest[escaped.or_else(|| mask.token_at(rest))?..];
     let ends = after.chars().next().is_none_or(|c| {
         enclosed.closes(c)
             || match separator {
@@ -1237,16 +1243,18 @@ pub fn mask_url_userinfo<'a>(text: &'a str, mask: &str, keep_user: bool) -> Cow<
 fn url_masked<'a>(text: &'a str, mask: Mask<'_>, keep_user: bool, n: &mut Written) -> Cow<'a, str> {
     let mut out: Option<String> = None;
     let mut copied = 0;
+    let mut writes = Writes::default();
     for (head, colon, at) in url_userinfo(text) {
         let password = &text[colon + 1..at];
-        if mask.is(password) {
+        let cover = writes.cover(mask, text, head);
+        if mask.is(password) || cover.escapes(mask, password) {
             continue;
         }
         if keep_user && at > colon + 1 {
             let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
             buf.push_str(&text[copied..=colon]);
             let to = buf.len();
-            mask.write(password, buf);
+            cover.write(buf, mask, password);
             n.wrote(colon + 1..at, to..buf.len());
             copied = at;
         } else if !keep_user {
@@ -1254,7 +1262,7 @@ fn url_masked<'a>(text: &'a str, mask: Mask<'_>, keep_user: bool, n: &mut Writte
             buf.push_str(&text[copied..head]);
             let to = buf.len();
             buf.push_str("://");
-            mask.write(password, buf);
+            cover.write(buf, mask, password);
             n.wrote(head..at, to..buf.len());
             copied = at;
         }
@@ -1363,6 +1371,7 @@ fn mask_query_signatures<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> 
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut from = 0;
+    let mut writes = Writes::default();
     while let Some(found) = memchr::memchr2(b'?', b'&', &text.as_bytes()[from..]) {
         let name_start = from + found + 1;
         from = name_start;
@@ -1376,18 +1385,20 @@ fn mask_query_signatures<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> 
         let Some(value_start) = value_start else {
             continue;
         };
-        let value_end = scan_until(text, value_start, |c| {
-            is_space(c) || matches!(c, '&' | '"' | '\'')
+        let quote = writes.quote(text, value_start);
+        let value_end = bare_value_end(text, value_start, quote, |c| {
+            is_space(c) || matches!(c, '&' | '\'')
         });
         from = value_end;
         let value = &text[value_start..value_end];
-        if mask.is(value) {
+        let cover = writes.cover(mask, text, value_start);
+        if mask.is(value) || cover.escapes(mask, value) {
             continue;
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..value_start]);
         let to = buf.len();
-        mask.write(value, buf);
+        cover.write(buf, mask, value);
         n.wrote(value_start..value_end, to..buf.len());
         copied = value_end;
     }
@@ -1407,6 +1418,7 @@ fn mask_refused_headers<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> C
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut from = 0;
+    let mut writes = Writes::default();
     while let Some(head) = find_refused_header(text, from) {
         from = head + 1;
         let mut open = head + REFUSED_HEADER.len();
@@ -1428,13 +1440,14 @@ fn mask_refused_headers<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> C
         };
         from = close;
         let value = &text[open + 1..end];
-        if close == end + 1 && mask.is(value) {
+        let cover = writes.cover(mask, text, open + 1);
+        if close == end + 1 && (mask.is(value) || cover.escapes(mask, value)) {
             continue;
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..=open]);
         let to = buf.len();
-        mask.write(value, buf);
+        cover.write(buf, mask, value);
         buf.push(char::from(quote));
         n.wrote(open + 1..close, to..buf.len());
         copied = close;
@@ -1656,6 +1669,7 @@ fn mask_secure_strings<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut from = 0;
+    let mut writes = Writes::default();
     let find = |from: usize| {
         memchr::memchr2_iter(b'v', b'V', text.as_bytes().get(from + SECURE_STRING_V..)?)
             .map(|found| from + found)
@@ -1722,11 +1736,12 @@ fn mask_secure_strings<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
                 }
                 word
             };
-            if !ps_variable(&text[value.clone()]) {
+            let cover = writes.cover(mask, text, value.start);
+            if !ps_variable(&text[value.clone()]) && !cover.escapes(mask, &text[value.clone()]) {
                 let o = out.get_or_insert_with(|| String::with_capacity(text.len()));
                 o.push_str(&text[copied..value.start]);
                 let to = o.len();
-                mask.write(&text[value.clone()], o);
+                cover.write(o, mask, &text[value.clone()]);
                 n.wrote(value.clone(), to..o.len());
                 copied = value.end;
             }
@@ -1740,23 +1755,25 @@ fn mask_bearer<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Cow<'a, st
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut from = 0;
+    let mut writes = Writes::default();
     while let Some(found) = find_bearer(text, from) {
         let gap_end = scan_until(text, found + 6, |c| !is_space(c));
-        let token_end = scan_until(text, gap_end, is_space);
+        let token_end = bare_value_end(text, gap_end, writes.quote(text, gap_end), is_space);
         if gap_end == found + 6 || token_end == gap_end {
             from = found + 1;
             continue;
         }
         from = token_end;
         let token = &text[gap_end..token_end];
-        if mask.is(token) {
+        let cover = writes.cover(mask, text, gap_end);
+        if mask.is(token) || cover.escapes(mask, token) {
             continue;
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..found]);
         buf.push_str("bearer ");
         let to = buf.len();
-        mask.write(token, buf);
+        cover.write(buf, mask, token);
         n.wrote(found..token_end, to..buf.len());
         copied = token_end;
     }
@@ -1769,6 +1786,7 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
     let bytes = text.as_bytes();
     let mut out: Option<String> = None;
     let mut copied = 0;
+    let mut writes = Writes::default();
     for colon in memchr::memchr_iter(b':', bytes) {
         let keyed = colon
             .checked_sub(1)
@@ -1789,13 +1807,14 @@ fn mask_header_schemes<'a>(text: &'a str, mask: Mask<'_>, n: &mut Written) -> Co
         let Some((start, end)) = scheme_credential(text, from) else {
             continue;
         };
-        if mask.is(&text[start..end]) {
+        let cover = writes.cover(mask, text, start);
+        if mask.is(&text[start..end]) || cover.escapes(mask, &text[start..end]) {
             continue;
         }
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..start]);
         let to = buf.len();
-        mask.write(&text[start..end], buf);
+        cover.write(buf, mask, &text[start..end]);
         n.wrote(start..end, to..buf.len());
         copied = end;
     }
@@ -1823,10 +1842,11 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     while bytes.get(end) == Some(&b'=') {
         end += 1;
     }
-    let ended = text[end..]
-        .chars()
-        .next()
-        .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | ']' | '}'));
+    // A `\"` closes a string held inside a JSON string.
+    let ended = text[end..].starts_with("\\\"")
+        || text[end..].chars().next().is_none_or(|c| {
+            c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | ']' | '}')
+        });
     let tail = token.get(1..).unwrap_or_default();
     let classes = [
         tail.iter().any(u8::is_ascii_lowercase),
@@ -1996,14 +2016,26 @@ impl<'a> Strings<'a> {
     }
 }
 
-/// The end of a bare flag value at `from`: white space, or the `"` closing a
-/// string around the flag, before the `\` that escapes it.
-fn bare_flag_end(text: &str, from: usize) -> usize {
-    let end = scan_until(text, from, |c| is_space(c) || c == '"');
-    if text[end..].starts_with('"') && text[from..end].ends_with('\\') {
-        end - 1
-    } else {
-        end
+/// The end of a bare value at `from` in the string `quote` says holds it: a
+/// character `stop` takes, or the `"` closing that string. A `\"` inside a
+/// `"` string is a quote in the value, and an unescaped `"` always ends it,
+/// even where `quote` read a lone `\"` as opening a string. Outside any
+/// string a `"` ends it, before the `\` that escapes it.
+fn bare_value_end(text: &str, from: usize, quote: InQuote, stop: impl Fn(char) -> bool) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = from;
+    loop {
+        let end = scan_until(text, at, |c| stop(c) || c == '"');
+        if bytes.get(end) != Some(&b'"') {
+            return end;
+        }
+        let run = backslash_run(&bytes[from..end]);
+        match quote {
+            InQuote::Outside => return end - usize::from(run > 0),
+            InQuote::Plain | InQuote::Escaped if run.is_multiple_of(2) => return end,
+            InQuote::Escaped if closes_inner_string(run) => return end - 1,
+            InQuote::Plain | InQuote::Escaped => at = end + 1,
+        }
     }
 }
 
@@ -2030,6 +2062,7 @@ fn mask_flags<'a>(
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut from = 0;
+    let mut writes = Writes::default();
     while let Some(name_start) = next_flag(bytes, from) {
         // Another flag's argument, as in `--cmd "--password x"`, is read as text.
         from = name_start;
@@ -2040,7 +2073,11 @@ fn mask_flags<'a>(
         {
             continue;
         }
-        if let Some(masked) = mask_end(text, value_start, mask) {
+        let cover = writes.cover(mask, text, value_start);
+        let limit = strings.close_after(value_start).unwrap_or(text.len());
+        let quote = writes.quote(text, value_start);
+        let word_end = |at: usize| bare_value_end(text, at, quote, is_space).min(limit);
+        if let Some(masked) = mask_end(text, value_start, mask, cover, word_end) {
             from = masked;
             continue;
         }
@@ -2048,8 +2085,6 @@ fn mask_flags<'a>(
         if found == NameMatch::None {
             continue;
         }
-        let limit = strings.close_after(value_start).unwrap_or(text.len());
-        let word_end = |at: usize| bare_flag_end(text, at).min(limit);
         let mut value_end = match bytes[value_start] {
             b'"' | b'\'' => match quoted_value_end(text, value_start, false) {
                 Some(close) if close <= limit => word_end(close),
@@ -2058,7 +2093,7 @@ fn mask_flags<'a>(
             b'\\' if text[value_start..].starts_with("\\\"") => {
                 escaped_quoted_end(text, value_start + 2)
                     .filter(|&close| close <= limit)
-                    .unwrap_or_else(|| word_end(value_start + 2))
+                    .map_or_else(|| word_end(value_start + 2), word_end)
             }
             _ => word_end(value_start),
         };
@@ -2081,7 +2116,7 @@ fn mask_flags<'a>(
         let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
         buf.push_str(&text[copied..value_start]);
         let to = buf.len();
-        mask.write(&text[value_start..value_end], buf);
+        cover.write(buf, mask, &text[value_start..value_end]);
         n.wrote(value_start..value_end, to..buf.len());
         copied = value_end;
     }
@@ -2959,6 +2994,12 @@ fn single_escaped(mask: &str) -> Cow<'_, str> {
 enum Cover {
     /// The mask.
     Mask,
+    /// The mask escaped as inside a JSON string, for a bare value in a
+    /// double-quoted string.
+    JsonMask,
+    /// The mask escaped twice, for a bare value in a `\"` string inside a
+    /// double-quoted one.
+    TwiceJsonMask,
     /// The mask inside double quotes, so a JSON line stays valid JSON.
     QuotedMask,
     /// The mask inside `\"` quotes, escaped twice, so a JSON string held
@@ -2971,10 +3012,46 @@ enum Cover {
 }
 
 impl Cover {
+    /// This cover for a value in a pair inside `quote`, where a bare mask is
+    /// escaped as that string's content.
+    const fn inside(self, quote: InQuote) -> Self {
+        match (self, quote) {
+            (Self::Mask, InQuote::Plain) => Self::JsonMask,
+            (Self::Mask, InQuote::Escaped) => Self::TwiceJsonMask,
+            _ => self,
+        }
+    }
+
+    /// The length of the escaped token this cover writes, where `rest`
+    /// starts with it. `None` for a cover that writes the mask as it is,
+    /// which [`Mask::token_at`] finds.
+    fn escaped_at(self, mask: Mask<'_>, rest: &str) -> Option<usize> {
+        let once = match self {
+            Self::JsonMask | Self::TwiceJsonMask => json_escaped(mask.text),
+            _ => return None,
+        };
+        let twice;
+        let token: &str = if self == Self::TwiceJsonMask {
+            twice = json_escaped(&once);
+            &twice
+        } else {
+            &once
+        };
+        (token.len() > mask.len() && rest.starts_with(token)).then_some(token.len())
+    }
+
+    /// Whether `value` is the whole escaped token this cover writes: a
+    /// value that only starts with it is still a secret.
+    fn escapes(self, mask: Mask<'_>, value: &str) -> bool {
+        self.escaped_at(mask, value) == Some(value.len())
+    }
+
     /// How many bytes this cover writes in place of a span.
     fn len(self, mask: Mask<'_>) -> usize {
         match self {
             Self::Mask => mask.len(),
+            Self::JsonMask => json_escaped(mask.text).len(),
+            Self::TwiceJsonMask => json_escaped(&json_escaped(mask.text)).len(),
             Self::QuotedMask => json_escaped(mask.text).len() + 2,
             Self::EscapedQuotedMask => json_escaped(&json_escaped(mask.text)).len() + 4,
             Self::SingleQuotedMask => single_escaped(mask.text).len() + 2,
@@ -2986,6 +3063,11 @@ impl Cover {
     fn write(self, out: &mut String, mask: Mask<'_>, value: &str) {
         match self {
             Self::Mask => mask.write(value, out),
+            Self::JsonMask => mask.write_json(value, out),
+            Self::TwiceJsonMask => match mask.keyed {
+                Some(_) => mask.write(value, out),
+                None => out.push_str(&json_escaped(&json_escaped(mask.text))),
+            },
             Self::QuotedMask => {
                 out.push('"');
                 mask.write_json(value, out);
@@ -3598,6 +3680,33 @@ struct Enclosure {
     run: usize,
 }
 
+/// Where one pass writes masks in its text: each escaped for the
+/// double-quoted string, if any, that holds its place.
+#[derive(Default)]
+struct Writes {
+    enclosure: Enclosure,
+}
+
+impl Writes {
+    /// The string open at `at`, a place at or past the last one asked about.
+    fn quote(&mut self, text: &str, at: usize) -> InQuote {
+        self.enclosure.at(text, at).quote
+    }
+
+    /// The cover for a mask written at `at`, a place at or past the last one
+    /// asked about. A mask JSON leaves as it is skips reading the text.
+    fn cover(&mut self, mask: Mask<'_>, text: &str, at: usize) -> Cover {
+        let plain = !mask
+            .text
+            .bytes()
+            .any(|b| matches!(b, b'"' | b'\\') || b < b' ');
+        if mask.keyed.is_some() || plain {
+            return Cover::Mask;
+        }
+        Cover::Mask.inside(self.enclosure.at(text, at).quote)
+    }
+}
+
 impl Enclosure {
     /// What is open at `to`, a place at or past the last one asked about.
     fn at(&mut self, text: &str, to: usize) -> Enclosed {
@@ -3812,6 +3921,28 @@ fn pair_spans(
                 }
             }
             None => value_at(&mut values, head.end),
+        };
+        // After a quoted key, a JSON null holds no secret and a JSON number
+        // takes the mask in the key's quotes, so JSON stays JSON.
+        let scalar = read
+            .end
+            .filter(|&end| {
+                separator == Separator::Colon
+                    && open < head.start
+                    && read.cover == Cover::Mask
+                    && read.reach <= end
+            })
+            .map(|end| &text[head.end..end]);
+        if scalar == Some("null") {
+            continue;
+        }
+        let read = Read {
+            cover: if scalar.is_some_and(crate::sub::record::record::is_json_number) {
+                key_cover(text, &head, open)
+            } else {
+                read.cover.inside(enclosed.quote)
+            },
+            ..read
         };
         // A flag joined to nothing, as `--password=` ending its line, has no value to mask.
         if read.end == Some(head.end)
