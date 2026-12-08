@@ -8,6 +8,8 @@ use super::{
     FieldsAt, MAX_NESTING, UNDER_CALLS, Within, first_key, locate, name_at, names, one, prefix_of,
     under, value, write_json,
 };
+use crate::Value;
+use crate::sub::record::number::NumberReading;
 use crate::sub::record::parse::{FieldSink, FieldValue, Fields, Hint};
 use crate::sub::record::record::{Kind, Miss, Node, Record, Walk};
 
@@ -270,7 +272,7 @@ fn reference_json(
                 if k > 0 {
                     out.push(',');
                 }
-                super::write_value(value(fields, i)?, out)?;
+                super::write_value(value(fields, i)?, 0, None, out)?;
             }
             out.push(']');
             Ok(())
@@ -298,7 +300,37 @@ fn reference_json(
             out.push('}');
             Ok(())
         }
-        place => write_json(fields, place, Within::All, 0, out),
+        place => write_json(fields, place, Within::All, 0, None, out),
+    }
+}
+
+/// A list or an object built around a `Hint::Json` field is JSON `serde_json`
+/// reads under either reading, or `Malformed` once the field's own nesting
+/// takes it past `serde_json`'s depth. The text has no such limit.
+#[test]
+fn a_built_container_nests_no_deeper_than_serde_json_reads() {
+    for (depth, fits) in [(126, true), (127, false)] {
+        let inner = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let mut fields = Fields::new();
+        fields.field("n", FieldValue::borrowed(inner.as_bytes(), Hint::Json));
+        fields.field("n", FieldValue::borrowed(inner.as_bytes(), Hint::Json));
+        fields.field("m.b", FieldValue::borrowed(inner.as_bytes(), Hint::Json));
+        let record = &fields;
+        for at in [record.find(&["n"]).unwrap(), record.find(&["m"]).unwrap()] {
+            assert!(record.text(at).is_ok(), "the text at depth {depth}");
+            for (reading, got) in [
+                (NumberReading::Cel, record.value(at)),
+                (NumberReading::Exact, record.value_exact(at)),
+            ] {
+                match got {
+                    Ok(Value::List(text) | Value::Map(text)) if fits => {
+                        serde_json::from_str::<serde_json::Value>(&text).expect("JSON");
+                    }
+                    Err(Miss::Malformed) if !fits => {}
+                    other => panic!("{reading:?} at depth {depth}: {other:?}"),
+                }
+            }
+        }
     }
 }
 

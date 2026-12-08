@@ -1259,13 +1259,21 @@ pub(super) fn values<'a>(
 /// Whether `text` is one JSON value, [`values`]' check without its visit, with
 /// each number one `serde_json` reads.
 pub(super) fn valid(text: &str) -> bool {
+    valid_within(text, 0)
+}
+
+/// As [`valid`], for text written inside `outer` containers of other JSON.
+pub(super) fn valid_within(text: &str, outer: usize) -> bool {
+    let Some(depth) = VALID_DEPTH.checked_sub(outer) else {
+        return false;
+    };
     let mut lease = Lease::take(&WALK);
     let bufs: &mut WalkBufs = &mut lease;
     scan(
         text,
         &mut bufs.ends,
         &mut bufs.open,
-        Pass::Valid,
+        Pass::Valid(depth),
         &mut |_| {},
     )
     .is_ok()
@@ -1301,8 +1309,8 @@ enum Pass {
     /// opens.
     Visit,
     /// As `Check`, and a number must also read as a finite double and the
-    /// containers nest no deeper than [`VALID_DEPTH`], as `serde_json` reads it.
-    Valid,
+    /// containers nest no deeper than this, as `serde_json` reads it.
+    Valid(usize),
     /// Check and visit together: a container's text is empty when it opens,
     /// and given whole as it closes.
     Once,
@@ -1326,7 +1334,7 @@ fn scan<'a, F: FnMut(Step<'a>)>(
     step: &mut F,
 ) -> Result<(), Miss> {
     let b = text.as_bytes();
-    let emit = !matches!(pass, Pass::Check | Pass::Valid);
+    let emit = !matches!(pass, Pass::Check | Pass::Valid(_));
     // Each open container: whether it is an object, and its slot in `ends`.
     open.clear();
     let mut opened = 0;
@@ -1344,13 +1352,15 @@ fn scan<'a, F: FnMut(Step<'a>)>(
             _ => return Err(Miss::Malformed),
         };
         if let Kind::Map | Kind::List = kind {
-            if pass == Pass::Valid && open.len() >= VALID_DEPTH {
+            if let Pass::Valid(depth) = pass
+                && open.len() >= depth
+            {
                 return Err(Miss::Malformed);
             }
             let slot = opened;
             opened += 1;
             let raw = match pass {
-                Pass::Check | Pass::Valid => {
+                Pass::Check | Pass::Valid(_) => {
                     ends.push(0);
                     None
                 }
@@ -1402,7 +1412,7 @@ fn scan<'a, F: FnMut(Step<'a>)>(
             if escaped && pass != Pass::Visit {
                 string(raw)?;
             }
-            if pass == Pass::Valid && kind == Kind::Number && !in_range(raw.as_bytes()) {
+            if matches!(pass, Pass::Valid(_)) && kind == Kind::Number && !in_range(raw.as_bytes()) {
                 return Err(Miss::Malformed);
             }
             if emit {
@@ -1432,7 +1442,7 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 _ => return Err(Miss::Malformed),
             }
             match pass {
-                Pass::Check | Pass::Valid => ends[slot] = at + 1,
+                Pass::Check | Pass::Valid(_) => ends[slot] = at + 1,
                 Pass::Visit => {}
                 Pass::Once => step(Step::Closed(&text[ends[slot]..=at])),
             }
@@ -1532,6 +1542,42 @@ fn number_end(b: &[u8], at: usize) -> Result<usize, Miss> {
     Ok(i)
 }
 
+/// Whether `text` is one JSON number, and one that reads as a finite double,
+/// as `serde_json` reads it.
+pub(super) fn is_number(text: &str) -> bool {
+    number_end(text.as_bytes(), 0) == Ok(text.len()) && in_range(text.as_bytes())
+}
+
+/// A list's or an object's text under [`NumberReading::Exact`]: as written
+/// when it is valid JSON, else with each number past `f64` written as a string
+/// of its text, as the exact reading reads that number alone.
+fn exact_text(raw: &str) -> Result<Cow<'_, str>, Miss> {
+    if valid(raw) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut from = 0;
+    {
+        let mut lease = Lease::take(&WALK);
+        values_in(raw, &mut lease, |_, _, kind, value| {
+            if kind == Kind::Number && !in_range(value.as_bytes()) {
+                let at = value.as_ptr().addr() - raw.as_ptr().addr();
+                out.push_str(&raw[from..at]);
+                out.push('"');
+                out.push_str(value);
+                out.push('"');
+                from = at + value.len();
+            }
+        })?;
+    }
+    out.push_str(&raw[from..]);
+    if valid(&out) {
+        Ok(Cow::Owned(out))
+    } else {
+        Err(Miss::Malformed)
+    }
+}
+
 /// Whether raw JSON text is an object.
 fn is_object(raw: &str) -> bool {
     raw.as_bytes().first() == Some(&b'{')
@@ -1582,17 +1628,22 @@ pub(super) const fn kind_of(first: Option<&u8>) -> Result<Kind, Miss> {
 }
 
 /// The raw JSON text of a value as a [`Value`], a list or an object as that
-/// text once it checks as JSON, and a number under `reading`.
+/// text once it checks as JSON, and a number under `reading`. Under
+/// [`NumberReading::Exact`] a list or an object holding a number past `f64`
+/// holds it as a string, as [`exact_text`] writes it.
 pub(super) fn value(raw: &str, reading: NumberReading) -> Result<Value<'_>, Miss> {
     let kind = kind(raw)?;
-    if matches!(kind, Kind::List | Kind::Map) && !valid(raw) {
-        return Err(Miss::Malformed);
-    }
-    match kind {
-        Kind::List => Ok(Value::List(Cow::Borrowed(raw))),
-        Kind::Map => Ok(Value::Map(Cow::Borrowed(raw))),
-        _ => scalar(raw, reading)?.ok_or(Miss::Malformed),
-    }
+    let text = match kind {
+        Kind::List | Kind::Map if reading == NumberReading::Exact => exact_text(raw)?,
+        Kind::List | Kind::Map if valid(raw) => Cow::Borrowed(raw),
+        Kind::List | Kind::Map => return Err(Miss::Malformed),
+        _ => return scalar(raw, reading)?.ok_or(Miss::Malformed),
+    };
+    Ok(if kind == Kind::List {
+        Value::List(text)
+    } else {
+        Value::Map(text)
+    })
 }
 
 /// The raw JSON text of a value as a [`Value`] when it isn't a list or an
