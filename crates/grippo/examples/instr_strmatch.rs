@@ -15,6 +15,8 @@
 //! - `find-ci-secret`, `find-ci-password`: `(?i)` keywords on a real sshd
 //!   line, a miss and a hit. Their `s` folds to U+017F, so both run on the
 //!   Regex tier.
+//! - `find-ascii-ci-secret`, `find-ascii-ci-password`: the same keywords
+//!   built with ASCII case folding, beside the regex crate's with Unicode off.
 //! - `find-iter-literal-dense`: a two-byte literal on every quoted value of
 //!   the firewall line.
 //! - `next-past-end`: a literal matched once at the start of a real 21 KB
@@ -181,6 +183,31 @@ fn ours_java_find(name: &str, pattern: &'static str, line: fn() -> &'static [u8]
             .unwrap();
         let hay = line();
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
+    })
+}
+
+/// One `find` built with ASCII case folding.
+fn ours_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let m = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
+    })
+}
+
+/// The regex crate's `find` folding ASCII case only.
+fn theirs_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| re.find(hay).map_or(0, |f| f.end() as u64))
     })
 }
 
@@ -411,6 +438,17 @@ fn main() -> ExitCode {
     ] {
         arms.push(ours(name, pattern, line, op));
         arms.push(theirs(&format!("{name}-regex"), pattern, line, op));
+    }
+    for (name, pattern) in [
+        ("find-ascii-ci-secret", "secret"),
+        ("find-ascii-ci-password", "password"),
+    ] {
+        arms.push(ours_ascii_ci(name, pattern, sshd_line));
+        arms.push(theirs_ascii_ci(
+            &format!("{name}-regex"),
+            pattern,
+            sshd_line,
+        ));
     }
     for (name, pattern, line) in [
         ("x-java-empty-for", EMPTY, short as fn() -> &'static [u8]),
