@@ -2074,7 +2074,9 @@ fn piece_at(bytes: &[u8], from: usize, to: usize, quote: InQuote) -> Option<usiz
 /// character `stop` takes, or the `"` closing that string. A `\"` inside a
 /// `"` string is a quote in the value, and an unescaped `"` always ends it,
 /// even where `quote` read a lone `\"` as opening a string. Outside any
-/// string a `"` ends it, before the `\` that escapes it.
+/// string a `"` ends it, before the `\` that escapes it, unless
+/// [`shell_escaped`] reads that `\"` as a shell's escaped quote in the value,
+/// as in `abc\"hunter2`.
 fn bare_value_end(text: &str, from: usize, quote: InQuote, stop: impl Fn(char) -> bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
@@ -2085,12 +2087,21 @@ fn bare_value_end(text: &str, from: usize, quote: InQuote, stop: impl Fn(char) -
         }
         let run = backslash_run(&bytes[from..end]);
         match quote {
+            InQuote::Outside if run % 2 == 1 && shell_escaped(&text[end + 1..]) => at = end + 1,
             InQuote::Outside => return end - usize::from(run > 0),
             InQuote::Plain | InQuote::Escaped if run.is_multiple_of(2) => return end,
             InQuote::Escaped if closes_inner_string(run) => return end - 1,
             InQuote::Plain | InQuote::Escaped => at = end + 1,
         }
     }
+}
+
+/// Whether a `\"` outside any string, `rest` after it, is a shell's escaped
+/// quote: a letter or digit follows, which an escaped-JSON string's close
+/// never has after it. A shell word with `\"` then punctuation in it ends
+/// at that `\"`.
+fn shell_escaped(rest: &str) -> bool {
+    rest.chars().next().is_some_and(char::is_alphanumeric)
 }
 
 /// `text` with the value after every command-line flag whose name `matcher`
@@ -2141,7 +2152,11 @@ fn mask_flags<'a>(
         if found == NameMatch::None {
             continue;
         }
-        let mut value_end = shell_word_end(value_start);
+        // A mask holding a space, with more of the value after it, is read whole.
+        let past_mask = mask
+            .token_at(&text[value_start..])
+            .map_or(value_start, |len| (value_start + len).min(limit));
+        let mut value_end = shell_word_end(past_mask).max(past_mask);
         if value_end <= value_start
             || (found == NameMatch::Plural && is_number(&bytes[value_start..value_end]))
         {
