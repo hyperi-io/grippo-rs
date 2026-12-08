@@ -26,10 +26,12 @@
 - A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word masks its value, as in `password_confirmation` and `user_pw_new`. A later word about the credential, as in `PasswordLastSet`, keeps it.
 - Scrubbed as plain text, an XML element, SQL `IDENTIFIED BY` or a name/value object isn't read as a field. Text rules still match its contents, and field-name rules don't. Parse it first to apply them.
 - A flag and its argument in a JSON string list aren't paired when the list is scrubbed as text. Parse the JSON first.
+- A closed `"` or `'` stays around the mask in text: `token = "abc123"` becomes `token = "[MASK]"`, where 0.3 wrote `token = [MASK]` ([scrub.md](scrub.md#where-a-text-value-ends)).
 - The `au-abn`, `au-acn`, `au-medicare` and `au-tfn` rules are gone, and naming one fails a strict build. A national id needs your own gitleaks-format rule.
 
 **Python**
 
 - Options are keyword-only, and `strict` defaults to `True`, as in Rust.
 - `scrub_value` takes a `max_nodes` budget.
+- A list or dict that `max_strings` or `max_nodes` cuts partway comes back as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its full length, and so does each list or dict holding it short of the record. 0.3 kept the items read before the cut. `max_strings` is 64 by default. `max_strings=None` lifts that limit and leaves `max_nodes` and `max_depth` in force.
 - Reports return rows as named tuples.
