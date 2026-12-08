@@ -904,7 +904,7 @@ fn an_absent_optional_tail_is_decided_natively() {
 /// Run with `--run-ignored only` to print it.
 #[test]
 #[ignore = "a report, not a check"]
-fn report_the_library_lowering_share() {
+fn by_hand_report_the_library_lowering_share() {
     let lib = Library::default();
     let mut names: Vec<&String> = lib.defs.keys().collect();
     names.sort();

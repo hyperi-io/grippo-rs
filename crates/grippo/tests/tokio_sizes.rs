@@ -119,7 +119,7 @@ fn median_us(mut run: impl FnMut() -> usize) -> f64 {
 
 #[test]
 #[ignore = "a timing test: run in release on a quiet host"]
-fn a_record_of_each_inline_size_takes_about_100_us() {
+fn by_hand_a_record_of_each_inline_size_takes_about_100_us() {
     let mut rows = Vec::new();
 
     let scrubber = Scrubber::gitleaks().unwrap();
