@@ -156,7 +156,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
             Place::Json(_, raw) => json::text(raw),
             place => {
                 let mut out = String::new();
-                write_json(self, place, Within::All, 0, &mut out)?;
+                write_json(self, place, Within::All, 0, None, &mut out)?;
                 Ok(Cow::Owned(out))
             }
         }
@@ -326,8 +326,13 @@ fn json_root(fields: &Fields<'_>, i: usize, raw: &str) -> bool {
 /// root the walk gives, so a lookup reads the same text the walk does.
 /// `Malformed` when it isn't JSON, which the walk reads as a string.
 fn json_text(value: Val<'_>) -> Result<&str, Miss> {
+    json_text_within(value, 0)
+}
+
+/// As [`json_text`], for a value written inside `outer` containers.
+fn json_text_within(value: Val<'_>, outer: usize) -> Result<&str, Miss> {
     let text = value.utf8()?;
-    if !json::valid(text) {
+    if !json::valid_within(text, outer) {
         return Err(Miss::Malformed);
     }
     Ok(text.trim_matches(JSON_SPACE))
@@ -967,14 +972,18 @@ fn read<'a>(
             scalar(value, reading)?.ok_or(Miss::Malformed)
         }
         Place::Json(_, raw) => json::value(raw, reading),
-        place @ (Place::Many(_) | Place::Object { .. }) => container(fields, place),
+        place @ (Place::Many(_) | Place::Object { .. }) => container(fields, place, reading),
     }
 }
 
-/// A list's or an object's value, its JSON built.
-fn container<'a>(fields: &Fields<'_>, place: Place<'_>) -> Result<Value<'a>, Miss> {
+/// A list's or an object's value, its JSON built with numbers under `reading`.
+fn container<'a>(
+    fields: &Fields<'_>,
+    place: Place<'_>,
+    reading: NumberReading,
+) -> Result<Value<'a>, Miss> {
     let mut out = String::new();
-    write_json(fields, place, Within::All, 0, &mut out)?;
+    write_json(fields, place, Within::All, 0, Some(reading), &mut out)?;
     Ok(if matches!(place, Place::Many(_)) {
         Value::List(Cow::Owned(out))
     } else {
@@ -1009,20 +1018,26 @@ fn scalar(value: Val<'_>, reading: NumberReading) -> Result<Option<Value<'_>>, M
     }))
 }
 
-/// Appends the JSON for `place`, found among the fields in `within`.
+/// Appends the JSON for `place`, found among the fields in `within`, inside
+/// `depth` containers, its numbers under `reading`. `None` is a record's text:
+/// numbers read as cel, and the text need not be JSON `serde_json` reads.
 fn write_json(
     fields: &Fields<'_>,
     place: Place<'_>,
     within: Within<'_>,
     depth: usize,
+    reading: Option<NumberReading>,
     out: &mut String,
 ) -> Result<(), Miss> {
     if depth > MAX_NESTING {
         return Err(Miss::Malformed);
     }
     match place {
-        Place::One(i) => write_value(value(fields, i)?, out),
+        Place::One(i) => write_value(value(fields, i)?, depth, reading, out),
         Place::Json(_, raw) => {
+            if reading.is_some() && !json::valid_within(raw, depth) {
+                return Err(Miss::Malformed);
+            }
             out.push_str(raw);
             Ok(())
         }
@@ -1037,7 +1052,7 @@ fn write_json(
                 if k > 0 {
                     out.push(',');
                 }
-                write_value(value(fields, i)?, out)?;
+                write_value(value(fields, i)?, depth + 1, reading, out)?;
             }
             out.push(']');
             Ok(())
@@ -1061,9 +1076,18 @@ fn write_json(
                 )? {
                     child @ Place::Object { witness, len } => {
                         let below = below_in(fields, group, prefix_of(fields, witness, len)?);
-                        write_json(fields, child, Within::Group(&below), depth + 1, out)?;
+                        write_json(
+                            fields,
+                            child,
+                            Within::Group(&below),
+                            depth + 1,
+                            reading,
+                            out,
+                        )?;
                     }
-                    child => write_json(fields, child, Within::Group(group), depth + 1, out)?,
+                    child => {
+                        write_json(fields, child, Within::Group(group), depth + 1, reading, out)?;
+                    }
                 }
             }
             out.push('}');
@@ -1089,20 +1113,43 @@ fn whole_digits(value: Val<'_>) -> Result<Option<String>, Miss> {
     })
 }
 
-/// Appends one field's value as JSON, read as [`Record::value`] reads it. An
-/// `Int` field's whole number is written from its digits, so none is rounded.
-fn write_value(value: Val<'_>, out: &mut String) -> Result<(), Miss> {
+/// Appends one field's value as JSON, inside `outer` containers, a number
+/// under `reading` as [`write_json`] takes it. An `Int` field's whole number that reads as a finite
+/// double is written from its digits, so none is rounded. Under
+/// [`NumberReading::Exact`] a `Float` field spelled as such a JSON number is
+/// written as spelled, so a long integer and `-0` keep their text. Any other
+/// number is written as the field reads alone.
+fn write_value(
+    value: Val<'_>,
+    outer: usize,
+    reading: Option<NumberReading>,
+    out: &mut String,
+) -> Result<(), Miss> {
     if value.hint == Hint::Json {
-        out.push_str(json_text(value)?);
+        out.push_str(json_text_within(
+            value,
+            if reading.is_some() { outer } else { 0 },
+        )?);
         return Ok(());
     }
     if value.hint == Hint::Int
         && let Some(digits) = whole_digits(value)?
+        && (reading.is_none() || json::is_number(&digits))
     {
         out.push_str(&digits);
         return Ok(());
     }
-    match scalar(value, NumberReading::Cel)? {
+    if value.hint == Hint::Float
+        && reading == Some(NumberReading::Exact)
+        && value.fields.number_at(value.i).is_none()
+    {
+        let text = value.utf8()?;
+        if json::is_number(text) {
+            out.push_str(text);
+            return Ok(());
+        }
+    }
+    match scalar(value, reading.unwrap_or(NumberReading::Cel))? {
         Some(Value::Str(s)) => write_string(&s, out),
         Some(Value::Int(n)) => out.push_str(&n.to_string()),
         Some(Value::UInt(n)) => out.push_str(&n.to_string()),

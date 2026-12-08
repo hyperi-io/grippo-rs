@@ -165,9 +165,12 @@ pub trait Record<'a>: Copy {
     /// past `f64`, is a [`Value::Str`] holding its text as written. Every
     /// other value reads as [`Record::value`] reads it. A `Fields` value
     /// reads under its hint, as `number_from_hint` does: `Int` is whole and
-    /// `Float` is a double. The exact reading covers a value that isn't a
-    /// list or an object: one built as JSON, from a parser's fields, writes
-    /// its numbers as `value` reads them.
+    /// `Float` is a double. A list or an object is JSON text that keeps its
+    /// numbers as written: a JSON source's own text, or one built from a
+    /// parser's fields, where an `Int` field is written from its digits and a
+    /// `Float` field spelled as a JSON number as spelled. A number in it past
+    /// `f64` is a string holding its text, so the text stays JSON that
+    /// `serde_json` reads.
     ///
     /// An implementation has to say what it reads, so a source can't hand a
     /// store a rounded integer by leaving it out. A source whose values are

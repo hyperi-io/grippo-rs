@@ -23,7 +23,7 @@ use crate::Value;
 use crate::convert::{self, ConvertError, Width, java};
 use crate::number::{Number, NumberReading};
 use crate::parse::{FieldSink, FieldValue, Fields, Hint};
-use crate::record::{Json, Kind, Record, Walk};
+use crate::record::{Json, Kind, Miss, Record, Walk};
 use crate::shared_tests::corpus::for_each_record_of;
 
 /// The columns of the table, in the order [`cells`] gives them.
@@ -380,6 +380,78 @@ fn model_whole_json(text: &str) -> String {
     }
 }
 
+/// Whether a JSON number reads as a finite double, as `serde_json` takes it.
+fn finite_json(text: &str) -> bool {
+    JSON_NUMBER.is_match(text) && text.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+/// One member of a list or object built from a `hint` field holding `text`,
+/// as JSON, under the exact reading or the cel one. An `Int` field's whole
+/// number that is a finite double is its digits. Under the exact reading a
+/// `Float` field spelled as a finite JSON number is its text. Otherwise the
+/// member is the field's own reading, a string where that has no number.
+fn model_member(text: &str, hint: Hint, exact: bool) -> String {
+    let number = |number: Option<Number>| match number {
+        Some(Number::Int(n)) => n.to_string(),
+        Some(Number::UInt(n)) => n.to_string(),
+        Some(Number::Float(n)) => serde_json::to_string(&n).unwrap(),
+        None => serde_json::to_string(text).unwrap(),
+    };
+    match hint {
+        Hint::Int if WHOLE.is_match(text) && finite_json(&model_whole_json(text)) => {
+            model_whole_json(text)
+        }
+        Hint::Int => number(if exact {
+            model_exact_int(text)
+        } else {
+            model_cel(text)
+        }),
+        _ if exact && finite_json(text) => text.to_owned(),
+        _ => number(if exact {
+            model_exact_float(text)
+        } else {
+            model_cel(text)
+        }),
+    }
+}
+
+/// `value` and `value_exact` of a list of two `hint` fields holding `text`,
+/// then of the object the dotted name `m.b` builds from one.
+fn container_readings(text: &str, hint: Hint) -> [String; 4] {
+    let mut fields = Fields::new();
+    fields.field("n", FieldValue::borrowed(text.as_bytes(), hint));
+    fields.field("n", FieldValue::borrowed(text.as_bytes(), hint));
+    fields.field("m.b", FieldValue::borrowed(text.as_bytes(), hint));
+    let record = &fields;
+    let list = record.find(&["n"]).unwrap();
+    let map = record.find(&["m"]).unwrap();
+    [
+        record.value(list),
+        record.value_exact(list),
+        record.value(map),
+        record.value_exact(map),
+    ]
+    .map(|v| format!("{v:?}"))
+}
+
+fn model_containers(text: &str, hint: Hint) -> [String; 4] {
+    let list = |exact| {
+        let member = model_member(text, hint, exact);
+        format!(
+            "{:?}",
+            Ok::<_, Miss>(Value::List(Cow::Owned(format!("[{member},{member}]"))))
+        )
+    };
+    let map = |exact| {
+        let member = model_member(text, hint, exact);
+        format!(
+            "{:?}",
+            Ok::<_, Miss>(Value::Map(Cow::Owned(format!(r#"{{"b":{member}}}"#))))
+        )
+    };
+    [list(false), list(true), map(false), map(true)]
+}
+
 fn json_readings(text: &str) -> [String; 2] {
     let bytes = format!(r#"{{"n":{text}}}"#);
     let record = Json::new(bytes.as_bytes());
@@ -410,6 +482,11 @@ fn check(text: &str) {
             [ok(cel), ok(exact)],
             "a {hint:?} field of {text:?}"
         );
+        assert_eq!(
+            container_readings(text, hint),
+            model_containers(text, hint),
+            "a list and an object of {hint:?} fields of {text:?}"
+        );
     }
 
     if WHOLE.is_match(text) {
@@ -430,6 +507,24 @@ fn check(text: &str) {
             json_readings(text),
             [typed, ok(model_exact(text))],
             "a JSON number {text:?}"
+        );
+        let list = format!("[{text},{text}]");
+        let bytes = format!(r#"{{"n":{list}}}"#);
+        let record = Json::new(bytes.as_bytes());
+        let at = record.find(&["n"]).unwrap();
+        let want = if finite_json(text) {
+            let kept = Ok(Value::List(Cow::Borrowed(list.as_str())));
+            [kept.clone(), kept]
+        } else {
+            [
+                Err(Miss::Malformed),
+                Ok(Value::List(Cow::Owned(format!(r#"["{text}","{text}"]"#)))),
+            ]
+        };
+        assert_eq!(
+            [record.value(at), record.value_exact(at)],
+            want,
+            "a JSON list of {text:?}"
         );
         match serde_json::from_str::<serde_json::Number>(text) {
             Ok(number) => {
@@ -571,12 +666,23 @@ proptest! {
     }
 }
 
-/// Decimals at the edges of `f64` read as `f64::from_str` does, whatever the
+/// Numbers at the edges of `f64` read as `f64::from_str` does, whatever the
 /// proptest seed. `serde_json` reads the first of these a unit in the last place
-/// off unless it is built with `float_roundtrip`.
+/// off unless it is built with `float_roundtrip`. The whole numbers are
+/// `f64::MAX` written out and the powers of ten either side of it.
 #[test]
-fn decimals_at_the_edges_of_f64_are_held_to_the_table() {
-    for text in [
+fn numbers_at_the_edges_of_f64_are_held_to_the_table() {
+    let max = format!("{:.0}", f64::MAX);
+    let e308 = format!("1{}", "0".repeat(308));
+    let e309 = format!("1{}", "0".repeat(309));
+    let whole = [
+        max.clone(),
+        format!("-{max}"),
+        e308,
+        e309.clone(),
+        format!("-{e309}"),
+    ];
+    for text in whole.iter().map(String::as_str).chain([
         "298566E-315",
         "-298566E-315",
         "5e-324",
@@ -588,7 +694,7 @@ fn decimals_at_the_edges_of_f64_are_held_to_the_table() {
         "2.2250738585072014e-308",
         "1.7976931348623157e308",
         "-1.7976931348623157e308",
-    ] {
+    ]) {
         check(text);
     }
 }
