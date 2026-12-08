@@ -13,3 +13,5 @@ config:
   # `compact`: the default pads every cell to the widest, which a 200+ char cell makes unreadable.
   MD060:
     style: "compact"
+  # A space at the edge of a code span is part of the value: a `, ` delimiter, a ` "Hi` field.
+  MD038: false

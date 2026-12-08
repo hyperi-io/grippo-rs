@@ -163,29 +163,29 @@ ns a record. Best other is the quickest of the other three engines over grippo, 
 | Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
 | --- | --- | --- | --- | --- | --- | --- |
 | syslog, hit | tuned | 964 | 2,382 | 2,412 | 1,698 | 1.76 |
-|  | portable | 898 | 2,055 | 2,025 | 1,420 | 1.58 |
+| | portable | 898 | 2,055 | 2,025 | 1,420 | 1.58 |
 | syslog, late miss | tuned | 325 | 312 | 308 | 18,210 | 0.95 |
-|  | portable | 297 | 288 | 270 | 15,340 | 0.91 |
+| | portable | 297 | 288 | 270 | 15,340 | 0.91 |
 | syslog, early miss | tuned | 319 | 300 | 298 | 6,894 | 0.93 |
-|  | portable | 258 | 261 | 250 | 5,875 | 0.97 |
+| | portable | 258 | 261 | 250 | 5,875 | 0.97 |
 | access, hit | tuned | 1,328 | 3,402 | 3,214 | 2,274 | 1.71 |
-|  | portable | 1,176 | 2,916 | 2,834 | 1,739 | 1.48 |
+| | portable | 1,176 | 2,916 | 2,834 | 1,739 | 1.48 |
 | access, late miss | tuned | 248 | 258 | 241 | 30,291 | 0.97 |
-|  | portable | 226 | 236 | 214 | 31,263 | 0.95 |
+| | portable | 226 | 236 | 214 | 31,263 | 0.95 |
 | access, early miss | tuned | 38.6 | 44.6 | 23.0 | 41,323 | 0.60 |
-|  | portable | 32.2 | 40.2 | 24.4 | 37,762 | 0.76 |
+| | portable | 32.2 | 40.2 | 24.4 | 37,762 | 0.76 |
 | firewall, hit | tuned | 1,462 | 2,709 | 2,499 | 1,604 | 1.10 |
-|  | portable | 1,390 | 2,441 | 2,590 | 1,369 | 0.99 |
+| | portable | 1,390 | 2,441 | 2,590 | 1,369 | 0.99 |
 | firewall, late miss | tuned | 88.9 | 101 | 76.5 | 2,817 | 0.86 |
-|  | portable | 83.1 | 91.2 | 69.2 | 2,522 | 0.83 |
+| | portable | 83.1 | 91.2 | 69.2 | 2,522 | 0.83 |
 | firewall, early miss | tuned | 154 | 165 | 146 | 4,773 | 0.94 |
-|  | portable | 156 | 148 | 137 | 4,400 | 0.88 |
+| | portable | 156 | 148 | 137 | 4,400 | 0.88 |
 | key=value, hit | tuned | 727 | 2,234 | 2,267 | 1,149 | 1.58 |
-|  | portable | 765 | 2,048 | 1,972 | 952 | 1.24 |
+| | portable | 765 | 2,048 | 1,972 | 952 | 1.24 |
 | key=value, late miss | tuned | 98.6 | 111 | 82.1 | 800 | 0.83 |
-|  | portable | 90.2 | 108 | 76.5 | 653 | 0.85 |
+| | portable | 90.2 | 108 | 76.5 | 653 | 0.85 |
 | key=value, early miss | tuned | 46.0 | 55.0 | 35.1 | 171 | 0.76 |
-|  | portable | 41.1 | 54.7 | 31.0 | 153 | 0.75 |
+| | portable | 41.1 | 54.7 | 31.0 | 153 | 0.75 |
 
 ## What the crates table says
 
@@ -238,23 +238,23 @@ ns a record, anchored.
 | Rule, set | Build | grippo | regex | regex, locations reused | grok crate | Best other over grippo |
 | --- | --- | --- | --- | --- | --- | --- |
 | syslog, hit | tuned | 237 | 1,869 | 1,815 | 1,272 | 5.36 |
-|  | portable | 250 | 2,025 | 1,907 | 1,348 | 5.40 |
+| | portable | 250 | 2,025 | 1,907 | 1,348 | 5.40 |
 | syslog, late miss | tuned | 35.2 | 44.5 | 26.7 | 5,926 | 0.76 |
-|  | portable | 33.7 | 50.4 | 32.5 | 5,377 | 0.96 |
+| | portable | 33.7 | 50.4 | 32.5 | 5,377 | 0.96 |
 | syslog, early miss | tuned | 31.4 | 45.1 | 23.0 | 2,612 | 0.73 |
-|  | portable | 29.7 | 43.0 | 23.0 | 2,806 | 0.77 |
+| | portable | 29.7 | 43.0 | 23.0 | 2,806 | 0.77 |
 | access, hit | tuned | 464 | 2,524 | 2,731 | 1,652 | 3.56 |
-|  | portable | 442 | 2,770 | 2,785 | 1,920 | 4.34 |
+| | portable | 442 | 2,770 | 2,785 | 1,920 | 4.34 |
 | access, late miss | tuned | 65.3 | 69.5 | 55.7 | 5,925 | 0.85 |
-|  | portable | 61.0 | 81.4 | 52.6 | 7,073 | 0.86 |
+| | portable | 61.0 | 81.4 | 52.6 | 7,073 | 0.86 |
 | access, early miss | tuned | 33.0 | 45.0 | 28.0 | 5,152 | 0.85 |
-|  | portable | 30.1 | 43.0 | 24.3 | 5,414 | 0.81 |
+| | portable | 30.1 | 43.0 | 24.3 | 5,414 | 0.81 |
 | firewall, hit | tuned | 732 | 2,102 | 2,121 | 1,558 | 2.13 |
-|  | portable | 697 | 2,258 | 2,192 | 1,555 | 2.23 |
+| | portable | 697 | 2,258 | 2,192 | 1,555 | 2.23 |
 | firewall, late miss | tuned | 37.5 | 45.0 | 26.0 | 894 | 0.69 |
-|  | portable | 34.1 | 51.4 | 25.7 | 818 | 0.75 |
+| | portable | 34.1 | 51.4 | 25.7 | 818 | 0.75 |
 | firewall, early miss | tuned | 29.4 | 43.2 | 24.3 | 1,103 | 0.83 |
-|  | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
+| | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
 
 Instructions and malloc calls a record, anchored, tuned build.
 
