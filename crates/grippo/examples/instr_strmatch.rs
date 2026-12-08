@@ -17,6 +17,12 @@
 //!   Regex tier.
 //! - `find-ascii-ci-secret`, `find-ascii-ci-password`: the same keywords
 //!   built with ASCII case folding, beside the regex crate's with Unicode off.
+//! - `s0-<needle>-<line>-<scan>`: those two folded keywords on the sshd line,
+//!   a long line and a short field, through grippo's current route, the regex
+//!   crate, a scan for the rarest byte's two cases, and Teddy over the case
+//!   variants of the first four bytes, each candidate then compared.
+//! - `find-set-error`, `find-set-accepted`: case-sensitive literal sets on the
+//!   sshd line, a miss with one common start byte and a hit with two.
 //! - `find-iter-literal-dense`: a two-byte literal on every quoted value of
 //!   the firewall line.
 //! - `next-past-end`: a literal matched once at the start of a real 21 KB
@@ -214,6 +220,105 @@ fn theirs_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8
             .unwrap();
         let hay = line();
         Box::new(move |_| re.find(hay).map_or(0, |f| f.end() as u64))
+    })
+}
+
+/// Panics unless `got` is where the regex crate's folded `find` ends.
+fn same_as_regex(pattern: &str, hay: &[u8], got: u64) {
+    let re = regex::bytes::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .unicode(false)
+        .build()
+        .unwrap();
+    assert_eq!(got, re.find(hay).map_or(0, |f| f.end() as u64), "{pattern}");
+}
+
+/// The position of the byte whose commoner case is rarest by the regex crate's
+/// byte ranks, so a scan for both its cases stops least often.
+fn rarest(needle: &[u8]) -> usize {
+    let rank = regex_syntax::hir::literal::rank;
+    (0..needle.len())
+        .min_by_key(|&i| {
+            let b = needle[i];
+            rank(b.to_ascii_lowercase()).max(rank(b.to_ascii_uppercase()))
+        })
+        .unwrap()
+}
+
+/// A folded `find` that scans for both cases of the needle's rarest byte and
+/// compares at each candidate.
+fn proto_rare(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let needle = pattern.as_bytes();
+        let at = rarest(needle);
+        let (lower, upper) = (
+            needle[at].to_ascii_lowercase(),
+            needle[at].to_ascii_uppercase(),
+        );
+        let hay = line();
+        let find = move || {
+            let mut from = at;
+            while from < hay.len() {
+                let Some(i) = memchr::memchr2(lower, upper, &hay[from..]) else {
+                    return 0;
+                };
+                let start = from + i - at;
+                if let Some(cand) = hay.get(start..start + needle.len())
+                    && cand.eq_ignore_ascii_case(needle)
+                {
+                    return (start + needle.len()) as u64;
+                }
+                from += i + 1;
+            }
+            0
+        };
+        same_as_regex(pattern, hay, find());
+        Box::new(move |_| find())
+    })
+}
+
+/// A folded `find` that runs Teddy over every case variant of the needle's
+/// first four bytes and compares the whole needle at each hit.
+fn proto_window(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let needle = pattern.as_bytes();
+        let mut variants: Vec<Vec<u8>> = vec![Vec::new()];
+        for &b in &needle[..needle.len().min(4)] {
+            let cases = [b.to_ascii_lowercase(), b.to_ascii_uppercase()];
+            let cases = if cases[0] == cases[1] { &cases[..1] } else { &cases[..] };
+            variants = variants
+                .iter()
+                .flat_map(|v| cases.iter().map(move |&c| [v.as_slice(), &[c]].concat()))
+                .collect();
+        }
+        let packed = aho_corasick::packed::Config::new()
+            .match_kind(aho_corasick::packed::MatchKind::LeftmostFirst)
+            .builder()
+            .extend(&variants)
+            .build()
+            .unwrap();
+        let hay = line();
+        let find = move || {
+            let mut from = 0;
+            while let Some(m) = packed.find_in(
+                hay,
+                aho_corasick::Span {
+                    start: from,
+                    end: hay.len(),
+                },
+            ) {
+                let start = m.start();
+                if let Some(cand) = hay.get(start..start + needle.len())
+                    && cand.eq_ignore_ascii_case(needle)
+                {
+                    return (start + needle.len()) as u64;
+                }
+                from = start + 1;
+            }
+            0
+        };
+        same_as_regex(pattern, hay, find());
+        Box::new(move |_| find())
     })
 }
 
@@ -459,6 +564,26 @@ fn main() -> ExitCode {
             pattern,
             sshd_line,
         ));
+    }
+    for (needle, pattern) in [("secret", "secret"), ("password", "password")] {
+        for (hay, line) in [
+            ("sshd", sshd_line as fn() -> &'static [u8]),
+            ("long", long_line),
+            ("short", too_short),
+        ] {
+            let name = format!("s0-{needle}-{hay}");
+            arms.push(ours_ascii_ci(&format!("{name}-current"), pattern, line));
+            arms.push(theirs_ascii_ci(&format!("{name}-regex"), pattern, line));
+            arms.push(proto_rare(&format!("{name}-rare"), pattern, line));
+            arms.push(proto_window(&format!("{name}-window"), pattern, line));
+        }
+    }
+    for (name, pattern) in [
+        ("find-set-error", "error|exception"),
+        ("find-set-accepted", "Accepted|Failed"),
+    ] {
+        arms.push(ours(name, pattern, sshd_line, Op::Find));
+        arms.push(theirs(&format!("{name}-regex"), pattern, sshd_line, Op::Find));
     }
     for (name, pattern, line) in [
         ("x-java-empty-for", EMPTY, short as fn() -> &'static [u8]),
