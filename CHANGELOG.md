@@ -3,6 +3,29 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.0](https://github.com/hyperi-io/grippo-rs/releases/tag/v0.4.0) (2026-12-08)
+
+0.4.0 is the first stable release. Versions before 0.4.0 were early betas (mostly for internal use) and are yanked.
+
+grippo parses, matches and scrubs log and event data. grippo breaks down regex and grok patterns into typed primitives for each sub-pattern. CEL expressions run over the parsed records.
+
+Since 0.3.1:
+
+* grippo ships as one crate. The grippo-* sub-crates are modules. Crates using grippo's macros need a direct dependency on grippo-macros.
+* Scrub masks every value in a header pair list. It fails closed on unbalanced containers. The list or object after a credential key is no longer leaked.
+* Credential and PII rules are strict by default. No region-specific identifier rules.
+* CEL evaluation uses jiff timestamps. It runs 48 to 158 times as fast as cel 0.16.1's interpreter on small records.
+* docs/scrub.md lists the credential layouts scrub doesn't find yet ([#21](https://github.com/hyperi-io/grippo-rs/issues/21)).
+
+Layered scrubs and XML mounts leaked data in 0.3.0 and 0.3.1. No known consumer uses them. If you do, upgrade to 0.4.0. Fixed:
+
+* XML selector mounts were skipped entirely.
+* An element named for a credential kept its attributes.
+* Mixed text, comments, processing instructions, the XML declaration and element names went unscanned.
+* Keyed values inside a layer went unscanned.
+
+Affected calls - scrub_layered_bytes and the XML scrub paths. Upgrading from 0.3 - [docs/upgrading.md](docs/upgrading.md).
+
 ## [0.3.1](https://github.com/hyperi-io/grippo-rs/compare/v0.3.0...v0.3.1) (2026-12-04)
 
 ### Bug Fixes
