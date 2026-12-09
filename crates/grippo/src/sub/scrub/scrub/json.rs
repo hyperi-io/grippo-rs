@@ -97,9 +97,10 @@ impl Scrubber {
             let mut edits: Vec<(usize, Vec<u8>)> = Vec::new();
             let mut names = self.take_names(scratch);
             let mut may_mask = false;
+            let memo = &mut scratch.keys;
             let mut events = events(root, |key| {
                 names.push(key.as_bytes());
-                may_mask = may_mask || self.name_may_mask(key.as_bytes());
+                may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
             });
             let held = self.names_hold_secret(names, scratch);
             let read =
