@@ -80,6 +80,10 @@ protox = { version = ">=0.10.0, <0.11" }
 saphyr-parser = { version = ">=0.4.1, <0.5" }
 roxmltree = { version = ">=0.21.2, <0.22" }
 chrono = { version = ">=0.4.45, <0.5", default-features = false }
+# The readers the time bench runs grippo against. time 0.3 is named time03, as glob is glob03.
+time03 = { version = ">=0.3.55, <0.4", default-features = false, package = "time" }
+speedate = { version = ">=0.18.0, <0.19" }
+httpdate = { version = ">=1.0.3, <2" }
 sonic-rs = { version = ">=0.5.12, <0.6" }
 proc-macro2 = { version = ">=1.0.107, <2" }
 quote = { version = ">=1.0.47, <2" }

@@ -1,0 +1,1359 @@
+// Project:   grippo
+// File:      crates/grippo/benches/common/time_rows.rs
+// Purpose:   The rows of the time bench and the arms that read each: grippo and the crates a developer would use
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! One shared sample slice a row, and every arm of the row reads those same bytes. An arm is
+//! built once, so a format, a parsed format description or a zone is resolved before any call is
+//! timed. `Row::reference` is jiff's answer for each sample, and `assert_row` holds every arm of
+//! the row to it before anything is timed: an arm that gives a different instant is a bug in
+//! the bench, not a number.
+//!
+//! `examples/instr_time.rs` counts instructions a call and `benches/time_vs_crates.rs` times
+//! it, over these rows.
+
+#![allow(
+    dead_code,
+    reason = "the instruction example and the Criterion bench each use their own part"
+)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a row that fails to build is a bench bug"
+)]
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "the arms pass these to `Option::map` by value"
+)]
+
+use std::hint::black_box;
+use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
+
+use chrono::format::{Item, Parsed, StrftimeItems, parse as chrono_parse};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone as _};
+use chrono_tz::Tz;
+use grippo::Value;
+use grippo::time::{
+    EpochUnit, IsoProfile, StrptimeDialect, TimeDefaults, TimeFormat, parse, parse_any, parse_value,
+};
+use jiff::Timestamp;
+use jiff::fmt::rfc2822::DateTimeParser;
+use jiff::fmt::strtime;
+use jiff::tz::{Offset, TimeZone};
+use speedate::{
+    DateTime as SpeedDate, DateTimeConfig, MicrosecondsPrecisionOverflowBehavior, TimeConfig,
+};
+use time03::format_description::parse_borrowed;
+use time03::format_description::well_known::{Rfc2822, Rfc3339};
+use time03::{OffsetDateTime, PrimitiveDateTime};
+
+#[path = "time_samples.rs"]
+mod samples;
+
+// The consumer's reader: delete time_hand.rs, this `mod` and the loop in `rows` to take it out.
+#[path = "time_hand.rs"]
+mod hand;
+
+/// The record zones the zone rows rotate through, a named zone, an offset and another named zone.
+pub const ZONES: [&str; 3] = ["Australia/Sydney", "+11:00", "America/New_York"];
+
+/// The row names.
+pub mod name {
+    pub const ISO_OFFSET: &str = "iso_offset";
+    pub const ISO_Z: &str = "iso_z";
+    pub const YMD_HMS_UTC: &str = "ymd_hms_utc";
+    pub const YMD_HMS_SYDNEY: &str = "ymd_hms_sydney";
+    pub const SYSLOG: &str = "syslog_noyear";
+    pub const CLF: &str = "clf";
+    pub const HTTP_DATE: &str = "http_date";
+    pub const EPOCH_S: &str = "epoch_s";
+    pub const EPOCH_MS: &str = "epoch_ms";
+    pub const EPOCH_INT: &str = "epoch_int";
+    pub const EPOCH_FLOAT: &str = "epoch_float";
+    pub const SPLUNK_N: &str = "splunk_n";
+    pub const JAVA_Z: &str = "java_z";
+    pub const ZONE_ROTATING: &str = "zone_rotating";
+    pub const ZONE_IGNORED: &str = "zone_ignored";
+    pub const INVALID_ISO: &str = "invalid_iso";
+    pub const INVALID_YMD_HMS: &str = "invalid_ymd_hms";
+    pub const INVALID_SYSLOG: &str = "invalid_syslog";
+    pub const INVALID_CLF: &str = "invalid_clf";
+    pub const INVALID_HTTP_DATE: &str = "invalid_http_date";
+    pub const ANY_AFTER_3: &str = "any_after_3";
+}
+
+/// What an arm gives for a sample.
+pub enum Out {
+    /// An instant: seconds since 1970 and the nanoseconds after them.
+    At(i64, i32),
+    /// The instant as RFC 3339 text, from a reader that writes it as it reads it.
+    Text(String),
+}
+
+/// The finest unit an arm's reading holds, the unit the check compares in.
+#[derive(Clone, Copy)]
+pub enum Prec {
+    Nanos,
+    Micros,
+    Millis,
+}
+
+impl Prec {
+    const fn unit(self) -> i128 {
+        match self {
+            Self::Nanos => 1,
+            Self::Micros => 1_000,
+            Self::Millis => 1_000_000,
+        }
+    }
+}
+
+/// One call of an arm: a sample and its place in the row, which picks a record zone.
+pub type Call = Box<dyn FnMut(&str, usize) -> Option<Out>>;
+
+/// An arm's name and its setup, which builds what it reuses between calls.
+pub struct ArmDef {
+    pub name: String,
+    pub prec: Prec,
+    make: Box<dyn Fn() -> Call>,
+}
+
+impl ArmDef {
+    pub fn new(name: String, prec: Prec, make: impl Fn() -> Call + 'static) -> Self {
+        Self {
+            name,
+            prec,
+            make: Box::new(make),
+        }
+    }
+
+    pub fn make(&self) -> Call {
+        (self.make)()
+    }
+}
+
+/// A row: the samples every arm reads, the grippo reader that reads them, and the arms.
+pub struct Row {
+    pub name: &'static str,
+    /// The grippo reader the row runs, for the table.
+    pub reader: &'static str,
+    pub samples: &'static [&'static str],
+    /// A sample no reader takes: its text is shaped like a stamp and names a day that isn't.
+    pub rejects: bool,
+    reference: fn(&str, usize) -> Option<Timestamp>,
+    pub arms: Vec<ArmDef>,
+}
+
+// ---- Versions, from the lockfile this build was made with.
+
+const LOCK: &str = include_str!("../../../../Cargo.lock");
+
+fn locked(krate: &str) -> &'static str {
+    let mut found = Vec::new();
+    let mut lines = LOCK.lines();
+    while let Some(line) = lines.next() {
+        if line
+            .strip_prefix("name = \"")
+            .and_then(|n| n.strip_suffix('"'))
+            == Some(krate)
+        {
+            found.extend(
+                lines
+                    .next()
+                    .and_then(|v| v.strip_prefix("version = \""))
+                    .and_then(|v| v.strip_suffix('"')),
+            );
+        }
+    }
+    assert_eq!(
+        found.len(),
+        1,
+        "{krate} is locked at {found:?}, not one version"
+    );
+    found[0]
+}
+
+/// An arm's name: the crate, the version it is locked at and the call it makes.
+fn named(krate: &str, call: &str) -> String {
+    let version = locked(krate);
+    if call.is_empty() {
+        format!("{krate}-{version}")
+    } else {
+        format!("{krate}-{version}-{call}")
+    }
+}
+
+// ---- Helpers.
+
+/// The year of a stamp with none: this one, as the consumer's reader takes it.
+fn year() -> i16 {
+    static YEAR: OnceLock<i16> = OnceLock::new();
+    *YEAR.get_or_init(|| Timestamp::now().to_zoned_datetime(TimeZone::UTC).year())
+}
+
+fn call(mut f: impl FnMut(&str) -> Option<Out> + 'static) -> Call {
+    Box::new(move |text, _| f(text))
+}
+
+fn at(ts: Timestamp) -> Out {
+    Out::At(ts.as_second(), ts.subsec_nanosecond())
+}
+
+fn chrono_at<Z: chrono::TimeZone>(d: DateTime<Z>) -> Out {
+    Out::At(d.timestamp(), d.timestamp_subsec_nanos().cast_signed())
+}
+
+fn naive_at(n: NaiveDateTime) -> Out {
+    chrono_at(n.and_utc())
+}
+
+const fn time_at(d: OffsetDateTime) -> Out {
+    Out::At(d.unix_timestamp(), d.nanosecond().cast_signed())
+}
+
+fn speedate_at(d: &SpeedDate) -> Out {
+    Out::At(d.timestamp_tz(), (d.time.microsecond * 1_000).cast_signed())
+}
+
+/// A zone from a record's text: `+hh:mm` as a fixed offset, else a name from the zone database.
+fn jiff_zone(text: &str) -> Option<TimeZone> {
+    let b = text.as_bytes();
+    if matches!(b.first(), Some(b'+' | b'-')) {
+        let digit = |i: usize| {
+            b.get(i)
+                .filter(|d| d.is_ascii_digit())
+                .map(|d| i32::from(d - b'0'))
+        };
+        let seconds = (digit(1)? * 10 + digit(2)?) * 3600 + (digit(4)? * 10 + digit(5)?) * 60;
+        let sign = if b[0] == b'-' { -1 } else { 1 };
+        Offset::from_seconds(sign * seconds)
+            .ok()
+            .map(TimeZone::fixed)
+    } else {
+        TimeZone::get(text).ok()
+    }
+}
+
+/// A chrono zone: a fixed offset or a chrono-tz zone, as the consumer's reader holds one.
+enum Zone {
+    Fixed(FixedOffset),
+    Named(Tz),
+}
+
+impl Zone {
+    fn of(text: &str) -> Option<Self> {
+        if text.starts_with(['+', '-']) {
+            text.parse().ok().map(Self::Fixed)
+        } else {
+            text.parse().ok().map(Self::Named)
+        }
+    }
+
+    /// `naive` as a local time in the zone: the earlier reading of a fold, none for a gap.
+    fn place(&self, naive: &NaiveDateTime) -> Option<Out> {
+        match self {
+            Self::Fixed(offset) => offset.from_local_datetime(naive).earliest().map(chrono_at),
+            Self::Named(tz) => tz.from_local_datetime(naive).earliest().map(chrono_at),
+        }
+    }
+}
+
+fn chrono_items(format: &'static str) -> Box<[Item<'static>]> {
+    StrftimeItems::new(format)
+        .parse()
+        .unwrap()
+        .into_boxed_slice()
+}
+
+fn java(pattern: &str) -> TimeFormat {
+    TimeFormat::strptime(StrptimeDialect::Java, pattern).unwrap()
+}
+
+fn strptime(format: &str) -> TimeFormat {
+    TimeFormat::strptime(StrptimeDialect::Jiff, format).unwrap()
+}
+
+/// The civil date and time of `text` read as `format`, which names no zone.
+fn civil(format: &str, text: &str) -> Option<jiff::civil::DateTime> {
+    strtime::parse(format, text).ok()?.to_datetime().ok()
+}
+
+// ---- grippo's arms.
+
+fn grippo(name: &str, format: TimeFormat, defaults: TimeDefaults) -> ArmDef {
+    ArmDef::new(name.to_owned(), Prec::Nanos, move || {
+        let (format, defaults) = (format.clone(), defaults.clone());
+        call(move |text| {
+            parse(&format, text.as_bytes(), &defaults)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        })
+    })
+}
+
+/// A `TimeDefaults` built for each record from its zone text, as a caller with a zone a record
+/// does.
+fn grippo_zoned(name: &str, format: TimeFormat) -> ArmDef {
+    ArmDef::new(name.to_owned(), Prec::Nanos, move || -> Call {
+        let format = format.clone();
+        let mut defaults = TimeDefaults::default();
+        Box::new(move |text, i| {
+            defaults.zone = jiff_zone(ZONES[i % ZONES.len()])?;
+            parse(&format, text.as_bytes(), &defaults)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        })
+    })
+}
+
+fn grippo_year(name: &str, format: TimeFormat) -> ArmDef {
+    let defaults = TimeDefaults {
+        year: Some(year()),
+        ..TimeDefaults::default()
+    };
+    grippo(name, format, defaults)
+}
+
+fn grippo_in(name: &str, format: TimeFormat, zone: &'static str) -> ArmDef {
+    let defaults = TimeDefaults {
+        zone: TimeZone::get(zone).unwrap(),
+        ..TimeDefaults::default()
+    };
+    grippo(name, format, defaults)
+}
+
+// ---- jiff's arms.
+
+fn jiff_timestamp() -> ArmDef {
+    ArmDef::new(named("jiff", "timestamp"), Prec::Nanos, || {
+        call(|text| text.parse::<Timestamp>().ok().map(at))
+    })
+}
+
+/// strtime on a format with no zone, placed in `zone` (UTC for none).
+fn jiff_strtime(format: &'static str, zone: Option<&'static str>) -> ArmDef {
+    ArmDef::new(named("jiff", "strtime"), Prec::Nanos, move || {
+        let zone = zone.map_or(TimeZone::UTC, |name| TimeZone::get(name).unwrap());
+        call(move |text| {
+            let dt = civil(format, text)?;
+            zone.to_timestamp(dt).ok().map(at)
+        })
+    })
+}
+
+/// strtime on a format that reads an offset.
+fn jiff_strtime_offset(format: &'static str) -> ArmDef {
+    ArmDef::new(named("jiff", "strtime"), Prec::Nanos, move || {
+        call(move |text| {
+            strtime::parse(format, text)
+                .ok()?
+                .to_timestamp()
+                .ok()
+                .map(at)
+        })
+    })
+}
+
+fn jiff_syslog() -> ArmDef {
+    ArmDef::new(named("jiff", "strtime"), Prec::Nanos, || {
+        call(|text| {
+            let mut tm = strtime::parse("%b %e %H:%M:%S", text).ok()?;
+            tm.set_year(Some(year())).ok()?;
+            TimeZone::UTC
+                .to_timestamp(tm.to_datetime().ok()?)
+                .ok()
+                .map(at)
+        })
+    })
+}
+
+fn jiff_rfc2822() -> ArmDef {
+    ArmDef::new(named("jiff", "rfc2822"), Prec::Nanos, || {
+        const PARSER: DateTimeParser = DateTimeParser::new();
+        call(|text| PARSER.parse_timestamp(text).ok().map(at))
+    })
+}
+
+fn jiff_epoch(millis: bool) -> ArmDef {
+    ArmDef::new(named("jiff", "epoch"), Prec::Nanos, move || {
+        call(move |text| {
+            let n: i64 = text.parse().ok()?;
+            let ts = if millis {
+                Timestamp::from_millisecond(n)
+            } else {
+                Timestamp::from_second(n)
+            };
+            ts.ok().map(at)
+        })
+    })
+}
+
+/// A record zone resolved for each record, then a civil reading placed in it.
+fn jiff_rotating() -> ArmDef {
+    ArmDef::new(named("jiff", "strtime"), Prec::Nanos, || -> Call {
+        Box::new(|text, i| {
+            let zone = jiff_zone(ZONES[i % ZONES.len()])?;
+            zone.to_timestamp(civil("%Y-%m-%d %H:%M:%S", text)?)
+                .ok()
+                .map(at)
+        })
+    })
+}
+
+/// A zone resolved for each record that the text, which names an offset, never uses.
+fn jiff_ignored() -> ArmDef {
+    ArmDef::new(named("jiff", "timestamp"), Prec::Nanos, || -> Call {
+        Box::new(|text, i| {
+            let zone = jiff_zone(ZONES[i % ZONES.len()])?;
+            black_box(&zone);
+            text.parse::<Timestamp>().ok().map(at)
+        })
+    })
+}
+
+// ---- chrono's arms.
+
+fn chrono_rfc3339() -> ArmDef {
+    ArmDef::new(named("chrono", "rfc3339"), Prec::Nanos, || {
+        call(|text| DateTime::parse_from_rfc3339(text).ok().map(chrono_at))
+    })
+}
+
+fn chrono_rfc2822() -> ArmDef {
+    ArmDef::new(named("chrono", "rfc2822"), Prec::Nanos, || {
+        call(|text| DateTime::parse_from_rfc2822(text).ok().map(chrono_at))
+    })
+}
+
+/// `parse_from_str` on a format with no zone, placed in `zone` (UTC for none).
+fn chrono_naive(format: &'static str, zone: Option<&'static str>) -> ArmDef {
+    let call_name = if zone.is_some() {
+        format!("parse_from_str+{}", named("chrono-tz", ""))
+    } else {
+        "parse_from_str".to_owned()
+    };
+    ArmDef::new(named("chrono", &call_name), Prec::Nanos, move || {
+        let zone = zone.map(|name| Zone::of(name).unwrap());
+        call(move |text| {
+            let naive = NaiveDateTime::parse_from_str(text, format).ok()?;
+            zone.as_ref()
+                .map_or_else(|| Some(naive_at(naive)), |zone| zone.place(&naive))
+        })
+    })
+}
+
+/// `parse_from_str` on a format that reads an offset.
+fn chrono_offset(format: &'static str) -> ArmDef {
+    ArmDef::new(named("chrono", "parse_from_str"), Prec::Nanos, move || {
+        call(move |text| DateTime::parse_from_str(text, format).ok().map(chrono_at))
+    })
+}
+
+/// The format's items built once, then each text read into a `Parsed`, with `zone` for none.
+fn chrono_pre_parsed(format: &'static str, zone: Option<&'static str>) -> ArmDef {
+    let call_name = if zone.is_some() {
+        format!("items+{}", named("chrono-tz", ""))
+    } else {
+        "items".to_owned()
+    };
+    ArmDef::new(named("chrono", &call_name), Prec::Nanos, move || {
+        let items = chrono_items(format);
+        let zone = zone.map(|name| Zone::of(name).unwrap());
+        call(move |text| {
+            let mut parsed = Parsed::new();
+            chrono_parse(&mut parsed, text, items.iter()).ok()?;
+            let naive = parsed.to_naive_datetime_with_offset(0).ok()?;
+            zone.as_ref()
+                .map_or_else(|| Some(naive_at(naive)), |zone| zone.place(&naive))
+        })
+    })
+}
+
+fn chrono_pre_parsed_offset(format: &'static str) -> ArmDef {
+    ArmDef::new(named("chrono", "items"), Prec::Nanos, move || {
+        let items = chrono_items(format);
+        call(move |text| {
+            let mut parsed = Parsed::new();
+            chrono_parse(&mut parsed, text, items.iter()).ok()?;
+            parsed.to_datetime().ok().map(chrono_at)
+        })
+    })
+}
+
+fn chrono_syslog() -> ArmDef {
+    ArmDef::new(named("chrono", "items"), Prec::Nanos, || {
+        let items = chrono_items("%b %e %H:%M:%S");
+        call(move |text| {
+            let mut parsed = Parsed::new();
+            chrono_parse(&mut parsed, text, items.iter()).ok()?;
+            parsed.set_year(i64::from(year())).ok()?;
+            parsed.to_naive_datetime_with_offset(0).ok().map(naive_at)
+        })
+    })
+}
+
+fn chrono_epoch(millis: bool) -> ArmDef {
+    ArmDef::new(named("chrono", "from_timestamp"), Prec::Nanos, move || {
+        call(move |text| {
+            let n: i64 = text.parse().ok()?;
+            let dt = if millis {
+                DateTime::from_timestamp_millis(n)
+            } else {
+                DateTime::from_timestamp(n, 0)
+            };
+            dt.map(chrono_at)
+        })
+    })
+}
+
+fn chrono_rotating() -> ArmDef {
+    let call_name = format!("parse_from_str+{}", named("chrono-tz", ""));
+    ArmDef::new(named("chrono", &call_name), Prec::Nanos, || -> Call {
+        Box::new(|text, i| {
+            let zone = Zone::of(ZONES[i % ZONES.len()])?;
+            let naive = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").ok()?;
+            zone.place(&naive)
+        })
+    })
+}
+
+fn chrono_ignored() -> ArmDef {
+    let call_name = format!("rfc3339+{}", named("chrono-tz", ""));
+    ArmDef::new(named("chrono", &call_name), Prec::Nanos, || -> Call {
+        Box::new(|text, i| {
+            let zone = Zone::of(ZONES[i % ZONES.len()])?;
+            black_box(&zone);
+            DateTime::parse_from_rfc3339(text).ok().map(chrono_at)
+        })
+    })
+}
+
+// ---- time 0.3's arms.
+
+fn time_rfc3339() -> ArmDef {
+    ArmDef::new(named("time", "rfc3339"), Prec::Nanos, || {
+        call(|text| OffsetDateTime::parse(text, &Rfc3339).ok().map(time_at))
+    })
+}
+
+fn time_rfc2822() -> ArmDef {
+    ArmDef::new(named("time", "rfc2822"), Prec::Nanos, || {
+        call(|text| OffsetDateTime::parse(text, &Rfc2822).ok().map(time_at))
+    })
+}
+
+/// A format description built once, on a format with no zone, read as UTC.
+fn time_description(format: &'static str) -> ArmDef {
+    ArmDef::new(named("time", "description"), Prec::Nanos, move || {
+        let items = parse_borrowed::<2>(format).unwrap();
+        call(move |text| {
+            PrimitiveDateTime::parse(text, &items[..])
+                .ok()
+                .map(|p| time_at(p.assume_utc()))
+        })
+    })
+}
+
+/// A format description built once, on a format that reads an offset.
+fn time_description_offset(format: &'static str) -> ArmDef {
+    ArmDef::new(named("time", "description"), Prec::Nanos, move || {
+        let items = parse_borrowed::<2>(format).unwrap();
+        call(move |text| OffsetDateTime::parse(text, &items[..]).ok().map(time_at))
+    })
+}
+
+fn time_epoch(millis: bool) -> ArmDef {
+    ArmDef::new(named("time", "epoch"), Prec::Nanos, move || {
+        call(move |text| {
+            let n: i64 = text.parse().ok()?;
+            let dt = if millis {
+                OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000)
+            } else {
+                OffsetDateTime::from_unix_timestamp(n)
+            };
+            dt.ok().map(time_at)
+        })
+    })
+}
+
+// ---- speedate's and httpdate's arms.
+
+/// Reads a fraction past 6 digits by dropping the rest, which its default refuses.
+fn speedate_config() -> DateTimeConfig {
+    let time = TimeConfig::builder()
+        .microseconds_precision_overflow_behavior(MicrosecondsPrecisionOverflowBehavior::Truncate)
+        .build();
+    DateTimeConfig::builder().time_config(time).build()
+}
+
+fn speedate() -> ArmDef {
+    ArmDef::new(named("speedate", ""), Prec::Micros, || {
+        let config = speedate_config();
+        call(move |text| {
+            SpeedDate::parse_str_with_config(text, &config)
+                .ok()
+                .as_ref()
+                .map(speedate_at)
+        })
+    })
+}
+
+fn httpdate() -> ArmDef {
+    ArmDef::new(named("httpdate", ""), Prec::Nanos, || {
+        call(|text| {
+            let since = httpdate::parse_http_date(text)
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?;
+            Some(Out::At(
+                since.as_secs().cast_signed(),
+                since.subsec_nanos().cast_signed(),
+            ))
+        })
+    })
+}
+
+// ---- The typed epoch rows: a number the record already holds, with no digits to read.
+
+/// An epoch in seconds as milliseconds, the finest unit the samples hold.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a corpus epoch is far inside i64 milliseconds"
+)]
+fn millis_of(seconds: f64) -> i64 {
+    (seconds * 1000.0).round() as i64
+}
+
+fn leak<T>(values: Vec<T>) -> &'static [T] {
+    Box::leak(values.into_boxed_slice())
+}
+
+fn int_arms(nums: &'static [i64]) -> Vec<ArmDef> {
+    let by = |name: String, read: fn(i64) -> Option<Out>| {
+        ArmDef::new(name, Prec::Nanos, move || -> Call {
+            Box::new(move |_, k| read(nums[k]))
+        })
+    };
+    let grippo = ArmDef::new("grippo-parse_value".to_owned(), Prec::Nanos, move || {
+        let format = TimeFormat::Epoch(EpochUnit::Seconds);
+        let defaults = TimeDefaults::default();
+        let call: Call = Box::new(move |_, k| {
+            parse_value(&format, &Value::Int(nums[k]), &defaults)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        });
+        call
+    });
+    vec![
+        grippo,
+        by(named("jiff", "epoch"), |n| {
+            Timestamp::from_second(n).ok().map(at)
+        }),
+        by(named("chrono", "from_timestamp"), |n| {
+            DateTime::from_timestamp(n, 0).map(chrono_at)
+        }),
+        by(named("time", "epoch"), |n| {
+            OffsetDateTime::from_unix_timestamp(n).ok().map(time_at)
+        }),
+        by(named("speedate", ""), |n| {
+            SpeedDate::from_timestamp(n, 0)
+                .ok()
+                .as_ref()
+                .map(speedate_at)
+        }),
+    ]
+}
+
+fn float_arms(floats: &'static [f64]) -> Vec<ArmDef> {
+    let by = |name: String, read: fn(f64) -> Option<Out>| {
+        ArmDef::new(name, Prec::Millis, move || -> Call {
+            Box::new(move |_, k| read(floats[k]))
+        })
+    };
+    let grippo = ArmDef::new("grippo-parse_value".to_owned(), Prec::Millis, move || {
+        let format = TimeFormat::Epoch(EpochUnit::Seconds);
+        let defaults = TimeDefaults::default();
+        let call: Call = Box::new(move |_, k| {
+            parse_value(&format, &Value::Float(floats[k]), &defaults)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        });
+        call
+    });
+    vec![
+        grippo,
+        by(named("jiff", "epoch"), |f| {
+            Timestamp::from_millisecond(millis_of(f)).ok().map(at)
+        }),
+        by(named("chrono", "from_timestamp"), |f| {
+            DateTime::from_timestamp_millis(millis_of(f)).map(chrono_at)
+        }),
+        by(named("time", "epoch"), |f| {
+            let nanos = i128::from(millis_of(f)) * 1_000_000;
+            OffsetDateTime::from_unix_timestamp_nanos(nanos)
+                .ok()
+                .map(time_at)
+        }),
+        by(named("speedate", ""), |f| {
+            let ms = millis_of(f);
+            let micros = u32::try_from(ms.rem_euclid(1000) * 1000).ok()?;
+            SpeedDate::from_timestamp(ms.div_euclid(1000), micros)
+                .ok()
+                .as_ref()
+                .map(speedate_at)
+        }),
+    ]
+}
+
+// ---- The references: jiff's answer for each sample.
+
+fn ref_iso(text: &str, _: usize) -> Option<Timestamp> {
+    text.parse().ok()
+}
+
+fn ref_ymd(text: &str, _: usize) -> Option<Timestamp> {
+    TimeZone::UTC
+        .to_timestamp(civil("%Y-%m-%d %H:%M:%S", text)?)
+        .ok()
+}
+
+fn ref_sydney(text: &str, _: usize) -> Option<Timestamp> {
+    TimeZone::get("Australia/Sydney")
+        .ok()?
+        .to_timestamp(civil("%Y-%m-%d %H:%M:%S", text)?)
+        .ok()
+}
+
+fn ref_syslog(text: &str, _: usize) -> Option<Timestamp> {
+    let mut tm = strtime::parse("%b %e %H:%M:%S", text).ok()?;
+    tm.set_year(Some(year())).ok()?;
+    TimeZone::UTC.to_timestamp(tm.to_datetime().ok()?).ok()
+}
+
+fn ref_clf(text: &str, _: usize) -> Option<Timestamp> {
+    strtime::parse("%d/%b/%Y:%H:%M:%S %z", text)
+        .ok()?
+        .to_timestamp()
+        .ok()
+}
+
+fn ref_rfc2822(text: &str, _: usize) -> Option<Timestamp> {
+    jiff::fmt::rfc2822::parse(text).ok().map(|z| z.timestamp())
+}
+
+fn ref_epoch_s(text: &str, _: usize) -> Option<Timestamp> {
+    Timestamp::from_second(text.parse().ok()?).ok()
+}
+
+fn ref_epoch_float(text: &str, _: usize) -> Option<Timestamp> {
+    Timestamp::from_millisecond(millis_of(text.parse().ok()?)).ok()
+}
+
+fn ref_epoch_ms(text: &str, _: usize) -> Option<Timestamp> {
+    Timestamp::from_millisecond(text.parse().ok()?).ok()
+}
+
+fn ref_splunk(text: &str, _: usize) -> Option<Timestamp> {
+    TimeZone::UTC
+        .to_timestamp(civil("%Y-%m-%dT%H:%M:%S.%3fZ", text)?)
+        .ok()
+}
+
+/// A zone abbreviation as the stamps carry it: a fixed offset each.
+fn ref_java_z(text: &str, _: usize) -> Option<Timestamp> {
+    let (local, abbreviation) = text.rsplit_once(' ')?;
+    let hours = match abbreviation {
+        "UTC" | "GMT" => 0,
+        "CEST" => 2,
+        "AEST" => 10,
+        _ => return None,
+    };
+    TimeZone::fixed(Offset::from_hours(hours).ok()?)
+        .to_timestamp(civil("%Y-%m-%d %H:%M:%S", text.get(..local.len())?)?)
+        .ok()
+}
+
+fn ref_rotating(text: &str, i: usize) -> Option<Timestamp> {
+    jiff_zone(ZONES[i % ZONES.len()])?
+        .to_timestamp(civil("%Y-%m-%d %H:%M:%S", text)?)
+        .ok()
+}
+
+const fn ref_none(_: &str, _: usize) -> Option<Timestamp> {
+    None
+}
+
+// ---- The rows.
+
+fn row(
+    name: &'static str,
+    reader: &'static str,
+    samples: &'static [&'static str],
+    reference: fn(&str, usize) -> Option<Timestamp>,
+    arms: Vec<ArmDef>,
+) -> Row {
+    Row {
+        name,
+        reader,
+        samples,
+        rejects: false,
+        reference,
+        arms,
+    }
+}
+
+fn rejecting(
+    name: &'static str,
+    reader: &'static str,
+    samples: &'static [&'static str],
+    arms: Vec<ArmDef>,
+) -> Row {
+    Row {
+        rejects: true,
+        ..row(name, reader, samples, ref_none, arms)
+    }
+}
+
+/// Samples as a shared slice, built before any timing: `make` turns sample `k` of `from` into
+/// the text to read.
+fn derived(from: &[&str], make: impl Fn(usize, &str) -> String) -> &'static [&'static str] {
+    let texts: Vec<&'static str> = from
+        .iter()
+        .enumerate()
+        .map(|(k, s)| &*Box::leak(make(k, s).into_boxed_str()))
+        .collect();
+    Box::leak(texts.into_boxed_slice())
+}
+
+/// Days that no month has in 2026, in the order the invalid rows take them.
+const ABSENT_DAYS: [(&str, &str, &str); 6] = [
+    ("02", "Feb", "29"),
+    ("11", "Nov", "31"),
+    ("04", "Apr", "31"),
+    ("02", "Feb", "30"),
+    ("06", "Jun", "31"),
+    ("09", "Sep", "31"),
+];
+
+fn iso_arms() -> Vec<ArmDef> {
+    vec![
+        grippo(
+            "grippo-iso-grok",
+            TimeFormat::Iso(IsoProfile::GROK),
+            TimeDefaults::default(),
+        ),
+        jiff_timestamp(),
+        chrono_rfc3339(),
+        time_rfc3339(),
+        speedate(),
+    ]
+}
+
+fn ymd_arms(zone: Option<&'static str>) -> Vec<ArmDef> {
+    const PATTERN: &str = "yyyy-MM-dd HH:mm:ss";
+    const STRTIME: &str = "%Y-%m-%d %H:%M:%S";
+    let Some(zone) = zone else {
+        return vec![
+            grippo("grippo-java", java(PATTERN), TimeDefaults::default()),
+            grippo(
+                "grippo-strptime-jiff",
+                strptime(STRTIME),
+                TimeDefaults::default(),
+            ),
+            jiff_strtime(STRTIME, None),
+            chrono_naive(STRTIME, None),
+            chrono_pre_parsed(STRTIME, None),
+            time_description("[year]-[month]-[day] [hour]:[minute]:[second]"),
+            speedate(),
+        ];
+    };
+    vec![
+        grippo_in("grippo-java", java(PATTERN), zone),
+        grippo_in("grippo-strptime-jiff", strptime(STRTIME), zone),
+        jiff_strtime(STRTIME, Some(zone)),
+        chrono_naive(STRTIME, Some(zone)),
+        chrono_pre_parsed(STRTIME, Some(zone)),
+    ]
+}
+
+fn syslog_arms() -> Vec<ArmDef> {
+    vec![
+        grippo_year("grippo-syslog", TimeFormat::Syslog),
+        grippo_year("grippo-java", java("MMM [ ]d HH:mm:ss")),
+        jiff_syslog(),
+        chrono_syslog(),
+    ]
+}
+
+fn clf_arms() -> Vec<ArmDef> {
+    const STRTIME: &str = "%d/%b/%Y:%H:%M:%S %z";
+    vec![
+        grippo("grippo-clf", TimeFormat::HttpDate, TimeDefaults::default()),
+        grippo(
+            "grippo-strptime-jiff",
+            strptime(STRTIME),
+            TimeDefaults::default(),
+        ),
+        jiff_strtime_offset(STRTIME),
+        chrono_offset(STRTIME),
+        chrono_pre_parsed_offset(STRTIME),
+        time_description_offset(
+            "[day]/[month repr:short]/[year]:[hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]",
+        ),
+    ]
+}
+
+fn rfc2822_arms(with_httpdate: bool) -> Vec<ArmDef> {
+    let mut arms = vec![
+        grippo(
+            "grippo-rfc2822",
+            TimeFormat::Rfc2822,
+            TimeDefaults::default(),
+        ),
+        jiff_rfc2822(),
+        chrono_rfc2822(),
+        time_rfc2822(),
+    ];
+    if with_httpdate {
+        arms.push(httpdate());
+    }
+    arms
+}
+
+fn epoch_arms(millis: bool) -> Vec<ArmDef> {
+    let unit = if millis {
+        EpochUnit::Millis
+    } else {
+        EpochUnit::Seconds
+    };
+    vec![
+        grippo(
+            "grippo-epoch",
+            TimeFormat::Epoch(unit),
+            TimeDefaults::default(),
+        ),
+        jiff_epoch(millis),
+        chrono_epoch(millis),
+        time_epoch(millis),
+        speedate(),
+    ]
+}
+
+fn any_arms() -> Vec<ArmDef> {
+    let formats: Vec<TimeFormat> = [
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "dd/MMM/yyyy:HH:mm:ss Z",
+        "EEE, dd MMM yyyy HH:mm:ss 'GMT'",
+        "yyyy-MM-dd HH:mm:ss",
+    ]
+    .iter()
+    .map(|p| java(p))
+    .collect();
+    let any = ArmDef::new("grippo-parse_any".to_owned(), Prec::Nanos, move || {
+        let (formats, defaults) = (formats.clone(), TimeDefaults::default());
+        call(move |text| {
+            parse_any(&formats, text.as_bytes(), &defaults)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        })
+    });
+    let jiff = ArmDef::new(named("jiff", "strtime"), Prec::Nanos, || {
+        let offset =
+            |format: &str, text: &str| strtime::parse(format, text).ok()?.to_timestamp().ok();
+        call(move |text| {
+            offset("%Y-%m-%dT%H:%M:%S%.f%:z", text)
+                .or_else(|| offset("%d/%b/%Y:%H:%M:%S %z", text))
+                .or_else(|| {
+                    TimeZone::UTC
+                        .to_timestamp(civil("%a, %d %b %Y %H:%M:%S GMT", text)?)
+                        .ok()
+                })
+                .or_else(|| ref_ymd(text, 0))
+                .map(at)
+        })
+    });
+    let chrono = ArmDef::new(named("chrono", "parse_from_str"), Prec::Nanos, || {
+        call(|text| {
+            let offset = |format: &str| DateTime::parse_from_str(text, format).ok();
+            let naive = |format: &str| NaiveDateTime::parse_from_str(text, format).ok();
+            offset("%Y-%m-%dT%H:%M:%S%.3f%:z")
+                .map(chrono_at)
+                .or_else(|| offset("%d/%b/%Y:%H:%M:%S %z").map(chrono_at))
+                .or_else(|| naive("%a, %d %b %Y %H:%M:%S GMT").map(naive_at))
+                .or_else(|| naive("%Y-%m-%d %H:%M:%S").map(naive_at))
+        })
+    });
+    let time = ArmDef::new(named("time", "description"), Prec::Nanos, || {
+        let iso = parse_borrowed::<2>(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3][offset_hour sign:mandatory]:[offset_minute]",
+        )
+        .unwrap();
+        let clf = parse_borrowed::<2>(
+            "[day]/[month repr:short]/[year]:[hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]",
+        )
+        .unwrap();
+        let http = parse_borrowed::<2>(
+            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT",
+        )
+        .unwrap();
+        let ymd = parse_borrowed::<2>("[year]-[month]-[day] [hour]:[minute]:[second]").unwrap();
+        call(move |text| {
+            let naive = |items: &[_]| {
+                PrimitiveDateTime::parse(text, items)
+                    .ok()
+                    .map(|p| time_at(p.assume_utc()))
+            };
+            OffsetDateTime::parse(text, &iso[..])
+                .ok()
+                .map(time_at)
+                .or_else(|| OffsetDateTime::parse(text, &clf[..]).ok().map(time_at))
+                .or_else(|| naive(&http))
+                .or_else(|| naive(&ymd))
+        })
+    });
+    vec![any, jiff, chrono, time]
+}
+
+/// The rows whose stamps every reader takes.
+fn valid_rows() -> Vec<Row> {
+    use name::{
+        ANY_AFTER_3, CLF, EPOCH_MS, EPOCH_S, HTTP_DATE, ISO_OFFSET, ISO_Z, JAVA_Z, SPLUNK_N,
+        SYSLOG, YMD_HMS_SYDNEY, YMD_HMS_UTC, ZONE_IGNORED, ZONE_ROTATING,
+    };
+    vec![
+        row(
+            ISO_OFFSET,
+            "Iso(IsoProfile::GROK)",
+            samples::ISO_OFFSET,
+            ref_iso,
+            iso_arms(),
+        ),
+        row(
+            ISO_Z,
+            "Iso(IsoProfile::GROK)",
+            samples::ISO_Z,
+            ref_iso,
+            iso_arms(),
+        ),
+        row(
+            YMD_HMS_UTC,
+            "Java pattern, and the strptime Jiff dialect",
+            samples::YMD_HMS,
+            ref_ymd,
+            ymd_arms(None),
+        ),
+        row(
+            YMD_HMS_SYDNEY,
+            "Java pattern with TimeDefaults.zone Australia/Sydney, and the strptime Jiff dialect",
+            samples::YMD_HMS,
+            ref_sydney,
+            ymd_arms(Some("Australia/Sydney")),
+        ),
+        row(
+            SYSLOG,
+            "TimeFormat::Syslog, and the Java pattern `MMM [ ]d HH:mm:ss`, with TimeDefaults.year",
+            samples::SYSLOG,
+            ref_syslog,
+            syslog_arms(),
+        ),
+        row(
+            CLF,
+            "TimeFormat::HttpDate, and the strptime Jiff dialect",
+            samples::CLF,
+            ref_clf,
+            clf_arms(),
+        ),
+        row(
+            HTTP_DATE,
+            "TimeFormat::Rfc2822, on the IMF-fixdate text an HTTP header carries",
+            samples::HTTP_DATE,
+            ref_rfc2822,
+            rfc2822_arms(true),
+        ),
+        row(
+            EPOCH_S,
+            "TimeFormat::Epoch(EpochUnit::Seconds)",
+            samples::EPOCH_S,
+            ref_epoch_s,
+            epoch_arms(false),
+        ),
+        row(
+            EPOCH_MS,
+            "TimeFormat::Epoch(EpochUnit::Millis)",
+            samples::EPOCH_MS,
+            ref_epoch_ms,
+            epoch_arms(true),
+        ),
+        row(
+            SPLUNK_N,
+            "strptime PercentN dialect, `%Y-%m-%dT%H:%M:%S.%3NZ`",
+            samples::SPLUNK_N,
+            ref_splunk,
+            vec![
+                grippo(
+                    "grippo-percent-n",
+                    TimeFormat::strptime(StrptimeDialect::PercentN, "%Y-%m-%dT%H:%M:%S.%3NZ")
+                        .unwrap(),
+                    TimeDefaults::default(),
+                ),
+                jiff_strtime("%Y-%m-%dT%H:%M:%S.%3fZ", None),
+                chrono_naive("%Y-%m-%dT%H:%M:%S%.3fZ", None),
+                chrono_pre_parsed("%Y-%m-%dT%H:%M:%S%.3fZ", None),
+                time_description(
+                    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z",
+                ),
+                speedate(),
+            ],
+        ),
+        row(
+            JAVA_Z,
+            "Java pattern `yyyy-MM-dd HH:mm:ss z`",
+            samples::JAVA_Z,
+            ref_java_z,
+            vec![grippo(
+                "grippo-java",
+                java("yyyy-MM-dd HH:mm:ss z"),
+                TimeDefaults::default(),
+            )],
+        ),
+        row(
+            ZONE_ROTATING,
+            "Java pattern, a TimeDefaults.zone built for each record from TimeZone::get or TimeZone::fixed",
+            samples::YMD_HMS,
+            ref_rotating,
+            vec![
+                grippo_zoned("grippo-java", java("yyyy-MM-dd HH:mm:ss")),
+                jiff_rotating(),
+                chrono_rotating(),
+            ],
+        ),
+        row(
+            ZONE_IGNORED,
+            "Iso(IsoProfile::GROK), a TimeDefaults.zone built for each record that the offset in the text overrides",
+            samples::ISO_OFFSET,
+            ref_iso,
+            vec![
+                grippo_zoned("grippo-iso-grok", TimeFormat::Iso(IsoProfile::GROK)),
+                jiff_ignored(),
+                chrono_ignored(),
+            ],
+        ),
+        row(
+            ANY_AFTER_3,
+            "parse_any over four Java patterns, the fourth reads the text",
+            samples::YMD_HMS,
+            ref_ymd,
+            any_arms(),
+        ),
+    ]
+}
+
+/// The rows that read a number a record holds, as `parse_value` reads it. The samples are the
+/// epoch rows' own, as numbers, and the text a reader that takes text is given is the digits the
+/// number prints.
+fn typed_rows() -> Vec<Row> {
+    use name::{EPOCH_FLOAT, EPOCH_INT};
+    let seconds = |ms: &str| ms.parse::<f64>().map_or(0.0, |ms| ms / 1000.0);
+    let ints = leak(
+        samples::EPOCH_S
+            .iter()
+            .map(|s| s.parse().unwrap_or_default())
+            .collect(),
+    );
+    let floats = leak(samples::EPOCH_MS.iter().map(|s| seconds(s)).collect());
+    let float_text = derived(samples::EPOCH_MS, |_, s| format!("{}", seconds(s)));
+    vec![
+        row(
+            EPOCH_INT,
+            "parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Int",
+            samples::EPOCH_S,
+            ref_epoch_s,
+            int_arms(ints),
+        ),
+        row(
+            EPOCH_FLOAT,
+            "parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Float",
+            float_text,
+            ref_epoch_float,
+            float_arms(floats),
+        ),
+    ]
+}
+
+/// The rows whose stamps are shaped like a real one and name a day no month has, which every
+/// reader refuses.
+fn invalid_rows() -> Vec<Row> {
+    use name::{INVALID_CLF, INVALID_HTTP_DATE, INVALID_ISO, INVALID_SYSLOG, INVALID_YMD_HMS};
+    let absent = |k: usize| ABSENT_DAYS[k % ABSENT_DAYS.len()];
+    let iso = derived(
+        &[&samples::ISO_OFFSET[..12], &samples::ISO_Z[..12]].concat(),
+        |k, s| format!("2026-{}-{}{}", absent(k).0, absent(k).2, &s[10..]),
+    );
+    let ymd = derived(samples::YMD_HMS, |k, s| {
+        format!("2026-{}-{}{}", absent(k).0, absent(k).2, &s[10..])
+    });
+    // Feb 29 is left out of the yearless stamps, where a leap year can supply it.
+    let syslog = derived(samples::SYSLOG, |k, s| {
+        let (_, month, day) = absent(k % 5 + 1);
+        format!("{month} {day}{}", &s[6..])
+    });
+    let clf = derived(samples::CLF, |k, s| {
+        let (_, month, day) = absent(k);
+        format!("{day}/{month}/2026{}", &s[11..])
+    });
+    let http_date = derived(samples::HTTP_DATE, |k, s| {
+        let (_, month, day) = absent(k);
+        format!("{}{day} {month} 2026{}", &s[..5], &s[16..])
+    });
+    vec![
+        rejecting(INVALID_ISO, "Iso(IsoProfile::GROK)", iso, iso_arms()),
+        rejecting(INVALID_YMD_HMS, "Java pattern", ymd, ymd_arms(None)),
+        rejecting(
+            INVALID_SYSLOG,
+            "TimeFormat::Syslog, and the Java pattern",
+            syslog,
+            syslog_arms(),
+        ),
+        rejecting(INVALID_CLF, "TimeFormat::HttpDate", clf, clf_arms()),
+        rejecting(
+            INVALID_HTTP_DATE,
+            "TimeFormat::Rfc2822",
+            http_date,
+            rfc2822_arms(true),
+        ),
+    ]
+}
+
+/// Every row, with its arms and, where the consumer's reader takes the text, its `hand` arm.
+pub fn rows() -> Vec<Row> {
+    let mut rows = valid_rows();
+    rows.extend(typed_rows());
+    rows.extend(invalid_rows());
+    for row in &mut rows {
+        if let Some(arm) = hand::arm_for(row.name) {
+            row.arms.push(arm);
+        }
+    }
+    rows
+}
+
+// ---- The agreement check.
+
+/// An arm's answer as an instant in nanoseconds, or none.
+fn instant(out: Option<Out>) -> Option<i128> {
+    match out? {
+        Out::At(seconds, nanos) => Some(i128::from(seconds) * 1_000_000_000 + i128::from(nanos)),
+        Out::Text(text) => text.parse::<Timestamp>().ok().map(Timestamp::as_nanosecond),
+    }
+}
+
+/// An arm's answer folded to a number, so a counted call can't be dropped.
+pub fn digest(out: Option<Out>) -> u64 {
+    match out {
+        Some(Out::At(seconds, nanos)) => seconds.cast_unsigned() ^ u64::from(nanos.cast_unsigned()),
+        Some(Out::Text(text)) => text.len() as u64,
+        None => 0,
+    }
+}
+
+/// An arm that gave a different answer than the reference, and the first samples it differed on.
+pub struct Disagreement {
+    pub arm: String,
+    pub count: usize,
+    pub first: Vec<String>,
+}
+
+/// Each arm of `row` against jiff, on every sample, in the unit the arm holds. The reference
+/// itself has to read every sample of a row, and none of a rejecting one.
+pub fn disagreements(row: &Row) -> Vec<Disagreement> {
+    let mut found: Vec<Disagreement> = Vec::new();
+    let mut calls: Vec<(Call, Prec, Disagreement)> = row
+        .arms
+        .iter()
+        .map(|arm| {
+            let blank = Disagreement {
+                arm: arm.name.clone(),
+                count: 0,
+                first: Vec::new(),
+            };
+            (arm.make(), arm.prec, blank)
+        })
+        .collect();
+    let mut reference = Disagreement {
+        arm: "the jiff reference".to_owned(),
+        count: 0,
+        first: Vec::new(),
+    };
+    for (i, sample) in row.samples.iter().enumerate() {
+        let want = (row.reference)(sample, i).map(Timestamp::as_nanosecond);
+        if want.is_some() == row.rejects {
+            reference.count += 1;
+            reference.first.push(format!("{sample:?} gave {want:?}"));
+        }
+        for (call, prec, bad) in &mut calls {
+            let got = instant(call(sample, i));
+            let unit = prec.unit();
+            if want.map(|n| n.div_euclid(unit)) != got.map(|n| n.div_euclid(unit)) {
+                bad.count += 1;
+                if bad.first.len() < 2 {
+                    bad.first
+                        .push(format!("{sample:?} want {want:?} got {got:?}"));
+                }
+            }
+        }
+    }
+    found.extend(Some(reference).filter(|d| d.count > 0));
+    found.extend(
+        calls
+            .into_iter()
+            .map(|(_, _, bad)| bad)
+            .filter(|d| d.count > 0),
+    );
+    found
+}
+
+/// Holds every arm of `row` to the reference before anything is timed.
+pub fn assert_row(row: &Row) {
+    let bad: Vec<String> = disagreements(row)
+        .iter()
+        .map(|d| {
+            format!(
+                "{} disagrees on {} of {} samples, such as {:?}",
+                d.arm,
+                d.count,
+                row.samples.len(),
+                d.first
+            )
+        })
+        .collect();
+    assert!(bad.is_empty(), "row {}: {}", row.name, bad.join(" and "));
+}
+
+/// Prints each row, its reader and each arm's agreement, and returns whether every arm agreed.
+pub fn report(rows: &[Row]) -> bool {
+    let mut clean = true;
+    for row in rows {
+        println!(
+            "{}\t{} samples\t{}",
+            row.name,
+            row.samples.len(),
+            row.reader
+        );
+        let bad = disagreements(row);
+        for arm in &row.arms {
+            match bad.iter().find(|d| d.arm == arm.name) {
+                Some(d) => println!("\t{}\tDISAGREES on {}\t{:?}", arm.name, d.count, d.first),
+                None => println!("\t{}\tagrees", arm.name),
+            }
+        }
+        if let Some(d) = bad.iter().find(|d| d.arm == "the jiff reference") {
+            println!("\tthe jiff reference\tFAILS on {}\t{:?}", d.count, d.first);
+        }
+        clean &= bad.is_empty();
+    }
+    clean
+}
