@@ -37,7 +37,7 @@ impl Classify for ResolveError {
     fn class(&self) -> ErrorClass {
         match self {
             Self::Unknown(_) | Self::NotRegistered(_) => ErrorClass::Missing,
-            Self::FeatureOff { .. } => ErrorClass::Refused,
+            Self::FeatureOff { .. } | Self::Undetectable(_) => ErrorClass::Refused,
             Self::BadName(_) | Self::DottedInstance(_) | Self::Settings { .. } => {
                 ErrorClass::Malformed
             }
@@ -122,6 +122,7 @@ mod tests {
                 },
                 ErrorClass::Refused,
             ),
+            (ResolveError::Undetectable("x".into()), ErrorClass::Refused),
             (ResolveError::BadName("X".into()), ErrorClass::Malformed),
             (
                 ResolveError::DottedInstance("x:a.b".into()),

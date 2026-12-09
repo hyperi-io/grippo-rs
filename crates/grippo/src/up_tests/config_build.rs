@@ -663,18 +663,123 @@ fn a_factory_over_a_candidate_must_build_it_under_its_name() {
         })
     });
     let renames: Factory = Arc::new(|_, settings| Formats::stock().resolve("leef", settings));
-    for (why, factory) in [("needs settings", refuses), ("builds leef", renames)] {
+    let hidden: Factory = Arc::new(|_, _| Ok(Arc::new(idle("cef")) as Arc<dyn Parser>));
+    for (why, factory) in [
+        ("needs settings", refuses),
+        ("builds leef", renames),
+        ("auto can't detect it", hidden),
+    ] {
         let mut formats = Formats::stock();
         let err = formats.register_factory("cef", factory).unwrap_err();
+        let hides = why.starts_with("auto");
         assert!(
-            matches!(err, ResolveError::Settings { .. }),
+            match &err {
+                ResolveError::Undetectable(name) => hides && name == "cef",
+                ResolveError::Settings { .. } => !hides,
+                _ => false,
+            },
             "{why}: {err:?}"
         );
         assert!(
-            formats.candidates().iter().any(|p| p.name() == "cef"),
+            formats
+                .candidates()
+                .iter()
+                .any(|p| p.name() == "cef" && p.detectable()),
             "{why}: stock cef stays a candidate"
         );
     }
+}
+
+/// `auto` never loses a format it detects to one it can't, from either
+/// registry, and a name it never detected takes any parser.
+#[test]
+fn a_parser_auto_cant_detect_never_replaces_one_it_does() {
+    let mut parsers = crate::parse::Parsers::new();
+    crate::sub::formats::format::register_stock(&mut parsers).unwrap();
+    let mut formats = Formats::stock();
+    let replace = [
+        parsers.register(Arc::new(idle("cef"))),
+        formats.register(Arc::new(idle("cef"))),
+    ];
+    for err in replace {
+        assert!(
+            matches!(&err, Err(ResolveError::Undetectable(n)) if n == "cef"),
+            "{err:?}"
+        );
+    }
+    for _ in 0..2 {
+        parsers.register(Arc::new(idle("idle"))).unwrap();
+        formats.register(Arc::new(idle("idle"))).unwrap();
+    }
+}
+
+/// Settings that build a candidate `auto` detects into one it can't fail the
+/// compile, as registering that parser would.
+#[test]
+fn settings_that_hide_a_candidate_fail_the_compile() {
+    let factory: Factory = Arc::new(|name, settings| match settings {
+        None => Formats::stock().resolve(name, None),
+        Some(_) => Ok(Arc::new(idle("cef")) as Arc<dyn Parser>),
+    });
+    let mut formats = Formats::stock();
+    formats.register_factory("cef", factory).unwrap();
+    for chain in ["cef > auto", "auto"] {
+        let mut config = ParseConfig::from_chain(chain).unwrap();
+        config.settings.insert("cef".into(), json!({}));
+        let err = ParsePlan::compile(&config, &formats).unwrap_err();
+        assert!(
+            matches!(&err, PlanError::Undetectable { name } if name == "cef"),
+            "{chain}: {err:?}"
+        );
+    }
+}
+
+/// A candidate a hop builds hidden from `auto` is detected as the variant the
+/// plan's settings or a later hop build, though the hidden one is first, with
+/// or without an explicit candidate list.
+#[test]
+fn a_detectable_variant_of_a_candidate_keeps_the_compile() {
+    let factory: Factory = Arc::new(|name, settings| match settings {
+        Some(s) if s["hidden"] == true => Ok(Arc::new(idle("cef")) as Arc<dyn Parser>),
+        _ => Formats::stock().resolve(name, None),
+    });
+    let mut formats = Formats::stock();
+    formats.register_factory("cef", factory).unwrap();
+    for (what, chain, hop) in [
+        ("plan", "cef > auto", None),
+        ("later hop", "cef > cef > auto", Some(1)),
+    ] {
+        let mut config = ParseConfig::from_chain(chain).unwrap();
+        config.chain.0[0]
+            .settings
+            .insert("cef".into(), json!({ "hidden": true }));
+        match hop {
+            Some(i) => {
+                config.chain.0[i].settings.insert("cef".into(), json!({}));
+                // Stock cef hands no body on, so `auto` reads a field.
+                config.chain.0[i + 1].field = Some("msg".into());
+            }
+            None => {
+                config.settings.insert("cef".into(), json!({}));
+            }
+        }
+        for list in [None, Some(vec!["cef".to_owned()])] {
+            config.candidates = list;
+            let compiled = ParsePlan::compile(&config, &formats);
+            assert!(
+                compiled.is_ok(),
+                "{what} {:?}: {:?}",
+                config.candidates,
+                compiled.err()
+            );
+        }
+    }
+}
+
+/// A parser named `name` whose signature has no literal, so `auto` can't
+/// detect it.
+fn idle(name: &'static str) -> Idle {
+    Idle(name, Signature::builder().build().unwrap())
 }
 
 #[cfg(feature = "format-xml")]

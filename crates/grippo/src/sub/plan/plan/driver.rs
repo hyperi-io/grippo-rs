@@ -30,7 +30,7 @@ use crate::sub::core::path::canonical;
 use crate::sub::framing::frame::{Frame, FrameError, FrameState, FramingConfigError, FramingPlan};
 use crate::sub::parser::parse::{
     Counter, FieldSink, ParseError, Parsed, Parser, ParserCounts, Resolve, ResolveError, SinkMark,
-    counter, valid_parser_name,
+    counter, detects, valid_parser_name,
 };
 use crate::sub::signature::signature::{SignatureError, SignatureScratch, SignatureSet};
 
@@ -62,7 +62,8 @@ pub enum PlanError {
         /// The settings key.
         key: String,
     },
-    /// A name in `candidates` whose parser `auto` can't detect.
+    /// A name in `candidates` whose parser `auto` can't detect, or settings
+    /// that build a candidate `auto` detects into one it can't.
     #[error("candidate {name:?} can't be detected: it has no signature to scan for")]
     Undetectable {
         /// The name.
@@ -537,10 +538,15 @@ impl<'r> Builder<'r> {
         let mut ids = Vec::new();
         if let Some(list) = list {
             for name in list {
-                let id = self.configured(name)?;
-                if !detects(self.parsers[id].as_ref()) {
+                let first = self.configured(name)?;
+                let found = if detects(self.parsers[first].as_ref()) {
+                    Some(first)
+                } else {
+                    self.detectable_variant(name)
+                };
+                let Some(id) = found else {
                     return Err(PlanError::Undetectable { name: name.clone() });
-                }
+                };
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
@@ -573,6 +579,12 @@ impl<'r> Builder<'r> {
                 .filter(|&id| self.built_with[id].is_some())
                 .or_else(|| (0..self.parsers.len()).find(|&id| Arc::ptr_eq(&self.parsers[id], &p)));
             let id = if let Some(id) = kept {
+                if detects(p.as_ref())
+                    && !detects(self.parsers[id].as_ref())
+                    && self.detectable_variant(&name).is_none()
+                {
+                    return Err(PlanError::Undetectable { name });
+                }
                 id
             } else if detects(p.as_ref()) {
                 self.push(&name, p, None)
@@ -584,6 +596,16 @@ impl<'r> Builder<'r> {
             }
         }
         Ok(ids)
+    }
+
+    /// The first parser configured as `name`, under the plan's settings or
+    /// any hop's, that `auto` detects.
+    fn detectable_variant(&self, name: &str) -> Option<usize> {
+        (0..self.parsers.len()).find(|&id| {
+            self.names[id] == name
+                && self.built_with[id].is_some()
+                && detects(self.parsers[id].as_ref())
+        })
     }
 
     /// The parser named `name` with the plan's settings for it, or the one a
@@ -667,12 +689,6 @@ impl<'r> Builder<'r> {
             after_auto: false,
         })
     }
-}
-
-/// Whether `auto` can pick `parser`: it says it's detectable, and its
-/// signature has a literal to scan for.
-fn detects(parser: &dyn Parser) -> bool {
-    parser.detectable() && !parser.signature().is_literal_free()
 }
 
 /// The most `max_depth` a plan takes: a counter is made for each level of

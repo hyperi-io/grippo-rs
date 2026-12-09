@@ -361,7 +361,7 @@ That holds the driver's work proportional to the record, for parsers and signatu
 - With settings, a name is built by the factory its format holds when the plan compiles. A stock instance such as `charset:windows-1252` is a ready parser only when it has no settings.
 - `grok`, `dissect`, `protobuf` and `otlp` can't build without settings, and nor can a bare `charset`, which has no code page. The compile says so.
 - `formats()` lists every format name held, sorted, those that build only from settings included.
-- `register(parser)` adds a parser under its name, and `register_factory(format, factory)` builds a format from settings. Either replaces a stock one of the same name.
+- `register(parser)` adds a parser under its name, and `register_factory(format, factory)` builds a format from settings. Either replaces a stock one of the same name, except that a parser `auto` can't detect never replaces one it does: that's `ResolveError::Undetectable`.
 
 Each format's settings are a serde type in its module of `grippo::format`, `grippo::grok` or `grippo::decode`, with `from_config` or a constructor that takes it. Every one has `Default`, refuses a key it doesn't know, and derives a JSON Schema under `schemars`.
 

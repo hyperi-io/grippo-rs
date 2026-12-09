@@ -492,6 +492,12 @@ pub fn format_of(name: &str) -> &str {
     name.split_once(':').map_or(name, |(format, _)| format)
 }
 
+/// Whether `auto` can pick `parser`: it says it's detectable, and its
+/// signature has a literal to scan for.
+pub(crate) fn detects(parser: &dyn Parser) -> bool {
+    parser.detectable() && !parser.signature().is_literal_free()
+}
+
 /// `at` widened over its quotes, when a byte `quote` accepts sits on each
 /// side of it and both are the same.
 #[doc(hidden)]
@@ -529,6 +535,10 @@ pub enum ResolveError {
     /// prefixes.
     #[error("parser name {0:?}: an instance name has no `.`, as it prefixes field paths")]
     DottedInstance(String),
+    /// A parser `auto` can't detect, registered in place of one it detects,
+    /// so `auto` would drop the format without a word.
+    #[error("parser {0:?}: auto detects the one it replaces and can't detect this one")]
+    Undetectable(String),
     /// The settings do not fit the parser.
     #[error("parser {name:?}: {reason}")]
     Settings {
@@ -614,11 +624,20 @@ impl Parsers {
     /// # Errors
     ///
     /// [`ResolveError::BadName`] or [`ResolveError::DottedInstance`] when the
-    /// name breaks [`valid_parser_name`].
+    /// name breaks [`valid_parser_name`]. [`ResolveError::Undetectable`] when
+    /// `auto` detects the parser it replaces and can't detect `parser`.
     pub fn register(&mut self, parser: Arc<dyn Parser>) -> Result<(), ResolveError> {
         let name = parser.name().to_owned();
         if !valid_parser_name(&name) {
             return Err(ResolveError::bad_name(&name));
+        }
+        if self
+            .by_name
+            .get(&name)
+            .is_some_and(|old| detects(old.as_ref()))
+            && !detects(parser.as_ref())
+        {
+            return Err(ResolveError::Undetectable(name));
         }
         if let Some(old) = self.by_name.insert(name, Arc::clone(&parser)) {
             self.order.retain(|p| !Arc::ptr_eq(p, &old));
