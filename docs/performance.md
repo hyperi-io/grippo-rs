@@ -835,6 +835,8 @@ The tables are from a 32-core x86_64 build host, on 2 Dec 2026. The build is the
 
 `--control` builds the tree a second time and reads it against the first. They must agree within the spread, or 0.01% where the repeats agree exactly, or the run is void.
 
+A change is read with `--base REV`, which builds REV and then the working tree in one worktree and reads the tree against REV. The same code built in another directory doesn't count the same: `instr_scrub`'s fields-clean moved 0.43% between the worktree and a copy of it on 9 Dec 2026. A copy can also reuse an earlier copy's build, paths compiled into it included. A count `perf` scaled from part of a run voids the run. A hybrid CPU does that when a run moves between core types, so pin it there with `--pin`.
+
 | Workload | Largest change | The spread it was read against |
 | --- | --- | --- |
 | W1 | 0.020% | 0.060% |
