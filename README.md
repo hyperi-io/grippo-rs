@@ -5,17 +5,19 @@ Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than th
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)
 [![Crates.io](https://img.shields.io/crates/v/grippo?logo=rust)](https://crates.io/crates/grippo)
-[![Rust Version](https://img.shields.io/crates/msrv/grippo?logo=rust)](Cargo.toml)
+[![Rust Version](https://img.shields.io/crates/msrv/grippo?logo=rust)](https://github.com/hyperi-io/grippo-rs/blob/main/Cargo.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
 <!-- BADGES:END -->
 
 grippo is a Rust library for parsing, matching, filtering and scrubbing data from any source: logs, events, JSON, XML, or a format you compose yourself. It tells you how each rule will run before you run it.
 
-grippo is a port of the parser optimisation code in HyperI's dfe-transform-elastic, and of three years of lessons learned building it. [docs/origins.md](docs/origins.md) has the approach and why it was mostly hand built.
+grippo is a consolidation and port of the parser optimisation code from HyperI's dfe-transform-elastic and other dfe components and the lessons learned building it. [docs/origins.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/origins.md) has the approach and why.
 
 ## Primitives, and what they cost
 
-grippo is built from typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp, a run of non-space. Each matches one thing and nothing else, so it doesn't carry a general engine's machinery.
+grippo is built from typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp, a run of non-space. Each matches one thing and nothing else, so it doesn't carry the cost of a general engine's machinery.
+
+Rust's regex crate is already pretty good. But purpose-built code usually beats general-purpose code. So grippo breaks a pattern down level by level (the format, each field, each sub-pattern), rewrites each piece as a primitive and hands what's left (if anything) to the regex crate.
 
 Compose them. `compose` joins primitives into a parser with no pattern text:
 
@@ -34,7 +36,7 @@ That's the route to take for a new format. A composed parser runs on the same st
 
 Every matcher and parser reports a worst-case tier: `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` or `Backtracking`, cheapest first. Most also report a cost in ns, measured on our bench host. A build can reject any pattern below the tier you set, so a slow rule fails when it loads.
 
-[docs/compose.md](docs/compose.md) has the parts, and [docs/field.md](docs/field.md) the scanners.
+[docs/compose.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/compose.md) has the parts, and [docs/field.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/field.md) the scanners.
 
 ## Grok and regex
 
@@ -121,7 +123,7 @@ flowchart LR
   %% merrow:end
 ```
 
-*Figure 1. L4 Detail -- Where a pattern runs.* Up: [L3 Components -- grippo](docs/architecture.md).
+*Figure 1. L4 Detail -- Where a pattern runs.* Up: [L3 Components -- grippo](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md).
 
 - `strmatch` takes a regex or a glob, and answers one that is a byte, a literal or a fixed list of literals with a byte scan, a literal search or one literal-set automaton. No regex engine runs unless you ask for groups, and then only on a hit.
 - `grok` lowers a grok pattern or a plain regex onto the `field` scanners. A pattern with no `%{...}` is a regex, and its named groups are the fields. `%{IPV4}`, `%{TIMESTAMP_ISO8601}`, `\d+`, `[^ ]+` and the rest each run on a scanner exact to the regex. `grok!` compiles a fixed pattern into calls to them when your crate builds, with the `macros` feature and `grippo-macros` added beside `grippo`.
@@ -139,7 +141,7 @@ Compiled stock grok patterns on our bench host (28 Nov 2026), against a DFA in f
 
 PCRE2-JIT alone is quicker on a hit, but a line that fails late costs it 3.8 us, which is why it gets a DFA in front. Measure on your own lines before you plan capacity.
 
-[docs/grok.md](docs/grok.md) and [docs/strmatch.md](docs/strmatch.md) have the detail. [docs/performance.md](docs/performance.md) has the method, the misses and the firewall line.
+[docs/grok.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) and [docs/strmatch.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) have the detail. [docs/performance.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md) has the method, the misses and the firewall line.
 
 ## Formats and nesting
 
@@ -178,7 +180,7 @@ Build the plan once per source. The parsers you name are the ones that run, and 
 | `auto*` | Detect the record, then every body and value below it |
 | `ndjson > field("event"):cef` | JSON, then the value it wrote as `event`, as CEF |
 
-[docs/parse.md](docs/parse.md) has chains and sinks, [docs/formats.md](docs/formats.md) each format, and [docs/xml.md](docs/xml.md) XML to JSON records as the bytes arrive.
+[docs/parse.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/parse.md) has chains and sinks, [docs/formats.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/formats.md) each format, and [docs/xml.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/xml.md) XML to JSON records as the bytes arrive.
 
 ## CEL filters
 
@@ -191,13 +193,13 @@ let p = Program::compile(r#"event.dns.type == "query" || event.dns.type == "answ
 assert_eq!(p.eval(br#"{"event":{"dns":{"type":"answer"}}}"#), Outcome::True);
 ```
 
-Lowered filters run 48 to 158 times as fast as cel 0.16.1's interpreter on small records (6 Dec 2026). A filter outside the subset is refused when it compiles. [docs/expr.md](docs/expr.md) has the subset and the figures. With the `expr-cel` feature, grippo runs a refused filter on cel-rust itself, so you don't need a second interpreter ([docs/cel-fallback.md](docs/cel-fallback.md)).
+Lowered filters run 48 to 158 times as fast as cel 0.16.1's interpreter on small records (6 Dec 2026). A filter outside the subset is refused when it compiles. [docs/expr.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) has the subset and the figures. With the `expr-cel` feature, grippo runs a refused filter on cel-rust itself, so you don't need a second interpreter ([docs/cel-fallback.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/cel-fallback.md)).
 
 ## Scrub
 
 `scrub` finds secrets, credentials and PII, and masks or hashes each. Secrets use gitleaks' rules plus your own, and credentials are found by field name and in `key=value` text. PII is email addresses, card numbers, IBANs and phone numbers (with `scrub-phone`), each confirmed by its own check such as Luhn. It works on any record grippo reads, through every stock layer or the one you scope it to, and writes each masked value back into its layer, escaped for that format. A find inside a decoded layer is an error.
 
-You get the record back rewritten in place, or as a new copy when anything changed, and a report counting finds by rule that never holds a value. Build one `Scrubber` and share it across threads. [docs/scrub.md](docs/scrub.md) has the rules, the scope and the report.
+You get the record back rewritten in place, or as a new copy when anything changed, and a report counting finds by rule that never holds a value. Build one `Scrubber` and share it across threads. [docs/scrub.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/scrub.md) has the rules, the scope and the report.
 
 ## Build it right or it runs slow
 
@@ -218,23 +220,23 @@ codegen-units = 1
 - Then a profile-guided build (PGO), and BOLT on top. PGO alone took 8-28% off grok parsing. PGO and BOLT together took 300 JSON lines from 321 to 269 us (28 Nov 2026).
 - v3 needs Haswell (2013), Excavator (2015) or newer. On an older CPU the binary crashes with SIGILL.
 
-[docs/build-optimisation.md](docs/build-optimisation.md) has the full recipe.
+[docs/build-optimisation.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/build-optimisation.md) has the full recipe.
 
 ## Documentation
 
 - API reference: <https://docs.rs/grippo>
-- [docs/architecture.md](docs/architecture.md): the parts, the crates and how a record moves through them. [docs/upgrading.md](docs/upgrading.md) has what changed in 0.4.
-- [docs/record.md](docs/record.md): the record a filter or scrub reads, from JSON, text, XML or parser fields.
-- [docs/async.md](docs/async.md): threads, tokio, what to share, and `grippo::tokio` for a big record or a build.
-- [docs/testing.md](docs/testing.md): the real-world corpus every test runs over, and how to add a source.
+- [docs/architecture.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md): the parts, the crates and how a record moves through them. [docs/upgrading.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md) has what changed in 0.4.
+- [docs/record.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/record.md): the record a filter or scrub reads, from JSON, text, XML or parser fields.
+- [docs/async.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/async.md): threads, tokio, what to share, and `grippo::tokio` for a big record or a build.
+- [docs/testing.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/testing.md): the real-world corpus every test runs over, and how to add a source.
 
-The default features are `strmatch` and `parse`, and [docs/feature-flags.md](docs/feature-flags.md) lists the rest.
+The default features are `strmatch` and `parse`, and [docs/feature-flags.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/feature-flags.md) lists the rest.
 
 ## Help, contributing and licence
 
-A bug or a question goes in an [issue](https://github.com/hyperi-io/grippo-rs/issues). [CONTRIBUTING.md](CONTRIBUTING.md) has the commands that test a change. Security reports follow [SECURITY.md](SECURITY.md).
+A bug or a question goes in an [issue](https://github.com/hyperi-io/grippo-rs/issues). [CONTRIBUTING.md](https://github.com/hyperi-io/grippo-rs/blob/main/CONTRIBUTING.md) has the commands that test a change. Security reports follow [SECURITY.md](https://github.com/hyperi-io/grippo-rs/blob/main/SECURITY.md).
 
-[Apache-2.0](LICENSE). Third-party attributions are in [NOTICE](NOTICE).
+[Apache-2.0](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE). Third-party attributions are in [NOTICE](https://github.com/hyperi-io/grippo-rs/blob/main/NOTICE).
 
 ---
 
