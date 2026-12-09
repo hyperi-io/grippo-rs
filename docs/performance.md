@@ -1127,7 +1127,7 @@ The arms that need what the foundation work adds aren't here: the same calls thr
 
 ## Timestamps against the crates
 
-A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 21 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The host is `desktop-derek`, a shared build host (9 Dec 2026, grippo at 6c25a686 with the bench added). The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
+A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 21 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The host is a shared x86-64 build host (9 Dec 2026, grippo at 6c25a686 with the bench added). The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
 
 Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0.10.4, time 0.3.55, speedate 0.18.0 and httpdate 1.0.3. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp, and an arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm and the hand reader are held to the millisecond.
 

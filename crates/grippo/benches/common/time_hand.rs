@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! dfe-transform-elastic's `date_formats.rs` as it stands: `parse_date` and what it calls.
+//! A production log pipeline's hand-written date reader: `parse_date` and what it calls.
 //! Only imports and the lint allowance differ. Its figure includes rendering, as `parse_date`
 //! writes the instant as text. Delete this file and the `hand` lines of `time_rows.rs` to take
 //! the arm out.
@@ -80,7 +80,7 @@ pub fn parse_date_out(
         .find_map(|format| parse_one(input, format, timezone))?;
 
     // The processor's OWN `timezone` is the output zone too, not just the
-    // parsing one: Elasticsearch formats the instant in it, so zscaler's
+    // parsing one: Elasticsearch formats the instant in it, so a pipeline's
     // `timezone: '{{{event.timezone}}}'` writes `+03:30` where rendering in
     // UTC writes `Z` an offset out. A zone the text named rather than the
     // processor still renders in UTC, which is what the corpus carries, and a
@@ -189,9 +189,8 @@ fn parse_one(input: &str, format: &str, timezone: Option<&str>) -> Option<DateTi
         // Elasticsearch's own names. A pipeline written against the ingest
         // node spells them that way and never says UNIX, so recognising only
         // the Beats spelling sent every such date down its on_failure path --
-        // sysdig's cspm stream failed all 10 of its events on one
-        // `epoch_second` field. 73 uses across 19 pipelines, splunk's alert
-        // stream alone holding 30.
+        // one stream failed all 10 of its events on one `epoch_second`
+        // field. 73 uses across 19 pipelines, one stream alone holding 30.
         "UNIX" | "epoch_second" => {
             let seconds = input.parse::<f64>().ok()?;
             #[allow(clippy::cast_possible_truncation)]
@@ -223,7 +222,7 @@ fn parse_one(input: &str, format: &str, timezone: Option<&str>) -> Option<DateTi
         // is `yyyy-MM-dd` and `basic_date` the same without separators, both
         // resolved to a `LocalDate` and stored at midnight UTC. Unnamed they
         // reach the Java translator, which reads every letter of `strict_date`
-        // as a pattern letter and matches nothing -- which cost sysdig's
+        // as a pattern letter and matches nothing -- which cost one pipeline's
         // vulnerability stream its disclosure and solution dates and every
         // processor behind them.
         "strict_date" | "date" => parse_java(input, "yyyy-MM-dd", timezone),
@@ -670,7 +669,7 @@ fn parse_java_exact_chrono(
     timezone: Option<&str>,
 ) -> Option<DateTime<FixedOffset>> {
     // The date processor resolves the date from its numeric fields and
-    // IGNORES a day name that disagrees -- zscaler's fixtures carry a "Tue"
+    // IGNORES a day name that disagrees -- one pipeline's fixtures carry a "Tue"
     // on a Wednesday and Elasticsearch parses them. chrono cross-checks and
     // rejects, so a LEADING day name is dropped from both sides; the
     // separators that follow it sit in both and keep the parse aligned.
@@ -1037,7 +1036,7 @@ fn resolve_zone(zone: &str) -> Option<ProcessorZone> {
         // `ZoneId.of` takes every zone tzdb ships, and CET, EET, MET and WET
         // are zones in their own right rather than `SHORT_IDS` aliases -- so
         // `ZoneId.of("CET")` succeeds where reading it as unknown failed the
-        // date and ran sophos's `on_failure`. Each carries summer-time rules,
+        // date and ran the pipeline's `on_failure`. Each carries summer-time rules,
         // so it stays a zone until an instant picks the offset.
         return trimmed.parse::<Tz>().ok().map(ProcessorZone::Named);
     }
@@ -1050,7 +1049,7 @@ fn zone_offset(zone: &str) -> Option<FixedOffset> {
     if matches!(zone, "UTC" | "GMT" | "Z" | "UT" | "Zulu") {
         return FixedOffset::east_opt(0);
     }
-    // `GMT+03:30` and `UTC-05:00` are Java zone ids, and zscaler's tunnel
+    // `GMT+03:30` and `UTC-05:00` are Java zone ids, and one pipeline's tunnel
     // events carry the first of them in `event.timezone`.
     for prefix in ["GMT", "UTC", "UT"] {
         if let Some(rest) = zone.strip_prefix(prefix)
