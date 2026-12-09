@@ -353,8 +353,8 @@ pub mod record {
 #[cfg(feature = "convert")]
 pub mod convert {
     pub use crate::sub::text::convert::{
-        ConvertError, IpText, Width, bool, float, int, ip, java, narrow, parse_bool, parse_float,
-        parse_int, parse_ip, truncate,
+        ConvertError, IntSyntax, IpText, Width, bool, float, int, ip, java, narrow, parse_bool,
+        parse_float, parse_int, parse_int_as, parse_ip, truncate,
     };
 }
 /// A host name split at its public suffix from the list psl compiles in:
@@ -362,11 +362,20 @@ pub mod convert {
 /// subdomain below that, each a span of the name as written.
 #[cfg(feature = "domain")]
 pub mod domain {
-    pub use crate::sub::text::domain::{Case, DomainSplit, SuffixKind, split};
+    pub use crate::sub::text::domain::{
+        Case, DomainRules, DomainSplit, NameIsSuffix, SuffixKind, TrailingDot, split, split_with,
+    };
+}
+/// The text of an HTML fragment with its markup removed.
+#[cfg(feature = "html")]
+pub mod html {
+    pub use crate::sub::text::html::strip_html;
 }
 /// URI references split into borrowed parts.
 #[cfg(feature = "uri")]
 pub mod uri {
+    #[cfg(feature = "uri-whatwg")]
+    pub use crate::sub::text::uri::whatwg;
     pub use crate::sub::text::uri::{UriRef, extension, java, percent, split};
 }
 /// A Windows command line split into arguments as the Microsoft C runtime

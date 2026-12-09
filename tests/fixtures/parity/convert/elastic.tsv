@@ -1,6 +1,6 @@
 # convert_value in dfe-transform-elastic (codegen_api.rs:692), Elasticsearch's convert processor, on a string field. Input: <type>:<field text>.
 # Columns: input, the consumer's output, source of the input, status (same: grippo agrees, gap: it doesn't).
-# Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case.
+# Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case. A float that is NaN or infinite is written !nan, !inf or !-inf, its value before JSON writes it as null.
 input	output	source	status	grippo
 long:-42	-42	vrl-0.35.0:parse_int.rs:test decimal	same	
 long:0b1001	!error	vrl-0.35.0:parse_int.rs:test binary	same	
@@ -334,7 +334,7 @@ long:00987DBF	!error	elastic-compat:claroty_ctd/asset/test-asset/input.ndjson	sa
 long:00B35FA5	!error	elastic-compat:claroty_ctd/asset/test-asset/input.ndjson	same	
 long:00BFC179	!error	elastic-compat:claroty_ctd/asset/test-asset/input.ndjson	same	
 long:0077BFDD	!error	elastic-compat:claroty_ctd/asset/test-asset/input.ndjson	same	
-long:48 	48	elastic-compat:claroty_ctd/event/test-event/input.ndjson	same	
+long:48 	48	elastic-compat:claroty_ctd/event/test-event/input.ndjson	gap	!error
 long:00172DC0	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
 long:000F75F0	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
 long:001D1DF9	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
@@ -379,7 +379,7 @@ long:00000000478fd92e	!error	elastic-compat:forgerock/idm_activity/test-idm-acti
 long:c2b54496f96d8bd518d1b95b3f91e25d7e5a3068	!error	elastic-compat:github/audit/test-organisation-audit-json/input.ndjson	same	
 long:06aeaa3b0aadacf9981f368e	!error	elastic-compat:gitlab/sidekiq/test-gitlab-sidekiq/input.ndjson	same	
 long:A00aaa0aa	!error	elastic-compat:google_workspace/admin/test-admin-gmail/input.ndjson	same	
-long:71 	71	elastic-compat:hadoop/namenode/test-namenode-metrics/input.ndjson	same	
+long:71 	71	elastic-compat:hadoop/namenode/test-namenode-metrics/input.ndjson	gap	!error
 long:7ef57b4d358abd21541f9c08f63a0b8fc4d306fc	!error	elastic-compat:jamf_compliance_reporter/log/test-pipeline-audit/input.ndjson	same	
 long:dfe8f43e8b8e71b8db37ce445ca3a3d6ac5663ed	!error	elastic-compat:jamf_compliance_reporter/log/test-pipeline-audit/input.ndjson	same	
 long:05ed42ef5e67e41ab135b8f24b59f7b42e9b324d	!error	elastic-compat:jamf_compliance_reporter/log/test-pipeline-audit/input.ndjson	same	
@@ -463,11 +463,11 @@ long:+42	42	edge	same
 long:09	9	edge	same	
 long:0x1F	31	edge	same	
 long:0X1F	!error	edge	same	
-long:-0x1F	!error	edge	same	
+long:-0x1F	!error	edge	gap	-31
 long:0x+1	1	edge	gap	!error
 long:0x-1	-1	edge	gap	!error
-long: 443 	443	edge	same	
-long:443 	443	edge	same	
+long: 443 	443	edge	gap	!error
+long:443 	443	edge	gap	!error
 long:9223372036854775807	9223372036854775807	edge	same	
 long:9223372036854775808	!error	edge	same	
 long:-9223372036854775808	-9223372036854775808	edge	same	
@@ -1137,8 +1137,8 @@ double:001D1DF9	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjso
 float:001D1DF9	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
 double:001B57F9	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
 float:001B57F9	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
-double:0019410D	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
-float:0019410D	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
+double:0019410D	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	gap	19410.0
+float:0019410D	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	gap	19410.0
 double:001252EE	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
 float:001252EE	!error	elastic-compat:claroty_xdome/alert/test-alert/input.ndjson	same	
 double:0032abba95117ec00ea9e80443ec4328	!error	elastic-compat:cloudflare/audit/test-audit/input.ndjson	same	
@@ -1379,22 +1379,26 @@ double:1.5	1.5	edge	same
 float:1.5	1.5	edge	same	
 double: 1.5 	1.5	edge	same	
 float: 1.5 	1.5	edge	same	
-double:NaN	null	edge	same	
-float:NaN	null	edge	same	
-double:Infinity	null	edge	same	
-float:Infinity	null	edge	same	
-double:inf	null	edge	same	
-float:inf	null	edge	same	
+double:NaN	!nan	edge	same	
+float:NaN	!nan	edge	same	
+double:Infinity	!inf	edge	same	
+float:Infinity	!inf	edge	same	
+double:-Infinity	!-inf	edge	same	
+float:-Infinity	!-inf	edge	same	
+double:inf	!inf	edge	gap	!error
+float:inf	!inf	edge	gap	!error
 double:-0.0	-0.0	edge	same	
 float:-0.0	-0.0	edge	same	
-double:1e400	null	edge	same	
-float:1e400	null	edge	same	
+double:1e400	!inf	edge	same	
+float:1e400	!inf	edge	same	
+double:-1e400	!-inf	edge	same	
+float:-1e400	!-inf	edge	same	
 double:0.1	0.1	edge	same	
 float:0.1	0.1	edge	same	
 double:3.4028235e38	3.4028235e+38	edge	same	
 float:3.4028235e38	3.4028235e+38	edge	same	
-double:1.5f	!error	edge	same	
-float:1.5f	!error	edge	same	
+double:1.5f	!error	edge	gap	1.5
+float:1.5f	!error	edge	gap	1.5
 double:0x1p3	!error	edge	same	
 float:0x1p3	!error	edge	same	
 double:.5	0.5	edge	same	
@@ -1403,7 +1407,7 @@ double:5.	5.0	edge	same
 float:5.	5.0	edge	same	
 boolean:true	true	elastic-compat:airlock_digital/agent/test-agent/input.ndjson	same	
 boolean:false	false	elastic-compat:atlassian_jira/audit/test-audit-cloud/input.ndjson	same	
-boolean: true	!error	elastic-compat:aws_bedrock/invocation/test-aws-bedrock/input.ndjson	gap	true
+boolean: true	!error	elastic-compat:aws_bedrock/invocation/test-aws-bedrock/input.ndjson	same	
 boolean:False	false	elastic-compat:axonius/application/test-application-settings/input.ndjson	same	
 boolean:True	true	elastic-compat:axonius/application/test-application-settings/input.ndjson	same	
 boolean:TRUE	true	elastic-compat:axonius/compute/test-compute/input.ndjson	same	
@@ -1531,10 +1535,17 @@ ip:common.concepts.shared.with	!error	elastic-compat:atlassian_jira/audit/test-a
 ip:jira.auditing.category.workflows	!error	elastic-compat:atlassian_jira/audit/test-audit-api/input.ndjson	same	
 ip:jira.auditing.workflow.created	!error	elastic-compat:atlassian_jira/audit/test-audit-api/input.ndjson	same	
 ip:jira.auditing.resolutions.created	!error	elastic-compat:atlassian_jira/audit/test-audit-api/input.ndjson	same	
-ip: 10.0.0.1 	"10.0.0.1"	edge	same	
-ip:fe80::1%eth0	!error	edge	same	
+ip: 10.0.0.1 	"10.0.0.1"	edge	gap	!error
+ip:fe80::1%eth0	!error	edge	gap	"fe80::1%eth0"
 ip:10.0.0.1%eth0	!error	edge	same	
 ip:[::1]	!error	edge	same	
 ip:010.1.1.1	!error	edge	same	
 ip:::ffff:1.2.3.4	"::ffff:1.2.3.4"	edge	same	
 ip:1.2.3	!error	edge	same	
+integer:2147483647	2147483647	edge	same	
+integer:2147483648	2147483648	edge	gap	!error
+integer:-2147483648	-2147483648	edge	same	
+integer:-2147483649	-2147483649	edge	gap	!error
+integer:0x7fffffff	2147483647	edge	same	
+integer:0x80000000	2147483648	edge	gap	!error
+integer:-0x80000000	!error	edge	gap	-2147483648

@@ -1,0 +1,90 @@
+use std::borrow::Cow;
+
+use super::strip_html;
+
+#[test]
+fn fragments_strip_to_their_text() {
+    let cases: &[(&str, &str)] = &[
+        ("<p>one</p><p>two</p>", "\none\n\ntwo\n"),
+        ("<b>bold</b> and <SPAN class=x>span</SPAN>", "bold and span"),
+        ("a<br/>b", "a\nb"),
+        ("<P>x</P >", "\nx\n"),
+        ("< div >x</ div>", "\nx\n"),
+        ("x<!-- note -->y", "xy"),
+        ("x<!-- unclosed >", "x"),
+        ("a<![CDATA[<b>&amp;</b>]]>z", "a<b>&</b>z"),
+        ("a<![CDATA[open >", "aopen >"),
+        ("<!DOCTYPE html><?xml v?>t", "t"),
+        ("<script>if (a<b) x()</script>after", "\nafter"),
+        ("<style>p>a{}</style>z", "\nz"),
+        ("<script>never closed", ""),
+        ("<ScRiPt type=x>a</SCRIPT >b", "\nb"),
+        ("<script>a</scripts>b</script>c", "\nc"),
+        ("1 < 2 > 0", "1 < 2 > 0"),
+        ("a <3 b >", "a <3 b >"),
+        ("<a href='x>y'>t</a>", "t"),
+        ("<a href = \"x>y\" b=c>t</a>", "t"),
+        ("<a title=\"it's\">t</a>", "t"),
+        ("<a b=\"open>t</a>", "t"),
+        ("<a b=\"x>y\" c=\"open>t</a>", "t"),
+        ("<a b='x>y' c=\"open>t</a>", "t"),
+        ("<a x\">y>t</a>", "y>t"),
+        ("<script src=\"a>b\">if (a<b) x()</script>c", "\nc"),
+        ("> <div unclosed", "> <div unclosed"),
+        ("> <!unclosed", "> <!unclosed"),
+        ("</>x", "</>x"),
+        ("<p>caf\u{e9} &eacute;</p>", "\ncaf\u{e9} \u{e9}\n"),
+    ];
+    for &(input, want) in cases {
+        assert_eq!(strip_html(input), want, "{input:?}");
+    }
+}
+
+#[test]
+fn character_references_decode_once() {
+    let cases: &[(&str, &str)] = &[
+        ("<i>&amp;lt;</i>", "&lt;"),
+        ("<i>&lt;b&gt;</i>", "<b>"),
+        ("<i>&AMP;&QUOT;&apos;&COPY;</i>", "&\"'\u{a9}"),
+        ("<i>a&nbsp;b&ne;</i>", "a b\u{2260}"),
+        ("<i>&#65;&#x42;&#X43;</i>", "ABC"),
+        ("<i>&#xD800;&#55296;</i>", "\u{fffd}\u{fffd}"),
+        ("<i>&#x10FFFF;&#1114111;</i>", "\u{10ffff}\u{10ffff}"),
+        ("<i>&#x110000;&#1114112;</i>", "&#x110000;&#1114112;"),
+        ("<i>&#x1234567;&#12345678;</i>", "&#x1234567;&#12345678;"),
+        ("<i>&#;&#x;&unknown;&amp</i>", "&#;&#x;&unknown;&amp"),
+        ("<i>&&amp;</i>", "&&"),
+        ("<i>&Amp;</i>", "&Amp;"),
+        ("<i>&thetasym;&#x1F600;</i>", "\u{3d1}\u{1f600}"),
+    ];
+    for &(input, want) in cases {
+        assert_eq!(strip_html(input), want, "{input:?}");
+    }
+}
+
+#[test]
+fn text_without_a_tag_is_borrowed() {
+    for input in ["plain &amp; text", "a < b", "a > b", ""] {
+        assert!(
+            matches!(strip_html(input), Cow::Borrowed(s) if s == input),
+            "{input:?}"
+        );
+    }
+}
+
+/// Inputs that cost a rescan per `<` in a naive scanner finish in one pass.
+#[test]
+fn worst_cases_stay_linear() {
+    let open_tags = format!(">{}", "<a".repeat(100_000));
+    assert_eq!(strip_html(&open_tags), open_tags);
+    let scripts = format!("{}>", "<script>x".repeat(50_000));
+    assert_eq!(strip_html(&scripts), "");
+    let close_tries = format!("<script>{}", "</x>".repeat(100_000));
+    assert_eq!(strip_html(&close_tries), "");
+    let quotes = "<a b=\"x>".repeat(100_001);
+    assert_eq!(strip_html(&quotes), "");
+    let unclosed = format!("<a b=\"x>{}", "<a c='y>".repeat(100_001));
+    assert_eq!(strip_html(&unclosed), "");
+    let amps = "&".repeat(100_000);
+    assert_eq!(strip_html(&format!("<i>{amps}</i>")), amps);
+}

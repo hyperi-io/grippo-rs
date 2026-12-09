@@ -52,6 +52,7 @@ pub mod strmatch;
     feature = "charset",
     feature = "convert",
     feature = "domain",
+    feature = "html",
     feature = "uri",
     feature = "windows"
 ))]
