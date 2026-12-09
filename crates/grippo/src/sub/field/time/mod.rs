@@ -27,6 +27,8 @@ use thiserror::Error;
 
 use crate::sub::field::field::{Scan, field};
 
+#[cfg(all(test, feature = "time-tz"))]
+mod answers;
 mod cache;
 mod chrono_format;
 mod dialect;
