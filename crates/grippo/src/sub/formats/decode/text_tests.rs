@@ -236,28 +236,11 @@ mod text_rows {
         }
     }
 
-    /// Each `-EncodedCommand` payload in `line`: the base64 text after the flag.
-    #[cfg(feature = "decode-base64")]
-    pub fn payloads(line: &[u8]) -> Vec<&[u8]> {
-        const FLAG: &[u8] = b"-EncodedCommand ";
-        let mut found = Vec::new();
-        let mut from = 0;
-        while let Some(at) = memchr::memmem::find(&line[from..], FLAG) {
-            let start = from + at + FLAG.len();
-            let len = line[start..]
-                .iter()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-                .count();
-            found.push(&line[start..start + len]);
-            from = start + len;
-        }
-        found
-    }
-
     #[cfg(feature = "decode-base64")]
     #[test]
     fn real_encoded_commands_in_windows_events_decode_to_scripts() {
         use grippo_testkit::corpus::for_each_record_of;
+        use grippo_testkit::windows_text::encoded_commands;
 
         let base64 = Decoder::new(Codec::Base64 {
             url_safe: false,
@@ -275,10 +258,10 @@ mod text_rows {
         };
         let (mut commands, mut nested) = (0, 0);
         for_each_record_of(&["xml-lines"], |r| {
-            for payload in payloads(r.bytes) {
+            for payload in encoded_commands(r.bytes) {
                 let script = script_of(payload, &r.at());
                 commands += 1;
-                for inner in payloads(script.as_bytes()) {
+                for inner in encoded_commands(script.as_bytes()) {
                     script_of(inner, &r.at());
                     nested += 1;
                 }
