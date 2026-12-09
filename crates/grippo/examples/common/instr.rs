@@ -37,9 +37,20 @@ impl Arm {
 }
 
 pub fn run(workload: &str, arms: &[Arm]) -> ExitCode {
+    drive(workload, |_| arms)
+}
+
+/// [`run`] for arms whose data costs to build: `arms(None)` lists every arm, and
+/// `arms(Some(mode))` need only build the arm `mode` names. An arm's count then doesn't move
+/// when another arm is added, as it does when the other arms' data shapes the heap first.
+pub fn run_lazy(workload: &str, arms: impl FnOnce(Option<&str>) -> Vec<Arm>) -> ExitCode {
+    drive(workload, arms)
+}
+
+fn drive<A: AsRef<[Arm]>>(workload: &str, arms: impl FnOnce(Option<&str>) -> A) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("list") {
-        for arm in arms {
+        for arm in arms(None).as_ref() {
             println!("{}", arm.name);
         }
         return ExitCode::SUCCESS;
@@ -51,7 +62,8 @@ pub fn run(workload: &str, arms: &[Arm]) -> ExitCode {
         eprintln!("usage: {workload} MODE N, or {workload} list");
         return ExitCode::FAILURE;
     };
-    let Some(arm) = arms.iter().find(|arm| &arm.name == mode) else {
+    let built = arms(Some(mode));
+    let Some(arm) = built.as_ref().iter().find(|arm| &arm.name == mode) else {
         eprintln!("{workload} has no arm {mode}, try `list`");
         return ExitCode::FAILURE;
     };
