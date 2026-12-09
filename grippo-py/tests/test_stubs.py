@@ -12,15 +12,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from _extras import optional
-
-optional("mypy")
-
 ALLOW = Path(__file__).with_name("stubtest_allow.txt")
 
 
 def test_the_stub_matches_the_compiled_module() -> None:
-    run = subprocess.run(  # noqa: S603
+    run = subprocess.run(
         [
             sys.executable,
             "-m",
