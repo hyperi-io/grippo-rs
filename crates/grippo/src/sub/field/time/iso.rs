@@ -6,6 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use jiff::civil::DateTime;
 use jiff::tz::Offset;
 
 use super::{Stamp, TimeDefaults, TimeError, civil, digits_at, nanos, num, offset, run};
@@ -61,6 +62,9 @@ pub struct IsoProfile {
     /// grok's `TIMESTAMP_ISO8601` matches them. Off, seconds that are there
     /// are two digits.
     pub one_digit_second: bool,
+    /// A date alone, `YYYY-MM-DD`, reads as midnight in
+    /// [`TimeDefaults::zone`]. A `T` with nothing after it is still refused.
+    pub time_optional: bool,
 }
 
 impl IsoProfile {
@@ -74,18 +78,20 @@ impl IsoProfile {
         lower_z: true,
         spaced_offset: true,
         one_digit_second: true,
+        time_optional: false,
     };
 
     /// [`IsoProfile::GROK`] with `T` between the date and time, `Z` for UTC,
     /// both upper case, no second 60 and two-digit seconds, as the Java
     /// reference's `ISO8601` date format reads it. It keeps the optional
-    /// seconds and the `,` and `:` fraction marks.
+    /// seconds and the `,` and `:` fraction marks, and reads a date alone.
     pub const JAVA_STRICT: Self = Self {
         loose_separator: false,
         leap_second: false,
         lower_z: false,
         spaced_offset: false,
         one_digit_second: false,
+        time_optional: true,
         ..Self::GROK
     };
 
@@ -100,30 +106,40 @@ impl IsoProfile {
         lower_z: true,
         spaced_offset: false,
         one_digit_second: false,
+        time_optional: false,
     };
 }
 
 /// Read `h` as `p` says.
 pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("an ISO 8601 timestamp");
-    let separator = match h.get(10) {
-        Some(b'T') => true,
-        Some(b't' | b' ') => p.loose_separator,
-        _ => false,
+    let zone_less = |dt: DateTime| {
+        d.zone
+            .to_timestamp(dt)
+            .map(Stamp::zone_less)
+            .map_err(TimeError::read)
     };
     let date = digits_at(h, 0, 4)
         && h.get(4) == Some(&b'-')
         && digits_at(h, 5, 2)
         && h.get(7) == Some(&b'-')
-        && digits_at(h, 8, 2)
-        && separator
-        && digits_at(h, 11, 2)
-        && h.get(13) == Some(&b':')
-        && digits_at(h, 14, 2);
+        && digits_at(h, 8, 2);
     if !date {
         return Err(shape());
     }
     let (y, mo, day) = (num(&h[0..4]), num(&h[5..7]), num(&h[8..10]));
+    if p.time_optional && h.len() == 10 {
+        return zone_less(civil(y, mo, day, (0, 0, 0, 0))?);
+    }
+    let separator = match h.get(10) {
+        Some(b'T') => true,
+        Some(b't' | b' ') => p.loose_separator,
+        _ => false,
+    };
+    let time = separator && digits_at(h, 11, 2) && h.get(13) == Some(&b':') && digits_at(h, 14, 2);
+    if !time {
+        return Err(shape());
+    }
     let (hour, minute) = (num(&h[11..13]), num(&h[14..16]));
     let mut i = 16;
     let (mut second, mut frac) = (0, 0);
@@ -156,11 +172,7 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     }
     let dt = civil(y, mo, day, (hour, minute, second, frac))?;
     let (off, end) = match h.get(i) {
-        None => {
-            return Ok(Stamp::zone_less(
-                d.zone.to_timestamp(dt).map_err(TimeError::read)?,
-            ));
-        }
+        None => return zone_less(dt),
         Some(b'Z') => (Offset::UTC, i + 1),
         Some(b'z') if p.lower_z => (Offset::UTC, i + 1),
         Some(b'+' | b'-') if digits_at(h, i + 1, 2) => {

@@ -3842,6 +3842,7 @@ fn the_strict_iso_profile_reads_what_it_names() {
     built.lower_z = true;
     built.seconds_optional = false;
     built.any_fraction_mark = false;
+    built.time_optional = false;
     assert_eq!(built, IsoProfile::STRICT);
     for (text, want) in [
         ("2026-11-30T10:00:00", "2026-11-30T10:00:00Z"),
@@ -3916,11 +3917,30 @@ fn each_iso_preset_reads_apart_from_the_others() {
         ("2026-11-30T10:005Z", [true, false, false]),
         ("2026-11-30T10:00:5", [true, false, false]),
         ("2026-11-30T10:00:05Z", [true, true, true]),
+        // A date alone is the Java reading's, and only all ten bytes of it.
+        ("2026-11-30", [false, true, false]),
+        ("2026-11-30T", [false, false, false]),
+        ("2026-11-30Z", [false, false, false]),
+        ("2026-11-3", [false, false, false]),
+        ("2026-02-30", [false, false, false]),
     ] {
         for (preset, want) in presets.iter().zip(want) {
             let got = parse(&TimeFormat::Iso(*preset), text.as_bytes(), &d).is_ok();
             assert_eq!(got, want, "{text} under {preset:?}");
         }
+    }
+}
+
+#[test]
+fn a_date_alone_is_midnight_in_the_default_zone() {
+    let format = TimeFormat::Iso(IsoProfile::JAVA_STRICT);
+    for (d, want) in [
+        (TimeDefaults::default(), "2025-03-01T00:00:00Z"),
+        (plus_ten(), "2025-02-28T14:00:00Z"),
+    ] {
+        let got = parse(&format, b"2025-03-01", &d).unwrap();
+        assert_eq!(got.timestamp, utc(want));
+        assert_eq!(got.offset, None);
     }
 }
 
@@ -3939,7 +3959,7 @@ fn grok_reads_one_digit_seconds_with_no_colon() {
     );
 }
 
-/// The profile with switch `i` of seven taken from bit `i` of `bits`.
+/// The profile with switch `i` of eight taken from bit `i` of `bits`.
 fn profile_of(bits: u8) -> IsoProfile {
     let on = |i: u8| bits & (1 << i) != 0;
     IsoProfile {
@@ -3950,15 +3970,16 @@ fn profile_of(bits: u8) -> IsoProfile {
         lower_z: on(4),
         spaced_offset: on(5),
         one_digit_second: on(6),
+        time_optional: on(7),
     }
 }
 
-/// Over all 128 profiles, flipping one switch changes whether a text reads
+/// Over all 256 profiles, flipping one switch changes whether a text reads
 /// only for the texts that switch is about, and each of those texts reads
-/// apart under some setting of the other six.
+/// apart under some setting of the other seven.
 #[test]
 fn each_iso_switch_changes_only_its_own_texts() {
-    let about: [&[&str]; 7] = [
+    let about: [&[&str]; 8] = [
         &["2026-11-30t10:00:00Z", "2026-11-30 10:00:00Z"],
         &[
             "2026-11-30T10:00Z",
@@ -3975,6 +3996,7 @@ fn each_iso_switch_changes_only_its_own_texts() {
             "2026-11-30T10:00:5",
             "2026-11-30T10:005Z",
         ],
+        &["2026-11-30"],
     ];
     let neutral = [
         "2026-11-30T10:00:00Z",
@@ -3983,6 +4005,8 @@ fn each_iso_switch_changes_only_its_own_texts() {
         "2026-11-30T10:00:00+24",
         "2026-11-30T10:00:",
         "2026-11-30T10:00:00.",
+        "2026-11-30T",
+        "2026-11-30Z",
         "not a time",
     ];
     let d = TimeDefaults::default();
@@ -3997,7 +4021,7 @@ fn each_iso_switch_changes_only_its_own_texts() {
     for (switch, own) in about.iter().enumerate() {
         let flip = 1_u8 << switch;
         for text in &texts {
-            let changes = (0..128_u8)
+            let changes = (0..=u8::MAX)
                 .filter(|bits| bits & flip == 0)
                 .filter(|&bits| reads(bits, text) != reads(bits | flip, text))
                 .count();
