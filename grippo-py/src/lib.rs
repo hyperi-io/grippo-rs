@@ -43,12 +43,14 @@ const MAX_DEPTH_CEILING: usize = 1_000;
 const SHALLOW_DEPTH: usize = 64;
 const DEEP_STACK: usize = 32 << 20;
 
-/// What one scrub found: rows of `(rule, layer, kind, count)`.
+/// What one scrub found: rows of `(rule, layer, kind, count)`, and the
+/// placeholders `scrub_value` wrote.
 #[pyclass(frozen, module = "grippo")]
 struct Report {
     #[pyo3(get)]
     changed: bool,
     rows: Vec<(String, &'static str, &'static str, u32)>,
+    stand_ins: Vec<(&'static str, u32)>,
 }
 
 /// The named tuple `name` from `grippo._rows`.
@@ -65,6 +67,20 @@ impl Report {
             self.rows
                 .iter()
                 .map(|(rule, layer, kind, n)| row.call1((rule.as_str(), *layer, *kind, *n)))
+                .collect()
+        })
+    }
+
+    /// A `StandIn(kind, count)` for each placeholder `scrub_value` wrote in a
+    /// value's place and left in its output, by kind: `max_strings` or `max_nodes` for a container
+    /// a budget elided, `max_depth`, `cycle`, `unprintable` and
+    /// `duplicate_keys`. A kind it never wrote is left out.
+    fn stand_ins<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        guarded(|| {
+            let row = row_type(py, "StandIn")?;
+            self.stand_ins
+                .iter()
+                .map(|&(kind, n)| row.call1((kind, n)))
                 .collect()
         })
     }
@@ -89,6 +105,7 @@ impl Report {
                     )
                 })
                 .collect(),
+            stand_ins: Vec::new(),
         }
     }
 }
@@ -459,7 +476,7 @@ impl Scrubber {
                     max_strings,
                     max_nodes,
                 };
-                let mut record = walk::to_json(
+                let (mut record, mut stand_ins) = walk::to_json(
                     value,
                     limits,
                     self.credentials.as_ref(),
@@ -467,11 +484,19 @@ impl Scrubber {
                     scratch,
                     report,
                 )?;
+                stand_ins.locate(&record);
                 gil::detached(py, || {
                     self.inner.scrub_value_with(&mut record, scratch, report)
                 });
+                let stand_ins = stand_ins.rows(&record);
                 let out = walk::to_python(py, record)?;
-                Ok((out, Report::from(report)))
+                Ok((
+                    out,
+                    Report {
+                        stand_ins,
+                        ..Report::from(report)
+                    },
+                ))
             })
         };
         guarded(|| {

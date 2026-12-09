@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Literal, Self, final
 
 from grippo._errors import Refusal
-from grippo._rows import Count, RuleId, Skipped
+from grippo._rows import Count, RuleId, Skipped, StandIn
 
 __all__ = [
     "FIELD_NAMES",
@@ -76,6 +76,16 @@ class Report:
 
     def counts(self) -> list[Count]:
         """Return a `Count(rule, layer, kind, count)` for every rule that fired."""
+
+    def stand_ins(self) -> list[StandIn]:
+        """Return a `StandIn(kind, count)` for each placeholder `scrub_value` left.
+
+        A placeholder a rule then masked, as under a credential key, isn't
+        counted, so the counts match the output. A placeholder under a key the
+        scrub renames isn't counted either. `kind` is `max_strings` or `max_nodes` for a container a budget elided,
+        `max_depth`, `cycle`, `unprintable` or `duplicate_keys`. A kind it never
+        wrote is left out, so a whole read returns an empty list.
+        """
 
 @final
 class Scrubber:
@@ -178,7 +188,7 @@ class Scrubber:
         keys that read alike, as `1` and `"1"` do, `<duplicate keys>`. NaN and the
         infinities read by name. Any other value goes through `default`, `str`
         when None, and one that raises an `Exception` reads
-        `<unprintable TYPE>`. A `MemoryError`, or an error that is no
+        `<unprintable TYPE>`. `Report.stand_ins()` counts each by kind. A `MemoryError`, or an error that is no
         `Exception` such as `KeyboardInterrupt`, ends the call and is raised. A tuple, or
         a two-item list inside a list, whose first item names a credential
         keeps the name and masks the value. An int past 64 bits reads as its
