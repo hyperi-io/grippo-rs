@@ -79,7 +79,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 | `TimeFormat` | Reads |
 | --- | --- |
 | `Iso(IsoProfile::GROK)` | What grok's `TIMESTAMP_ISO8601` matches, comma fractions, `+1100` offsets and `+1100` after a space included, and RFC 3339's lowercase `t` and `z` and an offset of hours alone, `+10`. An offset past 23:59 is an error. A leap second, `:60`, reads as `:59`, as it does in `HttpDate`, `Syslog`, `Strptime` and `Java`. The `Chrono` dialect keeps chrono's own reading, and `JAVA_STRICT` and `STRICT` refuse it |
-| `Iso(IsoProfile::JAVA_STRICT)` | `GROK` with `T` and `Z` upper case and no space for the `T`, as the Java reference's `ISO8601` date format reads it |
+| `Iso(IsoProfile::JAVA_STRICT)` | `GROK` with `T` and `Z` upper case and no space for the `T`, as the Java reference's `ISO8601` date format reads it. A date alone, `2025-03-01`, is midnight in `TimeDefaults::zone` |
 | `Iso(IsoProfile::STRICT)` | `T`, `t` or a space, `:SS` required, a `.` fraction only, and no offset, `Z`, `z`, `+HH`, `+HHMM` or `+HH:MM` |
 | `Iso(profile)` | Any other mix of those rules. See [ISO profiles](#iso-profiles) |
 | `HttpDate`, `Syslog` | What the grok field of that name matched |
@@ -95,7 +95,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 
 ### ISO profiles
 
-`IsoProfile` has seven switches over one ISO 8601 reader: `loose_separator` (`t` or a space for `T`), `seconds_optional` (seconds left out, or the colon before them missing), `leap_second` (`:60` as `:59`, or refused), `any_fraction_mark` (`,` and `:` as well as `.`), `lower_z`, `spaced_offset` and `one_digit_second` (one digit of seconds with or without the colon, `10:00:5` or `10:005`, as grok's `TIMESTAMP_ISO8601` matches and only `GROK` takes). Every profile reads `YYYY-MM-DDTHH:MM`, a `.` fraction cut to 9 digits, and `Z`, `+HH`, `+HHMM` or `+HH:MM` up to 23:59. A text with no offset takes the defaults' zone.
+`IsoProfile` has eight switches over one ISO 8601 reader: `loose_separator` (`t` or a space for `T`), `seconds_optional` (seconds left out, or the colon before them missing), `leap_second` (`:60` as `:59`, or refused), `any_fraction_mark` (`,` and `:` as well as `.`), `lower_z`, `spaced_offset` and `one_digit_second` (one digit of seconds with or without the colon, `10:00:5` or `10:005`, as grok's `TIMESTAMP_ISO8601` matches and only `GROK` takes) and `time_optional` (a date alone as midnight, which only `JAVA_STRICT` takes). Every profile reads `YYYY-MM-DDTHH:MM`, a `.` fraction cut to 9 digits, and `Z`, `+HH`, `+HHMM` or `+HH:MM` up to 23:59. A text with no offset takes the defaults' zone.
 
 Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. The tests hold `STRICT` to a regex of its rules on every ISO-like text in the corpus.
 
