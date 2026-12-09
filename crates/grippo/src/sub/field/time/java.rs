@@ -24,7 +24,9 @@ use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::{Offset, TimeZone};
 
 use super::render::number as write_number;
-use super::{Stamp, TimeDefaults, TimeError, nanos, num, run, year_for};
+use super::{
+    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, year_for,
+};
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 
 #[cfg(test)]
@@ -450,7 +452,7 @@ struct Ctx {
 struct Path<'i> {
     at: usize,
     fields: Fields,
-    zone: Option<TextZone<'i>>,
+    zone: Option<ZoneRead<'i>>,
 }
 
 /// What the steps have read, held as jiff's broken-down time holds it.
@@ -780,6 +782,14 @@ enum Clock {
     Dropped,
 }
 
+/// `tm`'s date, its month and day checked against its year first.
+fn to_date(tm: &BrokenDownTime) -> Result<Date, TimeError> {
+    if let (Some(y), Some(mo), Some(d)) = (tm.year(), tm.month(), tm.day()) {
+        check_date(i64::from(y), i64::from(mo), i64::from(d))?;
+    }
+    tm.to_date().map_err(TimeError::read)
+}
+
 /// The date and time `tm` gives, as Java resolves a reading with these letters.
 fn civil(
     tm: &mut BrokenDownTime,
@@ -814,11 +824,11 @@ fn civil(
                 return Err(TimeError::Shape("a 4-digit year"));
             }
             first_of_year(tm).map_err(TimeError::read)?;
-            tm.to_date().map_err(TimeError::read)?
+            to_date(tm)?
         }
         Year::Plain => {
             first_of_year(tm).map_err(TimeError::read)?;
-            tm.to_date().map_err(TimeError::read)?
+            to_date(tm)?
         }
         Year::Absent => {
             if let Some(month) = tm.month() {
@@ -828,7 +838,7 @@ fn civil(
                 tm.set_year(Some(this_year(d)?)).map_err(TimeError::read)?;
                 first_of_year(tm).map_err(TimeError::read)?;
             }
-            tm.to_date().map_err(TimeError::read)?
+            to_date(tm)?
         }
     };
     let time = match clock {
@@ -869,40 +879,19 @@ fn four_digits_in(input: &[u8], year: i16) -> bool {
     input.windows(4).any(|w| w == digits)
 }
 
-#[derive(Debug, Clone, Copy)]
-enum TextZone<'a> {
-    Fixed(Offset),
-    Named(&'a str),
-}
-
-/// `dt` in the zone the text named, else the default zone.
-fn place(dt: DateTime, zone: Option<TextZone<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
-    Ok(match zone {
-        Some(TextZone::Fixed(off)) => {
-            Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::read)?, off)
-        }
-        Some(TextZone::Named(name)) => {
-            let tz = TimeZone::get(name).map_err(TimeError::read)?;
-            let ts = tz.to_timestamp(dt).map_err(TimeError::read)?;
-            Stamp::zoned(ts, tz.to_offset(ts))
-        }
-        None => Stamp::zone_less(d.zone.to_timestamp(dt).map_err(TimeError::read)?),
-    })
-}
-
 /// The zone at the front of `rest`, after any whitespace, and the bytes it took.
-fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(TextZone<'_>, usize)> {
+fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(ZoneRead<'_>, usize)> {
     let text = std::str::from_utf8(rest).ok()?;
     let trimmed = text.trim_start();
     let lead = text.len() - trimmed.len();
     let b = trimmed.as_bytes();
     if matches!(b.first(), Some(b'+' | b'-')) {
         let (off, used) = numeric_offset(b)?;
-        return Some((TextZone::Fixed(off), lead + used));
+        return Some((ZoneRead::Fixed(off), lead + used));
     }
     match kind {
         ZoneText::Offset(Zulu::Accepted) if b.first() == Some(&b'Z') => {
-            return Some((TextZone::Fixed(Offset::UTC), lead + 1));
+            return Some((ZoneRead::Fixed(Offset::UTC), lead + 1));
         }
         ZoneText::Offset(_) => return None,
         ZoneText::Name => {}
@@ -911,7 +900,7 @@ fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(TextZone<'_>, usize)> {
     let name = trimmed.get(..len).filter(|n| !n.is_empty())?;
     if matches!(name, "UTC" | "GMT" | "UT") && matches!(b.get(len), Some(b'+' | b'-')) {
         let (off, used) = numeric_offset(&b[len..])?;
-        return Some((TextZone::Fixed(off), lead + len + used));
+        return Some((ZoneRead::Fixed(off), lead + len + used));
     }
     Some((named_zone(name)?, lead + len))
 }
@@ -960,17 +949,17 @@ fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
     Some((Offset::from_seconds(secs).ok()?, end))
 }
 
-fn named_zone(name: &str) -> Option<TextZone<'_>> {
+fn named_zone(name: &str) -> Option<ZoneRead<'_>> {
     if matches!(name, "UTC" | "GMT" | "UT" | "Z" | "Zulu") {
-        return Some(TextZone::Fixed(Offset::UTC));
+        return Some(ZoneRead::Fixed(Offset::UTC));
     }
     if let Some(&(_, minutes)) = FIXED_ZONES.iter().find(|(n, _)| *n == name) {
-        return Offset::from_seconds(minutes * 60).ok().map(TextZone::Fixed);
+        return Offset::from_seconds(minutes * 60).ok().map(ZoneRead::Fixed);
     }
     if let Some(&(_, zone)) = SHARED_ZONES.iter().find(|(n, _)| *n == name) {
-        return Some(TextZone::Named(zone));
+        return Some(ZoneRead::Named(zone));
     }
-    name.contains('/').then_some(TextZone::Named(name))
+    name.contains('/').then_some(ZoneRead::Named(name))
 }
 
 /// An instant in a zone, as the printer reads its fields.

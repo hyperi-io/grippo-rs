@@ -792,6 +792,16 @@ fn a_named_zone_follows_its_daylight_saving() {
         .to_string(),
         "2026-01-15T01:00:00Z"
     );
+    // An unknown zone outranks a bad date.
+    let both_bad = parse_time(
+        &strptime_jiff("%F %T %Q"),
+        b"2025-02-29 12:00:00 Nowhere/Atlantis",
+        &TimeDefaults::default(),
+    );
+    assert!(
+        matches!(both_bad, Err(TimeError::Syntax(_))),
+        "{both_bad:?}"
+    );
 }
 
 /// With no year set, a year-less timestamp takes the year nearest the time
@@ -3006,10 +3016,10 @@ fn strict_readings_refuse_what_the_java_reference_refuses() {
 }
 
 proptest::proptest! {
-    /// The `i64` epoch path gives the 128-bit path's answer, errors included.
+    /// The `u64` epoch path gives the 128-bit path's answer, errors included.
     #[test]
-    fn small_epochs_read_as_the_wide_path_does(
-        whole in "[0-9]{1,18}",
+    fn short_epochs_read_as_the_wide_path_does(
+        whole in "[0-9]{1,19}",
         frac in "[0-9]{0,12}",
         neg in proptest::bool::ANY,
         unit in proptest::sample::select(vec![
@@ -3020,10 +3030,36 @@ proptest::proptest! {
             EpochUnit::Auto,
         ]),
     ) {
-        let (w, f) = (whole.as_bytes(), frac.as_bytes());
-        let small = epoch_small(w, f, unit, neg).ok();
-        let wide = epoch_wide(w, f, unit, neg).ok();
-        proptest::prop_assert_eq!(small, wide, "{}{}.{} {:?}", if neg { "-" } else { "" }, whole, frac, unit);
+        let sign = if neg { "-" } else { "" };
+        let text = if frac.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{frac}") };
+        let short = epoch(text.as_bytes(), unit).ok();
+        let wide = epoch_wide(whole.as_bytes(), frac.as_bytes(), unit, neg).ok();
+        proptest::prop_assert_eq!(short, wide, "{} {:?}", text, unit);
+    }
+
+    /// A typed integer reads as its printed digits do, errors included.
+    #[test]
+    fn typed_counts_read_as_their_digits_do(
+        n in proptest::prop_oneof![
+            proptest::num::i64::ANY,
+            -100_000_000_000_000_000_i64..1_000_000_000_000_000_000,
+        ],
+        unit in proptest::sample::select(vec![
+            EpochUnit::Seconds,
+            EpochUnit::Millis,
+            EpochUnit::Micros,
+            EpochUnit::Nanos,
+            EpochUnit::Auto,
+            EpochUnit::FileTime,
+            EpochUnit::DotNetTicks,
+        ]),
+    ) {
+        let format = TimeFormat::Epoch(unit);
+        let kind = |r: Result<Stamp, TimeError>| r.map_err(|e| std::mem::discriminant(&e));
+        let defaults = TimeDefaults::default();
+        let typed = kind(parse_value(&format, &Value::Int(n), &defaults));
+        let text = kind(parse(&format, n.to_string().as_bytes(), &defaults));
+        proptest::prop_assert_eq!(typed, text, "{} {:?}", n, unit);
     }
 }
 
@@ -4128,4 +4164,74 @@ fn an_iso_profile_reads_the_corpus_as_its_rules_say() {
     println!("{seen} ISO-like texts, {read} read by the strict profile");
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(read > 500 && seen > read, "{seen} seen, {read} read");
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn place_keeps_the_offset_its_zone_source_gives() {
+    let sydney = TimeDefaults {
+        zone: TimeZone::get("Australia/Sydney").unwrap(),
+        ..TimeDefaults::default()
+    };
+    let off = |h: i32, m: i32| Offset::from_seconds(h * 3600 + m * 60).unwrap();
+    let named = |name| Some(ZoneRead::Named(name));
+    // A fold (April) and a gap (October) resolve as jiff's compatible rule
+    // does, and a named zone's offset is the one at the resolved instant.
+    let cases = [
+        (
+            "2026-04-05T02:30:00",
+            Some(ZoneRead::Fixed(Offset::UTC)),
+            "2026-04-05T02:30:00Z",
+            Some(Offset::UTC),
+        ),
+        (
+            "2026-04-05T02:30:00",
+            Some(ZoneRead::Fixed(off(5, 30))),
+            "2026-04-04T21:00:00Z",
+            Some(off(5, 30)),
+        ),
+        ("2026-04-05T02:30:00", None, "2026-04-04T15:30:00Z", None),
+        (
+            "2026-04-05T02:30:00",
+            named("Australia/Sydney"),
+            "2026-04-04T15:30:00Z",
+            Some(off(11, 0)),
+        ),
+        ("2026-10-04T02:30:00", None, "2026-10-03T16:30:00Z", None),
+        (
+            "2026-10-04T02:30:00",
+            named("Australia/Sydney"),
+            "2026-10-03T16:30:00Z",
+            Some(off(11, 0)),
+        ),
+        (
+            "2026-10-04T02:15:00",
+            named("Australia/Lord_Howe"),
+            "2026-10-03T15:45:00Z",
+            Some(off(11, 0)),
+        ),
+        (
+            "1969-12-31T23:59:59.5",
+            Some(ZoneRead::Fixed(off(-5, 0))),
+            "1970-01-01T04:59:59.5Z",
+            Some(off(-5, 0)),
+        ),
+    ];
+    for (civil, zone, instant, offset) in cases {
+        let dt: DateTime = civil.parse().unwrap();
+        let stamp = place(dt, zone, &sydney).unwrap();
+        assert_eq!(
+            (stamp.timestamp, stamp.offset),
+            (utc(instant), offset),
+            "{civil} {zone:?}"
+        );
+    }
+    assert!(
+        place(
+            "2026-01-01T00:00:00".parse().unwrap(),
+            named("Nowhere/Atlantis"),
+            &sydney
+        )
+        .is_err()
+    );
 }

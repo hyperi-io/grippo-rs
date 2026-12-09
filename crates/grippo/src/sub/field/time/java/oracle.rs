@@ -15,7 +15,7 @@ use jiff::tz::{Offset, TimeZone};
 use proptest::prelude::{ProptestConfig, Strategy, TestCaseError, prop, prop_oneof, proptest};
 
 use super::{
-    Clock, JavaPattern, MAX_READINGS, Node, TextZone, Tok, Year, ZoneText, Zulu, civil, number,
+    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, number,
     text_zone, tree,
 };
 use crate::sub::field::time::{Stamp, TimeDefaults, TimeError, num, run};
@@ -159,10 +159,10 @@ impl Reading {
         }
         let dt = civil(&mut tm, input, d, (self.year, bc), self.clock)?;
         Ok(match zone {
-            Some(TextZone::Fixed(off)) => {
+            Some(ZoneRead::Fixed(off)) => {
                 Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::read)?, off)
             }
-            Some(TextZone::Named(name)) => {
+            Some(ZoneRead::Named(name)) => {
                 let zoned = dt
                     .to_zoned_datetime(TimeZone::get(name).map_err(TimeError::read)?)
                     .map_err(TimeError::read)?;

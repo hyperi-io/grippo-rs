@@ -27,6 +27,8 @@ use thiserror::Error;
 
 use crate::sub::field::field::{Scan, field};
 
+#[cfg(test)]
+mod answers;
 mod cache;
 mod chrono_format;
 mod dialect;
@@ -276,7 +278,7 @@ pub fn parse(
 ) -> Result<Stamp, TimeError> {
     match format {
         TimeFormat::Iso(profile) => iso::parse(input, defaults, *profile),
-        TimeFormat::HttpDate => httpdate(input),
+        TimeFormat::HttpDate => httpdate(input, defaults),
         TimeFormat::Syslog => syslog(input, defaults),
         TimeFormat::Epoch(EpochUnit::FileTime) => Ok(Stamp::zoned(filetime(input)?, Offset::UTC)),
         TimeFormat::Epoch(EpochUnit::DotNetTicks) => dotnet_ticks(input, defaults),
@@ -317,20 +319,14 @@ pub fn parse(
                     .checked_add(jiff::SignedDuration::from_nanos(ns))
                     .map_err(TimeError::read)?;
                 Ok(Stamp::zoned(ts, Offset::UTC))
-            } else if let Some(offset) = tm.offset() {
-                Ok(Stamp::zoned(
-                    tm.to_timestamp().map_err(TimeError::read)?,
-                    offset,
-                ))
-            } else if tm.iana_time_zone().is_some() {
-                let zoned = tm.to_zoned_datetime().map_err(TimeError::read)?;
-                Ok(Stamp::zoned(zoned.timestamp(), zoned.offset()))
             } else {
-                let ts = defaults
-                    .zone
-                    .to_timestamp(tm.to_datetime().map_err(TimeError::read)?)
-                    .map_err(TimeError::read)?;
-                Ok(Stamp::zone_less(ts))
+                // An unknown zone name outranks a bad date, as jiff ranks them.
+                if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
+                    let tz = TimeZone::get(name).map_err(TimeError::read)?;
+                    return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
+                }
+                let zone = tm.offset().map(ZoneRead::Fixed);
+                place(tm.to_datetime().map_err(TimeError::read)?, zone, defaults)
             }
         }
     }
@@ -353,10 +349,19 @@ pub fn parse_value(
 ) -> Result<Stamp, TimeError> {
     use std::io::Write as _;
 
+    match (format, value) {
+        (TimeFormat::Epoch(unit), Value::Int(n)) => {
+            return epoch_count(*n < 0, n.unsigned_abs(), *unit, defaults);
+        }
+        (TimeFormat::Epoch(unit), Value::UInt(n)) => {
+            return epoch_count(false, *n, *unit, defaults);
+        }
+        (_, Value::Str(text)) => return parse(format, text.as_bytes(), defaults),
+        _ => {}
+    }
     let mut digits = [0_u8; 32];
     let mut cursor = std::io::Cursor::new(&mut digits[..]);
     let printed = match value {
-        Value::Str(text) => return parse(format, text.as_bytes(), defaults),
         Value::Int(n) => write!(cursor, "{n}"),
         Value::UInt(n) => write!(cursor, "{n}"),
         Value::Float(n) => write!(cursor, "{n}"),
@@ -450,6 +455,14 @@ fn hms(h: &[u8], i: usize, seps: &[u8]) -> (i64, i64, i64, i32, usize) {
 fn civil(y: i64, mo: i64, d: i64, hms: (i64, i64, i64, i32)) -> Result<DateTime, TimeError> {
     let (h, mi, s, ns) = hms;
     let s = if s == 60 { 59 } else { s };
+    let usual = (1..=12).contains(&mo)
+        & (1..=28).contains(&d)
+        & (0..24).contains(&h)
+        & (0..60).contains(&mi)
+        & (0..60).contains(&s);
+    if !usual {
+        check_fields(y, mo, d, (h, mi, s))?;
+    }
     DateTime::new(
         narrow(y)?,
         narrow(mo)?,
@@ -460,6 +473,104 @@ fn civil(y: i64, mo: i64, d: i64, hms: (i64, i64, i64, i32)) -> Result<DateTime,
         ns,
     )
     .map_err(TimeError::read)
+}
+
+// One zero-sized error a field, so refusing a field allocates nothing.
+#[derive(Debug, Error)]
+#[error("month out of range 1..=12")]
+struct MonthRange;
+#[derive(Debug, Error)]
+#[error("day past the end of its month")]
+struct DayRange;
+#[derive(Debug, Error)]
+#[error("hour out of range 0..=23")]
+struct HourRange;
+#[derive(Debug, Error)]
+#[error("minute out of range 0..=59")]
+struct MinuteRange;
+#[derive(Debug, Error)]
+#[error("second out of range 0..=59")]
+struct SecondRange;
+
+/// [`check_date`], then the hour, minute and second.
+#[cold]
+fn check_fields(y: i64, mo: i64, d: i64, hms: (i64, i64, i64)) -> Result<(), TimeError> {
+    let (h, mi, s) = hms;
+    check_date(y, mo, d)?;
+    if !(0..24).contains(&h) {
+        return Err(TimeError::Range(Box::new(HourRange)));
+    }
+    if !(0..60).contains(&mi) {
+        return Err(TimeError::Range(Box::new(MinuteRange)));
+    }
+    if !(0..60).contains(&s) {
+        return Err(TimeError::Range(Box::new(SecondRange)));
+    }
+    Ok(())
+}
+
+/// A month and day that `y` has. A year jiff can't hold is left to jiff.
+#[inline]
+fn check_date(y: i64, mo: i64, d: i64) -> Result<(), TimeError> {
+    // A day up to 28 is in every month, so the usual date skips the month's length.
+    if (1..=12).contains(&mo) & (1..=28).contains(&d) {
+        return Ok(());
+    }
+    month_and_day(y, mo, d)
+}
+
+#[cold]
+fn month_and_day(y: i64, mo: i64, d: i64) -> Result<(), TimeError> {
+    if !(1..=12).contains(&mo) {
+        return Err(TimeError::Range(Box::new(MonthRange)));
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match mo {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=last).contains(&d) {
+        return Err(TimeError::Range(Box::new(DayRange)));
+    }
+    Ok(())
+}
+
+/// What the text said about its zone. A reader never resolves a zone.
+#[derive(Debug, Clone, Copy)]
+enum ZoneRead<'i> {
+    Fixed(Offset),
+    Named(&'i str),
+}
+
+/// `dt` in the zone the text named, else in `d`'s zone. A named zone's
+/// [`Stamp::offset`] is its offset at the resolved instant.
+#[allow(
+    clippy::inline_always,
+    reason = "with #[inline] alone an ISO read took 12 more instructions"
+)]
+#[inline(always)]
+fn place(dt: DateTime, zone: Option<ZoneRead<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    Ok(match zone {
+        Some(ZoneRead::Fixed(off)) => {
+            Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::read)?, off)
+        }
+        Some(ZoneRead::Named(name)) => in_named(dt, name)?,
+        None => Stamp::zone_less(d.zone.to_timestamp(dt).map_err(TimeError::read)?),
+    })
+}
+
+/// `dt` in the zone `name` names. Kept apart so [`place`] stays small enough to inline.
+#[inline(never)]
+fn in_named(dt: DateTime, name: &str) -> Result<Stamp, TimeError> {
+    in_zone(dt, &TimeZone::get(name).map_err(TimeError::read)?)
+}
+
+/// `dt` in `tz`, with the offset `tz` has at that instant.
+fn in_zone(dt: DateTime, tz: &TimeZone) -> Result<Stamp, TimeError> {
+    let ts = tz.to_timestamp(dt).map_err(TimeError::read)?;
+    Ok(Stamp::zoned(ts, tz.to_offset(ts)))
 }
 
 /// `+HH` or `-HH`, then `MM` or `:MM` where `minutes` holds the byte they start at, as
@@ -490,7 +601,7 @@ fn month_num(h: &[u8]) -> Option<i64> {
         .and_then(|p| i64::try_from(p + 1).ok())
 }
 
-fn httpdate(h: &[u8]) -> Result<Stamp, TimeError> {
+fn httpdate(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     whole("HTTPDATE", "an HTTP date", h)?;
     let dd = run(h, 0);
     let day = num(&h[..dd]);
@@ -512,10 +623,7 @@ fn httpdate(h: &[u8]) -> Result<Stamp, TimeError> {
     with_sign[0] = if h.get(z) == Some(&b'-') { b'-' } else { b'+' };
     with_sign[1..].copy_from_slice(&h[digits_at..digits_at + 4]);
     let off = offset(&with_sign, 0, Some(3))?;
-    Ok(Stamp::zoned(
-        off.to_timestamp(dt).map_err(TimeError::read)?,
-        off,
-    ))
+    place(dt, Some(ZoneRead::Fixed(off)), d)
 }
 
 fn syslog(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
@@ -527,10 +635,11 @@ fn syslog(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let day = num(&h[p..p + dd]);
     let year = year_for(d, narrow(mo)?, narrow(day)?)?;
     let (hour, minute, second, frac, _) = hms(h, p + dd + 1, b".,");
-    let dt = civil(i64::from(year), mo, day, (hour, minute, second, frac))?;
-    Ok(Stamp::zone_less(
-        d.zone.to_timestamp(dt).map_err(TimeError::read)?,
-    ))
+    place(
+        civil(i64::from(year), mo, day, (hour, minute, second, frac))?,
+        None,
+        d,
+    )
 }
 
 /// The year for a date with none: the configured one, else the one
@@ -564,8 +673,17 @@ fn nearest_year(now: jiff::civil::Date, month: i8, day: i8) -> i16 {
 fn epoch(h: &[u8], unit: EpochUnit) -> Result<Timestamp, TimeError> {
     let neg = h.first() == Some(&b'-');
     let s = usize::from(neg);
-    let whole_digits = run(h, s);
-    let mut e = s + whole_digits;
+    let mut mag = 0_u64;
+    let mut e = s;
+    while let Some(&b) = h.get(e)
+        && b.is_ascii_digit()
+        && e - s < 19
+    {
+        mag = mag * 10 + u64::from(b - b'0');
+        e += 1;
+    }
+    let whole_digits = e - s + run(h, e);
+    e = s + whole_digits;
     let mut frac_digits: &[u8] = &[];
     if h.get(e) == Some(&b'.') {
         let f = run(h, e + 1);
@@ -575,12 +693,89 @@ fn epoch(h: &[u8], unit: EpochUnit) -> Result<Timestamp, TimeError> {
     if whole_digits == 0 || e != h.len() || whole_digits > 30 {
         return Err(TimeError::Shape("an epoch timestamp"));
     }
-    let digits = &h[s..s + whole_digits];
-    if whole_digits <= 18 {
-        epoch_small(digits, frac_digits, unit, neg)
-    } else {
-        epoch_wide(digits, frac_digits, unit, neg)
+    if whole_digits > 19 {
+        return epoch_wide(&h[s..s + whole_digits], frac_digits, unit, neg);
     }
+    let scale = scale(unit, neg, mag)?;
+    let kept = &frac_digits[..frac_digits.len().min(9 - scale)];
+    let frac = num(kept).unsigned_abs() * POW10[9 - scale - kept.len()];
+    unix(neg, mag, scale, frac)
+}
+
+/// The typed form of [`epoch`] and the Windows units: an integer count,
+/// its sign apart, read as its printed digits read.
+fn epoch_count(neg: bool, mag: u64, unit: EpochUnit, d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    let ticks = |label| {
+        if neg {
+            Err(TimeError::Shape(label))
+        } else {
+            ticks(i128::from(mag))
+        }
+    };
+    match unit {
+        EpochUnit::FileTime => Ok(Stamp::zoned(
+            filetime_at(ticks("a FILETIME tick count")?)?,
+            Offset::UTC,
+        )),
+        EpochUnit::DotNetTicks => dotnet_at(ticks("a .NET tick count")?, d),
+        _ => Ok(Stamp::zoned(
+            unix(neg, mag, scale(unit, neg, mag)?, 0)?,
+            Offset::UTC,
+        )),
+    }
+}
+
+/// Powers of ten up to a second's nanoseconds.
+const POW10: [u64; 10] = [
+    1,
+    10,
+    100,
+    1_000,
+    10_000,
+    100_000,
+    1_000_000,
+    10_000_000,
+    100_000_000,
+    1_000_000_000,
+];
+
+/// The digits of a second a count of `mag` in `unit` is: 0 for seconds, 3,
+/// 6 or 9 for the finer units, with [`EpochUnit::Auto`] sized by `mag`.
+fn scale(unit: EpochUnit, neg: bool, mag: u64) -> Result<usize, TimeError> {
+    Ok(match unit {
+        EpochUnit::Seconds => 0,
+        EpochUnit::Millis => 3,
+        EpochUnit::Micros => 6,
+        EpochUnit::Auto if mag <= 1_000_000_000_000 => 0,
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000 => 3,
+        EpochUnit::Auto if !neg && (EIGHTEEN_DIGITS..1_000_000_000_000_000_000).contains(&mag) => {
+            return Err(TimeError::UnitNeeded);
+        }
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
+        EpochUnit::Nanos | EpochUnit::Auto => 9,
+        EpochUnit::FileTime | EpochUnit::DotNetTicks => {
+            unreachable!("invariant: parse reads the Windows units apart")
+        }
+    })
+}
+
+/// `mag` units of `scale` digits and `frac` nanoseconds, negated when `neg`.
+fn unix(neg: bool, mag: u64, scale: usize, frac: u64) -> Result<Timestamp, TimeError> {
+    let (second, sub) = match scale {
+        0 => (mag, 0),
+        3 => (mag / 1_000, mag % 1_000 * 1_000_000),
+        6 => (mag / 1_000_000, mag % 1_000_000 * 1_000),
+        _ => (mag / 1_000_000_000, mag % 1_000_000_000),
+    };
+    // Past i64 is past jiff's range, so the saturated value fails as it would.
+    let second = i64::try_from(second).unwrap_or(i64::MAX);
+    let nanos = i32::try_from(sub + frac).unwrap_or(i32::MAX);
+    let (second, nanos) = if neg {
+        (-second, -nanos)
+    } else {
+        (second, nanos)
+    };
+    Timestamp::new(second, nanos).map_err(TimeError::read)
 }
 
 /// [`epoch`] in 128-bit nanoseconds, for any count of whole digits.
@@ -621,53 +816,9 @@ fn epoch_wide(
     Timestamp::from_nanosecond(if neg { -ns } else { ns }).map_err(TimeError::read)
 }
 
-/// [`epoch`] for at most 18 whole digits, which fit an `i64`, in seconds and
-/// nanoseconds with no 128-bit division.
-fn epoch_small(
-    whole: &[u8],
-    frac: &[u8],
-    unit: EpochUnit,
-    neg: bool,
-) -> Result<Timestamp, TimeError> {
-    let whole = whole
-        .iter()
-        .fold(0_i64, |n, &d| n * 10 + i64::from(d - b'0'));
-    // Units a second holds.
-    let per_second: i64 = match unit {
-        EpochUnit::Seconds => 1,
-        EpochUnit::Millis => 1_000,
-        EpochUnit::Auto if whole <= 1_000_000_000_000 => 1,
-        EpochUnit::Auto if whole <= 1_000_000_000_000_000 => 1_000,
-        EpochUnit::Auto if !neg && whole >= EIGHTEEN_DIGITS => {
-            return Err(TimeError::UnitNeeded);
-        }
-        EpochUnit::Micros | EpochUnit::Auto => 1_000_000,
-        EpochUnit::Nanos => 1_000_000_000,
-        EpochUnit::FileTime | EpochUnit::DotNetTicks => {
-            unreachable!("invariant: parse reads the Windows units apart")
-        }
-    };
-    let unit_ns = 1_000_000_000 / per_second;
-    // A unit's fraction keeps the digits that are still whole nanoseconds.
-    let kept = &frac[..frac.len().min(unit_ns.ilog10() as usize)];
-    let fraction = kept
-        .iter()
-        .fold(0_i64, |n, &d| n * 10 + i64::from(d - b'0'))
-        * 10_i64.pow(unit_ns.ilog10() - u32::try_from(kept.len()).unwrap_or(0));
-    let second = whole / per_second;
-    let nanos = (whole % per_second) * unit_ns + fraction;
-    let (second, nanos) = if neg {
-        (-second, -nanos)
-    } else {
-        (second, nanos)
-    };
-    let nanos = i32::try_from(nanos).map_err(|_| TimeError::Shape("an epoch timestamp"))?;
-    Timestamp::new(second, nanos).map_err(TimeError::read)
-}
-
 /// The smallest 18-digit count. Under [`EpochUnit::Auto`] it reads as
 /// microseconds and lands in year 5138, the size a Windows tick count has.
-const EIGHTEEN_DIGITS: i64 = 100_000_000_000_000_000;
+const EIGHTEEN_DIGITS: u64 = 100_000_000_000_000_000;
 
 /// 100 ns ticks from 1601-01-01 to 1970-01-01.
 const FILETIME_TO_UNIX: i128 = 116_444_736_000_000_000;
@@ -682,30 +833,38 @@ fn windows_ticks(h: &[u8], label: &'static str) -> Result<i128, TimeError> {
         return Err(TimeError::Shape(label));
     }
     let count = num_wide(h);
-    if count == 0 || count == i128::from(i64::MAX) {
-        return Err(TimeError::Never);
-    }
     if count > i128::from(u64::MAX) {
         return Err(TimeError::Shape(label));
+    }
+    ticks(count)
+}
+
+/// A tick count up to `u64::MAX`, with 0 and `i64::MAX` as [`TimeError::Never`].
+fn ticks(count: i128) -> Result<i128, TimeError> {
+    if count == 0 || count == i128::from(i64::MAX) {
+        return Err(TimeError::Never);
     }
     Ok(count)
 }
 
 /// A FILETIME: ticks since 1601-01-01 UTC.
 fn filetime(h: &[u8]) -> Result<Timestamp, TimeError> {
-    let ticks = windows_ticks(h, "a FILETIME tick count")?;
+    filetime_at(windows_ticks(h, "a FILETIME tick count")?)
+}
+
+fn filetime_at(ticks: i128) -> Result<Timestamp, TimeError> {
     Timestamp::from_nanosecond((ticks - FILETIME_TO_UNIX) * 100).map_err(TimeError::read)
 }
 
 /// .NET ticks: the wall clock since 0001-01-01, placed in `d`'s zone.
 fn dotnet_ticks(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
-    let ticks = windows_ticks(h, "a .NET tick count")?;
+    dotnet_at(windows_ticks(h, "a .NET tick count")?, d)
+}
+
+fn dotnet_at(ticks: i128, d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let as_utc = Timestamp::from_nanosecond((ticks - DOTNET_TICKS_TO_UNIX) * 100)
         .map_err(TimeError::read)?;
-    let wall = TimeZone::UTC.to_datetime(as_utc);
-    Ok(Stamp::zone_less(
-        d.zone.to_timestamp(wall).map_err(TimeError::read)?,
-    ))
+    place(TimeZone::UTC.to_datetime(as_utc), None, d)
 }
 
 /// `/Date(ms)/` or `/Date(ms+hhmm)/`, each `/` with or without its `\`.

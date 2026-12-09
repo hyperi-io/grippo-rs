@@ -84,6 +84,12 @@ pub mod name {
     pub const INVALID_CLF: &str = "invalid_clf";
     pub const INVALID_HTTP_DATE: &str = "invalid_http_date";
     pub const ANY_AFTER_3: &str = "any_after_3";
+    pub const ANY_FIRST: &str = "any_first";
+    pub const ISO_GROK_TAIL: &str = "iso_grok_tail";
+    pub const RFC2822_NAMED: &str = "rfc2822_named";
+    pub const ZONE_NAMED_TEXT: &str = "zone_named_text";
+    pub const SYSLOG_NEAREST: &str = "syslog_noyear_nearest";
+    pub const INVALID_FORM_ISO: &str = "invalid_form_iso";
 }
 
 /// What an arm gives for a sample.
@@ -1300,6 +1306,162 @@ impl Want<'_> {
     }
 }
 
+/// The zone names the `zone_named_text` stamps carry, in turn.
+const TEXT_ZONES: [&str; 3] = ["Australia/Sydney", "America/New_York", "Europe/Berlin"];
+
+/// The zones the `rfc2822_named` stamps carry in place of `GMT`: two obsolete names, `UT` and
+/// two military letters, which RFC 2822 reads as UTC.
+const RFC2822_ZONES: [&str; 5] = ["EST", "PDT", "UT", "Z", "A"];
+
+/// `now` for the `Nearest` year rule: mid-year, so every month and day is nearest in 2026.
+fn mid_2026() -> Timestamp {
+    "2026-07-01T00:00:00Z".parse().unwrap()
+}
+
+fn ref_zone_named(text: &str, _: usize) -> Option<Timestamp> {
+    let (local, zone) = text.rsplit_once(' ')?;
+    TimeZone::get(zone)
+        .ok()?
+        .to_timestamp(civil("%Y-%m-%d %H:%M:%S", local)?)
+        .ok()
+}
+
+fn ref_syslog_2026(text: &str, _: usize) -> Option<Timestamp> {
+    let mut tm = strtime::parse("%b %e %H:%M:%S", text).ok()?;
+    tm.set_year(Some(2026)).ok()?;
+    TimeZone::UTC.to_timestamp(tm.to_datetime().ok()?).ok()
+}
+
+/// Rows for the readers' less travelled paths: a zone named in the text, the `Nearest` year
+/// rule, the first of a `parse_any` list reading, and text in another format altogether.
+fn path_rows(want: Want, rows: &mut Vec<Row>) {
+    use name::{
+        ANY_FIRST, INVALID_FORM_ISO, ISO_GROK_TAIL, RFC2822_NAMED, SYSLOG_NEAREST, ZONE_NAMED_TEXT,
+    };
+    if want.has(ISO_GROK_TAIL) {
+        // A comma fraction, an offset with no colon, and a stamp with no seconds, in turn.
+        let tail = derived(samples::ISO_OFFSET, |k, s| {
+            let (head, offset) = s.split_at(s.len() - 6);
+            let civil = &head[..19];
+            match k % 3 {
+                0 => format!("{civil},5{offset}"),
+                1 => format!("{civil}{}", offset.replace(':', "")),
+                _ => format!("{}{offset}", &civil[..16]),
+            }
+        });
+        rows.push(row(
+            ISO_GROK_TAIL,
+            "Iso(IsoProfile::GROK) on a comma fraction, a `+hhmm` offset and no seconds",
+            tail,
+            ref_iso,
+            vec![
+                grippo(
+                    "grippo-iso-grok",
+                    TimeFormat::Iso(IsoProfile::GROK),
+                    TimeDefaults::default(),
+                ),
+                jiff_timestamp(),
+            ],
+        ));
+    }
+    if want.has(RFC2822_NAMED) {
+        let obsolete = derived(samples::HTTP_DATE, |k, s| {
+            format!(
+                "{} {}",
+                &s[..s.len() - 4],
+                RFC2822_ZONES[k % RFC2822_ZONES.len()]
+            )
+        });
+        rows.push(row(
+            RFC2822_NAMED,
+            "TimeFormat::Rfc2822 on an obsolete zone name or a military letter",
+            obsolete,
+            ref_rfc2822,
+            vec![
+                grippo(
+                    "grippo-rfc2822",
+                    TimeFormat::Rfc2822,
+                    TimeDefaults::default(),
+                ),
+                jiff_rfc2822(),
+            ],
+        ));
+    }
+    if want.has(ZONE_NAMED_TEXT) {
+        let zoned = derived(samples::YMD_HMS, |k, s| {
+            format!("{s} {}", TEXT_ZONES[k % TEXT_ZONES.len()])
+        });
+        rows.push(row(
+            ZONE_NAMED_TEXT,
+            "Java pattern `yyyy-MM-dd HH:mm:ss VV`, an IANA zone in the text",
+            zoned,
+            ref_zone_named,
+            vec![
+                grippo(
+                    "grippo-java",
+                    java("yyyy-MM-dd HH:mm:ss VV"),
+                    TimeDefaults::default(),
+                ),
+                ArmDef::new(named("jiff", "strtime"), Prec::Nanos, || {
+                    call(|text| {
+                        let tm = strtime::parse("%Y-%m-%d %H:%M:%S %Q", text).ok()?;
+                        tm.to_zoned_datetime().ok().map(|z| at(z.timestamp()))
+                    })
+                }),
+            ],
+        ));
+    }
+    if want.has(SYSLOG_NEAREST) {
+        let nearest = TimeDefaults {
+            now: Some(mid_2026()),
+            ..TimeDefaults::default()
+        };
+        rows.push(row(
+            SYSLOG_NEAREST,
+            "TimeFormat::Syslog, no TimeDefaults.year, YearRule::Nearest from a TimeDefaults.now of 2026-07-01",
+            samples::SYSLOG,
+            ref_syslog_2026,
+            vec![grippo("grippo-syslog", TimeFormat::Syslog, nearest)],
+        ));
+    }
+    if want.has(ANY_FIRST) {
+        let first: Vec<TimeFormat> = [
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "dd/MMM/yyyy:HH:mm:ss Z",
+        ]
+        .iter()
+        .map(|p| java(p))
+        .collect();
+        rows.push(row(
+            ANY_FIRST,
+            "parse_any over three Java patterns, the first reads the text",
+            samples::YMD_HMS,
+            ref_ymd,
+            vec![ArmDef::new(
+                "grippo-parse_any".to_owned(),
+                Prec::Nanos,
+                move || {
+                    let (formats, defaults) = (first.clone(), TimeDefaults::default());
+                    call(move |text| {
+                        parse_any(&formats, text.as_bytes(), &defaults)
+                            .ok()
+                            .map(|stamp| at(stamp.timestamp))
+                    })
+                },
+            )],
+        ));
+    }
+    if want.has(INVALID_FORM_ISO) {
+        rows.push(rejecting(
+            INVALID_FORM_ISO,
+            "Iso(IsoProfile::GROK) on CLF stamps",
+            samples::CLF,
+            iso_arms(),
+        ));
+    }
+}
+
 /// Every row, with its arms and, where the consumer's reader takes the text, its `hand` arm.
 pub fn rows() -> Vec<Row> {
     rows_for(Want::All)
@@ -1312,6 +1474,7 @@ pub fn rows_for(want: Want) -> Vec<Row> {
     zone_rows(want, &mut rows);
     typed_rows(want, &mut rows);
     invalid_rows(want, &mut rows);
+    path_rows(want, &mut rows);
     for row in &mut rows {
         if let Some(arm) = hand::arm_for(row.name) {
             row.arms.push(arm);
