@@ -8,7 +8,7 @@
 
 //! Every reader's answer on the time bench's corpus stamps, their byte mutations and edge rows,
 //! held to `tests/fixtures/time/answers.tsv`. A change to any reader must leave each answer as it
-//! is. `GRIPPO_TIME_BLESS=1` rewrites the table.
+//! is. `GRIPPO_TIME_BLESS=1` rewrites the table and fails, so a second run checks it.
 
 #![cfg(feature = "time-tz")]
 
@@ -504,7 +504,10 @@ fn every_reader_keeps_its_answers() {
     if std::env::var_os("GRIPPO_TIME_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &now).unwrap();
-        return;
+        panic!(
+            "wrote {}: rerun without GRIPPO_TIME_BLESS to check it",
+            path.display()
+        );
     }
     let held = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let changed: Vec<String> = held
