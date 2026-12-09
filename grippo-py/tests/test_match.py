@@ -445,4 +445,4 @@ def test_a_new_field_past_a_full_set_raises_with_its_index(
     assert caught.value.index == index
     assert caught.value.why == "more field paths than one program holds"
     assert caught.value.span == (0, len(texts[index]))
-    assert caught.value.error_class == "refused"
+    assert caught.value.error_class == "limit"

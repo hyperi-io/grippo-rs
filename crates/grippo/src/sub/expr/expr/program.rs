@@ -681,7 +681,7 @@ impl Program {
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
         match (options.fallback, Self::lower(text, options)) {
-            (Fallback::Cel, Err(lowered)) if lowered.kind == ErrorClass::Refused => {
+            (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
                 Self::cel(text, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
@@ -1574,7 +1574,7 @@ impl Lower {
     fn slot(&mut self, path: &Path) -> Result<usize, Refusal> {
         // Each prefix takes a slot, so this bounds the recursion below.
         if path.0.len() > self.max_fields {
-            return Err(self.refuse("more field paths than one program holds"));
+            return Err(parse::too_many_fields(self.len));
         }
         // Without dotted root keys, `a.b` and `a["b"]` read the same field.
         let unnamed;
@@ -1597,7 +1597,7 @@ impl Lower {
         };
         if self.slots.len() == self.max_fields {
             self.full = true;
-            return Err(self.refuse("more field paths than one program holds"));
+            return Err(parse::too_many_fields(self.len));
         }
         let joined = path.joined().map(|key| Joined {
             probe: self.probe(&key),

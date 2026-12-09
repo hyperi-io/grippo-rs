@@ -235,6 +235,19 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+impl Refusal {
+    /// Whether [`Fallback::Cel`](super::Fallback::Cel) runs text the lowering
+    /// refused this way: a form outside the subset, or more field paths than
+    /// a program holds, which cel has no limit on.
+    pub(super) fn cel_runs(&self) -> bool {
+        match self.kind {
+            ErrorClass::Refused => true,
+            ErrorClass::Limit => self.reason == TOO_MANY_FIELDS,
+            _ => false,
+        }
+    }
+}
+
 /// CEL's reserved words, which can't name a field.
 pub(super) const RESERVED: &[&str] = &[
     "as",
@@ -903,4 +916,12 @@ const fn refuse(span: Range<usize>, why: &'static str) -> Refusal {
 
 const fn limit(span: Range<usize>, why: &'static str) -> Refusal {
     Refusal::new(span, Cow::Borrowed(why), ErrorClass::Limit)
+}
+
+/// Why a text that needs more field paths than the program holds is refused.
+pub(super) const TOO_MANY_FIELDS: &str = "more field paths than one program holds";
+
+/// The [`ErrorClass::Limit`] refusal of `len` bytes of text for want of field paths.
+pub(super) const fn too_many_fields(len: usize) -> Refusal {
+    limit(0..len, TOO_MANY_FIELDS)
 }

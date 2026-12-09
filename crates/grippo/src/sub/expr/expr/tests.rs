@@ -706,8 +706,9 @@ fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
 }
 
 /// A set fails only for the text that needs a field path past the
-/// `MAX_SET_FIELDS` it holds. Behind filters that fill them, any other text
-/// lowers or is listed as it would be in an empty set.
+/// `MAX_SET_FIELDS` it holds and is refused for nothing else. Behind filters
+/// that fill them, any other text lowers or is listed as it would be in an
+/// empty set, whichever operand reads the new path.
 #[test]
 fn a_full_set_fails_only_for_a_new_field_path() {
     use super::{Fallback, MAX_SET_FIELDS, Options, Program, ProgramSet};
@@ -721,7 +722,9 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         ("f0 < f1", Some(ErrorClass::Refused)),
         ("f0 ==", Some(ErrorClass::Malformed)),
         (r#"f0 == "\q""#, Some(ErrorClass::Malformed)),
-        (deep.as_str(), Some(ErrorClass::Refused)),
+        (deep.as_str(), Some(ErrorClass::Limit)),
+        (r#"g == 1 && msg.matches("err")"#, Some(ErrorClass::Refused)),
+        (r#"msg.matches("err") && g == 1"#, Some(ErrorClass::Refused)),
     ];
     let members: Vec<String> = (0..MAX_SET_FIELDS)
         .map(|i| format!(r#""f{i}":"v""#))
@@ -767,7 +770,7 @@ fn a_full_set_fails_only_for_a_new_field_path() {
                 "more field paths than one program holds"
             );
             assert_eq!(error.refusal.span(), 0..texts[index].len());
-            assert_eq!(error.refusal.class(), ErrorClass::Refused);
+            assert_eq!(error.refusal.class(), ErrorClass::Limit);
             assert_eq!(error.to_string(), error.refusal.to_string());
         }
     }
@@ -796,6 +799,16 @@ fn lowering_refuses_what_it_cant_run() {
         long_has.as_str(),
     ] {
         assert!(Program::compile(text).is_err(), "{text}");
+    }
+    // Past MAX_FIELDS is a limit, and cel, which has none, runs the text.
+    for text in [&wide, &long] {
+        let refusal = Program::compile(text).expect_err("past MAX_FIELDS");
+        assert_eq!(refusal.class(), ErrorClass::Limit);
+    }
+    #[cfg(feature = "expr-cel")]
+    {
+        let cel = super::Options::default().fallback(super::Fallback::Cel);
+        assert!(Program::compile_with(&wide, &cel).is_ok(), "{wide}");
     }
     #[cfg(not(feature = "expr-cel"))]
     {

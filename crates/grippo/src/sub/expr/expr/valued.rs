@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use crate::sub::core::{ErrorClass, Value};
+use crate::sub::core::Value;
 
 use crate::sub::expr::record::{Json, Miss, ReadsBuilder, Record, Stage};
 
@@ -69,7 +69,7 @@ impl ValueProgram {
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
         match (options.fallback, Self::lower(text, options)) {
-            (Fallback::Cel, Err(lowered)) if lowered.kind == ErrorClass::Refused => {
+            (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
                 Self::cel(text, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
