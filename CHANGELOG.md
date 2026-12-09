@@ -3,6 +3,16 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.1](https://github.com/hyperi-io/grippo-rs/compare/v0.4.0...v0.4.1) (2026-12-09)
+
+### Bug Fixes
+
+* escape custom masks inside JSON strings ([180749a](https://github.com/hyperi-io/grippo-rs/commit/180749a6bdd47f172aa0cdceb6676bd11d8b6a54))
+* keep exceptions through any depth of renamed containers ([4e48ce7](https://github.com/hyperi-io/grippo-rs/commit/4e48ce725f48bb10b0b6502a4ae6e1bcc9bb5a3d))
+* keep manual tests out of the nightly full tier ([50fdd09](https://github.com/hyperi-io/grippo-rs/commit/50fdd09ea1889fcd269291b4c501ac347b6bdc2f))
+* mask a flag's whole shell argument ([0f9ff9c](https://github.com/hyperi-io/grippo-rs/commit/0f9ff9ca19db9c36011aa261d0d85648bddd7f70))
+* mask a shell-escaped quote inside a flag value ([150f54d](https://github.com/hyperi-io/grippo-rs/commit/150f54d7790b547626b89a5fd3b8526d2f5cb5d8))
+
 ## [0.4.0](https://github.com/hyperi-io/grippo-rs/releases/tag/v0.4.0) (2026-12-08)
 
 0.4.0 is the first stable release. Versions before 0.4.0 were early betas (mostly for internal use) and are yanked.
