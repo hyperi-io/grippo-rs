@@ -77,6 +77,8 @@ A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transc
 | no context carried | `carry` |
 | the caps above | `limits` |
 
+`XmlConfig` reads and writes with serde, `carry` in its order, and derives a JSON Schema under `schemars`. A `serde_json::Value` sorts object keys, so `carry` keeps its order through JSON or YAML text and loses it through a `Value`. Writing a config that wouldn't read back is an error: a `record` or `carry` path with an empty step, or two envelopes for one root.
+
 ## Paths
 
 `xml::Paths` reads a few values out of a document with no records, no JSON and no tree. It's the XML twin of `json::Paths` ([json.md](json.md#field-paths)): the same `Paths`, `Slots`, `Values`, `Slot` and `Raw`, read the same way, with `XmlPath` and `XmlKind` for its paths and value types.

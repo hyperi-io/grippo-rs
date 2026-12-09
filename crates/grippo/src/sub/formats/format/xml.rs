@@ -58,21 +58,7 @@ pub use crate::sub::xml::xml::Keyed;
 #[non_exhaustive]
 pub struct XmlParserConfig {
     /// Elements named by an attribute's value.
-    #[cfg_attr(feature = "schemars", schemars(with = "Vec<KeyedRepr>"))]
     pub keyed: Vec<Keyed>,
-}
-
-/// [`Keyed`]'s schema: its crate builds no schema of its own.
-#[cfg(feature = "schemars")]
-#[derive(schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[allow(dead_code, reason = "read by the schema derive alone")]
-struct KeyedRepr {
-    /// The element's path of local names, root first, joined with `.`, a
-    /// name holding `.` quoted: `Event["a.b"]`.
-    path: String,
-    /// The attribute whose value names the element. It isn't written itself.
-    attribute: String,
 }
 
 /// Why an [`XmlParserConfig`] didn't build.
