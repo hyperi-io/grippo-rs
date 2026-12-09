@@ -6,9 +6,11 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use super::{IpNetwork, IpNetworkError};
+use proptest::prelude::*;
+
+use super::{IpNetwork, IpNetworkError, IpSet, IpSetError};
 use crate::sub::field::shared_tests::corpus::{MANIFEST, file_bytes, for_each_record_of};
 
 fn net(text: &str) -> IpNetwork {
@@ -341,4 +343,270 @@ fn real_addresses_against_the_special_purpose_registry() {
     assert!(v4 > 1_000, "{v4} IPv4 addresses");
     assert!(v6 > 10, "{v6} IPv6 addresses");
     assert!(inside > 100, "{inside} hits");
+}
+
+fn set<S: AsRef<str>>(entries: impl IntoIterator<Item = S>) -> IpSet {
+    let entries: Vec<S> = entries.into_iter().collect();
+    IpSet::new(&entries).unwrap_or_else(|e| {
+        let texts: Vec<&str> = entries.iter().map(AsRef::as_ref).collect();
+        panic!("{texts:?} should build: {e}")
+    })
+}
+
+const NAMES: [&str; 10] = [
+    "loopback",
+    "unspecified",
+    "multicast",
+    "link_local_unicast",
+    "link_local_multicast",
+    "interface_local_multicast",
+    "private",
+    "unicast",
+    "global_unicast",
+    "public",
+];
+
+/// Each address of the corpus and the edge rows sits in the range names
+/// Elasticsearch's `NetworkDirectionUtils` put it in, and no others.
+#[test]
+fn range_names_agree_with_elasticsearch() {
+    let sets: Vec<IpSet> = NAMES.iter().map(|name| set([name])).collect();
+    let (mut rows, mut unread) = (0_usize, Vec::new());
+    for line in include_str!("es-names.tsv")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+    {
+        let Some((text, names)) = line.split_once('\t') else {
+            panic!("{line:?} has no tab");
+        };
+        let Ok(addr) = text.parse::<IpAddr>() else {
+            unread.push(text);
+            continue;
+        };
+        for (name, set) in NAMES.iter().zip(&sets) {
+            let want = names.split(',').any(|n| n == *name);
+            assert_eq!(set.contains(addr), want, "{text} in {name}");
+        }
+        rows += 1;
+    }
+    // Elasticsearch drops a zone after `%`. std's reader refuses one.
+    assert_eq!(unread, ["10.0.0.1%eth0", "fe80::1%eth0"]);
+    assert!(rows > 500, "{rows} addresses");
+}
+
+/// Each direction Elastic's integration tests record from a list of
+/// networks agrees with the set's answers for its two addresses.
+#[test]
+fn directions_agree_with_elastic_integration_tests() {
+    const CYBERARKPAS: &[&str] = &["loopback", "private", "unspecified"];
+    const OPENCANARY: &[&str] = &[
+        "loopback",
+        "unicast",
+        "multicast",
+        "interface_local_multicast",
+        "link_local_unicast",
+        "link_local_multicast",
+        "private",
+        "unspecified",
+    ];
+    // snort's test config and stormshield's pipeline.
+    const PRIVATE: &[&str] = &["private"];
+    let rows: &[(&[&str], &str, &str, &str)] = &[
+        (CYBERARKPAS, "10.0.1.10", "10.0.1.20", "internal"),
+        (CYBERARKPAS, "10.0.1.20", "10.0.1.20", "internal"),
+        (CYBERARKPAS, "10.0.1.20", "127.0.0.1", "internal"),
+        (CYBERARKPAS, "10.0.1.20", "169.254.180.25", "outbound"),
+        (CYBERARKPAS, "10.0.1.20", "67.43.156.15", "outbound"),
+        (CYBERARKPAS, "10.0.2.2", "67.43.156.13", "outbound"),
+        (CYBERARKPAS, "10.0.2.2", "67.43.156.15", "outbound"),
+        (CYBERARKPAS, "10.2.0.6", "10.2.0.3", "internal"),
+        (CYBERARKPAS, "127.0.0.1", "10.0.1.20", "internal"),
+        (CYBERARKPAS, "127.0.0.1", "169.254.180.25", "outbound"),
+        (CYBERARKPAS, "127.0.0.1", "67.43.156.13", "outbound"),
+        (CYBERARKPAS, "127.0.0.1", "67.43.156.15", "outbound"),
+        (CYBERARKPAS, "67.43.156.13", "10.0.1.20", "inbound"),
+        (CYBERARKPAS, "67.43.156.13", "67.43.156.15", "external"),
+        (CYBERARKPAS, "67.43.156.14", "10.0.1.20", "inbound"),
+        (OPENCANARY, "1.128.0.10", "1.128.0.10", "internal"),
+        (OPENCANARY, "1.128.0.10", "1.128.0.1", "internal"),
+        (PRIVATE, "0.0.0.0", "255.255.255.255", "external"),
+        (PRIVATE, "10.100.10.1", "10.100.10.190", "internal"),
+        (PRIVATE, "10.100.10.190", "175.16.199.1", "outbound"),
+        (PRIVATE, "10.100.10.75", "10.100.10.255", "internal"),
+        (PRIVATE, "10.100.20.59", "10.100.10.190", "internal"),
+        (PRIVATE, "10.10.10.88", "10.10.10.1", "internal"),
+        (PRIVATE, "10.11.21.101", "10.11.21.11", "internal"),
+        (PRIVATE, "10.150.10.44", "10.25.10.22", "internal"),
+        (PRIVATE, "10.50.10.88", "175.16.199.1", "outbound"),
+        (PRIVATE, "10.50.20.59", "10.50.10.190", "internal"),
+        (PRIVATE, "175.16.199.1", "10.100.10.190", "inbound"),
+        (PRIVATE, "175.16.199.1", "175.16.199.1", "external"),
+        (PRIVATE, "175.16.199.1", "192.168.115.10", "inbound"),
+        (PRIVATE, "192.168.1.1", "255.255.255.255", "outbound"),
+        (PRIVATE, "192.168.15.10", "175.16.199.1", "outbound"),
+        (PRIVATE, "192.168.202.110", "192.168.27.27", "internal"),
+        (PRIVATE, "192.168.88.10", "175.16.199.1", "outbound"),
+        (PRIVATE, "89.160.20.114", "192.168.3.35", "inbound"),
+        (PRIVATE, "10.11.11.11", "10.10.10.10", "internal"),
+        (PRIVATE, "192.0.2.10", "192.0.2.80", "external"),
+        (PRIVATE, "192.0.2.30", "192.0.2.251", "external"),
+        (PRIVATE, "192.168.0.1", "192.168.1.1", "internal"),
+        (PRIVATE, "192.168.10.25", "198.51.100.20", "outbound"),
+        (PRIVATE, "192.168.10.25", "198.51.100.30", "outbound"),
+        (PRIVATE, "192.168.197.1", "192.168.197.134", "internal"),
+        (PRIVATE, "192.168.197.134", "192.168.36.20", "internal"),
+        (PRIVATE, "192.168.197.134", "192.168.36.4", "internal"),
+        (PRIVATE, "192.168.197.134", "89.160.20.182", "outbound"),
+        (PRIVATE, "192.168.197.2", "0.0.0.0", "outbound"),
+        (PRIVATE, "192.168.236.131", "192.168.236.254", "internal"),
+        (PRIVATE, "203.0.113.1", "203.0.113.50", "external"),
+        (PRIVATE, "89.160.20.128", "1.128.91.48", "external"),
+    ];
+    for &(list, source, destination, want) in rows {
+        let set = set(list);
+        let got = match (set.contains(ip(source)), set.contains(ip(destination))) {
+            (true, true) => "internal",
+            (true, false) => "outbound",
+            (false, true) => "inbound",
+            (false, false) => "external",
+        };
+        assert_eq!(got, want, "{source} to {destination} with {list:?}");
+    }
+}
+
+#[test]
+fn entries_join_into_one_set() {
+    assert_eq!(
+        set(["10.0.0.0/8", "10.1.0.0/16", "11.0.0.0/8", "10.2.3.4"])
+            .ranges
+            .len(),
+        1
+    );
+    assert_eq!(set(["private", "private"]), set(["private"]));
+    assert_eq!(set(["unicast"]), set(["global_unicast"]));
+    assert_eq!(set(["10.1.2.3/8"]), set(["10.0.0.0/8"]));
+    for (entries, inside, outside) in [
+        (
+            &["10.0.0.0/8"][..],
+            &["10.0.0.0", "10.255.255.255", "::ffff:10.1.2.3"][..],
+            &["9.255.255.255", "11.0.0.0", "::10.1.2.3"][..],
+        ),
+        (&["::ffff:10.1.2.3"], &["10.1.2.3"], &["10.1.2.4"]),
+        (
+            &["0.0.0.0/0"],
+            &["0.0.0.0", "255.255.255.255", "::ffff:1.2.3.4"],
+            &["::", "::1", "2001:db8::1", "::fffe:ffff:ffff"],
+        ),
+        (
+            &["::/0"],
+            &["::", "1.2.3.4", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+            &[],
+        ),
+        (
+            &["fc00::/7"],
+            &["fc00::1", "fdff::1"],
+            &["fe00::", "fbff::1"],
+        ),
+        (
+            &["fe80::/10", "2001:db8::1"],
+            &["fe80::1", "2001:db8::1"],
+            &["2001:db8::2", "fec0::"],
+        ),
+        (&[], &[], &["10.0.0.1", "::"]),
+    ] {
+        let set = set(entries);
+        for addr in inside {
+            assert!(set.contains(ip(addr)), "{entries:?} holds {addr}");
+        }
+        for addr in outside {
+            assert!(!set.contains(ip(addr)), "{entries:?} doesn't hold {addr}");
+        }
+    }
+}
+
+#[test]
+fn bad_entries_are_refused_by_place() {
+    let entry = |index, cause| Err(IpSetError::Entry { index, cause });
+    let shape = IpNetworkError::Shape;
+    for (entries, want) in [
+        (
+            &["private", "10.0.0.0/33"][..],
+            entry(1, IpNetworkError::Prefix { len: 33, max: 32 }),
+        ),
+        (
+            &["::/129"],
+            entry(0, IpNetworkError::Prefix { len: 129, max: 128 }),
+        ),
+        (&["Private"], entry(0, shape)),
+        (&["privat"], entry(0, shape)),
+        (&[""], entry(0, shape)),
+        (&["10.0.0.0/08"], entry(0, shape)),
+        (&["10.0.0.0/8/"], entry(0, shape)),
+        (&["fe80::1%eth0"], entry(0, shape)),
+        (
+            &["::ffff:10.0.0.0/104"],
+            Err(IpSetError::MappedPrefix { index: 0 }),
+        ),
+        (
+            &["loopback", "::ffff:a00:0/104"],
+            Err(IpSetError::MappedPrefix { index: 1 }),
+        ),
+    ] {
+        assert_eq!(IpSet::new(entries), want, "{entries:?}");
+    }
+}
+
+/// Whether any of `nets` holds `addr`, an IPv4 address and its IPv4-mapped
+/// IPv6 form read as one: a second reading to hold the ranges to.
+fn any_holds(nets: &[IpNetwork], addr: IpAddr) -> bool {
+    let v6 = match addr {
+        IpAddr::V4(a) => a.to_ipv6_mapped(),
+        IpAddr::V6(a) => a,
+    };
+    nets.iter().any(|n| match n.addr() {
+        IpAddr::V4(_) => v6.to_ipv4_mapped().is_some_and(|a| n.contains(a.into())),
+        IpAddr::V6(_) => n.contains(v6.into()),
+    })
+}
+
+proptest! {
+    #[test]
+    fn a_set_holds_what_its_networks_hold(
+        nets in prop::collection::vec((any::<bool>(), any::<u128>(), 0_u8..=128), 0..12),
+        probes in prop::collection::vec(
+            (any::<prop::sample::Index>(), any::<u128>(), 0_u32..=128),
+            1..32,
+        ),
+    ) {
+        let nets: Vec<IpNetwork> = nets
+            .into_iter()
+            .filter_map(|(v4, bits, prefix)| {
+                let addr: IpAddr = if v4 {
+                    Ipv4Addr::from_bits(u32::try_from(bits >> 96).unwrap_or_default()).into()
+                } else {
+                    Ipv6Addr::from_bits(bits).into()
+                };
+                IpNetwork::new(addr, if v4 { prefix % 33 } else { prefix }).ok()
+            })
+            .filter(|n| !matches!(n.addr(), IpAddr::V6(a) if a.to_ipv4_mapped().is_some()))
+            .collect();
+        let set = set(nets.iter().map(ToString::to_string));
+        for (pick, noise, keep) in probes {
+            // An address that shares the first `keep` bits of a network's.
+            let near = nets.get(pick.index(nets.len().max(1))).map(IpNetwork::addr);
+            let addr: IpAddr = match near {
+                Some(IpAddr::V4(a)) => {
+                    let noise = u32::try_from(noise >> 96).unwrap_or_default();
+                    let bits = a.to_bits() ^ noise.checked_shr(keep).unwrap_or(0);
+                    let a = Ipv4Addr::from_bits(bits);
+                    if keep % 2 == 0 { a.into() } else { a.to_ipv6_mapped().into() }
+                }
+                Some(IpAddr::V6(a)) => {
+                    Ipv6Addr::from_bits(a.to_bits() ^ noise.checked_shr(keep).unwrap_or(0)).into()
+                }
+                None => Ipv6Addr::from_bits(noise).into(),
+            };
+            prop_assert_eq!(set.contains(addr), any_holds(&nets, addr), "{} in {:?}", addr, nets);
+        }
+    }
 }

@@ -85,10 +85,11 @@ pub mod field {
     pub use crate::sub::field::field::{Edge, FIELDS, Field, Scan, checked, field, validator};
 }
 
-/// IP networks in CIDR notation, and whether one holds an address.
+/// IP networks in CIDR notation, sets of networks and named ranges, and
+/// whether one holds an address.
 #[cfg(feature = "field")]
 pub mod ip {
-    pub use crate::sub::field::ip::{IpNetwork, IpNetworkError};
+    pub use crate::sub::field::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
 }
 
 /// Turn a matched timestamp into an instant, and write an instant out.
