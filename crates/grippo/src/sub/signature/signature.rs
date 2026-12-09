@@ -13,9 +13,11 @@
 
 use std::collections::HashMap;
 
-use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
+use aho_corasick::{AhoCorasickKind, MatchKind};
 use memchr::memmem::Finder;
 use thiserror::Error;
+
+use crate::sub::strmatch::strmatch::scan::LiteralScan;
 
 /// Checks the bytes around a literal hit: the span and the start of the hit.
 /// It should cost no more than one read of the span.
@@ -741,7 +743,7 @@ pub struct SignatureMatch {
 pub struct SignatureSet {
     /// The searched literals of exact signatures, then of folded ones.
     /// Anchored ones are tested by `anchors`.
-    automata: [Option<AhoCorasick>; 2],
+    automata: [Option<LiteralScan>; 2],
     /// The folded automaton's literal 0 is this one in `spans`.
     folded_base: usize,
     uses: Vec<Use>,
@@ -793,16 +795,12 @@ impl<'a> Literals<'a> {
         }
     }
 
-    fn automaton(&self, folded: bool) -> Result<Option<AhoCorasick>, SignatureError> {
+    fn automaton(&self, folded: bool) -> Result<Option<LiteralScan>, SignatureError> {
         if self.bytes.is_empty() {
             return Ok(None);
         }
         let build = |kind| {
-            AhoCorasick::builder()
-                .match_kind(MatchKind::Standard)
-                .ascii_case_insensitive(folded)
-                .kind(kind)
-                .build(&self.bytes)
+            LiteralScan::with_kind(&self.bytes, folded, MatchKind::Standard, kind)
                 .map_err(automaton_error)
         };
         // The DFA has no size limit to set, so its table is bounded first.

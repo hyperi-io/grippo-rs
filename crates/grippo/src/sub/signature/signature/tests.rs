@@ -6,6 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use aho_corasick::AhoCorasick;
 use proptest::prelude::*;
 
 use super::*;
@@ -500,7 +501,7 @@ fn a_dfa_is_sized_before_it_is_built() {
     assert!(
         set.automata[0]
             .as_ref()
-            .is_some_and(|ac| ac.kind() != AhoCorasickKind::DFA)
+            .is_some_and(|scan| scan.automaton_kind() != AhoCorasickKind::DFA)
     );
     assert!(set.best(&long[1], &mut set.scratch()).is_some());
 }

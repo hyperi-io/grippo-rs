@@ -747,6 +747,133 @@ fn ascii_case_insensitive_alternation() {
     assert!(m.is_match(b"AKIA1234"));
 }
 
+/// Folded literals and sets, by the option and inline, find what the regex
+/// crate's ASCII fold finds: a near miss, overlapping starts, a hit at the
+/// end, one literal starting another, and every haystack length to 40.
+#[test]
+fn folded_literal_sets_agree_with_the_regex_crate() {
+    let patterns = [
+        "secret",
+        "password",
+        "abc",
+        "ab",
+        "ab|abc",
+        "abc|ab",
+        "ghp_1x",
+        "secret|token",
+    ];
+    let mut hays: Vec<Vec<u8>> = [
+        "secrXt secret",
+        "ssecret",
+        "secsecret",
+        "xx SECRET",
+        "SeCrEt",
+        "pa55word PASSword",
+        "xABC aBd ab",
+        "GHP_1X ghp_1",
+        "Token SECRE secreT",
+    ]
+    .iter()
+    .map(|h| h.as_bytes().to_vec())
+    .collect();
+    let cycle = b"aBcSeCrEt_x1ToKeNgHp_1X";
+    hays.extend((0..=40).map(|n| cycle.iter().copied().cycle().take(n).collect::<Vec<u8>>()));
+    for pattern in patterns {
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        let option = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let inline = StrMatcher::new(&format!("(?i-u:{pattern})")).unwrap();
+        for m in [&option, &inline] {
+            assert_eq!(m.tier(), Tier::LiteralSet, "{}", m.pattern());
+            for hay in &hays {
+                let want: Vec<(usize, usize)> =
+                    re.find_iter(hay).map(|g| (g.start(), g.end())).collect();
+                let got: Vec<(usize, usize)> = m.find_iter(hay).map(|g| (g.start, g.end)).collect();
+                assert_eq!(
+                    got,
+                    want,
+                    "{} on {:?}",
+                    m.pattern(),
+                    String::from_utf8_lossy(hay)
+                );
+                assert_eq!(m.is_match(hay), !want.is_empty(), "{}", m.pattern());
+            }
+        }
+    }
+}
+
+/// [`scan::LiteralScan`] takes the first rule that holds, and finds the
+/// leftmost-first match inside a span as aho-corasick's own iterator does.
+#[test]
+fn literal_scan_takes_the_first_rule_that_holds() {
+    use scan::{LiteralScan, Rule, rule};
+    /// (literals, fold, rule, haystack, first match)
+    type Row<'a> = (&'a [&'a str], bool, Rule, &'a str, Option<(usize, usize)>);
+    let rows: &[Row<'_>] = &[
+        (
+            &["secret"],
+            false,
+            Rule::Exact,
+            "a SECRET secret",
+            Some((9, 15)),
+        ),
+        (
+            &["secret"],
+            true,
+            Rule::Folded,
+            "a SECRET secret",
+            Some((2, 8)),
+        ),
+        (&["ab", "abc"], true, Rule::Folded, "xABC", Some((1, 3))),
+        (&["abc", "ab"], true, Rule::Folded, "xABC", Some((1, 4))),
+        (&["a", ""], false, Rule::Exact, "ba", Some((0, 0))),
+    ];
+    for (literals, fold, want, hay, first) in rows {
+        assert_eq!(rule(*fold), *want, "{literals:?}");
+        let scan = LiteralScan::new(literals, *fold).unwrap();
+        let boxed: Vec<Box<[u8]>> = literals.iter().map(|l| l.as_bytes().into()).collect();
+        let hay = hay.as_bytes();
+        let found = scan
+            .find_in(&boxed, *fold, hay, 0, hay.len())
+            .map(|m| (m.start(), m.end()));
+        assert_eq!(found, *first, "{literals:?}");
+        // A match lies wholly inside its span.
+        for from in 0..=hay.len() {
+            for to in from..=hay.len() {
+                let inside = scan
+                    .find_in(&boxed, *fold, hay, from, to)
+                    .map(|m| (m.start(), m.end()));
+                assert!(
+                    inside.is_none_or(|(s, e)| from <= s && e <= to),
+                    "{literals:?} {from}..{to}"
+                );
+            }
+        }
+        assert_eq!(scan.find_in(&boxed, *fold, hay, 2, 1), None);
+        let ac = aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+            .ascii_case_insensitive(*fold)
+            .build(*literals)
+            .unwrap();
+        let hays: [&[u8]; 4] = [hay, b"", b"aab", b"bab ABC ab"];
+        for hay in hays {
+            let ours: Vec<(usize, usize)> = scan
+                .find_iter(&boxed, *fold, hay)
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            let theirs: Vec<(usize, usize)> =
+                ac.find_iter(hay).map(|m| (m.start(), m.end())).collect();
+            assert_eq!(ours, theirs, "{literals:?} on {hay:?}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 6. Match offsets are correct
 // ---------------------------------------------------------------------------
@@ -1109,6 +1236,59 @@ fn set_merged_ac_leftmost_longest_returns_the_longer_literal() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].pattern_idx, 1);
     assert_eq!(hits[0].end - hits[0].start, "AKIA1234".len());
+}
+
+/// An inline folded literal merges into a set that doesn't fold as its case
+/// variants, and one with too many variants, or folded by an option, stays
+/// on its own.
+#[test]
+fn set_merges_inline_folded_members_as_case_variants() {
+    // (set fold, dialect, patterns, merged literals, individual patterns)
+    let rows: &[(bool, Dialect, &[&str], usize, &[usize])] = &[
+        (false, Dialect::Rust, &["(?i)abc", "x"], 9, &[]),
+        (false, Dialect::Rust, &["(?i:mon|tue|wed)", "x"], 25, &[]),
+        (true, Dialect::Rust, &["(?i)abc", "x"], 2, &[]),
+        (false, Dialect::Rust, &["(?i)abcdefghijlm", "x"], 1, &[0]),
+        (false, Dialect::Java, &["(?i)hello", "WORLD"], 1, &[0]),
+    ];
+    let hays = [
+        "ABC abc x",
+        "Mon TUE wed x",
+        "ABCDEFGHIJLM abcdefghijlm x",
+        "HELLO world WORLD",
+    ];
+    for (fold, dialect, patterns, merged, individual) in rows {
+        let set = StrMatcher::builder()
+            .dialect(*dialect)
+            .ascii_case_insensitive(*fold)
+            .build_set(patterns.iter())
+            .unwrap();
+        let label = format!("{patterns:?} fold {fold}");
+        assert_eq!(
+            set.merged.as_ref().map_or(0, |m| m.pattern_indices.len()),
+            *merged,
+            "{label}"
+        );
+        let alone: Vec<usize> = set.individual.iter().map(|(i, _)| *i).collect();
+        assert_eq!(alone, *individual, "{label}");
+        for (i, p) in patterns.iter().enumerate() {
+            // No haystack holds a letter that folds past ASCII.
+            let flags = if *fold { "(?i)" } else { "" };
+            let re = regex::bytes::Regex::new(&format!("{flags}{p}")).unwrap();
+            for hay in hays {
+                let want: Vec<(usize, usize)> = re
+                    .find_iter(hay.as_bytes())
+                    .map(|g| (g.start(), g.end()))
+                    .collect();
+                let got: Vec<(usize, usize)> = set
+                    .find_iter(hay.as_bytes())
+                    .filter(|m| m.pattern_idx == i)
+                    .map(|m| (m.start, m.end))
+                    .collect();
+                assert_eq!(got, want, "{label} pattern {p} on {hay:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -2226,8 +2406,11 @@ mod ops {
             ("(?i:passw\u{f6}rt)=", Tier::Regex),
             ("(?i)\u{e4}", Tier::Regex),
             ("(?i)abc", Tier::LiteralSet),
+            ("(?i-u)secret", Tier::LiteralSet),
+            ("(?i:mon|tue|wed)", Tier::LiteralSet),
         ];
         let hays: &[&str] = &[
+            "MON tUe Wed thu",
             "PASSW\u{d6}RT=hunter2",
             "user passw\u{f6}rt=x Passw\u{f6}rt=y",
             "pa\u{17f}\u{17f}w\u{f6}rt=z",
@@ -2252,6 +2435,29 @@ mod ops {
             .unwrap();
         assert!(ascii.is_match("PASSW\u{f6}RT".as_bytes()));
         assert!(!ascii.is_match("PASSW\u{d6}RT".as_bytes()));
+        // An inline fold of ASCII letters plans as the builder's fold does.
+        // (inline, plain)
+        let pairs = [
+            ("(?i-u)secret", "secret"),
+            ("(?i)abc", "abc"),
+            ("(?i:mon|tue|wed)", "mon|tue|wed"),
+        ];
+        for (inline, plain) in pairs {
+            let m = StrMatcher::new(inline).unwrap();
+            let option = StrMatcher::builder()
+                .ascii_case_insensitive(true)
+                .build(plain)
+                .unwrap();
+            assert_eq!(m.tier(), option.tier(), "{inline}");
+            assert_eq!(m.reason(), option.reason(), "{inline}");
+            for hay in hays {
+                let hay = hay.as_bytes();
+                let got: Vec<(usize, usize)> = m.find_iter(hay).map(|g| (g.start, g.end)).collect();
+                let want: Vec<(usize, usize)> =
+                    option.find_iter(hay).map(|g| (g.start, g.end)).collect();
+                assert_eq!(got, want, "{inline} on {:?}", String::from_utf8_lossy(hay));
+            }
+        }
     }
 
     #[test]
@@ -3275,6 +3481,54 @@ mod ops {
             // With no Kelvin sign or long s in the haystack, Unicode folding is ASCII folding.
             let re = regex::bytes::Regex::new(&format!("(?i){pattern}")).unwrap();
             assert_ops_agree(&m, &re, hay.as_bytes(), template);
+        }
+
+        /// A folded literal, and a set of it and its first three bytes, by
+        /// the option and inline, over haystacks of its own prefixes in mixed case.
+        #[test]
+        fn folded_literals_agree_with_the_regex_crate(
+            needle in "[a-zA-Z0-9_]{3,12}",
+            pieces in prop::collection::vec(
+                (0..4usize, 0..3u8, prop::sample::select(vec!["", " ", "x", "_", "1"])),
+                0..10,
+            ),
+            prefix_first in any::<bool>(),
+        ) {
+            let mut hay: Vec<u8> = Vec::new();
+            for (cut, case, filler) in pieces {
+                let piece = &needle.as_bytes()[..needle.len().saturating_sub(cut)];
+                hay.extend(match case {
+                    0 => piece.to_ascii_lowercase(),
+                    1 => piece.to_ascii_uppercase(),
+                    _ => piece.to_vec(),
+                });
+                hay.extend_from_slice(filler.as_bytes());
+            }
+            let prefix = &needle[..3];
+            let set = if prefix_first {
+                format!("{prefix}|{needle}")
+            } else {
+                format!("{needle}|{prefix}")
+            };
+            for pattern in [needle.as_str(), set.as_str()] {
+                let re = regex::bytes::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .unicode(false)
+                    .build()
+                    .unwrap();
+                let want: Vec<(usize, usize)> =
+                    re.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+                let option = StrMatcher::builder()
+                    .ascii_case_insensitive(true)
+                    .build(pattern)
+                    .unwrap();
+                let inline = StrMatcher::new(&format!("(?i-u:{pattern})")).unwrap();
+                for m in [&option, &inline] {
+                    let got: Vec<(usize, usize)> =
+                        m.find_iter(&hay).map(|g| (g.start, g.end)).collect();
+                    prop_assert_eq!(&got, &want, "{}", m.pattern());
+                }
+            }
         }
 
         #[test]

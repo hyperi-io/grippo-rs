@@ -256,7 +256,7 @@ assert_eq!(counts.total(), 4);
 
 `find` returns the leftmost match across the set, with ties going to input order. `find_iter` collects every non-overlapping match.
 
-`ascii_case_insensitive(true)` passes the flag to the automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton. The pattern isn't wrapped in `(?i:...)`, because that expands each literal into per-byte case classes and loses the literal fast path. The regex tier and the capture engine run on a copy of the pattern with each ASCII letter folded, so every tier folds ASCII and nothing else: the Kelvin sign is never `k`. The fold is applied before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
+`ascii_case_insensitive(true)` passes the flag to the automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton. An inline `(?i-u)` on a literal takes the same automaton, and so does `(?i)` unless a letter folds past ASCII (`s` to U+017F, `k` to the Kelvin sign), which keeps the pattern on the regex tier. The regex tier and the capture engine run on a copy of the pattern with each ASCII letter folded, so every tier folds ASCII and nothing else: the Kelvin sign is never `k`. The fold is applied before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
 
 ## Captures, replace and split
 
