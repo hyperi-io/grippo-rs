@@ -20,12 +20,17 @@ With --instructions it runs an example workload (examples/instr_w1.rs and its
 siblings) instead: each arm under `perf stat -e instructions:u` at N and at 0,
 reported as (the count at N less the count at 0) / N, with the spread of the
 repeats. --control builds the tree twice and reads the second against the first.
+--base REV builds REV, then the working tree, at one path and reads the tree
+against REV: a build in another directory moves the counts with no code change.
 
     scripts/bench_optimised.py instr_w1 --instructions --control \\
         --features format-ndjson,convert,time
+    scripts/bench_optimised.py instr_scrub --instructions --base ga/beta \\
+        --features scrub,record,parse
 """
 
 import argparse
+import contextlib
 import copy
 import json
 import os
@@ -36,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 # BOLT reads a PLT as 16-byte slots and mold's header is 32, so a build for
@@ -79,11 +85,24 @@ def measured_env() -> dict[str, str]:
     return env
 
 
-def run(cmd: list[str], *, capture: bool = False) -> str:
-    """Run `cmd`, echoing it, and return its stdout when captured."""
+def run(
+    cmd: list[str],
+    *,
+    capture: bool = False,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> str:
+    """Run `cmd` in `cwd`, echoing it, and return its stdout when captured."""
     print("+", " ".join(cmd), file=sys.stderr)
     done = subprocess.run(
-        cmd, check=True, capture_output=capture, encoding="utf-8", errors="replace"
+        cmd,
+        check=check,
+        capture_output=capture,
+        cwd=cwd,
+        env=env,
+        encoding="utf-8",
+        errors="replace",
     )
     return done.stdout or ""
 
@@ -130,13 +149,25 @@ def bolt(exe: Path, seconds: str) -> Path:
     return bolted
 
 
-def build_example(name: str, features: str) -> Path:
-    """Build the release example `name` and return its executable."""
+def build_example(
+    name: str, features: str, cwd: Path | None = None, out: Path | None = None
+) -> Path:
+    """Build the release example `name` from the tree at `cwd` and return it.
+
+    With `out`, cargo's target and build directories go under it, so the build
+    neither reads nor replaces the checkout's own artefacts.
+    """
     cmd = ["cargo", "build", "--release", "-p", "grippo", "--example", name]
     if features:
         cmd += ["--features", features]
-    out = run([*cmd, "--message-format=json-render-diagnostics"], capture=True)
-    for line in reversed(out.splitlines()):
+    cmd.append("--message-format=json-render-diagnostics")
+    env = None
+    if out:
+        env = dict(os.environ)
+        env["CARGO_TARGET_DIR"] = str(out / "target")
+        env["CARGO_BUILD_BUILD_DIR"] = str(out / "build")
+    built = run(cmd, capture=True, cwd=cwd, env=env)
+    for line in reversed(built.splitlines()):
         try:
             message = json.loads(line)
         except json.JSONDecodeError:
@@ -145,6 +176,60 @@ def build_example(name: str, features: str) -> Path:
         if message.get("executable") and target.get("name") == name:
             return Path(message["executable"])
     sys.exit(f"no {name} executable built")
+
+
+@contextlib.contextmanager
+def build_pair(name: str, features: str, rev: str) -> Iterator[tuple[Path, Path]]:
+    """Build the example `name` at `rev`, then at the working tree, in one place.
+
+    The same code built in another directory counts differently, so both builds
+    run in turn in one worktree, with cargo's output kept apart from the
+    checkout's. The worktree stays until the block ends, because an example
+    reads its corpus from the tree it was built in: both read the working
+    tree's.
+
+    Args:
+        name: The example to build.
+        features: Its cargo features.
+        rev: The revision to build first, as A.
+
+    Yields:
+        The executable built at `rev`, then the one built at the working tree.
+    """
+    root = Path(run(["git", "rev-parse", "--show-toplevel"], capture=True).strip())
+    git = ["git", "-C", str(root)]
+    head = run([*git, "rev-parse", "HEAD"], capture=True).strip()
+    # Bytes, so a CRLF line in the diff still matches the file it patches.
+    changes = subprocess.run(
+        [*git, "diff", "--binary", "HEAD"], check=True, capture_output=True
+    ).stdout
+    untracked = run(
+        [*git, "ls-files", "--others", "--exclude-standard", "-z"], capture=True
+    )
+    held = Path(tempfile.mkdtemp(prefix=".bench-pair-", dir=root.parent))
+    src = held / "src"
+    try:
+        run([*git, "worktree", "add", "--detach", str(src), rev])
+        base = held / f"{name}.base"
+        shutil.copy2(build_example(name, features, src, held), base)
+        run(["git", "checkout", "--quiet", "--detach", head], cwd=src)
+        if changes:
+            patch = held / "tree.patch"
+            patch.write_bytes(changes)
+            run(["git", "apply", "--binary", str(patch)], cwd=src)
+        for path in filter(None, untracked.split("\0")):
+            (src / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(root / path, src / path, follow_symlinks=False)
+        tree = held / f"{name}.tree"
+        shutil.copy2(build_example(name, features, src, held), tree)
+        yield base, tree
+    finally:
+        run([*git, "worktree", "remove", "--force", str(src)], check=False)
+        shutil.rmtree(held, ignore_errors=True)
+        run([*git, "worktree", "prune"], check=False)
+        listed = run([*git, "worktree", "list", "--porcelain"], capture=True)
+        if held.exists() or str(src) in listed:
+            print(f"left behind: {held}, see `git worktree list`", file=sys.stderr)
 
 
 def counts(
@@ -165,10 +250,13 @@ def counts(
     if done.returncode:
         sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
     # A hybrid CPU reports one line a core type, such as `cpu_core/instructions/u`,
-    # and the type the run wasn't on is `<not counted>`, so the lines add.
+    # and the type the run wasn't on is `<not counted>`, so the lines add. A run
+    # that moved between types has each line scaled up from part of the run.
     total = dict.fromkeys(events, 0)
     for line in done.stderr.splitlines():
         cells = line.split(",")
+        if len(cells) > 4 and cells[0].isdigit() and float(cells[4] or 100) < 100:
+            sys.exit(f"perf scaled a count, so pin the run with --pin:\n{line}")
         if len(cells) > 2 and cells[0].isdigit():
             for event in events:
                 if event.split(":")[0] in cells[2]:
@@ -371,7 +459,15 @@ def instruction_mode(args: argparse.Namespace) -> None:
     Elapsed time (`--elapsed`) is the same loop on a clock. It waits for a
     host kept for it: pinned to one core with `--pin 0`, a `--warmup` of 45 s
     and the bench lease. Nothing publishes it from any other host.
+
+    `--base REV` builds REV as A and the working tree as B in one directory,
+    the one way to read a change against the gate.
     """
+    if args.base:
+        with build_pair(args.bench, args.features, args.base) as (first, second):
+            args.against = second
+            run_builds(args, first, arms(first, args.arms))
+        return
     first = args.exe or build_example(args.bench, args.features)
     names = arms(first, args.arms)
     # A copy, as `--control` builds over `first`, in a directory of its own
@@ -424,7 +520,12 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
         report_side([(mode, both[0][0]) for mode, both in rows], sides)
     if other is None:
         return
-    heading = "same tree built a second time" if args.control else str(other)
+    if args.control:
+        heading = "same tree built a second time"
+    elif args.base:
+        heading = f"working tree, built where {args.base} was"
+    else:
+        heading = str(other)
     print(f"\nB, the {heading}, against A, the first:")
     held = compare(
         [(m, a[0], b[0], a[1], b[1]) for m, (a, b) in rows], unit, args.control
@@ -474,6 +575,11 @@ def main() -> None:
         type=Path,
         help="a second build of the example as B: arms take turns, B read against A",
     )
+    parser.add_argument(
+        "--base",
+        default="",
+        help="a revision to build as A, with the working tree as B, both in one place",
+    )
     parser.add_argument("--features", default="")
     parser.add_argument("--bolt", action="store_true", help="BOLT the PGO binary")
     parser.add_argument("--run", action="store_true", help="run the result")
@@ -484,6 +590,8 @@ def main() -> None:
         help="build for plain x86-64, as a consumer with no target flags does",
     )
     args = parser.parse_args()
+    if args.base and (args.exe or args.against or args.control):
+        parser.error("--base builds both sides: drop --exe, --against and --control")
     if args.instructions or args.elapsed:
         instruction_mode(args)
         return
