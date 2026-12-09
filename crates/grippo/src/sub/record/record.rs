@@ -494,6 +494,11 @@ pub fn object_keys(obj: &str) -> Result<Vec<String>, Miss> {
     json::object_keys(obj)
 }
 
+/// Whether `raw` is one JSON number, held to JSON's grammar.
+pub(crate) fn is_json_number(raw: &str) -> bool {
+    json::number_end(raw.as_bytes(), 0).is_ok_and(|end| end == raw.len())
+}
+
 /// A number's text read under `reading`, `Malformed` when it isn't one.
 fn number(raw: &str, reading: NumberReading) -> Result<Value<'_>, Miss> {
     reading.value(raw).ok_or(Miss::Malformed)

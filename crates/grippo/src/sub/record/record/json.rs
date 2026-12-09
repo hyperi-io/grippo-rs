@@ -1511,7 +1511,7 @@ fn quote_or_backslash(rest: &[u8]) -> Result<usize, Miss> {
 }
 
 /// The end of the JSON number starting at `at`, held to JSON's grammar.
-fn number_end(b: &[u8], at: usize) -> Result<usize, Miss> {
+pub(super) fn number_end(b: &[u8], at: usize) -> Result<usize, Miss> {
     let digits = |mut i: usize| {
         while b.get(i).is_some_and(u8::is_ascii_digit) {
             i += 1;

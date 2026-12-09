@@ -1444,7 +1444,194 @@ fn a_custom_mask_is_escaped_inside_json_quotes() {
             (&value["password"], &value["token"], &value["k"]),
             (&Value::from(mask), &Value::from(mask), &Value::from("v"))
         );
+        // A JSON number takes the quoted mask and a JSON null stays.
+        let scalars = r#"{"password":-12.5e3,"token":null,"k":"v"}"#;
+        let out = mask_text(scalars, &matcher, mask);
+        let value: Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{mask:?}: {e}: {out}"));
+        assert_eq!(
+            (&value["password"], &value["token"]),
+            (&Value::from(mask), &Value::Null)
+        );
+        assert_eq!(mask_text(&out, &matcher, mask), out, "{mask:?}");
+        // Each pass's value inside a string, and inside a string held in one.
+        for msg in [
+            "x password=hunter2 user=bob",
+            "run --password hunter2 now",
+            "GET https://bob:hunter2@example.com/",
+            "sent bearer hunter2xyz",
+            "GET /x?sig=hunter2&y=1",
+            "GET /x?sig=hunter2",
+            "sent bearer hunter2xyz to x",
+            "X-Upstream: Basic hunter2Qv7x",
+            "illegal header value b'Bearer hunter2'",
+        ]
+        .map(String::from)
+        .into_iter()
+        // A quote inside a value is part of it, and a value that only starts
+        // with the mask is still a secret.
+        .chain([
+            "sent bearer abc\"hunter2".to_owned(),
+            "GET /x?sig=abc\"hunter2&y=1".to_owned(),
+            format!("sent bearer {mask}hunter2"),
+            format!("sent bearer {mask},hunter2"),
+            format!("sent bearer {mask}\"hunter2"),
+            format!("run --password {mask},hunter2 now"),
+            format!("run --password {mask}\"hunter2 now"),
+            format!("run --password \"{mask}\"hunter2 now"),
+            format!("run --password '{mask}'hunter2 now"),
+            "run --password \"abc\"hunter2 now".to_owned(),
+            // Pieces a shell joins into one argument: hand rows, as no
+            // corpus record holds one.
+            "run --password \"abc\"\"hunter2\" now".to_owned(),
+            "run --password abc\"hunter2\" now".to_owned(),
+            "run --password 'abc'hunter2 now".to_owned(),
+            "run --password abc\"x hunter2\" now".to_owned(),
+            format!("run --password \"{mask}\"\"hunter2\" now"),
+            format!("GET /x?sig={mask},hunter2&y=1"),
+        ]) {
+            masked_in_json_strings(&matcher, mask, &msg);
+        }
+        // A lone quote before the value reads as opening a string inside the
+        // JSON string, so the mask may be written escaped for one, and the
+        // string's close stays in place.
+        let escaped = serde_json::to_string(mask).unwrap();
+        let forms = [mask, &escaped[1..escaped.len() - 1]];
+        masked_in_json_strings_as(&matcher, mask, &forms, "say \"hi bearer hunter2xyz");
     }
+    // A mask holding a space is one value, escaped or not, and outside any
+    // string a quoted mask that only starts the value is no mask.
+    for mask in ["[REDACTED SECRET]", "q\" r\\"] {
+        masked_in_json_strings(&matcher, mask, "run --password hunter2 now");
+    }
+    for mask in ["[R]", "[REDACTED SECRET]"] {
+        for text in [
+            "run --password hunter2 now".to_owned(),
+            format!("run --password \"{mask}\"hunter2 now"),
+            format!("run --password '{mask}'hunter2 now"),
+            format!("run --password \"{mask}\"\"hunter2\" now"),
+            "run --password \"abc\"\"hunter2\" now".to_owned(),
+            "run --password abc\"hunter2\" now".to_owned(),
+            "run --password \"abc\"'hunter2' now".to_owned(),
+            "run --password abc'x hunter2' now".to_owned(),
+            "run --password abc\"x hunter2\" now".to_owned(),
+            "run --password don'thunter2 now".to_owned(),
+            // A string holding the flag closes the value.
+            "'run --password hunter2' now".to_owned(),
+            format!("'run --password {mask}' and 'run --password hunter2'"),
+            // A shell's escaped quote outside any string: hand rows, as no
+            // corpus record holds one.
+            "run --password abc\\\"hunter2 now".to_owned(),
+            "run --password abc\\\"x\\\"hunter2 now".to_owned(),
+            format!("run --password {mask}\\\"hunter2 now"),
+            format!("run --password {mask}\"hunter2\" now"),
+            format!("run --password {mask}hunter2 now"),
+        ] {
+            let out = mask_text(&text, &matcher, mask);
+            assert!(
+                out.contains(mask) && !out.contains("hunter2"),
+                "{mask:?}: {out}"
+            );
+            assert_eq!(mask_text(&out, &matcher, mask), out, "{mask:?}");
+        }
+        // Escaped JSON outside any string: its `\"` close, then a blank or
+        // punctuation, still ends the value. Hand rows, as no corpus record
+        // holds escaped JSON outside a string.
+        for (text, want) in [
+            (
+                "{\\\"cmd\\\":\\\"run --password hunter2\\\"}",
+                format!("{{\\\"cmd\\\":\\\"run --password {mask}\\\"}}"),
+            ),
+            (
+                "{\\\"cmd\\\":\\\"run --password hunter2\\\",\\\"n\\\":1}",
+                format!("{{\\\"cmd\\\":\\\"run --password {mask}\\\",\\\"n\\\":1}}"),
+            ),
+            (
+                "cmd=\\\"run --password hunter2\\\" n=1",
+                format!("cmd=\\\"run --password {mask}\\\" n=1"),
+            ),
+            (
+                "[\\\"run --password hunter2\\\"]",
+                format!("[\\\"run --password {mask}\\\"]"),
+            ),
+            (
+                "[\\\"bearer hunter2xyz\\\"]",
+                format!("[\\\"bearer {mask}\\\"]"),
+            ),
+            (
+                "f(\\\"bearer hunter2xyz\\\"); status=ok",
+                format!("f(\\\"bearer {mask}\\\"); status=ok"),
+            ),
+        ] {
+            assert_eq!(mask_text(text, &matcher, mask), want, "{mask:?}");
+        }
+    }
+}
+
+/// `msg` masked as a JSON string's value and as one inside a JSON string held
+/// in another: valid JSON, holding `mask` and no `hunter2`, and a second pass
+/// changes nothing.
+fn masked_in_json_strings(matcher: &CredentialMatcher, mask: &str, msg: &str) {
+    masked_in_json_strings_as(matcher, mask, &[mask], msg);
+}
+
+/// As [`masked_in_json_strings`], with the decoded value holding one of
+/// `forms` of the mask.
+fn masked_in_json_strings_as(matcher: &CredentialMatcher, mask: &str, forms: &[&str], msg: &str) {
+    let inner = serde_json::json!({ "msg": msg }).to_string();
+    for text in [inner.clone(), serde_json::json!({ "m": inner }).to_string()] {
+        let out = mask_text(&text, matcher, mask);
+        let mut value: Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{mask:?}: {e}: {out}"));
+        if let Some(held) = value["m"].as_str() {
+            value = serde_json::from_str(held).unwrap_or_else(|e| panic!("{mask:?}: {e}: {out}"));
+        }
+        let got = value["msg"].as_str().unwrap();
+        assert!(
+            forms.iter().any(|f| got.contains(f)) && !got.contains("hunter2"),
+            "{mask:?}: {got}"
+        );
+        assert_eq!(mask_text(&out, matcher, mask), out, "{mask:?}");
+    }
+}
+
+/// With a mask holding a quote, a backslash and a control character, every
+/// real JSON record that parses still parses once masked, through `serde_json`
+/// and sonic-rs, and a second pass changes nothing.
+#[test]
+fn a_custom_mask_keeps_real_json_records_json() {
+    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
+    let matcher = CredentialMatcher::default_terms();
+    let mask = "q\"b\\c\u{1}";
+    let parses = |text: &str| {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let sonic = sonic_rs::from_str::<Value>(text).is_ok();
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let sonic = true;
+        sonic && serde_json::from_str::<Value>(text).is_ok()
+    };
+    let (mut records, mut masked) = (0_usize, 0_usize);
+    let mut broken: Vec<String> = Vec::new();
+    for_each_record_of(&["json", "ndjson"], |r| {
+        let Ok(text) = std::str::from_utf8(r.bytes) else {
+            return;
+        };
+        if !parses(text) {
+            return;
+        }
+        records += 1;
+        let out = mask_text(text, matcher, mask);
+        if out == text {
+            return;
+        }
+        masked += 1;
+        if !parses(&out) || mask_text(&out, matcher, mask) != out {
+            broken.push(r.at());
+        }
+    });
+    println!("{records} JSON records, {masked} masked");
+    assert!(masked > 10, "{masked} of {records} masked");
+    assert!(broken.is_empty(), "{broken:#?}");
 }
 
 /// A custom mask is escaped where it sits inside single quotes, and each
@@ -1463,7 +1650,13 @@ fn a_custom_mask_is_escaped_inside_single_quotes() {
         let out = mask_text(text, &matcher, mask);
         assert_eq!(out, want, "{mask:?}");
         assert_eq!(mask_text(&want, &matcher, mask), want, "{mask:?}");
-        for cover in [Cover::Mask, Cover::QuotedMask, Cover::SingleQuotedMask] {
+        for cover in [
+            Cover::Mask,
+            Cover::JsonMask,
+            Cover::TwiceJsonMask,
+            Cover::QuotedMask,
+            Cover::SingleQuotedMask,
+        ] {
             let spans = vec![Span {
                 start: 2,
                 end: 3,

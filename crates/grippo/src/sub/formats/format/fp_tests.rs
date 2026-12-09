@@ -887,7 +887,7 @@ fn published(t: &Tally, date: &str) -> (Vec<Row>, Counts, String) {
 
 /// Every published parser and `auto` row, and the confusion grid, are what a
 /// recount of the committed corpus gives, from the same lines taken. A parser
-/// change that moves any decision fails here until `count_the_parsers` runs
+/// change that moves any decision fails here until `by_hand_count_the_parsers` runs
 /// again.
 #[test]
 #[cfg(all(
@@ -939,7 +939,7 @@ fn every_parser_row_is_a_stock_parser() {
 /// `fp/confusion.tsv`.
 #[test]
 #[ignore = "a count run: GRIPPO_FP_OUT=parser.tsv writes the lane's three files"]
-fn count_the_parsers() {
+fn by_hand_count_the_parsers() {
     let (rows, counts, grid) = published(&tally(), &count::today());
     count::write_published("parser.tsv", &rows, &counts);
     println!("confusion.tsv:\n{grid}");

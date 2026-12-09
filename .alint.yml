@@ -1,0 +1,43 @@
+# hyperi-ci's default alint config and the layer it generates for a Rust library, plus one accept.
+version: 1
+
+extends:
+  - alint://bundled/oss-baseline@v1
+  - alint://bundled/python@v1
+  - alint://bundled/rust@v1
+  - alint://bundled/node@v1
+  - alint://bundled/go@v1
+
+rules:
+  # A test fixture can be a byte-exact response body, so its last byte is data.
+  - id: oss-final-newline
+    paths:
+      include: ["**/*.md", "**/*.txt", "**/*.toml", "**/*.yml", "**/*.yaml"]
+      exclude: ["**/fixtures/**", "**/testdata/**"]
+
+  # Third-party test corpora whose bidi controls are the test input, copied unchanged.
+  - id: oss-no-bidi-controls
+    paths:
+      include: ["**/*.md", "**/*.txt", "**/*.toml", "**/*.yml", "**/*.yaml", "**/*.json"]
+      exclude:
+        - tests/corpus/naughty-strings/blns.txt
+        - tests/corpus/uap-core/regexes.yaml
+        - tests/corpus/wpt-url/url/resources/urltestdata.json
+
+  # Root-only rules for the ecosystems grippo isn't, and the Cargo.lock rule a library is exempt from.
+  - id: python-manifest-exists
+    level: "off"
+  - id: python-has-lockfile
+    level: "off"
+  - id: node-package-json-exists
+    level: "off"
+  - id: node-has-lockfile
+    level: "off"
+  - id: node-engine-or-nvmrc
+    level: "off"
+  - id: go-mod-exists
+    level: "off"
+  - id: go-sum-exists
+    level: "off"
+  - id: rust-cargo-lock-exists
+    level: "off"
