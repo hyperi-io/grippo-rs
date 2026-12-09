@@ -430,6 +430,7 @@ chain:
 - A hop's `settings` entry replaces the plan's for that parser. It applies to the parsers the hop names, its format list and its fallback: an `auto` or `auto*` hop names none, so a key there is stray, and a detected parser's settings go under the plan's `settings`.
 - Unknown keys are rejected. So are settings for a parser the chain never runs, and a `fallback` on an `each` hop or one with a list or glob of fields.
 - Without `candidates`, `auto` detects each detectable parser under `settings` or built by a hop, then every other detectable parser the registry holds, so a configured parser wins a tie with the stock one of its name. A candidate `auto` can't detect fails the compile.
+- A registry that gives one parser object under two names gives `auto` one candidate. It carries the name the config built it under, so a resolver mapping `arcsight` to the stock `cef` object, with settings for `arcsight`, has `auto` report `arcsight` for a CEF line. With settings for both names, the first in name order is the one tried. Registering a parser under a name already held keeps that name's place in `auto`'s order.
 - An instance such as `gzip:small` is a candidate beside the stock `gzip`, so a record over its cap can still read through the stock one. Name `candidates` to hold `auto` to the instance's limits.
 - `auto`, `each`, `field`, `raw` and `reject` are the chain's words, so no parser's format is named one.
 

@@ -619,7 +619,11 @@ impl Parsers {
         Self::default()
     }
 
-    /// Add `parser` under its own name, replacing any parser of that name.
+    /// Add `parser` under its own name, replacing any parser of that name. A
+    /// new name joins the end of the candidates `auto` chooses from, and a
+    /// replaced one keeps its place, as [`Formats::register`] does.
+    ///
+    /// [`Formats::register`]: crate::format::Formats::register
     ///
     /// # Errors
     ///
@@ -639,10 +643,11 @@ impl Parsers {
         {
             return Err(ResolveError::Undetectable(name));
         }
-        if let Some(old) = self.by_name.insert(name, Arc::clone(&parser)) {
-            self.order.retain(|p| !Arc::ptr_eq(p, &old));
+        let old = self.by_name.insert(name, Arc::clone(&parser));
+        match old.and_then(|old| self.order.iter().position(|p| Arc::ptr_eq(p, &old))) {
+            Some(at) => self.order[at] = parser,
+            None => self.order.push(parser),
         }
-        self.order.push(parser);
         Ok(())
     }
 }

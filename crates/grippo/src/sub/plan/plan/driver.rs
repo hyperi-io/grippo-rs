@@ -547,7 +547,7 @@ impl<'r> Builder<'r> {
                 let Some(id) = found else {
                     return Err(PlanError::Undetectable { name: name.clone() });
                 };
-                if !ids.contains(&id) {
+                if !self.listed(&ids, id) {
                     ids.push(id);
                 }
             }
@@ -558,14 +558,14 @@ impl<'r> Builder<'r> {
         let settings: &'r Settings = self.plan_settings;
         for name in settings.keys() {
             let id = self.configured(name)?;
-            if detects(self.parsers[id].as_ref()) && !ids.contains(&id) {
+            if detects(self.parsers[id].as_ref()) && !self.listed(&ids, id) {
                 ids.push(id);
             }
         }
         // A hop that only names a stock parser leaves the registry's order.
         for id in 0..self.parsers.len() {
             let configured = self.built_with[id].is_some();
-            if configured && detects(self.parsers[id].as_ref()) && !ids.contains(&id) {
+            if configured && detects(self.parsers[id].as_ref()) && !self.listed(&ids, id) {
                 ids.push(id);
             }
         }
@@ -591,11 +591,17 @@ impl<'r> Builder<'r> {
             } else {
                 continue;
             };
-            if detects(self.parsers[id].as_ref()) && !ids.contains(&id) {
+            if detects(self.parsers[id].as_ref()) && !self.listed(&ids, id) {
                 ids.push(id);
             }
         }
         Ok(ids)
+    }
+
+    /// Whether `ids` holds `id`, or the same parser object under another name.
+    fn listed(&self, ids: &[usize], id: usize) -> bool {
+        ids.iter()
+            .any(|&j| j == id || Arc::ptr_eq(&self.parsers[j], &self.parsers[id]))
     }
 
     /// The first parser configured as `name`, under the plan's settings or
