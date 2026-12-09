@@ -42,6 +42,8 @@ enum Piece {
     ClockHour,
     /// `G`: `AD` or `BC`.
     Era,
+    /// `yy`: base 2000, where jiff's `%y` reads 69 to 99 as 19xx.
+    Year2,
 }
 
 /// The distinct readings of `pattern`, fullest first.
@@ -124,6 +126,13 @@ impl Reading {
                         }
                         let hour = i8::try_from(n % 24).map_err(|_| TimeError::Shape("an hour"))?;
                         tm.set_hour(Some(hour)).map_err(TimeError::read)?;
+                        used
+                    }
+                    Piece::Year2 => {
+                        let (n, used) = number(rest, 2).map_err(TimeError::from)?;
+                        let year =
+                            i16::try_from(n + 2000).map_err(|_| TimeError::Shape("a year"))?;
+                        tm.set_year(Some(year)).map_err(TimeError::read)?;
                         used
                     }
                     Piece::Nanos => {
@@ -265,6 +274,7 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
                 Piece::Skip { min: n, max: n }
             }),
             ('n' | 'N', _) => Some(Piece::Nanos),
+            ('y' | 'u' | 'Y', 2) => Some(Piece::Year2),
             ('k', 1 | 2) => Some(Piece::ClockHour),
             ('G', 1..=3) => Some(Piece::Era),
             ('z' | 'v' | 'V', _) | ('Z', 4) => Some(Piece::Zone(ZoneText::Name)),
@@ -280,7 +290,6 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
             continue;
         }
         fmt.push_str(match (c, n) {
-            ('y' | 'u' | 'Y', 2) => "%y",
             ('y' | 'u' | 'Y', _) => "%Y",
             ('M' | 'L', 1 | 2) => "%m",
             ('M' | 'L', 3) => "%b",

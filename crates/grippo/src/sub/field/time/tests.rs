@@ -904,6 +904,34 @@ fn java(pattern: &str) -> TimeFormat {
     TimeFormat::strptime(StrptimeDialect::Java, pattern).unwrap()
 }
 
+/// `yy` reads 2000 to 2099 as java.time's base 2000 does, and an offset's
+/// minutes and seconds stop at 59.
+#[test]
+fn java_two_digit_years_and_offset_parts_read_as_java_time_does() {
+    let d = TimeDefaults::default();
+    for (pattern, input, want) in [
+        ("dd/MM/yy", "31/12/99", Some("2099-12-31T00:00:00Z")),
+        ("dd/MM/yy", "01/01/00", Some("2000-01-01T00:00:00Z")),
+        ("dd/MM/yy", "15/06/69", Some("2069-06-15T00:00:00Z")),
+        (
+            "yy-MM-dd HH:mmXXX",
+            "24-01-01 10:00+01:59",
+            Some("2024-01-01T08:01:00Z"),
+        ),
+        ("yy-MM-dd HH:mmXXX", "24-01-01 10:00+01:99", None),
+        ("yy-MM-dd HH:mmXX", "24-01-01 10:00+0160", None),
+        (
+            "yy-MM-dd HH:mmXXXXX",
+            "24-01-01 10:00+01:00:59",
+            Some("2024-01-01T08:59:01Z"),
+        ),
+        ("yy-MM-dd HH:mmXXXXX", "24-01-01 10:00+01:00:60", None),
+    ] {
+        let got = parse_time(&java(pattern), input.as_bytes(), &d).ok();
+        assert_eq!(got, want.map(utc), "{pattern} {input}");
+    }
+}
+
 const FRACTIONS: &str =
     "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
 const CISCO: &str = "[EEE ]MMM [ ]d[ yyyy] HH:mm:ss[.SSS][ z]";
