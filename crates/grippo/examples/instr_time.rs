@@ -26,9 +26,13 @@ mod rows;
 
 use instr::{Arm, Iteration};
 
-fn arms() -> Vec<Arm> {
+/// The arms of every row, or where `mode` names an arm, of its row alone.
+fn arms(mode: Option<&str>) -> Vec<Arm> {
+    let want = mode.map_or(rows::Want::All, |mode| {
+        rows::Want::Row(mode.split_once('/').map_or(mode, |(row, _)| row))
+    });
     let mut arms = Vec::new();
-    for row in rows::rows() {
+    for row in rows::rows_for(want) {
         let row = Rc::new(row);
         for index in 0..row.arms.len() {
             let name = format!("{}/{}", row.name, row.arms[index].name);
@@ -56,5 +60,5 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    instr::run("instr_time", &arms())
+    instr::run_lazy("instr_time", arms)
 }

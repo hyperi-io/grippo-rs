@@ -1019,76 +1019,94 @@ fn any_arms() -> Vec<ArmDef> {
 }
 
 /// The rows whose stamps every reader takes.
-fn valid_rows() -> Vec<Row> {
+fn valid_rows(want: Want, rows: &mut Vec<Row>) {
     use name::{
-        ANY_AFTER_3, CLF, EPOCH_MS, EPOCH_S, HTTP_DATE, ISO_OFFSET, ISO_Z, JAVA_Z, SPLUNK_N,
-        SYSLOG, YMD_HMS_SYDNEY, YMD_HMS_UTC, ZONE_IGNORED, ZONE_ROTATING,
+        CLF, EPOCH_MS, EPOCH_S, HTTP_DATE, ISO_OFFSET, ISO_Z, SPLUNK_N, SYSLOG, YMD_HMS_SYDNEY,
+        YMD_HMS_UTC,
     };
-    vec![
-        row(
+    if want.has(ISO_OFFSET) {
+        rows.push(row(
             ISO_OFFSET,
             "Iso(IsoProfile::GROK)",
             samples::ISO_OFFSET,
             ref_iso,
             iso_arms(),
-        ),
-        row(
+        ));
+    }
+    if want.has(ISO_Z) {
+        rows.push(row(
             ISO_Z,
             "Iso(IsoProfile::GROK)",
             samples::ISO_Z,
             ref_iso,
             iso_arms(),
-        ),
-        row(
+        ));
+    }
+    if want.has(YMD_HMS_UTC) {
+        rows.push(row(
             YMD_HMS_UTC,
             "Java pattern, and the strptime Jiff dialect",
             samples::YMD_HMS,
             ref_ymd,
             ymd_arms(None),
-        ),
-        row(
+        ));
+    }
+    if want.has(YMD_HMS_SYDNEY) {
+        rows.push(row(
             YMD_HMS_SYDNEY,
             "Java pattern with TimeDefaults.zone Australia/Sydney, and the strptime Jiff dialect",
             samples::YMD_HMS,
             ref_sydney,
             ymd_arms(Some("Australia/Sydney")),
-        ),
-        row(
+        ));
+    }
+    if want.has(SYSLOG) {
+        rows.push(row(
             SYSLOG,
             "TimeFormat::Syslog, and the Java pattern `MMM [ ]d HH:mm:ss`, with TimeDefaults.year",
             samples::SYSLOG,
             ref_syslog,
             syslog_arms(),
-        ),
-        row(
+        ));
+    }
+    if want.has(CLF) {
+        rows.push(row(
             CLF,
             "TimeFormat::HttpDate, and the strptime Jiff dialect",
             samples::CLF,
             ref_clf,
             clf_arms(),
-        ),
-        row(
+        ));
+    }
+    if want.has(HTTP_DATE) {
+        rows.push(row(
             HTTP_DATE,
             "TimeFormat::Rfc2822, on the IMF-fixdate text an HTTP header carries",
             samples::HTTP_DATE,
             ref_rfc2822,
             rfc2822_arms(true),
-        ),
-        row(
+        ));
+    }
+    if want.has(EPOCH_S) {
+        rows.push(row(
             EPOCH_S,
             "TimeFormat::Epoch(EpochUnit::Seconds)",
             samples::EPOCH_S,
             ref_epoch_s,
             epoch_arms(false),
-        ),
-        row(
+        ));
+    }
+    if want.has(EPOCH_MS) {
+        rows.push(row(
             EPOCH_MS,
             "TimeFormat::Epoch(EpochUnit::Millis)",
             samples::EPOCH_MS,
             ref_epoch_ms,
             epoch_arms(true),
-        ),
-        row(
+        ));
+    }
+    if want.has(SPLUNK_N) {
+        rows.push(row(
             SPLUNK_N,
             "strptime PercentN dialect, `%Y-%m-%dT%H:%M:%S.%3NZ`",
             samples::SPLUNK_N,
@@ -1108,8 +1126,15 @@ fn valid_rows() -> Vec<Row> {
                 ),
                 speedate(),
             ],
-        ),
-        row(
+        ));
+    }
+}
+
+/// The valid rows that name a zone, or try several patterns.
+fn zone_rows(want: Want, rows: &mut Vec<Row>) {
+    use name::{ANY_AFTER_3, JAVA_Z, ZONE_IGNORED, ZONE_ROTATING};
+    if want.has(JAVA_Z) {
+        rows.push(row(
             JAVA_Z,
             "Java pattern `yyyy-MM-dd HH:mm:ss z`",
             samples::JAVA_Z,
@@ -1119,8 +1144,10 @@ fn valid_rows() -> Vec<Row> {
                 java("yyyy-MM-dd HH:mm:ss z"),
                 TimeDefaults::default(),
             )],
-        ),
-        row(
+        ));
+    }
+    if want.has(ZONE_ROTATING) {
+        rows.push(row(
             ZONE_ROTATING,
             "Java pattern, a TimeDefaults.zone built for each record from TimeZone::get or TimeZone::fixed",
             samples::YMD_HMS,
@@ -1130,8 +1157,10 @@ fn valid_rows() -> Vec<Row> {
                 jiff_rotating(),
                 chrono_rotating(),
             ],
-        ),
-        row(
+        ));
+    }
+    if want.has(ZONE_IGNORED) {
+        rows.push(row(
             ZONE_IGNORED,
             "Iso(IsoProfile::GROK), a TimeDefaults.zone built for each record that the offset in the text overrides",
             samples::ISO_OFFSET,
@@ -1141,98 +1170,148 @@ fn valid_rows() -> Vec<Row> {
                 jiff_ignored(),
                 chrono_ignored(),
             ],
-        ),
-        row(
+        ));
+    }
+    if want.has(ANY_AFTER_3) {
+        rows.push(row(
             ANY_AFTER_3,
             "parse_any over four Java patterns, the fourth reads the text",
             samples::YMD_HMS,
             ref_ymd,
             any_arms(),
-        ),
-    ]
+        ));
+    }
 }
 
 /// The rows that read a number a record holds, as `parse_value` reads it. The samples are the
 /// epoch rows' own, as numbers, and the text a reader that takes text is given is the digits the
 /// number prints.
-fn typed_rows() -> Vec<Row> {
+fn typed_rows(want: Want, rows: &mut Vec<Row>) {
     use name::{EPOCH_FLOAT, EPOCH_INT};
     let seconds = |ms: &str| ms.parse::<f64>().map_or(0.0, |ms| ms / 1000.0);
-    let ints = leak(
-        samples::EPOCH_S
-            .iter()
-            .map(|s| s.parse().unwrap_or_default())
-            .collect(),
-    );
-    let floats = leak(samples::EPOCH_MS.iter().map(|s| seconds(s)).collect());
-    let float_text = derived(samples::EPOCH_MS, |_, s| format!("{}", seconds(s)));
-    vec![
-        row(
+    if want.has(EPOCH_INT) {
+        let ints = leak(
+            samples::EPOCH_S
+                .iter()
+                .map(|s| s.parse().unwrap_or_default())
+                .collect(),
+        );
+        rows.push(row(
             EPOCH_INT,
             "parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Int",
             samples::EPOCH_S,
             ref_epoch_s,
             int_arms(ints),
-        ),
-        row(
+        ));
+    }
+    if want.has(EPOCH_FLOAT) {
+        let floats = leak(samples::EPOCH_MS.iter().map(|s| seconds(s)).collect());
+        let float_text = derived(samples::EPOCH_MS, |_, s| format!("{}", seconds(s)));
+        rows.push(row(
             EPOCH_FLOAT,
             "parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Float",
             float_text,
             ref_epoch_float,
             float_arms(floats),
-        ),
-    ]
+        ));
+    }
 }
 
 /// The rows whose stamps are shaped like a real one and name a day no month has, which every
 /// reader refuses.
-fn invalid_rows() -> Vec<Row> {
+fn invalid_rows(want: Want, rows: &mut Vec<Row>) {
     use name::{INVALID_CLF, INVALID_HTTP_DATE, INVALID_ISO, INVALID_SYSLOG, INVALID_YMD_HMS};
     let absent = |k: usize| ABSENT_DAYS[k % ABSENT_DAYS.len()];
-    let iso = derived(
-        &[&samples::ISO_OFFSET[..12], &samples::ISO_Z[..12]].concat(),
-        |k, s| format!("2026-{}-{}{}", absent(k).0, absent(k).2, &s[10..]),
-    );
-    let ymd = derived(samples::YMD_HMS, |k, s| {
-        format!("2026-{}-{}{}", absent(k).0, absent(k).2, &s[10..])
-    });
-    // Feb 29 is left out of the yearless stamps, where a leap year can supply it.
-    let syslog = derived(samples::SYSLOG, |k, s| {
-        let (_, month, day) = absent(k % 5 + 1);
-        format!("{month} {day}{}", &s[6..])
-    });
-    let clf = derived(samples::CLF, |k, s| {
-        let (_, month, day) = absent(k);
-        format!("{day}/{month}/2026{}", &s[11..])
-    });
-    let http_date = derived(samples::HTTP_DATE, |k, s| {
-        let (_, month, day) = absent(k);
-        format!("{}{day} {month} 2026{}", &s[..5], &s[16..])
-    });
-    vec![
-        rejecting(INVALID_ISO, "Iso(IsoProfile::GROK)", iso, iso_arms()),
-        rejecting(INVALID_YMD_HMS, "Java pattern", ymd, ymd_arms(None)),
-        rejecting(
+    if want.has(INVALID_ISO) {
+        let iso = derived(
+            &[&samples::ISO_OFFSET[..12], &samples::ISO_Z[..12]].concat(),
+            |k, s| format!("2026-{}-{}{}", absent(k).0, absent(k).2, &s[10..]),
+        );
+        rows.push(rejecting(
+            INVALID_ISO,
+            "Iso(IsoProfile::GROK)",
+            iso,
+            iso_arms(),
+        ));
+    }
+    if want.has(INVALID_YMD_HMS) {
+        let ymd = derived(samples::YMD_HMS, |k, s| {
+            format!("2026-{}-{}{}", absent(k).0, absent(k).2, &s[10..])
+        });
+        rows.push(rejecting(
+            INVALID_YMD_HMS,
+            "Java pattern",
+            ymd,
+            ymd_arms(None),
+        ));
+    }
+    if want.has(INVALID_SYSLOG) {
+        // Feb 29 is left out of the yearless stamps, where a leap year can supply it.
+        let syslog = derived(samples::SYSLOG, |k, s| {
+            let (_, month, day) = absent(k % 5 + 1);
+            format!("{month} {day}{}", &s[6..])
+        });
+        rows.push(rejecting(
             INVALID_SYSLOG,
             "TimeFormat::Syslog, and the Java pattern",
             syslog,
             syslog_arms(),
-        ),
-        rejecting(INVALID_CLF, "TimeFormat::HttpDate", clf, clf_arms()),
-        rejecting(
+        ));
+    }
+    if want.has(INVALID_CLF) {
+        let clf = derived(samples::CLF, |k, s| {
+            let (_, month, day) = absent(k);
+            format!("{day}/{month}/2026{}", &s[11..])
+        });
+        rows.push(rejecting(
+            INVALID_CLF,
+            "TimeFormat::HttpDate",
+            clf,
+            clf_arms(),
+        ));
+    }
+    if want.has(INVALID_HTTP_DATE) {
+        let http_date = derived(samples::HTTP_DATE, |k, s| {
+            let (_, month, day) = absent(k);
+            format!("{}{day} {month} 2026{}", &s[..5], &s[16..])
+        });
+        rows.push(rejecting(
             INVALID_HTTP_DATE,
             "TimeFormat::Rfc2822",
             http_date,
             rfc2822_arms(true),
-        ),
-    ]
+        ));
+    }
+}
+
+/// The rows a process builds: all of them, or the one an instruction count runs.
+#[derive(Clone, Copy)]
+pub enum Want<'a> {
+    All,
+    Row(&'a str),
+}
+
+impl Want<'_> {
+    fn has(self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Row(row) => row == name,
+        }
+    }
 }
 
 /// Every row, with its arms and, where the consumer's reader takes the text, its `hand` arm.
 pub fn rows() -> Vec<Row> {
-    let mut rows = valid_rows();
-    rows.extend(typed_rows());
-    rows.extend(invalid_rows());
+    rows_for(Want::All)
+}
+
+/// The rows `want` names. A row left out builds nothing, so it leaves nothing on the heap.
+pub fn rows_for(want: Want) -> Vec<Row> {
+    let mut rows = Vec::new();
+    valid_rows(want, &mut rows);
+    zone_rows(want, &mut rows);
+    typed_rows(want, &mut rows);
+    invalid_rows(want, &mut rows);
     for row in &mut rows {
         if let Some(arm) = hand::arm_for(row.name) {
             row.arms.push(arm);

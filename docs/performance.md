@@ -1136,6 +1136,7 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 - `epoch_int` and `epoch_float` give each arm the number a record already holds. grippo's `parse_value` prints it into a 32-byte buffer and reads those digits.
 - `speedate` has a fixed grammar, so it has an arm only where the text fits. Its default refuses a fraction past 6 digits, which 6 of the 24 `iso_offset` stamps and 8 of the 24 `iso_z` stamps have, so its arm truncates.
 - `chrono` runs its format items built once, beside `parse_from_str`, and `time` runs its format description built once. Sets with a record zone add `chrono-tz`.
+- Each instruction count runs in its own process, which builds only its own set's stamps, so an arm that allocates counts the same whatever other sets exist.
 
 | Set | Stamps | grippo reader |
 | --- | --- | --- |
@@ -1282,17 +1283,17 @@ The consumer's hand-written reader runs on every set except `epoch_float`, where
 | syslog_noyear | 15,827 | 2,672 | 1,479 | 13.5 |
 | clf | 9,778 | 1,640 | 964 | 7.4 |
 | http_date | 13,458 | 2,370 | 2,038 | 12.5 |
-| epoch_s | 4,399 | 668 | 399 | 11.1 |
-| epoch_ms | 4,361 | 705 | 357 | 9.7 |
+| epoch_s | 4,474 | 668 | 399 | 11.3 |
+| epoch_ms | 4,436 | 705 | 357 | 9.9 |
 | splunk_n | 13,052 | 2,412 | 2,000 | 7.2 |
-| java_z | 23,363 | 4,619 | 2,299 | 11.7 |
+| java_z | 23,613 | 4,619 | 2,299 | 11.9 |
 | zone_rotating | 14,289 | 2,366 | 1,174 | 7.1 |
 | zone_ignored | 5,982 | 947 | 572 | 5.4 |
 | any_after_3 | 26,855 | 4,242 | 2,271 | 9.6 |
 | epoch_int | 4,433 | 791 | 363 | 6.0 |
 | invalid_iso | 8,641 | 1,755 | 788 | 9.8 |
 | invalid_ymd_hms | 9,241 | 1,651 | 866 | 4.8 |
-| invalid_syslog | 26,755 | 5,134 | 2,398 | 20.2 |
+| invalid_syslog | 27,391 | 5,134 | 2,398 | 20.7 |
 | invalid_clf | 11,035 | 1,774 | 1,028 | 7.9 |
 | invalid_http_date | 11,931 | 1,725 | 2,250 | 8.6 |
 
