@@ -1,6 +1,16 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/field/time/answers.rs
+// Purpose:   Every time reader's answers, held to a checked-in table
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Every reader's answer on the time bench's corpus stamps, their byte mutations and edge rows,
 //! held to `tests/fixtures/time/answers.tsv`. A change to any reader must leave each answer as it
 //! is. `GRIPPO_TIME_BLESS=1` rewrites the table.
+
+#![cfg(feature = "time-tz")]
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -214,6 +224,7 @@ const TICK_EDGES: &[&str] = &[
     "18446744073709551616",
 ];
 
+#[allow(clippy::too_many_lines, reason = "one table, a row a reader")]
 fn readers() -> Vec<Reader> {
     use StrptimeDialect::{Jiff, PercentN};
     let iso: &[&[&str]] = &[samples::ISO_OFFSET, samples::ISO_Z];

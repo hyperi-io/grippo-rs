@@ -6,10 +6,11 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use jiff::civil::DateTime;
 use jiff::tz::Offset;
 
-use super::{Stamp, TimeDefaults, TimeError, civil, digits_at, nanos, num, offset, run};
+use super::{
+    Stamp, TimeDefaults, TimeError, ZoneRead, civil, digits_at, nanos, num, offset, place, run,
+};
 
 /// What a [`TimeFormat::Iso`](super::TimeFormat::Iso) reading takes past
 /// `YYYY-MM-DDTHH:MM`, a `.` fraction and a `Z`, `+HH`, `+HHMM` or `+HH:MM`
@@ -113,12 +114,6 @@ impl IsoProfile {
 /// Read `h` as `p` says.
 pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("an ISO 8601 timestamp");
-    let zone_less = |dt: DateTime| {
-        d.zone
-            .to_timestamp(dt)
-            .map(Stamp::zone_less)
-            .map_err(TimeError::read)
-    };
     let date = digits_at(h, 0, 4)
         && h.get(4) == Some(&b'-')
         && digits_at(h, 5, 2)
@@ -129,7 +124,7 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     }
     let (y, mo, day) = (num(&h[0..4]), num(&h[5..7]), num(&h[8..10]));
     if p.time_optional && h.len() == 10 {
-        return zone_less(civil(y, mo, day, (0, 0, 0, 0))?);
+        return place(civil(y, mo, day, (0, 0, 0, 0))?, None, d);
     }
     let separator = match h.get(10) {
         Some(b'T') => true,
@@ -172,7 +167,7 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     }
     let dt = civil(y, mo, day, (hour, minute, second, frac))?;
     let (off, end) = match h.get(i) {
-        None => return zone_less(dt),
+        None => return place(dt, None, d),
         Some(b'Z') => (Offset::UTC, i + 1),
         Some(b'z') if p.lower_z => (Offset::UTC, i + 1),
         Some(b'+' | b'-') if digits_at(h, i + 1, 2) => {
@@ -200,8 +195,5 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     if end != h.len() {
         return Err(shape());
     }
-    Ok(Stamp::zoned(
-        off.to_timestamp(dt).map_err(TimeError::read)?,
-        off,
-    ))
+    place(dt, Some(ZoneRead::Fixed(off)), d)
 }
