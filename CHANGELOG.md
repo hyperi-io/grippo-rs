@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.2](https://github.com/hyperi-io/grippo-rs/compare/v0.4.1...v0.4.2) (2026-12-09)
+
+### Bug Fixes
+
+* check log exemptions across the whole record ([4da8dc9](https://github.com/hyperi-io/grippo-rs/commit/4da8dc9ac5753975bf474dad423f371d7a6a5e80))
+* return Limit for cel text nested past 96 brackets ([2f5f530](https://github.com/hyperi-io/grippo-rs/commit/2f5f5306aa782fa5dd32dacfdd38eb8c898f9b8e))
+* take CI runners from hyperi-ci's runner map ([b0e2cdf](https://github.com/hyperi-io/grippo-rs/commit/b0e2cdfd3570d5a62437cbd54666c0691cb98d7f))
+
 ## [0.4.1](https://github.com/hyperi-io/grippo-rs/compare/v0.4.0...v0.4.1) (2026-12-09)
 
 ### Bug Fixes
