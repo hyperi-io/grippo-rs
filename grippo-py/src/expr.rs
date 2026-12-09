@@ -254,6 +254,12 @@ impl Program {
         engine_name(self.inner.engine())
     }
 
+    /// Each field path the expression reads, as its keys, once, in the order
+    /// the text first reads it.
+    fn reads(&self) -> Vec<Vec<String>> {
+        self.inner.reads().map(<[String]>::to_vec).collect()
+    }
+
     fn __repr__(&self) -> PyResult<String> {
         guarded(|| Ok(format!("Program({})", self.inner)))
     }
@@ -311,6 +317,12 @@ impl ValueProgram {
     #[getter]
     const fn engine(&self) -> &'static str {
         engine_name(self.inner.engine())
+    }
+
+    /// Each field path the expression reads, as its keys, once, in the order
+    /// the text first reads it.
+    fn reads(&self) -> Vec<Vec<String>> {
+        self.inner.reads().map(<[String]>::to_vec).collect()
     }
 
     fn __repr__(&self) -> String {

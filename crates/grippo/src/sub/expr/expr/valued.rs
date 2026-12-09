@@ -124,6 +124,16 @@ impl ValueProgram {
         Engine::Lowered
     }
 
+    /// Each field path the expression reads, as [`Program::reads`] lists
+    /// them.
+    pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
+        #[cfg(feature = "expr-cel")]
+        if let Some(cel) = &self.cel {
+            return cel.reads.reads();
+        }
+        self.filter.reads()
+    }
+
     /// The expression's value on the JSON record `json`, or the error cel
     /// would raise. The value borrows from the expression's literals and
     /// from `json`, so it lives as long as the shorter of the two.

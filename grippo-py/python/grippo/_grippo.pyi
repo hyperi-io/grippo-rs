@@ -495,6 +495,14 @@ class Program:
     def engine(self) -> str:
         """Return `lowered` for grippo's own checks, `cel` for the fallback."""
 
+    def reads(self) -> list[list[str]]:
+        """Return each field path the expression reads, as its keys, once each.
+
+        Paths come in the order the text first reads them. `has(a.b)` reads
+        `["a", "b"]`. A computed index ends the path before it, so `a[x]`
+        reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
+        """
+
     def eval(self, record: bytes | str) -> Outcome:
         """Return the filter's `Outcome` on the JSON record.
 
@@ -539,6 +547,14 @@ class ValueProgram:
     @property
     def engine(self) -> str:
         """Return `lowered` for grippo's own checks, `cel` for the fallback."""
+
+    def reads(self) -> list[list[str]]:
+        """Return each field path the expression reads, as its keys, once each.
+
+        Paths come in the order the text first reads them. `has(a.b)` reads
+        `["a", "b"]`. A computed index ends the path before it, so `a[x]`
+        reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
+        """
 
     def eval(self, record: bytes | str) -> _Json:
         """Return the expression's value on the JSON record.

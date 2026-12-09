@@ -1571,12 +1571,14 @@ fn a_root_key_holding_a_dot_reads_as_a_qualified_name() {
                     if let Err(e) = agree_with(text, &record, &options) {
                         panic!("{e}");
                     }
+                    reads_suffice(text, &record, &options);
                     rows += 1;
                 }
                 for text in values {
                     if let Err(e) = agree_value_with(text, &record, &options) {
                         panic!("{e}");
                     }
+                    assert!(value_reads_suffice(text, &record, &options) > 0, "{text}");
                     rows += 1;
                 }
             }
@@ -4718,4 +4720,261 @@ fn root_presence_filters_read_each_key_once() {
         }
     }
     assert!(wrong.is_empty(), "calls:\n{}", wrong.join("\n"));
+}
+
+/// The paths a program reads, joined by dots.
+fn read_paths(reads: impl Iterator<Item = impl AsRef<[String]>>) -> Vec<String> {
+    reads.map(|p| p.as_ref().join(".")).collect()
+}
+
+/// `record` holding only the values at `paths`, a path's value copied whole
+/// where the path ends or reaches a value that isn't an object.
+fn projected(record: &Json, paths: &[&[String]]) -> Json {
+    fn copy(src: &Json, dst: &mut Map<String, Json>, keys: &[String]) {
+        let Some((key, rest)) = keys.split_first() else {
+            return;
+        };
+        let Some(value) = src.as_object().and_then(|o| o.get(key)) else {
+            return;
+        };
+        if rest.is_empty() || !value.is_object() {
+            dst.insert(key.clone(), value.clone());
+        } else if let Some(child) = dst
+            .entry(key.clone())
+            .or_insert_with(|| Json::Object(Map::new()))
+            .as_object_mut()
+        {
+            copy(value, child, rest);
+        }
+    }
+    let mut out = Map::new();
+    for path in paths {
+        copy(record, &mut out, path);
+    }
+    Json::Object(out)
+}
+
+/// `text` gives the same outcome on `record` cut down to the paths it
+/// reads, on each engine, so a caller can fetch only those.
+fn reads_suffice(text: &str, record: &Json, options: &Options) {
+    let full = serde_json::to_vec(record).expect("a record serialises");
+    #[cfg_attr(not(feature = "expr-cel"), allow(unused_mut))]
+    let mut programs = vec![Program::compile_with(text, options).expect(text)];
+    #[cfg(feature = "expr-cel")]
+    programs.push(Program::compile_cel(text, options).expect(text));
+    for program in &programs {
+        let paths: Vec<&[String]> = program.reads().collect();
+        let cut = serde_json::to_vec(&projected(record, &paths)).expect("serialises");
+        assert_eq!(
+            program.eval(&cut),
+            program.eval(&full),
+            "{text} on {record} cut to {paths:?} on {:?}",
+            program.engine()
+        );
+    }
+    value_reads_suffice(text, record, options);
+}
+
+/// [`reads_suffice`] for each `ValueProgram` `text` compiles to, and how
+/// many did: a bare field such as `a.x` compiles only as a value.
+fn value_reads_suffice(text: &str, record: &Json, options: &Options) -> usize {
+    let full = serde_json::to_vec(record).expect("a record serialises");
+    #[cfg_attr(not(feature = "expr-cel"), allow(unused_mut))]
+    let mut values = Vec::new();
+    if let Ok(v) = ValueProgram::compile_with(text, options) {
+        values.push(v);
+    }
+    #[cfg(feature = "expr-cel")]
+    if let Ok(v) = ValueProgram::compile_cel(text, options) {
+        values.push(v);
+    }
+    for program in &values {
+        let paths: Vec<&[String]> = program.reads().collect();
+        let cut = serde_json::to_vec(&projected(record, &paths)).expect("serialises");
+        assert_eq!(
+            program.eval(&cut).ok().map(|v| as_cel(&v)),
+            program.eval(&full).ok().map(|v| as_cel(&v)),
+            "value {text} on {record} cut to {paths:?} on {:?}",
+            program.engine()
+        );
+    }
+    values.len()
+}
+
+/// Options the scalo-py classifier compiles its rules with, cel behind them.
+fn classifier_options() -> Options {
+    Options {
+        root_presence: true,
+        missing_parent_false: true,
+        fallback: super::Fallback::Cel,
+        ..Options::default()
+    }
+    .allow_regex(true)
+}
+
+/// Each scalo-py rule reads the fields the fixture lists for it, in that
+/// order, whichever engine runs it. A lowered rule's fields are the names it
+/// writes, each once.
+#[test]
+fn reads_lists_the_fields_each_classifier_rule_reads() {
+    let path = crate::sub::expr::shared_tests::repo()
+        .join("grippo-py/tests/fixtures/cel_classifier_parity.json");
+    let body = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let fixture: Json = serde_json::from_str(&body).expect("the fixture parses");
+    let lowered: HashMap<&str, &[&str]> = HashMap::from([
+        ("has(_table)", &["_table"][..]),
+        ("has(metadata.source)", &["metadata.source"]),
+        ("  has( _internal )  ", &["_internal"]),
+        ("!has(_internal)", &["_internal"]),
+        ("! has(  _table  )", &["_table"]),
+        ("source == \"internal\"", &["source"]),
+        ("source != \"external\"", &["source"]),
+        ("host.startsWith(\"prod-\")", &["host"]),
+        ("host.endsWith(\".internal\")", &["host"]),
+        ("message.contains(\"error\")", &["message"]),
+        ("metadata.host.startsWith(\"db-\")", &["metadata.host"]),
+        ("path == \"C:\\\\temp\"", &["path"]),
+        ("msg == \"a\\\"b\"", &["msg"]),
+        ("severity > 3", &["severity"]),
+        (
+            "severity > 3 && source != \"internal\"",
+            &["severity", "source"],
+        ),
+        ("size(tags) > 0", &["tags"]),
+        ("count >= 10 || count <= 1", &["count"]),
+        ("field == \"value with == in it\"", &["field"]),
+    ]);
+    let options = classifier_options();
+    let (mut seen, mut cel) = (0, 0);
+    for case in fixture["cases"].as_array().expect("cases") {
+        let rule = case["expression"].as_str().expect("an expression");
+        let program = Program::compile_with(rule, &options).expect(rule);
+        let want: Vec<String> = case["fields"].as_array().map_or_else(
+            || {
+                let want = lowered.get(rule).unwrap_or_else(|| panic!("{rule} listed"));
+                want.iter().map(|&f| f.to_owned()).collect()
+            },
+            |fields| {
+                fields
+                    .iter()
+                    .map(|f| f.as_str().expect("a field").to_owned())
+                    .collect()
+            },
+        );
+        assert_eq!(read_paths(program.reads()), want, "{rule}");
+        seen += 1;
+        cel += usize::from(program.engine() == super::Engine::Cel);
+    }
+    assert_eq!(seen, 25);
+    assert!(
+        cel > 0 && cel < seen,
+        "both engines: {cel} of {seen} on cel"
+    );
+}
+
+/// Edges no classifier rule covers: a path read and tested once listed
+/// once, a nested `has()` by its whole path, a computed index ending the
+/// path before it, a comprehension's own name left out, and a value
+/// expression on either engine.
+#[test]
+fn reads_lists_each_path_once_and_stops_at_a_computed_index() {
+    let options = classifier_options();
+    let rows: [(&str, &[&[&str]]); 9] = [
+        ("has(a) && a == 1", &[&["a"]]),
+        (
+            "a.b == 1 && has(a.b.c) && a.b != 2",
+            &[&["a", "b"], &["a", "b", "c"]],
+        ),
+        ("has(a.b.c)", &[&["a", "b", "c"]]),
+        ("m[\"k.x\"].v == 1", &[&["m", "k.x", "v"]]),
+        ("a[x] == 1", &[&["a"], &["x"]]),
+        ("l[0] == 1", &[&["l"]]),
+        ("m[string(y)] == \"v\"", &[&["m"], &["y"]]),
+        ("items.exists(i, i.v == w)", &[&["items"], &["w"]]),
+        (
+            "has(a.b) || a.b.c == w",
+            &[&["a", "b"], &["a", "b", "c"], &["w"]],
+        ),
+    ];
+    for (text, want) in rows {
+        let program = Program::compile_with(text, &options).expect(text);
+        let got: Vec<&[String]> = program.reads().collect();
+        let want: Vec<Vec<String>> = want
+            .iter()
+            .map(|p| p.iter().map(|&k| k.to_owned()).collect())
+            .collect();
+        assert_eq!(got, want, "{text} on {:?}", program.engine());
+        let again = Program::compile_with(text, &options).expect(text);
+        assert!(again.reads().eq(program.reads()), "{text} twice");
+    }
+    let mut dotted = classifier_options();
+    dotted.dotted_root_keys = true;
+    let rows: [(&str, &[&[&str]]); 3] = [
+        ("a.b == 1", &[&["a.b"], &["a", "b"]]),
+        ("a.b.c == 1", &[&["a.b.c"], &["a.b"], &["a", "b", "c"]]),
+        (
+            "has(a.b.c) && a[\"b\"] == 1",
+            &[&["a.b"], &["a", "b", "c"], &["a", "b"]],
+        ),
+    ];
+    for (text, want) in rows {
+        let program = Program::compile_with(text, &dotted).expect(text);
+        let got: Vec<&[String]> = program.reads().collect();
+        let want: Vec<Vec<String>> = want
+            .iter()
+            .map(|p| p.iter().map(|&k| k.to_owned()).collect())
+            .collect();
+        assert_eq!(got, want, "dotted {text} on {:?}", program.engine());
+    }
+    for (text, want) in [
+        ("a.b == 1 ? c : d", &["a.b", "c", "d"][..]),
+        ("size(a.filter(x, x > k))", &["a", "k"]),
+    ] {
+        let program = ValueProgram::compile_with(text, &options).expect(text);
+        assert_eq!(
+            read_paths(program.reads()),
+            want,
+            "{text} on {:?}",
+            program.engine()
+        );
+    }
+}
+
+/// Over every conformance expression grippo compiles, each path is listed
+/// once, and a second compile lists the same paths in the same order.
+#[test]
+fn conformance_reads_have_no_duplicates_and_keep_their_order() {
+    // The cel fallback's parser needs more than the default test stack.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(conformance_reads_against_the_corpus)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn conformance_reads_against_the_corpus() {
+    use crate::sub::expr::shared_tests::corpus::for_each_record;
+    let options = Options {
+        fallback: super::Fallback::Cel,
+        ..Options::default()
+    }
+    .allow_regex(true);
+    let mut compiled = 0;
+    for_each_record("cel", |r| {
+        let Ok(text) = std::str::from_utf8(r.bytes) else {
+            return;
+        };
+        let Ok(program) = Program::compile_with(text, &options) else {
+            return;
+        };
+        compiled += 1;
+        let paths: Vec<&[String]> = program.reads().collect();
+        for (i, p) in paths.iter().enumerate() {
+            assert!(!paths[..i].contains(p), "{text}: {p:?} twice");
+        }
+        let again = Program::compile_with(text, &options).expect(text);
+        assert!(again.reads().eq(program.reads()), "{text}: order changed");
+    });
+    assert!(compiled > 0, "the conformance corpus compiled nothing");
 }
