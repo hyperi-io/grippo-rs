@@ -161,7 +161,7 @@ fn forms_outside_the_subset_are_refused_where_they_start() {
     ];
     for &(text, at) in cases {
         let refusal = parse(text).expect_err(text);
-        assert_eq!(&text[refusal.span.clone()], at, "{text}: {refusal}");
+        assert_eq!(&text[refusal.span()], at, "{text}: {refusal}");
     }
 }
 
@@ -184,16 +184,12 @@ fn text_cel_rejects_is_a_lexing_refusal() {
     ] {
         assert!(lex::tokens(text).is_err(), "{text:?}");
         let refusal = parse(text).expect_err(text);
-        assert_eq!(refusal.class, ErrorClass::Malformed, "{text:?}");
+        assert_eq!(refusal.class(), ErrorClass::Malformed, "{text:?}");
     }
     // A bad escape's span ends after the escaped character, whatever its width.
     for (text, escape) in [(r"a == '\q'", r"\q"), ("a == 'x\\\u{e9}'", "\\\u{e9}")] {
         let refusal = parse(text).expect_err(text);
-        assert_eq!(
-            text.get(refusal.span.clone()),
-            Some(escape),
-            "{text}: {refusal}"
-        );
+        assert_eq!(text.get(refusal.span()), Some(escape), "{text}: {refusal}");
     }
     // cel's own reading: a form feed is whitespace, `rb` is a name and not a
     // prefix, and an unclosed `"""` is an empty literal.
@@ -710,8 +706,9 @@ fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
 }
 
 /// A set fails only for the text that needs a field path past the
-/// `MAX_SET_FIELDS` it holds. Behind filters that fill them, any other text
-/// lowers or is listed as it would be in an empty set.
+/// `MAX_SET_FIELDS` it holds and is refused for nothing else. Behind filters
+/// that fill them, any other text lowers or is listed as it would be in an
+/// empty set, whichever operand reads the new path.
 #[test]
 fn a_full_set_fails_only_for_a_new_field_path() {
     use super::{Fallback, MAX_SET_FIELDS, Options, Program, ProgramSet};
@@ -725,7 +722,9 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         ("f0 < f1", Some(ErrorClass::Refused)),
         ("f0 ==", Some(ErrorClass::Malformed)),
         (r#"f0 == "\q""#, Some(ErrorClass::Malformed)),
-        (deep.as_str(), Some(ErrorClass::Refused)),
+        (deep.as_str(), Some(ErrorClass::Limit)),
+        (r#"g == 1 && msg.matches("err")"#, Some(ErrorClass::Refused)),
+        (r#"msg.matches("err") && g == 1"#, Some(ErrorClass::Refused)),
     ];
     let members: Vec<String> = (0..MAX_SET_FIELDS)
         .map(|i| format!(r#""f{i}":"v""#))
@@ -738,7 +737,7 @@ fn a_full_set_fails_only_for_a_new_field_path() {
             let texts: Vec<&str> = lead.iter().map(String::as_str).chain([text]).collect();
             let set = ProgramSet::compile(&texts, &options).expect(text);
             let refused: Vec<(usize, ErrorClass)> =
-                set.refused().iter().map(|(i, r)| (*i, r.class)).collect();
+                set.refused().iter().map(|(i, r)| (*i, r.class())).collect();
             assert_eq!(
                 refused,
                 listed.map(|c| (at, c)).into_iter().collect::<Vec<_>>()
@@ -766,9 +765,12 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         for options in [&options, &cel] {
             let error = ProgramSet::compile(&texts, options).expect_err("past the limit");
             assert_eq!(error.index, index);
-            assert_eq!(error.refusal.why, "more field paths than one program holds");
-            assert_eq!(error.refusal.span, 0..texts[index].len());
-            assert_eq!(error.refusal.class, ErrorClass::Refused);
+            assert_eq!(
+                error.refusal.why(),
+                "more field paths than one program holds"
+            );
+            assert_eq!(error.refusal.span(), 0..texts[index].len());
+            assert_eq!(error.refusal.class(), ErrorClass::Limit);
             assert_eq!(error.to_string(), error.refusal.to_string());
         }
     }
@@ -798,6 +800,16 @@ fn lowering_refuses_what_it_cant_run() {
     ] {
         assert!(Program::compile(text).is_err(), "{text}");
     }
+    // Past MAX_FIELDS is a limit, and cel, which has none, runs the text.
+    for text in [&wide, &long] {
+        let refusal = Program::compile(text).expect_err("past MAX_FIELDS");
+        assert_eq!(refusal.class(), ErrorClass::Limit);
+    }
+    #[cfg(feature = "expr-cel")]
+    {
+        let cel = super::Options::default().fallback(super::Fallback::Cel);
+        assert!(Program::compile_with(&wide, &cel).is_ok(), "{wide}");
+    }
     #[cfg(not(feature = "expr-cel"))]
     {
         use super::{Fallback, Options, ProgramSet, ValueProgram};
@@ -808,16 +820,30 @@ fn lowering_refuses_what_it_cant_run() {
         };
         let why = "Fallback::Cel, which runs only with the expr-cel feature";
         let refused = Program::compile_with("a == b", &options).expect_err("needs cel");
-        assert_eq!(refused.why, why);
+        assert_eq!(refused.why(), why);
         let refused = ValueProgram::compile_with("a * b", &options).expect_err("needs cel");
-        assert_eq!(refused.why, why);
+        assert_eq!(refused.why(), why);
         let set = ProgramSet::compile(&["a == b"], &options).expect("compiles");
-        assert_eq!(set.refused()[0].1.why, why);
+        assert_eq!(set.refused()[0].1.why(), why);
         assert!(Program::compile_with(r#"a == "x""#, &options).is_ok());
     }
     for text in ["has(_table)", "! has(  _table  )", "!has(a.b) || has(c)"] {
         let refusal = Program::compile(text).expect_err(text);
-        assert_eq!(&text[refusal.span.clone()], "has", "{text}: {refusal:?}");
+        // With cel's parser built, its error is the refusal, as on the fallback.
+        #[cfg(feature = "expr-cel")]
+        {
+            use super::{Fallback, Options};
+
+            let cel = Options::default().fallback(Fallback::Cel);
+            assert_eq!(
+                refusal.class(),
+                crate::sub::core::ErrorClass::Malformed,
+                "{text}"
+            );
+            assert_eq!(Program::compile_with(text, &cel).expect_err(text), refusal);
+        }
+        #[cfg(not(feature = "expr-cel"))]
+        assert_eq!(&text[refusal.span()], "has", "{text}: {refusal:?}");
     }
     let p = Program::compile(r#"!(a.b == "x" && c.contains("yz")) || d.startsWith("q")"#)
         .expect("compiles");

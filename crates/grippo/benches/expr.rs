@@ -202,7 +202,7 @@ fn bench_fallback(c: &mut Criterion) {
 }
 
 #[cfg(not(feature = "expr-cel"))]
-fn bench_fallback(_: &mut Criterion) {}
+const fn bench_fallback(_: &mut Criterion) {}
 
 /// A transport filter's 195-byte record, and a 48-byte one its `==` rule hits.
 const TIER1_RECORD: &[u8] = br#"{"_table":"events","host":"prod-web01","source_type":"syslog","severity":3,"id":12345,"timestamp":"2026-04-10T12:00:00Z","message":"Sample log event with some realistic padding for benchmarking"}"#;

@@ -12,8 +12,6 @@
 
 use std::fmt;
 
-#[cfg(feature = "expr-cel")]
-use crate::sub::core::ErrorClass;
 use crate::sub::core::{Classify, Value};
 
 use crate::sub::expr::json::{Compare, LiteralIndex, Path as JsonPath, Scalar};
@@ -42,7 +40,7 @@ pub struct SetError {
 
 impl Classify for SetError {
     fn class(&self) -> crate::sub::core::ErrorClass {
-        self.refusal.class
+        self.refusal.class()
     }
 }
 
@@ -88,6 +86,14 @@ enum Source {
     Cel(usize),
 }
 
+/// The refusal `text` gets in an empty set, when it's refused for anything
+/// but the set's field paths.
+fn refused_alone(text: &str, options: &Options) -> Option<Refusal> {
+    let mut lower = Lower::new(options, text.len(), MAX_SET_FIELDS);
+    let refusal = parse::parse(text).and_then(|ast| lower.node(ast)).err()?;
+    (!lower.full).then_some(refusal)
+}
+
 impl ProgramSet {
     /// Lowers each of `texts` into one set. A text that refuses is left out
     /// and listed by [`ProgramSet::refused`], so the caller runs its
@@ -97,7 +103,7 @@ impl ProgramSet {
     /// # Errors
     ///
     /// A [`SetError`] naming the text that took the set past
-    /// [`MAX_SET_FIELDS`] paths.
+    /// [`MAX_SET_FIELDS`] paths, when that text alone lowers.
     pub fn compile<S: AsRef<str>>(texts: &[S], options: &Options) -> Result<Self, SetError> {
         let mut lower = Lower::new(options, 0, MAX_SET_FIELDS);
         let mut roots = Vec::with_capacity(texts.len());
@@ -111,9 +117,18 @@ impl ProgramSet {
             let reads_before = lower.read.len();
             let probes_before = lower.probes.len();
             let unprobed_before = lower.unprobed.len();
-            match parse::parse(text).and_then(|ast| lower.node(ast)) {
+            let lowered = match parse::parse(text).and_then(|ast| lower.node(ast)) {
+                Err(refusal) if lower.full => {
+                    lower.full = false;
+                    match refused_alone(text, options) {
+                        Some(other) => Err(other),
+                        None => return Err(SetError { index: i, refusal }),
+                    }
+                }
+                lowered => lowered,
+            };
+            match lowered {
                 Ok(node) => roots.push(Some(node)),
-                Err(refusal) if lower.full => return Err(SetError { index: i, refusal }),
                 Err(r) => {
                     lower.slots.truncate(slots_before);
                     lower.read.truncate(reads_before);
@@ -122,15 +137,13 @@ impl ProgramSet {
                     roots.push(None);
                     #[cfg(feature = "expr-cel")]
                     let r = match options.fallback {
-                        Fallback::Cel if r.class == ErrorClass::Refused => {
-                            match CelProgram::compile(text, options) {
-                                Ok(program) => {
-                                    cel.push((i, program));
-                                    continue;
-                                }
-                                Err(r) => r,
+                        Fallback::Cel if r.cel_runs() => match CelProgram::compile(text, options) {
+                            Ok(program) => {
+                                cel.push((i, program));
+                                continue;
                             }
-                        }
+                            Err(r) => r,
+                        },
                         _ => with_parse_errors(text, options, r),
                     };
                     #[cfg(not(feature = "expr-cel"))]

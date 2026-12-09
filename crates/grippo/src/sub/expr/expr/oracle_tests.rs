@@ -1308,7 +1308,7 @@ fn operator_nesting_compiles_as_cel_compiles() {
         }
     }
     let refused = ValueProgram::compile(&chain("a", 97)).expect_err("97 operators");
-    assert_eq!(refused.why, "operators nested deeper than cel compiles");
+    assert_eq!(refused.why(), "operators nested deeper than cel compiles");
 }
 
 /// cel reads `a.x` as the root variable named `a.x` before the field `x` of
@@ -1797,25 +1797,29 @@ fn the_fallback_refuses_what_cel_refuses() {
                 .clone(),
         ];
         for refused in refusals {
-            assert!(refused.why.starts_with(why), "{text}: {}", refused.why);
-            assert_eq!(refused.span, at, "{text}: {}", refused.why);
+            assert!(refused.why().starts_with(why), "{text}: {}", refused.why());
+            assert_eq!(refused.span(), at, "{text}: {}", refused.why());
             assert_eq!(
-                refused.class,
+                refused.class(),
                 crate::sub::core::ErrorClass::Malformed,
                 "{text}"
             );
         }
     }
     let refused = Program::compile_with("tags.exists(t, t ==", &options).expect_err("cel refuses");
-    assert!(refused.why.starts_with("Syntax error"), "{}", refused.why);
-    assert_eq!(refused.span, 19..19);
+    assert!(
+        refused.why().starts_with("Syntax error"),
+        "{}",
+        refused.why()
+    );
+    assert_eq!(refused.span(), 19..19);
     let refused =
         Program::compile_with(r#"tags.exists(t, t.matches("q"))"#, &options).expect_err("no regex");
     assert_eq!(
-        refused.why,
+        refused.why(),
         "matches(), which runs only with Options::allow_regex"
     );
-    assert_eq!(refused.span, 17..24);
+    assert_eq!(refused.span(), 17..24);
     // A leading dot calls `matches` too, so it needs `allow_regex` as well.
     for text in [
         r#"matches(x, "^a")"#,
@@ -1824,7 +1828,7 @@ fn the_fallback_refuses_what_cel_refuses() {
     ] {
         let refused = Program::compile_with(text, &options).expect_err(text);
         assert_eq!(
-            refused.class,
+            refused.class(),
             crate::sub::core::ErrorClass::Refused,
             "{text}"
         );
@@ -1836,7 +1840,7 @@ fn the_fallback_refuses_what_cel_refuses() {
     options.allow_regex = true;
     assert!(Program::compile_with(r#"tags.exists(t, t.matches("q"))"#, &options).is_ok());
     let refused = Program::compile_with("has(x)", &options).expect_err("cel refuses has(x)");
-    assert_eq!(refused.why, "invalid argument to has() macro");
+    assert_eq!(refused.why(), "invalid argument to has() macro");
     // Under `root_presence` a bare `has()` runs, but not of a comprehension's variable.
     options.root_presence = true;
     let text = "has(x) && [1].exists(v, v == 1)";
@@ -1845,8 +1849,8 @@ fn the_fallback_refuses_what_cel_refuses() {
     assert_eq!(program.eval(br#"{"y":1}"#), Outcome::False);
     let refused =
         Program::compile_with("[1].exists(x, has(x))", &options).expect_err("x is the variable");
-    assert_eq!(refused.why, "text cel doesn't compile");
-    assert_eq!(refused.span, 14..20);
+    assert_eq!(refused.why(), "text cel doesn't compile");
+    assert_eq!(refused.span(), 14..20);
     // A bare `has()` stands only where cel reads an expression: never as a
     // name a macro binds, a function called or a field selected.
     let misplaced = [
@@ -1889,7 +1893,7 @@ fn the_fallback_refuses_what_cel_refuses() {
     // error past it points where it would in the text.
     let refused = Program::compile_with("has(x)\n || 1 +", &options).expect_err("ends early");
     let plain = Program::compile_with("abcdef\n || 1 +", &options).expect_err("ends early");
-    assert_eq!(refused.span, plain.span);
+    assert_eq!(refused.span(), plain.span());
 }
 
 /// On the corpus's JSON records, the fallback reads timestamps and
@@ -3292,7 +3296,7 @@ fn rows_on_both_engines(records: &[&[u8]; 4], rows: &[Row]) -> Vec<String> {
             };
             let want = want.map(|w| w.to_vec());
             let mut check = |engine: &str, got: Result<Program, super::Refusal>| {
-                let got = got.map(|p| outcomes(&p)).map_err(|r| r.class);
+                let got = got.map(|p| outcomes(&p)).map_err(|r| r.class());
                 let ok = match (&got, &want) {
                     (Ok(o), Some(w)) => o.as_ref() == Some(w),
                     (Err(_), None) => true,
@@ -3311,7 +3315,7 @@ fn rows_on_both_engines(records: &[&[u8]; 4], rows: &[Row]) -> Vec<String> {
             check("on cel's fallback", Program::compile_cel(text, &options));
             match Program::compile_with(text, &options) {
                 Ok(p) => check("lowered", Ok(p)),
-                Err(r) if r.class == crate::sub::core::ErrorClass::Refused => {}
+                Err(r) if r.class() == crate::sub::core::ErrorClass::Refused => {}
                 Err(r) => check("lowered", Err(r)),
             }
         }
@@ -3596,8 +3600,8 @@ mod fallback_props {
             let at = column - 1;
             for (text, shift) in [(&plain, 0), (&wide, 1)] {
                 let refused = Program::compile_with(text, &options()).expect_err("refused");
-                prop_assert_eq!(refused.why.lines().next(), Some(first.msg.as_str()), "{}", text);
-                prop_assert_eq!(refused.span.start, at + shift, "{}", text);
+                prop_assert_eq!(refused.why().lines().next(), Some(first.msg.as_str()), "{}", text);
+                prop_assert_eq!(refused.span().start, at + shift, "{}", text);
             }
         }
     }

@@ -21,7 +21,7 @@ fn cels_chrono_feature_makes_the_fallback_refuse() {
         "[1, 2].exists(x, x == 2)",
     ] {
         let refusal = Program::compile_with(text, &options).expect_err(text);
-        assert!(refusal.why.contains("cel's chrono feature"), "{refusal}");
+        assert!(refusal.why().contains("cel's chrono feature"), "{refusal}");
     }
     let lowered = Program::compile_with("a == 1", &options).expect("lowers");
     assert_eq!(lowered.eval(br#"{"a":1}"#), Outcome::True);
