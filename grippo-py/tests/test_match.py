@@ -131,10 +131,11 @@ def test_a_matcher_agrees_with_re_where_both_read_alike(pattern: str) -> None:
 # and its error class.
 FILTERS = [
     ("has(metadata.source)", "has(metadata.source)", None, None),
-    ("has(_table)", None, "has", "refused"),
-    ("  has( _internal )  ", None, "has", "refused"),
-    ("!has(_internal)", None, "has", "refused"),
-    ("! has(  _table  )", None, "has", "refused"),
+    # cel's parser rejects has() on a bare name, at the name.
+    ("has(_table)", None, "_", "malformed"),
+    ("  has( _internal )  ", None, "_", "malformed"),
+    ("!has(_internal)", None, "_", "malformed"),
+    ("! has(  _table  )", None, "_", "malformed"),
     ('source == "internal"', 'Eq(source, Str("internal"))', None, None),
     ('source != "external"', 'Ne(source, Str("external"))', None, None),
     ('host.startsWith("prod-")', 'prefix(host, "prod-")', None, None),
