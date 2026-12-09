@@ -330,9 +330,9 @@ A pattern lowers when it holds these and nothing else:
 - `\b`, `^` and `$`
 - the flags `(?i)` and dotall, inline or as a `(?i:...)` group
 
-A list lowers when every pattern does and the list is one pattern, all of them start with `^`, or it runs over `Span::Whole`. A lowered parser reports `Tier::Field`.
+A list lowers when every pattern does, anchored or not. The lazy DFA picks the pattern and where it starts, and that pattern's steps read the fields from there. A lowered parser reports `Tier::Field`.
 
-Two things keep a pattern on the regex, and `Grok::blocked()` names which: syntax outside that list, such as a repeated group that holds a capture, and an unanchored pattern that starts with a run of more than 16 characters. `GrokBuilder::strict(true)` fails the build on one instead, and on a list that can't keep its order, where each pattern lowers and the list still runs on the regex. A pattern expands to at most 1 MiB and definitions nest 64 deep, each a `Limit` error. A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex. A repeated group runs 128 passes on the steps and leaves a longer record to the regex.
+Two things keep a pattern on the regex, and `Grok::blocked()` names which: syntax outside that list, such as a repeated group that holds a capture, and an unanchored pattern that starts with a run of more than 16 characters. `GrokBuilder::strict(true)` fails the build on one instead. A pattern expands to at most 1 MiB and definitions nest 64 deep, each a `Limit` error. A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex. A repeated group runs 128 passes on the steps and leaves a longer record to the regex.
 
 A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record: the field regex's DFA lists every end it can reach, and when one of those alone lets the rest of the pattern start, the regex has to end the field there as well.
 

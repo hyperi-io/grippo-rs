@@ -515,13 +515,8 @@ impl GrokBuilder {
         let blocked: Vec<Option<&'static str>> =
             lowered.iter().map(|l| l.as_ref().err().copied()).collect();
         report_blocked(&self.name, self.strict, &blocked)?;
-        let ordered = lowered.len() == 1
-            || span == Span::Whole
-            || self.patterns.iter().all(|p| p.starts_with('^'));
-        // Strict is a property of the parser that results: each pattern may
-        // lower and the list still run on the regex.
         if self.strict {
-            strict_lists(&self.patterns, slow.first().copied(), ordered)?;
+            strict_slow(slow.first().copied())?;
         }
         let labels = |tier: &str| [("parser", self.name.clone()), ("tier", tier.to_owned())];
         let on_field = counter("grippo_parse_tier_total", &labels("field"));
@@ -541,7 +536,7 @@ impl GrokBuilder {
             && stock.is_none()
             && expanded[0].captures.len() <= super::spec::MAX_CAPTURES
             && lowered[0].as_ref().is_ok_and(|p| p.ops().is_ok());
-        let native = (ordered && !slow && lowered.iter().all(Result::is_ok)).then(|| Native {
+        let native = (!slow && lowered.iter().all(Result::is_ok)).then(|| Native {
             at_start: lowered.iter().flatten().all(Plan::starts_at_zero),
             plans: lowered.into_iter().flatten().collect(),
             captures: expanded.into_iter().map(|e| e.captures).collect(),
@@ -588,34 +583,16 @@ impl GrokBuilder {
     }
 }
 
-/// A strict parser refuses a pattern on the backtracking engine, `slow`, and
-/// a list whose order the native engine can't keep.
-fn strict_lists(
-    patterns: &[String],
-    slow: Option<usize>,
-    ordered: bool,
-) -> Result<(), GrokBuildError> {
+/// A strict parser refuses a pattern on the backtracking engine, `slow`.
+fn strict_slow(slow: Option<usize>) -> Result<(), GrokBuildError> {
     const BACKTRACKING: &str = "a pattern that runs on the backtracking engine";
-    const UNORDERED: &str = "a list that can't keep its order";
-    if let Some(index) = slow {
-        return Err(GrokBuildError::NotNative {
+    slow.map_or(Ok(()), |index| {
+        Err(GrokBuildError::NotNative {
             index,
             reason: BACKTRACKING,
             hint: hint(BACKTRACKING),
-        });
-    }
-    if !ordered {
-        let index = patterns
-            .iter()
-            .position(|p| !p.starts_with('^'))
-            .unwrap_or_default();
-        return Err(GrokBuildError::NotNative {
-            index,
-            reason: UNORDERED,
-            hint: hint(UNORDERED),
-        });
-    }
-    Ok(())
+        })
+    })
 }
 
 /// The builder options that read a definition in place of the stock one.
@@ -1429,7 +1406,11 @@ impl Grok {
             }
             let plan = match blocked {
                 None if self.native.is_some() => {
-                    let first = if self.stock.is_some() { "compiled code, then " } else { "" };
+                    let first = if self.stock.is_some() {
+                        "compiled code, then "
+                    } else {
+                        ""
+                    };
                     let steps = self.cost().map_or_else(
                     || "native steps".to_owned(),
                     |c| {
@@ -1440,10 +1421,15 @@ impl Grok {
                         )
                     },
                 );
-                    let up = if self.compilable { "; grok! compiles it to code" } else { "" };
+                    let up = if self.compilable {
+                        "; grok! compiles it to code"
+                    } else {
+                        ""
+                    };
                     format!("{first}{steps}{up}")
                 }
-                None => "lowers, but the list runs on the regex: a list lowers when it is one pattern, all start with ^, or each matches the whole line".to_owned(),
+                None => "lowers, but the list runs on the regex: another of its patterns does"
+                    .to_owned(),
                 Some(reason) => {
                     let price = self.cost().map_or_else(String::new, |c| {
                         format!(". About {:.0} ns a hit at {REFERENCE_BYTES} B", c.label())
@@ -1458,8 +1444,8 @@ impl Grok {
     }
 
     /// What kept each pattern on the regex, `None` for one that lowered. A
-    /// pattern that lowered still runs on the regex when its list can't keep
-    /// the list's order: [`Grok::explain`] says so.
+    /// pattern that lowered still runs on the regex when another in its list
+    /// doesn't: [`Grok::explain`] says so.
     #[must_use]
     pub fn blocked(&self) -> &[Option<&'static str>] {
         &self.blocked
@@ -1951,9 +1937,6 @@ fn hint(reason: &str) -> &'static str {
             "Put a literal between them that a number can't hold, or opt the pattern into backtracking"
         }
         "a repeated group" => "Repeat a field instead of a group, or keep it on the regex",
-        "a list that can't keep its order" => {
-            "Start every pattern with ^, match the whole line with span(Span::Whole), or list one pattern"
-        }
         "a pattern that runs on the backtracking engine" => {
             "Drop the backtracking opt-in, or rewrite the pattern without lookaround or a backreference"
         }
