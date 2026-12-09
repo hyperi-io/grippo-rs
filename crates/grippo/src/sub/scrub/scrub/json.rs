@@ -25,6 +25,11 @@ use super::walk::{Event, ValueKind, Values, surviving, unit_text};
 use super::{FindKind, Report, Scrub, ScrubScratch, Scrubber};
 
 impl Scrubber {
+    /// [`Scrubber::scrub_value_with`] on buffers from [`Scrubber::with_buffers`].
+    pub fn scrub_value(&self, value: &mut Value) -> bool {
+        self.with_buffers(|scratch, report| self.scrub_value_with(value, scratch, report))
+    }
+
     /// Scrub `value` in place. `true` when anything changed.
     ///
     /// A redacted number or boolean becomes its token, a string. A number or

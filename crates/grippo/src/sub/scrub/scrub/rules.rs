@@ -25,6 +25,7 @@ use super::{
     FIELD_RULE, Layer, Layers, PII_RULES, Report, RuleId, RuleList, ScrubError, ScrubScratch,
     SkipReason, SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
 };
+use crate::sub::kernel::kernel::pool::Pool;
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
 
 /// Each rule set's id, so a scratch or report from another one is caught.
@@ -74,6 +75,8 @@ pub(super) struct Compiled {
     pub config_ids: Box<[Box<str>]>,
     /// Ties a scratch and a report to the rules that made them.
     pub id: u64,
+    /// Buffers for the plain calls of every policy over the rules.
+    pub pool: Pool<(ScrubScratch, Report)>,
 }
 
 /// A compiled rule set, shared across policies and threads.
@@ -424,6 +427,7 @@ impl ScrubRulesBuilder {
             strictness: self.strictness,
             config_ids: config.rules.iter().map(|r| r.id.as_str().into()).collect(),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            pool: Pool::new(),
         })))
     }
 }

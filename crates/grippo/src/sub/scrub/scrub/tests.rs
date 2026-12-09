@@ -8158,3 +8158,99 @@ mod names {
         assert_eq!(got_rows, rows(&[(FIELD_RULE, "Field Redacted 1")]));
     }
 }
+
+/// Each plain call gives what its `_with` form gives, over the scrub corpus.
+#[test]
+fn the_plain_calls_scrub_as_their_with_forms() {
+    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
+    let s = Scrubber::gitleaks().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let tags = ["syslog", "cef", "kv", "text", "json", "ndjson", "naughty"];
+    let n = for_each_record_of(&tags, |r| {
+        let with = s.scrub_text_with(r.bytes, &mut scratch, &mut report);
+        assert_eq!(s.scrub_text(r.bytes), with, "{}:{}", r.file, r.line);
+        let with = s.scrub_json_with(r.bytes, &mut scratch, &mut report);
+        assert_eq!(s.scrub_json(r.bytes), with, "{}:{}", r.file, r.line);
+        #[cfg(feature = "scrub-json")]
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(r.bytes) {
+            let (mut plain, mut with) = (value.clone(), value);
+            let changed = s.scrub_value_with(&mut with, &mut scratch, &mut report);
+            assert_eq!(s.scrub_value(&mut plain), changed, "{}:{}", r.file, r.line);
+            assert_eq!(plain, with, "{}:{}", r.file, r.line);
+        }
+    });
+    assert!(n > 100, "{n}");
+}
+
+/// `with_buffers` lends an empty report each time, and a call inside it gets
+/// a pair of its own.
+#[test]
+fn with_buffers_lends_an_empty_report_and_a_nested_call_its_own_pair() {
+    let config = RuleConfig::from_toml(
+        r#"
+        [[rules]]
+        id = "api-key"
+        regex = '''key=([a-z0-9]+)'''
+        entropy = 1.0
+        "#,
+    )
+    .unwrap();
+    let s = Scrubber::new(&config).unwrap();
+    let text = b"key=x9q2 key=z7k1";
+    let redacted = |report: &Report| report.count("api-key", FindKind::Redacted);
+    let outer = s.with_buffers(|scratch, report| {
+        s.scrub_text_with(text, scratch, report);
+        let inner = s.with_buffers(|scratch, report| {
+            assert_eq!(redacted(report), 0);
+            s.scrub_text_with(b"key=x9q2", scratch, report);
+            redacted(report)
+        });
+        assert_eq!(inner, 1);
+        redacted(report)
+    });
+    assert_eq!(outer, 2);
+    assert_eq!(s.with_buffers(|_, report| redacted(report)), 0);
+}
+
+/// A buffer a call grew past the lease's limit doesn't stay in the pool,
+/// when the call panics as well.
+#[test]
+fn a_buffer_grown_past_the_limit_leaves_the_pool() {
+    use crate::sub::core::lease::{KEEP_BYTES, Scratch};
+    let s = Scrubber::gitleaks().unwrap();
+    let grow = |scratch: &mut ScrubScratch| {
+        scratch.lower.reserve(1 << 20);
+        scratch.spliced.reserve(1 << 20);
+        scratch.names.lines.lines.reserve(1 << 20);
+        scratch.names.fixed.ends.reserve(1 << 20);
+        scratch.unit_names.push(&vec![b'k'; 1 << 20], false);
+        scratch.number.reserve(1 << 20);
+        scratch.pending.reserve(1 << 20);
+        scratch.spellings.reserve(1 << 20);
+    };
+    for panics in [false, true] {
+        let call = std::panic::AssertUnwindSafe(|| {
+            s.with_buffers(|scratch, _| {
+                grow(scratch);
+                assert!(!panics, "a caught panic");
+            });
+        });
+        assert_eq!(std::panic::catch_unwind(call).is_err(), panics);
+        let pair = s.compiled().pool.get(|| (s.scratch(), s.report()));
+        let scratch = &pair.0;
+        let rooms = [
+            scratch.lower.room(),
+            scratch.spliced.room(),
+            scratch.names.lines.room(),
+            scratch.names.fixed.room(),
+            scratch.unit_names.room(),
+            scratch.number.room(),
+            scratch.pending.room(),
+            scratch.spellings.room(),
+        ];
+        assert!(
+            rooms.iter().all(|&r| r <= KEEP_BYTES),
+            "{panics}: {rooms:?}"
+        );
+    }
+}

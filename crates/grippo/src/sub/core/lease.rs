@@ -46,6 +46,24 @@ impl<T: 'static> Scratch for Vec<T> {
     }
 }
 
+impl Scratch for String {
+    fn clear(&mut self) {
+        self.clear();
+    }
+
+    fn room(&self) -> usize {
+        self.capacity()
+    }
+}
+
+/// Drops `buf`'s room once it has grown past [`KEEP_BYTES`], so a pooled
+/// buffer keeps no more than a lent one.
+pub fn trim<B: Scratch>(buf: &mut B) {
+    if buf.room() > KEEP_BYTES {
+        *buf = B::default();
+    }
+}
+
 /// A thread's buffer, taken out for one call and put back when this drops.
 #[derive(Debug)]
 pub struct Lease<B: Scratch> {

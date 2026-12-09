@@ -281,6 +281,11 @@ impl Scrubber {
         })
     }
 
+    /// [`Scrubber::scrub_json_with`] on buffers from [`Scrubber::with_buffers`].
+    pub fn scrub_json(&self, json: &[u8]) -> Option<Vec<u8>> {
+        self.with_buffers(|scratch, report| self.scrub_json_with(json, scratch, report))
+    }
+
     /// Scrub a raw JSON record. `None` when nothing changed, else the record
     /// with each replaced value written as a JSON string at its place and
     /// every other byte as it was. A key the text or PII layers change is

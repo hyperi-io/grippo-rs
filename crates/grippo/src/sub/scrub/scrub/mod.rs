@@ -39,6 +39,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
+use crate::sub::core::lease;
+use crate::sub::kernel::kernel::pool::Guard;
 use regex_automata::util::captures::Captures;
 use thiserror::Error;
 
@@ -608,6 +610,36 @@ impl ScrubScratch {
             pending: Vec::new(),
         }
     }
+
+    /// Drops each buffer a record grew past [`lease::KEEP_BYTES`], before the
+    /// scratch goes back to a pool.
+    fn trim(&mut self) {
+        lease::trim(&mut self.lower);
+        lease::trim(&mut self.spaced);
+        lease::trim(&mut self.spliced);
+        lease::trim(&mut self.found);
+        lease::trim(&mut self.named);
+        lease::trim(&mut self.stack);
+        lease::trim(&mut self.path);
+        lease::trim(&mut self.events);
+        lease::trim(&mut self.json);
+        lease::trim(&mut self.names.lines);
+        lease::trim(&mut self.names.fixed);
+        lease::trim(&mut self.unit_names);
+        lease::trim(&mut self.number);
+        lease::trim(&mut self.pending);
+        self.spellings.trim();
+    }
+}
+
+/// A pair on loan from the rules' pool. Its scratch is trimmed as it goes
+/// back, when the call unwinds as well.
+struct Lent<'p>(Guard<'p, (ScrubScratch, Report)>);
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        self.0.0.trim();
+    }
 }
 
 /// The names a record holds outside its values, each at least as long as
@@ -627,10 +659,20 @@ struct Lines {
     ends: Vec<usize>,
 }
 
-impl Lines {
+impl lease::Scratch for Lines {
     fn clear(&mut self) {
         self.lines.clear();
         self.ends.clear();
+    }
+
+    fn room(&self) -> usize {
+        lease::Scratch::room(&self.lines) + lease::Scratch::room(&self.ends)
+    }
+}
+
+impl Lines {
+    fn clear(&mut self) {
+        lease::Scratch::clear(self);
     }
 
     fn push(&mut self, name: &[u8]) {
@@ -1623,6 +1665,20 @@ impl Scrubber {
         self.rules.report()
     }
 
+    /// `f` on a scratch and an empty report from the rules' pool, which every
+    /// scrubber over the same [`ScrubRules`] shares, for a caller that reads
+    /// the counts. A call inside `f` gets a pair of its own.
+    ///
+    /// The thread that first took a pair takes it again with no lock, and any
+    /// other thread takes a slot's lock. A loop that owns its buffers calls
+    /// the `_with` forms.
+    pub fn with_buffers<R>(&self, f: impl FnOnce(&mut ScrubScratch, &mut Report) -> R) -> R {
+        let mut lent = Lent(self.compiled().pool.get(|| (self.scratch(), self.report())));
+        let (scratch, report) = &mut *lent.0;
+        report.clear();
+        f(scratch, report)
+    }
+
     /// Every secret in `text`, rule by rule. Counts nothing and changes
     /// nothing.
     pub fn find_with(&self, text: &[u8], scratch: &mut ScrubScratch) -> Vec<Finding<'_>> {
@@ -1641,6 +1697,11 @@ impl Scrubber {
             false
         });
         found
+    }
+
+    /// [`Scrubber::scrub_text_with`] on buffers from [`Scrubber::with_buffers`].
+    pub fn scrub_text(&self, text: &[u8]) -> Option<Vec<u8>> {
+        self.with_buffers(|scratch, report| self.scrub_text_with(text, scratch, report))
     }
 
     /// Scrub `text`, counting into `report`: the secret layer, then credential
