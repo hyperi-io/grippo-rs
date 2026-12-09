@@ -1090,6 +1090,221 @@ const fn want_cel(outcome: Outcome) -> Option<bool> {
     }
 }
 
+/// Text nested to every depth cel takes compiles on a 1 MiB thread, as a
+/// Windows main thread is, and shallow text on a 192 KiB one, with and
+/// without the fallback. Malformed text has
+/// one class either way, refused text is cel's to class, and past
+/// [`super::fallback::MAX_BRACKETS`] brackets deep both are `Limit`. The
+/// shapes: four the lowering refuses, one more with a literal of more `(`
+/// than cel takes, a syntax error, unclosed brackets, which 0.4.0's debug
+/// builds overflowed from 6 deep on cel's parser, and malformed operator and
+/// member chains with no brackets, which cel's parser recurses through too.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn deep_text_compiles_on_a_small_stack() {
+    use crate::sub::core::{Classify, ErrorClass};
+
+    use super::Fallback;
+    use super::fallback::MAX_BRACKETS;
+
+    let literal = format!(" == 2 || a == '{}'", "(".repeat(MAX_BRACKETS + 1));
+    let shapes: [(&str, &str, &str, &str); 9] = [
+        ("(", ")", "a + 1", " == 2"),
+        ("(", ")", "a + 1", &literal),
+        ("[", "]", "a + 1", " == []"),
+        ("f(", ")", "a", " == 1"),
+        ("{1: ", "}", "a + 1", " == {}"),
+        ("(", ")", "a + 1 b", " == 2"),
+        ("(", "", "a ==", ""),
+        ("1 + ", "", "a b", " == 2"),
+        ("", ".b", "a", " c == 2"),
+    ];
+    let mut wrong = Vec::new();
+    for ((open, close, core, tail), (stack, deepest)) in shapes.into_iter().flat_map(|shape| {
+        [
+            (shape, (1 << 20, MAX_BRACKETS + 1)),
+            (shape, (192 << 10, 8)),
+        ]
+    }) {
+        for depth in 1..=deepest {
+            let text = format!("{}{core}{}{tail}", open.repeat(depth), close.repeat(depth));
+            let classes = std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn({
+                    let text = text.clone();
+                    move || {
+                        let refuse = Options::default();
+                        let cel = Options::default().fallback(Fallback::Cel);
+                        [
+                            Program::compile_with(&text, &refuse)
+                                .err()
+                                .map(|r| r.class()),
+                            Program::compile_with(&text, &cel).err().map(|r| r.class()),
+                            ValueProgram::compile_with(&text, &refuse)
+                                .err()
+                                .map(|r| r.class()),
+                        ]
+                    }
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            let [refused, cel, _] = classes;
+            let nested = open.contains(['(', '[', '{']);
+            let right = if nested && depth > MAX_BRACKETS {
+                refused == Some(ErrorClass::Limit) && cel == refused
+            } else {
+                refused == Some(ErrorClass::Refused) || (refused.is_some() && cel == refused)
+            };
+            if !right {
+                wrong.push(format!("{stack} {depth} {text:?}: {classes:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Bracket-free chains far past cel's depth compile on a 1 MiB thread: cel's
+/// parser caps operand and ternary depth at 96 and runs `!` and `-` flat, and
+/// each `?` sizes the parser's stack as a bracket does.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn long_chains_compile_on_a_small_stack() {
+    use crate::sub::core::{Classify, ErrorClass};
+
+    use super::Fallback;
+
+    let limit = Some(ErrorClass::Limit);
+    let malformed = Some(ErrorClass::Malformed);
+    let shapes = [
+        (vec!["a"; 100_000].join("+"), limit, limit),
+        (format!("{}a", "!".repeat(100_000)), None, malformed),
+        (format!("{}a", "-".repeat(100_000)), None, malformed),
+        (format!("a{}", ".b".repeat(100_000)), limit, limit),
+        (format!("{}b", "a ? b : ".repeat(10_000)), limit, limit),
+    ];
+    let mut wrong = Vec::new();
+    for (chain, plain, with_tail) in shapes {
+        for (text, want) in [(chain.clone(), plain), (format!("{chain} x"), with_tail)] {
+            let got = std::thread::Builder::new()
+                .stack_size(1 << 20)
+                .spawn(move || {
+                    let cel = Options::default().fallback(Fallback::Cel);
+                    [
+                        Program::compile_with(&text, &Options::default())
+                            .err()
+                            .map(|r| r.class()),
+                        Program::compile_with(&text, &cel).err().map(|r| r.class()),
+                    ]
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            if got != [Some(ErrorClass::Refused), want] {
+                wrong.push(format!("{:?}: {got:?}", &chain[..12]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A ternary sizes the parser's stack while its else arm is open: nested ones
+/// add up, siblings in a list or call don't.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn only_open_ternaries_add_levels() {
+    use super::fallback::{Nesting, nesting};
+
+    let siblings = format!("[{}]", vec!["a ? b : c"; 200].join(", "));
+    let nested = format!("{}b", "a ? b : ".repeat(200));
+    let wrapped = "f((a ? b : c), a ? b : c) ? d : e";
+    for (text, want) in [
+        (
+            siblings.as_str(),
+            Nesting {
+                brackets: 1,
+                levels: 2,
+            },
+        ),
+        (
+            nested.as_str(),
+            Nesting {
+                brackets: 0,
+                levels: 200,
+            },
+        ),
+        (
+            wrapped,
+            Nesting {
+                brackets: 2,
+                levels: 3,
+            },
+        ),
+        (
+            "'a ? b : c'",
+            Nesting {
+                brackets: 0,
+                levels: 0,
+            },
+        ),
+    ] {
+        assert_eq!(nesting(text), want, "{text:?}");
+    }
+}
+
+/// `||`, `&&` and `==` chains of 10,000 terms compile and run on a 1 MiB
+/// thread, with and without the fallback: cel builds `||` and `&&` as a
+/// balanced tree and caps `==` at 96 operands.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn long_logic_chains_run_on_a_small_stack() {
+    use super::Fallback;
+
+    let or = vec!["a"; 10_000].join(" || ");
+    let and = vec!["a"; 10_000].join(" && ");
+    let eq = vec!["a"; 10_000].join(" == ");
+    let rows = [
+        (or.clone(), br#"{"a": false}"#.as_slice(), Some(false)),
+        (or, br#"{"a": true}"#.as_slice(), Some(true)),
+        (and.clone(), br#"{"a": true}"#.as_slice(), Some(true)),
+        (and, br#"{"a": false}"#.as_slice(), Some(false)),
+        (eq, br#"{"a": true}"#.as_slice(), None),
+    ];
+    let mut wrong = Vec::new();
+    for (text, record, want) in rows {
+        let got = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn({
+                let text = text.clone();
+                move || {
+                    let cel = Options::default().fallback(Fallback::Cel);
+                    [Options::default(), cel].map(|options| {
+                        Program::compile_with(&text, &options)
+                            .ok()
+                            .map(|p| want_cel(p.eval(record)))
+                    })
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        // Each `||` and `&&` chain compiles and answers `want` wherever it
+        // compiles, and cel refuses the `==` chain past its operand cap.
+        let right = match want {
+            Some(_) => got.iter().any(Option::is_some) && got.iter().flatten().all(|g| *g == want),
+            None => got[1].is_none(),
+        };
+        if !right {
+            wrong.push(format!(
+                "{:?} {}: {got:?}",
+                &text[..9],
+                String::from_utf8_lossy(record)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Every single-line expression of the CEL conformance suite that grippo
 /// compiles gives cel's answer on an empty record, wherever cel's answer is
 /// a bool or an error. Counted per file, a hit when grippo compiled it.

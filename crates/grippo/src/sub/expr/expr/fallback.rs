@@ -36,32 +36,105 @@ use super::value::{EvalError, read_error};
 
 /// The most brackets cel takes inside one another: each opens an `expr`
 /// level, and cel's parser takes 96.
-const MAX_BRACKETS: usize = 96;
+pub(super) const MAX_BRACKETS: usize = 96;
 
-/// The most brackets of any kind `text` opens inside one another, literals
-/// and comments aside.
-fn bracket_depth(text: &str) -> usize {
+/// The stack cel's parser gets a bracket level: twice what it takes, up to
+/// 170 KiB in a debug build and under 11 KiB in a release one.
+#[cfg(debug_assertions)]
+const LEVEL_STACK: usize = 340 << 10;
+#[cfg(not(debug_assertions))]
+const LEVEL_STACK: usize = 64 << 10;
+
+/// `f`, which runs cel's recursive parser on text `levels` `expr` levels
+/// deep, on a stack of its own sized for that depth when the thread has less
+/// left, so it holds on any thread in any build.
+fn on_stack<R>(levels: usize, f: impl FnOnce() -> R) -> R {
+    let need = LEVEL_STACK * (levels.min(MAX_BRACKETS) + 1);
+    stacker::maybe_grow(need, need, f)
+}
+
+/// How deep `text` nests, literals and comments aside.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Nesting {
+    /// The most brackets of any kind it opens inside one another.
+    pub(super) brackets: usize,
+    /// At least the most `expr` levels cel's parser is inside at once: the
+    /// open brackets, and a ternary's else arm for each `?` still open.
+    pub(super) levels: usize,
+}
+
+/// The [`Nesting`] of `text`.
+pub(super) fn nesting(text: &str) -> Nesting {
     let Ok(tokens) = lex::tokens_with(text, Mode::Lenient) else {
-        return 0;
+        return Nesting::default();
     };
-    let brace =
-        |t: &lex::Token<'_>, b: u8| t.tok == Tok::Other && text.as_bytes()[t.span.start] == b;
-    let (mut depth, mut most) = (0_usize, 0);
+    // An open `?` runs to the `,` or closing bracket of its own bracket level,
+    // so `outer` holds the depth and open `?`s of each enclosing level that
+    // has any, and text with no `?` never allocates.
+    let mut outer: Vec<(usize, usize)> = Vec::new();
+    let (mut depth, mut most, mut here, mut open, mut levels) = (0_usize, 0, 0_usize, 0_usize, 0);
     for t in &tokens {
-        if matches!(t.tok, Tok::LParen | Tok::LBracket) || brace(t, b'{') {
+        let opens = match t.tok {
+            Tok::LParen | Tok::LBracket => true,
+            Tok::RParen | Tok::RBracket => false,
+            Tok::Comma => {
+                open -= here;
+                here = 0;
+                continue;
+            }
+            Tok::Question => {
+                here += 1;
+                open += 1;
+                levels = levels.max(depth + open);
+                continue;
+            }
+            Tok::Other => match text.as_bytes()[t.span.start] {
+                b'{' => true,
+                b'}' => false,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if opens {
+            if here > 0 {
+                outer.push((depth, here));
+                here = 0;
+            }
             depth += 1;
             most = most.max(depth);
-        } else if matches!(t.tok, Tok::RParen | Tok::RBracket) || brace(t, b'}') {
+            if open > 0 {
+                levels = levels.max(depth + open);
+            }
+        } else {
+            open -= here;
             depth = depth.saturating_sub(1);
+            here = match outer.last() {
+                Some(&(at, n)) if at == depth => {
+                    outer.pop();
+                    n
+                }
+                _ => 0,
+            };
         }
     }
-    most
+    Nesting {
+        brackets: most,
+        levels: levels.max(most),
+    }
+}
+
+/// The opening bracket bytes in `text`, those in literals and comments too:
+/// never fewer than its [`Nesting::brackets`].
+fn openers(text: &str) -> usize {
+    text.bytes()
+        .filter(|b| matches!(b, b'(' | b'[' | b'{'))
+        .count()
 }
 
 /// `text` parsed as the fallback runs it: cel's standard macros, and
 /// backtick-quoted field names, as the lowering reads them.
 pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
-    parser().parse(text)
+    on_stack(nesting(text).levels, || parser().parse(text))
 }
 
 /// The parser the fallback reads text with, expanding the environment's
@@ -147,13 +220,15 @@ impl CelProgram {
             });
         }
         // cel's parser recurses a level a bracket before it counts its limit.
-        if bracket_depth(text) > MAX_BRACKETS {
-            return Err(Refusal {
-                span: 0..text.len(),
-                why: Cow::Borrowed("nesting deeper than cel compiles"),
-                class: ErrorClass::Limit,
-            });
+        let nested = nesting(text);
+        if nested.brackets > MAX_BRACKETS {
+            return Err(too_deep(text));
         }
+        on_stack(nested.levels, || Self::parsed(text, options))
+    }
+
+    /// [`CelProgram::compile`] of text no deeper than cel parses.
+    fn parsed(text: &str, options: &Options) -> Result<Self, Refusal> {
         let (source, written) = rewrite(text, options.root_presence);
         let (mut expr, info) = parser()
             .parse_with_source_info(&source)
@@ -383,15 +458,41 @@ fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal
 }
 
 /// `refusal`, the lowering's of `text`, with cel's parse errors in place of
-/// its own when it's malformed and cel's parser rejects the text too.
+/// its own when it's malformed and cel's parser rejects the text too. Text
+/// nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`], as the fallback
+/// classes it.
 pub(super) fn malformed(text: &str, root_presence: bool, refusal: Refusal) -> Refusal {
-    if refusal.class != ErrorClass::Malformed || bracket_depth(text) > MAX_BRACKETS {
-        return refusal;
+    match refusal.class {
+        // Text with no more bytes, or opening bracket bytes, than cel takes is
+        // never too deep, so most skip the count and the lex.
+        ErrorClass::Refused
+            if text.len() > MAX_BRACKETS
+                && openers(text) > MAX_BRACKETS
+                && nesting(text).brackets > MAX_BRACKETS =>
+        {
+            return too_deep(text);
+        }
+        ErrorClass::Malformed => {}
+        _ => return refusal,
+    }
+    let nested = nesting(text);
+    if nested.brackets > MAX_BRACKETS {
+        return too_deep(text);
     }
     let (source, _) = rewrite(text, root_presence);
-    match parse(&source) {
+    on_stack(nested.levels, || match parser().parse(&source) {
         Err(errors) => parse_refusal(text, &source, &errors),
         Ok(_) => refusal,
+    })
+}
+
+/// The refusal of `text` nested deeper than [`MAX_BRACKETS`], with or
+/// without the fallback.
+const fn too_deep(text: &str) -> Refusal {
+    Refusal {
+        span: 0..text.len(),
+        why: Cow::Borrowed("nesting deeper than cel compiles"),
+        class: ErrorClass::Limit,
     }
 }
 
@@ -1038,9 +1139,15 @@ fn quoted(s: &str) -> Result<String, EvalError> {
 /// each named call. `None` when cel doesn't parse the text, or it nests
 /// deeper than [`CelProgram::compile`] parses.
 pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
-    if bracket_depth(text) > MAX_BRACKETS {
+    let nested = nesting(text);
+    if nested.brackets > MAX_BRACKETS {
         return None;
     }
+    on_stack(nested.levels, || parsed_reads(text, root_presence))
+}
+
+/// [`reads`] of text no deeper than cel parses.
+fn parsed_reads(text: &str, root_presence: bool) -> Option<Reads> {
     let (source, written) = rewrite(text, root_presence);
     let (mut expr, info) = parser().parse_with_source_info(&source).ok()?;
     let mut out = Reads::default();
