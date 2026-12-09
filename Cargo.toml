@@ -69,6 +69,7 @@ criterion = { version = ">=0.8.2, <0.9" }
 proptest = { version = ">=1.12.0, <2" }
 regex = { version = ">=1.13.2, <2" }
 cel = { version = ">=0.16.1, <0.17", default-features = false }
+stacker = { version = ">=0.1.25, <0.2" }
 glob03 = { version = ">=0.3.4, <0.4", package = "glob" }
 grok_crate = { version = ">=2.4.1, <3", package = "grok" }
 csv-core = { version = ">=0.1.13, <0.2" }
