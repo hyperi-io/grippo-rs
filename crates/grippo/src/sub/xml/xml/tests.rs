@@ -139,6 +139,34 @@ fn a_record_path_overrides_the_split() {
 }
 
 #[test]
+fn a_record_spec_writes_only_what_reads_back() {
+    for text in ["auto", "/feed/entry"] {
+        let spec = RecordSpec::try_from(text.to_owned()).unwrap();
+        let json = serde_json::to_string(&spec).unwrap();
+        assert_eq!(json, format!("{text:?}"));
+        assert_eq!(serde_json::from_str::<RecordSpec>(&json).unwrap(), spec);
+    }
+    for bad in [vec![], vec![String::new()], vec!["a/b".to_owned()]] {
+        assert!(serde_json::to_string(&RecordSpec::Path(bad)).is_err());
+    }
+    for path in ["/a//b", "a.@id.b", ""] {
+        let cfg = XmlConfig {
+            carry: vec![("k".to_owned(), path.to_owned())],
+            ..XmlConfig::default()
+        };
+        assert!(serde_json::to_string(&cfg).is_err(), "{path:?}");
+    }
+    let mut twice = XmlConfig::default();
+    twice.envelopes.push(twice.envelopes[0].clone());
+    assert!(serde_json::to_string(&twice).is_err());
+    let json = serde_json::to_string(&XmlConfig::default()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<XmlConfig>(&json).unwrap(),
+        XmlConfig::default()
+    );
+}
+
+#[test]
 fn arrays_auto_and_single() {
     let doc = "<rows><row><a>1</a><b>2</b><b>3</b></row><row><a>4</a></row></rows>";
     let auto = XmlConfig {
@@ -319,11 +347,18 @@ fn xml_media_types() {
 }
 
 #[test]
-fn config_reads_from_yaml_shaped_json() {
+fn config_reads_from_yaml_shaped_json_and_writes_back() {
     let cfg: XmlConfig = serde_json::from_str(
-        r#"{"record": "/feed/entry", "arrays": "auto", "namespaces": "keep", "limits": {"max_depth": 8}}"#,
+        r#"{"record": "/feed/entry", "arrays": "auto", "namespaces": "keep", "limits": {"max_depth": 8},
+            "carry": {"z": "/feed/@id", "a": "feed.title"}}"#,
     )
     .unwrap();
+    let written = serde_json::to_string(&cfg).unwrap();
+    assert!(
+        written.contains(r#""carry":{"z":"/feed/@id","a":"feed.title"}"#),
+        "{written}"
+    );
+    assert_eq!(serde_json::from_str::<XmlConfig>(&written).unwrap(), cfg);
     assert_eq!(
         cfg.record,
         RecordSpec::Path(vec!["feed".into(), "entry".into()])

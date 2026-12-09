@@ -381,6 +381,8 @@ mod tests {
             ("DissectConfig", row::<dissect::DissectConfig>),
             #[cfg(feature = "format-xml")]
             ("XmlParserConfig", row::<xml::XmlParserConfig>),
+            #[cfg(feature = "xml")]
+            ("XmlConfig", row::<crate::sub::xml::xml::XmlConfig>),
             #[cfg(any(
                 feature = "decode-base64",
                 feature = "decode-hex",

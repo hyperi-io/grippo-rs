@@ -32,14 +32,15 @@ mod tree;
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use paths::{Paths, Raw, Slot, Slots, Values, XmlKind, XmlPath, XmlPathError};
 pub use stream::XmlRecords;
 
-/// Which elements are records.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Which elements are records, written `auto` or a slash path.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 #[non_exhaustive]
 pub enum RecordSpec {
     /// The children of the first element down the spine with a repeated child
@@ -71,16 +72,42 @@ impl TryFrom<String> for RecordSpec {
     }
 }
 
-impl<'de> Deserialize<'de> for RecordSpec {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        Self::try_from(s).map_err(serde::de::Error::custom)
+/// Refuses a path that wouldn't read back: no steps, an empty step, or a step holding `/`.
+impl Serialize for RecordSpec {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => s.serialize_str("auto"),
+            Self::Path(path)
+                if !path.is_empty() && path.iter().all(|p| !p.is_empty() && !p.contains('/')) =>
+            {
+                s.collect_str(&format_args!("/{}", path.join("/")))
+            }
+            Self::Path(path) => Err(serde::ser::Error::custom(format!(
+                "record: {path:?} has no steps, an empty step or a step holding `/`"
+            ))),
+        }
+    }
+}
+
+#[cfg(feature = "schemars")]
+impl schemars::JsonSchema for RecordSpec {
+    fn schema_name() -> Cow<'static, str> {
+        "RecordSpec".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Which elements are records: `auto`, or a slash path of local names from `/`.",
+            "type": "string",
+            "pattern": "^(auto|(/[^/]+)+)$"
+        })
     }
 }
 
 /// When a child element is written as an array.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Arrays {
     /// Always, so a key's JSON type never changes between one child and two.
@@ -91,8 +118,9 @@ pub enum Arrays {
 }
 
 /// How a namespaced name is written.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Namespaces {
     /// The local name, with `xmlns` declarations dropped.
@@ -107,8 +135,9 @@ pub enum Namespaces {
 /// An element named by one of its attributes: `<Data Name="user">bob</Data>`
 /// under `Event.EventData` is `Event.EventData.user`. The `xml` parser and
 /// `grippo::record::Xml` both take these.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Keyed {
     /// The element's path of local names, root first, joined with `.`, a
@@ -141,8 +170,9 @@ impl Keyed {
 }
 
 /// Caps that bound memory and refuse hostile input.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct XmlLimits {
     /// The most bytes one record may span, and the most a reader may hold at
@@ -171,8 +201,9 @@ impl Default for XmlLimits {
 }
 
 /// How a document becomes records. `XmlConfig::default()` needs nothing else.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct XmlConfig {
     /// Which elements are records.
@@ -190,7 +221,11 @@ pub struct XmlConfig {
     /// takes one. An element path gives an array of that element's values,
     /// one ending `/@name`, or `.@name`, an attribute's string. Only what closed before the record
     /// starts is copied, and an entry clears when its parent element re-opens.
-    #[serde(deserialize_with = "ordered_map")]
+    #[serde(deserialize_with = "ordered_map", serialize_with = "pairs_as_map")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "std::collections::HashMap<String, String>")
+    )]
     pub carry: Vec<(String, String)>,
     /// What goes before an attribute name.
     pub attr_prefix: String,
@@ -211,9 +246,12 @@ pub struct XmlConfig {
     /// The envelopes unwrapped, SOAP 1.1 and 1.2 by default: a list given
     /// replaces them. Of two for one root the first listed is used, and one
     /// with an empty path or path step never matches, so its document reads
-    /// as plain XML. Serde rejects both, and [`XmlConfig::check`] finds them in
-    /// a config built in code.
-    #[serde(deserialize_with = "checked_envelopes")]
+    /// as plain XML. Serde rejects both, reading or writing, and
+    /// [`XmlConfig::check`] finds them in a config built in code.
+    #[serde(
+        deserialize_with = "checked_envelopes",
+        serialize_with = "envelopes_out"
+    )]
     pub envelopes: Vec<EnvelopeSpec>,
 }
 
@@ -295,6 +333,37 @@ fn bad_path(spec: &EnvelopeSpec) -> bool {
     .any(|p| p.is_empty() || p.split('/').any(str::is_empty))
 }
 
+/// `pairs` written as a map, in order, refusing a path [`ordered_map`] would.
+fn pairs_as_map<S: serde::Serializer>(pairs: &[(String, String)], s: S) -> Result<S::Ok, S::Error> {
+    if let Some((key, path)) = pairs.iter().find(|(_, path)| bad_carry(path)) {
+        return Err(serde::ser::Error::custom(carry_error(key, path)));
+    }
+    s.collect_map(pairs.iter().map(|(k, v)| (k, v)))
+}
+
+/// The envelopes written as a list, refusing what [`checked_envelopes`] would.
+fn envelopes_out<S: serde::Serializer>(
+    envelopes: &[EnvelopeSpec],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    check_envelopes(envelopes).map_err(serde::ser::Error::custom)?;
+    envelopes.serialize(s)
+}
+
+/// Whether a carry path has an empty step, a step holding `/`, or `@` before its last step.
+fn bad_carry(path: &str) -> bool {
+    let steps = local_steps(path);
+    let Some((_, before)) = steps.split_last() else {
+        return true;
+    };
+    steps.iter().any(|s| s.is_empty() || s.contains('/'))
+        || before.iter().any(|s| s.starts_with('@'))
+}
+
+fn carry_error(key: &str, path: &str) -> String {
+    format!("carry {key}: {path:?} is not a path of local names")
+}
+
 /// A map read in document order, its paths checked.
 fn ordered_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
     struct Pairs;
@@ -311,13 +380,8 @@ fn ordered_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, St
         ) -> Result<Self::Value, A::Error> {
             let mut pairs = Vec::new();
             while let Some((key, path)) = map.next_entry::<String, String>()? {
-                let steps = local_steps(&path);
-                let bad = steps.iter().any(|s| s.is_empty() || s.contains('/'))
-                    || steps[..steps.len() - 1].iter().any(|s| s.starts_with('@'));
-                if bad {
-                    return Err(serde::de::Error::custom(format!(
-                        "carry {key}: {path:?} is not a path of local names"
-                    )));
+                if bad_carry(&path) {
+                    return Err(serde::de::Error::custom(carry_error(&key, &path)));
                 }
                 pairs.push((key, path));
             }
@@ -474,8 +538,9 @@ impl SoapFault {
 
 /// Where a dialect keeps a fault's fields, as slash paths of local names
 /// below the fault element.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct FaultPaths {
     /// The code. Its local name is kept.
@@ -494,8 +559,9 @@ pub struct FaultPaths {
 
 /// An envelope family: a root element and namespace, where records start,
 /// and where its header and fault sit, each a slash path below the root.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct EnvelopeSpec {
     /// The version label written to `_xml.soap.version`.
@@ -587,8 +653,9 @@ fn dialect<'d>(
 }
 
 /// Whether an envelope is unwrapped.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Envelopes {
     /// The config's [`XmlConfig::envelopes`] are unwrapped: for SOAP, records
