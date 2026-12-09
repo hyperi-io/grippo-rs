@@ -140,19 +140,14 @@ impl CelProgram {
     /// without `Options::allow_regex`.
     pub(super) fn compile(text: &str, options: &Options) -> Result<Self, Refusal> {
         if let Some(why) = &built().1 {
-            return Err(Refusal {
-                span: 0..text.len(),
-                why: Cow::Borrowed(why.as_str()),
-                class: ErrorClass::Refused,
-            });
+            return Err(Refusal::new(
+                0..text.len(),
+                Cow::Borrowed(why.as_str()),
+                ErrorClass::Refused,
+            ));
         }
-        // cel's parser recurses a level a bracket before it counts its limit.
-        if bracket_depth(text) > MAX_BRACKETS {
-            return Err(Refusal {
-                span: 0..text.len(),
-                why: Cow::Borrowed("nesting deeper than cel compiles"),
-                class: ErrorClass::Limit,
-            });
+        if let Some(deep) = too_deep(text) {
+            return Err(deep);
         }
         let (source, written) = rewrite(text, options.root_presence);
         let (mut expr, info) = parser()
@@ -175,22 +170,22 @@ impl CelProgram {
             .refused
             .or_else(|| untested.map(|at| written[at].span.clone()))
         {
-            return Err(Refusal {
+            return Err(Refusal::new(
                 span,
-                why: Cow::Borrowed("text cel doesn't compile"),
-                class: ErrorClass::Malformed,
-            });
+                Cow::Borrowed("text cel doesn't compile"),
+                ErrorClass::Malformed,
+            ));
         }
         if walk.regex && !options.allow_regex {
             let span = names(text)
                 .ok()
                 .and_then(|n| n.calls.into_iter().find(|c| c.name == "matches"))
                 .map_or(0..text.len(), |c| c.span);
-            return Err(Refusal {
+            return Err(Refusal::new(
                 span,
-                why: Cow::Borrowed("matches(), which runs only with Options::allow_regex"),
-                class: ErrorClass::Refused,
-            });
+                Cow::Borrowed("matches(), which runs only with Options::allow_regex"),
+                ErrorClass::Refused,
+            ));
         }
         // Each path adds at most one slot per segment, and one probe.
         let max = walk
@@ -375,24 +370,30 @@ fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal
         .unwrap_or(0);
     let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
     let why: Vec<&str> = errors.errors.iter().map(|e| e.msg.as_str()).collect();
-    Refusal {
-        span: at..end,
-        why: Cow::Owned(why.join("\n")),
-        class: parse_class(errors),
-    }
+    Refusal::new(at..end, Cow::Owned(why.join("\n")), parse_class(errors))
 }
 
-/// `refusal`, the lowering's of `text`, with cel's parse errors in place of
-/// its own when it's malformed and cel's parser rejects the text too.
-pub(super) fn malformed(text: &str, root_presence: bool, refusal: Refusal) -> Refusal {
-    if refusal.class != ErrorClass::Malformed || bracket_depth(text) > MAX_BRACKETS {
-        return refusal;
-    }
-    let (source, _) = rewrite(text, root_presence);
-    match parse(&source) {
-        Err(errors) => parse_refusal(text, &source, &errors),
-        Ok(_) => refusal,
-    }
+/// A [`ErrorClass::Limit`] refusal for text nested past what cel parses.
+/// cel's parser recurses a level a bracket before it counts its limit, so the
+/// check runs before it.
+fn too_deep(text: &str) -> Option<Refusal> {
+    (bracket_depth(text) > MAX_BRACKETS).then(|| {
+        Refusal::new(
+            0..text.len(),
+            Cow::Borrowed("nesting deeper than cel compiles"),
+            ErrorClass::Limit,
+        )
+    })
+}
+
+/// cel's refusal of `text` when its parser rejects it, `None` when it parses.
+pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
+    too_deep(text).or_else(|| {
+        let (source, _) = rewrite(text, root_presence);
+        parse(&source)
+            .err()
+            .map(|errors| parse_refusal(text, &source, &errors))
+    })
 }
 
 /// The fallback's parser with no macros, so `has(x)` and `m.all(k, v, p)`

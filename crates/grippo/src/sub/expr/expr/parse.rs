@@ -115,31 +115,120 @@ pub(super) enum Ast {
 }
 
 /// The first form outside the subset, or text cel itself rejects.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// With the `expr-cel` feature, text the lowering stopped in goes to cel's
+/// parser the first time [`span`](Self::span), [`why`](Self::why) or
+/// [`class`](Self::class) is read, so a compile that refuses pays nothing for
+/// it.
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Refusal {
+    /// The lowering's own reading, before cel's parser has a say. Read
+    /// through [`Refusal::span`], [`Refusal::why`] and [`Refusal::class`] elsewhere.
+    pub(crate) at: Range<usize>,
+    pub(crate) reason: Cow<'static, str>,
+    pub(crate) kind: ErrorClass,
+    #[cfg(feature = "expr-cel")]
+    pub(crate) cel: Option<Box<CelCheck>>,
+}
+
+/// Text a refusal waits on cel's parser for, and cel's refusal once read.
+#[cfg(feature = "expr-cel")]
+#[derive(Debug, Clone)]
+pub(crate) struct CelCheck {
+    text: Box<str>,
+    root_presence: bool,
+    read: std::sync::OnceLock<Option<Refusal>>,
+}
+
+impl Refusal {
+    pub(crate) const fn new(span: Range<usize>, why: Cow<'static, str>, class: ErrorClass) -> Self {
+        Self {
+            at: span,
+            reason: why,
+            kind: class,
+            #[cfg(feature = "expr-cel")]
+            cel: None,
+        }
+    }
+
+    /// cel's refusal where its parser rejects the text, else the lowering's.
+    #[cfg_attr(
+        not(feature = "expr-cel"),
+        expect(
+            clippy::missing_const_for_fn,
+            reason = "runs cel's parser with expr-cel"
+        )
+    )]
+    fn read(&self) -> &Self {
+        #[cfg(feature = "expr-cel")]
+        if let Some(check) = &self.cel
+            && let Some(cel) = check
+                .read
+                .get_or_init(|| super::fallback::cel_refusal(&check.text, check.root_presence))
+        {
+            return cel;
+        }
+        self
+    }
+
     /// Byte range of the form in the expression text.
-    pub span: Range<usize>,
-    /// What the form is. For text cel's parser rejects, cel's messages, one
-    /// a line.
-    pub why: Cow<'static, str>,
+    #[must_use]
+    pub fn span(&self) -> Range<usize> {
+        self.read().at.clone()
+    }
+
+    /// What the form is. For text cel's parser rejects, cel's messages, one a
+    /// line.
+    #[must_use]
+    pub fn why(&self) -> &str {
+        &self.read().reason
+    }
+
     /// [`ErrorClass::Malformed`] for text that isn't an expression,
+    /// [`ErrorClass::Limit`] past the nesting limit, and
     /// [`ErrorClass::Refused`] for a form outside what runs.
-    pub class: ErrorClass,
+    #[must_use]
+    pub fn class(&self) -> ErrorClass {
+        self.read().kind
+    }
+
+    /// This refusal of `text`, settled by cel's parser when it's read.
+    #[cfg(feature = "expr-cel")]
+    pub(crate) fn checked_by_cel(mut self, text: &str, root_presence: bool) -> Self {
+        if matches!(self.kind, ErrorClass::Malformed | ErrorClass::Refused) {
+            self.cel = Some(Box::new(CelCheck {
+                text: text.into(),
+                root_presence,
+                read: std::sync::OnceLock::new(),
+            }));
+        }
+        self
+    }
 }
 
 impl Classify for Refusal {
     fn class(&self) -> ErrorClass {
-        self.class
+        Self::class(self)
     }
 }
 
+impl PartialEq for Refusal {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (self.read(), other.read());
+        a.at == b.at && a.reason == b.reason && a.kind == b.kind
+    }
+}
+
+impl Eq for Refusal {}
+
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let read = self.read();
         write!(
             f,
             "{} at bytes {}..{}",
-            self.why, self.span.start, self.span.end
+            read.reason, read.at.start, read.at.end
         )
     }
 }
@@ -183,11 +272,8 @@ pub(super) fn is_name(tok: &Tok<'_>) -> bool {
 
 /// Parses `text`, the whole of it, as the subset.
 pub(super) fn parse(text: &str) -> Result<Ast, Refusal> {
-    let tokens = lex::tokens(text).map_err(|e| Refusal {
-        span: e.span,
-        why: e.why.into(),
-        class: ErrorClass::Malformed,
-    })?;
+    let tokens =
+        lex::tokens(text).map_err(|e| Refusal::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut p = Parser {
         tokens: &tokens,
         at: 0,
@@ -200,10 +286,10 @@ pub(super) fn parse(text: &str) -> Result<Ast, Refusal> {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
     if ast_depth(&ast) > MAX_OPERAND_DEPTH {
-        return Err(Refusal {
-            class: ErrorClass::Limit,
-            ..refuse(0..text.len(), "operators nested deeper than cel compiles")
-        });
+        return Err(limit(
+            0..text.len(),
+            "operators nested deeper than cel compiles",
+        ));
     }
     Ok(ast)
 }
@@ -220,11 +306,8 @@ pub(super) enum Value {
 
 /// Parses `text`, the whole of it, as a value expression.
 pub(super) fn parse_value(text: &str) -> Result<Value, Refusal> {
-    let tokens = lex::tokens(text).map_err(|e| Refusal {
-        span: e.span,
-        why: e.why.into(),
-        class: ErrorClass::Malformed,
-    })?;
+    let tokens =
+        lex::tokens(text).map_err(|e| Refusal::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut p = Parser {
         tokens: &tokens,
         at: 0,
@@ -237,10 +320,10 @@ pub(super) fn parse_value(text: &str) -> Result<Value, Refusal> {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
     if operand_depth(&v) > MAX_OPERAND_DEPTH {
-        return Err(Refusal {
-            class: ErrorClass::Limit,
-            ..refuse(0..text.len(), "operators nested deeper than cel compiles")
-        });
+        return Err(limit(
+            0..text.len(),
+            "operators nested deeper than cel compiles",
+        ));
     }
     Ok(v)
 }
@@ -388,10 +471,7 @@ impl<'a> Parser<'_, 'a> {
         step: impl FnOnce(&mut Self) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
         if self.depth == MAX_NESTING {
-            return Err(Refusal {
-                class: ErrorClass::Limit,
-                ..refuse(self.here(), "nesting deeper than cel compiles")
-            });
+            return Err(limit(self.here(), "nesting deeper than cel compiles"));
         }
         let in_then = std::mem::replace(&mut self.in_then, false);
         self.depth += 1;
@@ -418,7 +498,7 @@ impl<'a> Parser<'_, 'a> {
             ErrorClass::Refused
         };
         Refusal {
-            class,
+            kind: class,
             ..refuse(self.here(), why)
         }
     }
@@ -429,7 +509,7 @@ impl<'a> Parser<'_, 'a> {
         let start = self.at;
         let pred = self.or();
         if let Err(r) = &pred
-            && r.class == ErrorClass::Limit
+            && r.kind == ErrorClass::Limit
         {
             return pred.map(Value::Pred);
         }
@@ -477,10 +557,7 @@ impl<'a> Parser<'_, 'a> {
                 let start = self.here();
                 let path = self.path()?;
                 if self.depth + indexed(&path) > MAX_NESTING {
-                    return Err(Refusal {
-                        class: ErrorClass::Limit,
-                        ..refuse(start, "nesting deeper than cel compiles")
-                    });
+                    return Err(limit(start, "nesting deeper than cel compiles"));
                 }
                 if self.peek_tok(0) == Some(&Tok::Dot) {
                     return Err(refuse(
@@ -557,10 +634,7 @@ impl<'a> Parser<'_, 'a> {
         let start = self.here();
         let ast = self.leaf_form()?;
         if self.depth + leaf_nesting(&ast) > MAX_NESTING {
-            return Err(Refusal {
-                class: ErrorClass::Limit,
-                ..refuse(start, "nesting deeper than cel compiles")
-            });
+            return Err(limit(start, "nesting deeper than cel compiles"));
         }
         Ok(ast)
     }
@@ -673,7 +747,7 @@ impl<'a> Parser<'_, 'a> {
             Some(Tok::Ident("matches")) => Method::Matches,
             _ => {
                 return Err(Refusal {
-                    span,
+                    at: span,
                     ..self.wanted("a method outside the lowered subset")
                 });
             }
@@ -750,7 +824,7 @@ impl<'a> Parser<'_, 'a> {
                         ErrorClass::Refused
                     };
                     return Err(Refusal {
-                        class,
+                        kind: class,
                         ..refuse(self.here(), "a path step outside the subset")
                     });
                 }
@@ -801,7 +875,7 @@ impl<'a> Parser<'_, 'a> {
             }
             _ => {
                 return Err(Refusal {
-                    span,
+                    at: span,
                     ..self.wanted("a literal")
                 });
             }
@@ -824,9 +898,9 @@ const fn cmp_of(tok: &Tok<'_>) -> Option<Cmp> {
 }
 
 const fn refuse(span: Range<usize>, why: &'static str) -> Refusal {
-    Refusal {
-        span,
-        why: Cow::Borrowed(why),
-        class: ErrorClass::Refused,
-    }
+    Refusal::new(span, Cow::Borrowed(why), ErrorClass::Refused)
+}
+
+const fn limit(span: Range<usize>, why: &'static str) -> Refusal {
+    Refusal::new(span, Cow::Borrowed(why), ErrorClass::Limit)
 }

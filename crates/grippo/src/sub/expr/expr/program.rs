@@ -176,21 +176,21 @@ pub enum Engine {
 /// for cel too.
 #[cfg(not(feature = "expr-cel"))]
 pub(super) fn no_cel(text: &str, lowered: Refusal) -> Refusal {
-    if !matches!(lowered.class, ErrorClass::Refused) {
+    if !matches!(lowered.kind, ErrorClass::Refused) {
         return lowered;
     }
-    Refusal {
-        span: 0..text.len(),
-        why: Cow::Borrowed("Fallback::Cel, which runs only with the expr-cel feature"),
-        class: ErrorClass::Refused,
-    }
+    Refusal::new(
+        0..text.len(),
+        Cow::Borrowed("Fallback::Cel, which runs only with the expr-cel feature"),
+        ErrorClass::Refused,
+    )
 }
 
 /// `refusal`, the lowering's of `text`, with cel's parse errors in its place
-/// when it's malformed and cel's parser rejects the text too.
+/// when it's read and cel's parser rejects the text.
 #[cfg(feature = "expr-cel")]
 pub(super) fn with_parse_errors(text: &str, options: &Options, refusal: Refusal) -> Refusal {
-    super::fallback::malformed(text, options.root_presence, refusal)
+    refusal.checked_by_cel(text, options.root_presence)
 }
 
 /// `refusal` as it is: without the `expr-cel` feature there's no cel parser.
@@ -681,7 +681,7 @@ impl Program {
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
         match (options.fallback, Self::lower(text, options)) {
-            (Fallback::Cel, Err(lowered)) if lowered.class == ErrorClass::Refused => {
+            (Fallback::Cel, Err(lowered)) if lowered.kind == ErrorClass::Refused => {
                 Self::cel(text, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
@@ -1451,13 +1451,13 @@ impl Lower {
                 };
                 if parent.is_empty() {
                     if !self.options.root_presence {
-                        return Err(Refusal {
-                            span: at,
-                            why: Cow::Borrowed(
+                        return Err(Refusal::new(
+                            at,
+                            Cow::Borrowed(
                                 "has() on a bare name, which runs only with Options::root_presence",
                             ),
-                            class: ErrorClass::Refused,
-                        });
+                            ErrorClass::Refused,
+                        ));
                     }
                     let probe = self.probe(key);
                     return Ok(Node::Leaf(Leaf::HasRoot {
@@ -1639,11 +1639,7 @@ impl Lower {
     }
 
     pub(super) const fn refuse(&self, why: &'static str) -> Refusal {
-        Refusal {
-            span: 0..self.len,
-            why: Cow::Borrowed(why),
-            class: ErrorClass::Refused,
-        }
+        Refusal::new(0..self.len, Cow::Borrowed(why), ErrorClass::Refused)
     }
 }
 

@@ -69,7 +69,7 @@ impl ValueProgram {
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
         match (options.fallback, Self::lower(text, options)) {
-            (Fallback::Cel, Err(lowered)) if lowered.class == ErrorClass::Refused => {
+            (Fallback::Cel, Err(lowered)) if lowered.kind == ErrorClass::Refused => {
                 Self::cel(text, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),

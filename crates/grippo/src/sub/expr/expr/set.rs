@@ -42,7 +42,7 @@ pub struct SetError {
 
 impl Classify for SetError {
     fn class(&self) -> crate::sub::core::ErrorClass {
-        self.refusal.class
+        self.refusal.class()
     }
 }
 
@@ -122,7 +122,7 @@ impl ProgramSet {
                     roots.push(None);
                     #[cfg(feature = "expr-cel")]
                     let r = match options.fallback {
-                        Fallback::Cel if r.class == ErrorClass::Refused => {
+                        Fallback::Cel if r.kind == ErrorClass::Refused => {
                             match CelProgram::compile(text, options) {
                                 Ok(program) => {
                                     cel.push((i, program));

@@ -101,9 +101,9 @@ type RefusalParts = (String, (usize, usize), &'static str, Option<usize>);
 /// The parts of `refusal`, a refusal of `text`, the text at `index` of a set.
 fn refusal_parts(text: &str, refusal: &RustRefusal, index: Option<usize>) -> RefusalParts {
     (
-        refusal.why.to_string(),
-        char_span(text, &refusal.span),
-        refusal.class.as_str(),
+        refusal.why().to_owned(),
+        char_span(text, &refusal.span()),
+        refusal.class().as_str(),
         index,
     )
 }

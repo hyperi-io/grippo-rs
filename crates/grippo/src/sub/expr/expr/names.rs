@@ -103,11 +103,8 @@ pub struct Call<'a> {
 /// token for, a vertical tab or a no-break space among them, an unclosed or
 /// broken literal, or a lone backtick.
 pub fn names(text: &str) -> Result<Names<'_>, Refusal> {
-    let tokens = lex::tokens(text).map_err(|e| Refusal {
-        span: e.span,
-        why: e.why.into(),
-        class: ErrorClass::Malformed,
-    })?;
+    let tokens =
+        lex::tokens(text).map_err(|e| Refusal::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut out = scan(text, &tokens);
     #[cfg(feature = "expr-cel")]
     if let Some(read) = super::fallback::reads(text, true) {
@@ -521,7 +518,7 @@ mod tests {
             "` x.matches(\"a\")",
         ] {
             let refusal = names(text).expect_err(text);
-            assert_eq!(refusal.class, ErrorClass::Malformed, "{text:?}");
+            assert_eq!(refusal.class(), ErrorClass::Malformed, "{text:?}");
         }
         let rows: &[Row<'_>] = &[
             // A form feed is whitespace, as cel reads it.
