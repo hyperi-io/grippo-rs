@@ -45,36 +45,86 @@ const LEVEL_STACK: usize = 340 << 10;
 #[cfg(not(debug_assertions))]
 const LEVEL_STACK: usize = 64 << 10;
 
-/// `f`, which runs cel's recursive parser on text `depth` brackets deep, on
-/// a stack of its own sized for that depth when the thread has less left, so
-/// it holds on any thread in any build.
-fn on_stack<R>(depth: usize, f: impl FnOnce() -> R) -> R {
-    let need = LEVEL_STACK * (depth.min(MAX_BRACKETS) + 1);
+/// `f`, which runs cel's recursive parser on text `levels` `expr` levels
+/// deep, on a stack of its own sized for that depth when the thread has less
+/// left, so it holds on any thread in any build.
+fn on_stack<R>(levels: usize, f: impl FnOnce() -> R) -> R {
+    let need = LEVEL_STACK * (levels.min(MAX_BRACKETS) + 1);
     stacker::maybe_grow(need, need, f)
 }
 
-/// The most brackets of any kind `text` opens inside one another, literals
-/// and comments aside.
-fn bracket_depth(text: &str) -> usize {
+/// How deep `text` nests, literals and comments aside.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Nesting {
+    /// The most brackets of any kind it opens inside one another.
+    pub(super) brackets: usize,
+    /// At least the most `expr` levels cel's parser is inside at once: the
+    /// open brackets, and a ternary's else arm for each `?` still open.
+    pub(super) levels: usize,
+}
+
+/// The [`Nesting`] of `text`.
+pub(super) fn nesting(text: &str) -> Nesting {
     let Ok(tokens) = lex::tokens_with(text, Mode::Lenient) else {
-        return 0;
+        return Nesting::default();
     };
-    let brace =
-        |t: &lex::Token<'_>, b: u8| t.tok == Tok::Other && text.as_bytes()[t.span.start] == b;
-    let (mut depth, mut most) = (0_usize, 0);
+    // An open `?` runs to the `,` or closing bracket of its own bracket level,
+    // so `outer` holds the depth and open `?`s of each enclosing level that
+    // has any, and text with no `?` never allocates.
+    let mut outer: Vec<(usize, usize)> = Vec::new();
+    let (mut depth, mut most, mut here, mut open, mut levels) = (0_usize, 0, 0_usize, 0_usize, 0);
     for t in &tokens {
-        if matches!(t.tok, Tok::LParen | Tok::LBracket) || brace(t, b'{') {
+        let opens = match t.tok {
+            Tok::LParen | Tok::LBracket => true,
+            Tok::RParen | Tok::RBracket => false,
+            Tok::Comma => {
+                open -= here;
+                here = 0;
+                continue;
+            }
+            Tok::Question => {
+                here += 1;
+                open += 1;
+                levels = levels.max(depth + open);
+                continue;
+            }
+            Tok::Other => match text.as_bytes()[t.span.start] {
+                b'{' => true,
+                b'}' => false,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if opens {
+            if here > 0 {
+                outer.push((depth, here));
+                here = 0;
+            }
             depth += 1;
             most = most.max(depth);
-        } else if matches!(t.tok, Tok::RParen | Tok::RBracket) || brace(t, b'}') {
+            if open > 0 {
+                levels = levels.max(depth + open);
+            }
+        } else {
+            open -= here;
             depth = depth.saturating_sub(1);
+            here = match outer.last() {
+                Some(&(at, n)) if at == depth => {
+                    outer.pop();
+                    n
+                }
+                _ => 0,
+            };
         }
     }
-    most
+    Nesting {
+        brackets: most,
+        levels: levels.max(most),
+    }
 }
 
 /// The opening bracket bytes in `text`, those in literals and comments too:
-/// never fewer than [`bracket_depth`].
+/// never fewer than its [`Nesting::brackets`].
 fn openers(text: &str) -> usize {
     text.bytes()
         .filter(|b| matches!(b, b'(' | b'[' | b'{'))
@@ -84,7 +134,7 @@ fn openers(text: &str) -> usize {
 /// `text` parsed as the fallback runs it: cel's standard macros, and
 /// backtick-quoted field names, as the lowering reads them.
 pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
-    on_stack(bracket_depth(text), || parser().parse(text))
+    on_stack(nesting(text).levels, || parser().parse(text))
 }
 
 /// The parser the fallback reads text with, expanding the environment's
@@ -170,11 +220,11 @@ impl CelProgram {
             });
         }
         // cel's parser recurses a level a bracket before it counts its limit.
-        let depth = bracket_depth(text);
-        if depth > MAX_BRACKETS {
+        let nested = nesting(text);
+        if nested.brackets > MAX_BRACKETS {
             return Err(too_deep(text));
         }
-        on_stack(depth, || Self::parsed(text, options))
+        on_stack(nested.levels, || Self::parsed(text, options))
     }
 
     /// [`CelProgram::compile`] of text no deeper than cel parses.
@@ -418,19 +468,19 @@ pub(super) fn malformed(text: &str, root_presence: bool, refusal: Refusal) -> Re
         ErrorClass::Refused
             if text.len() > MAX_BRACKETS
                 && openers(text) > MAX_BRACKETS
-                && bracket_depth(text) > MAX_BRACKETS =>
+                && nesting(text).brackets > MAX_BRACKETS =>
         {
             return too_deep(text);
         }
         ErrorClass::Malformed => {}
         _ => return refusal,
     }
-    let depth = bracket_depth(text);
-    if depth > MAX_BRACKETS {
+    let nested = nesting(text);
+    if nested.brackets > MAX_BRACKETS {
         return too_deep(text);
     }
     let (source, _) = rewrite(text, root_presence);
-    on_stack(depth, || match parser().parse(&source) {
+    on_stack(nested.levels, || match parser().parse(&source) {
         Err(errors) => parse_refusal(text, &source, &errors),
         Ok(_) => refusal,
     })
@@ -1089,11 +1139,11 @@ fn quoted(s: &str) -> Result<String, EvalError> {
 /// each named call. `None` when cel doesn't parse the text, or it nests
 /// deeper than [`CelProgram::compile`] parses.
 pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
-    let depth = bracket_depth(text);
-    if depth > MAX_BRACKETS {
+    let nested = nesting(text);
+    if nested.brackets > MAX_BRACKETS {
         return None;
     }
-    on_stack(depth, || parsed_reads(text, root_presence))
+    on_stack(nested.levels, || parsed_reads(text, root_presence))
 }
 
 /// [`reads`] of text no deeper than cel parses.

@@ -71,7 +71,7 @@ A fallback filter costs about a microsecond and up where a lowered one costs nan
 
 Binding each path's value, read in one pass, is 1.6 to 3.5 times faster on every cell than binding each root as a map of the keys the text selects, which took 2.3 to 8.6 us in back-to-back runs.
 
-cel's parser and interpreter recurse. cel's parser takes up to 170 KiB of stack a bracket level in a debug build and under 11 KiB in a release one. Where the thread has less stack left than the text's depth needs, grippo runs the parser on a stack of its own sized for that depth, so compiling holds on any thread in either build. With `expr-cel` built, compiling text the lowering finds malformed runs cel's parser too, to class the refusal, even under `Fallback::Refuse`, though a lowered program never runs it.
+cel's parser and interpreter recurse. cel's parser takes up to 170 KiB of stack a bracket level in a debug build and under 11 KiB in a release one. A ternary's else arm opens an `expr` level with no bracket, so grippo counts each `?` whose else arm is still open as a level too. Where the thread has less stack left than the text's depth needs, grippo runs the parser on a stack of its own sized for that depth, so compiling holds on any thread in either build. With `expr-cel` built, compiling text the lowering finds malformed runs cel's parser too, to class the refusal, even under `Fallback::Refuse`, though a lowered program never runs it.
 
 Running a fallback program recurses on the caller's thread. In a release build on x86_64, running the deepest text cel accepts, 95 levels, took up to 640 KiB of stack. A thread's 2 MiB default holds that. A Windows thread's 1 MiB is close, so run there on a thread with more.
 
