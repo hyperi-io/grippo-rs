@@ -2211,6 +2211,70 @@ fn token_spellings_flags_and_short_labels_anchor() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A record's every value reads the tokens its other values write, wherever
+/// they sit, as a second scrub reads them: jc's parsed `authorized_keys`
+/// records hold an OpenSSH key type ending `@openssh.com` beside a mailbox
+/// comment, so the key type is masked once the comment is, and each record
+/// scrubs again unchanged. As parser fields, a key type followed by a byte
+/// that isn't UTF-8 takes the byte path, which settles the same way.
+#[test]
+fn a_record_reads_the_tokens_every_field_writes() {
+    use crate::scrub::Scrubber;
+    let s = Scrubber::gitleaks().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let path = "tests/fixtures/generic/authorized_keys--key-type-names.json";
+    let bytes = crate::shared_tests::corpus::file_bytes("jc", path);
+    let records: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+    let paired = records.iter().filter(|r| {
+        let at = |k: &str| r[k].as_str().is_some_and(|v| v.contains('@'));
+        at("type") && at("comment")
+    });
+    assert!(
+        paired.count() > 0,
+        "no record pairs an @ key type with a mailbox"
+    );
+    let mut wrong = Vec::new();
+    for record in &records {
+        let raw = serde_json::to_vec(record).unwrap();
+        let once = s.scrub_json_with(&raw, &mut scratch, &mut report);
+        let once = once.unwrap_or(raw);
+        let twice = s.scrub_json_with(&once, &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(&once);
+        if out.contains('@') || twice.is_some() {
+            wrong.push(format!("{out} -> {twice:?}"));
+        }
+        #[cfg(feature = "parse")]
+        {
+            use crate::sub::scrub::parse::{FieldSink, FieldValue, Fields, Hint};
+            let values: Vec<(&str, Vec<u8>)> = record
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(name, value)| {
+                    let mut bytes = value.as_str().unwrap_or_default().as_bytes().to_vec();
+                    if name == "type" {
+                        bytes.extend_from_slice(b" \xff");
+                    }
+                    (name.as_str(), bytes)
+                })
+                .collect();
+            let mut fields = Fields::new();
+            for (name, bytes) in &values {
+                fields.field(name, FieldValue::borrowed(bytes, Hint::Text));
+            }
+            s.scrub_fields_with(&mut fields, &mut scratch, &mut report);
+            let out: Vec<Vec<u8>> = fields.iter().map(|(_, v)| v.bytes.to_vec()).collect();
+            let kept = out.iter().any(|v| v.ends_with(b" \xff"));
+            let again = s.scrub_fields_with(&mut fields, &mut scratch, &mut report);
+            if !kept || out.iter().any(|v| v.contains(&b'@')) || again {
+                let out = String::from_utf8_lossy(&out.concat()).into_owned();
+                wrong.push(format!("fields {out} -> {again}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A card each token anchors only once the card before it is masked takes a
 /// run of the card check each. Past the last run every candidate the check
 /// confirms is masked, one no word anchors included, and a second scrub
@@ -2976,6 +3040,37 @@ mod read_props {
                 twice.is_none(),
                 "{:?}\nonce  {:?}\ntwice {:?}",
                 text,
+                String::from_utf8_lossy(&once),
+                String::from_utf8_lossy(&twice.unwrap_or_default()),
+            );
+        }
+
+        /// The same pieces, each a value of its own under a key that names
+        /// nothing.
+        #[test]
+        fn a_second_record_scrub_changes_nothing(
+            picks in proptest::collection::vec(0..FRAGMENTS.len(), 1..7),
+            seed in any::<u64>(),
+        ) {
+            let s = &*SCRUBBER;
+            let record: serde_json::Map<String, serde_json::Value> = picks
+                .iter()
+                .enumerate()
+                .map(|(i, &f)| {
+                    let at = seed.wrapping_add(u64::try_from(i).unwrap());
+                    (format!("f{i}"), serde_json::Value::String(fragment(FRAGMENTS[f], at)))
+                })
+                .collect();
+            let raw = serde_json::to_vec(&record).unwrap();
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let Some(once) = s.scrub_json_with(&raw, &mut scratch, &mut report) else {
+                return Ok(());
+            };
+            let twice = s.scrub_json_with(&once, &mut scratch, &mut report);
+            prop_assert!(
+                twice.is_none(),
+                "{}\nonce  {}\ntwice {}",
+                String::from_utf8_lossy(&raw),
                 String::from_utf8_lossy(&once),
                 String::from_utf8_lossy(&twice.unwrap_or_default()),
             );

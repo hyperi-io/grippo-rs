@@ -1649,7 +1649,8 @@ impl Scrubber {
         };
         let mut out = layers.or(secret);
         if !written.held.is_empty() || !written.spent.is_empty() {
-            let settled = self.resolve_held(out.as_deref().unwrap_or(text), &mut written, report);
+            let current = out.as_deref().unwrap_or(text);
+            let settled = self.resolve_held(current, &mut written, Some(&unit), report);
             out = settled.or(out);
         }
         if out.is_some() {
@@ -1660,19 +1661,32 @@ impl Scrubber {
 
     /// Counts each value a [`LogFp`] exemption left in `text`, `written`
     /// naming the call's tokens, once [`Scrubber::mask_vetoed`] has masked
-    /// those the tokens make sensitive. `None` when it masks nothing.
+    /// those the tokens make sensitive. A record walk's `unit` takes the
+    /// values left instead, to settle once every field's tokens are known.
+    /// `None` when it masks nothing.
     fn resolve_held(
         &self,
         text: &[u8],
         written: &mut Written,
+        unit: Option<&Unit<'_>>,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let out = self.mask_vetoed(text, written, report);
+        Self::defer_held(written, unit, report);
+        out
+    }
+
+    /// Hands what `written` still holds to a record `unit`, which settles it
+    /// against every field's tokens, and counts the rest and the spent as
+    /// `LogFp`.
+    fn defer_held(written: &mut Written, unit: Option<&Unit<'_>>, report: &mut Report) {
+        if let Some(unit) = unit {
+            unit.defer(&mut written.held);
+        }
         let held = std::mem::take(&mut written.held).into_iter().map(|h| h.row);
         for row in held.chain(std::mem::take(&mut written.spent)) {
             report.add(row, FindKind::LogFp);
         }
-        out
     }
 
     /// `text` with each value held in `written` masked that a token the
@@ -1694,7 +1708,6 @@ impl Scrubber {
         if written.spans.is_empty() {
             return None;
         }
-        let c = self.compiled();
         let mut out: Option<Vec<u8>> = None;
         // Each pass masks every value of a check a token makes sensitive, so
         // there are at most as many passes as checks, and one more.
@@ -1705,50 +1718,69 @@ impl Scrubber {
                 .iter()
                 .map(|s| String::from_utf8_lossy(&current[s.clone()]))
                 .collect();
-            let credential = tokens
-                .iter()
-                .any(|t| logfp::names_credential(t, &self.credentials));
-            // Whether a token anchors each PII check, asked once a check.
-            let mut anchored: Vec<Option<bool>> = vec![None; c.pii.len()];
-            let mut anchors = |row: usize| {
-                row.checked_sub(self.pii_base()).is_some_and(|k| {
-                    *anchored[k]
-                        .get_or_insert_with(|| tokens.iter().any(|t| c.pii[k].sensitive_in(t)))
-                })
-            };
-            let (masked, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut written.held)
-                .into_iter()
-                .partition(|h| !self.observes(h.row) && (credential || anchors(h.row)));
+            let (masked, kept) = self.vetoed(&tokens, std::mem::take(&mut written.held));
             written.held = kept;
             if masked.is_empty() {
                 break;
             }
-            // Overlapping values go under one token, named for the first.
-            let mut runs: Vec<Held> = Vec::new();
-            for h in masked {
-                report.add(h.row, FindKind::Redacted);
-                match runs.last_mut() {
-                    Some(run) if h.span.start < run.span.end => {
-                        run.span.end = run.span.end.max(h.span.end);
-                    }
-                    _ => runs.push(h),
-                }
-            }
-            let mut o = Vec::with_capacity(current.len() + 32 * runs.len());
-            let mut copied = 0;
-            for run in &runs {
-                o.extend_from_slice(&current[copied..run.span.start]);
-                let to = o.len();
-                self.redactor
-                    .write(&mut o, &c.meta[run.row].token, &current[run.span.clone()]);
-                written.wrote(run.span.clone(), to..o.len());
-                copied = run.span.end;
-            }
-            o.extend_from_slice(&current[copied..]);
-            written.settle();
-            out = Some(o);
+            out = Some(self.write_held(current, masked, written, report));
         }
         out
+    }
+
+    /// `held` split into the values `tokens` make sensitive, to mask, and
+    /// the rest: every value when a token names a credential, else each
+    /// whose PII check a token anchors. An observed row's values stay.
+    fn vetoed(&self, tokens: &[Cow<'_, str>], held: Vec<Held>) -> (Vec<Held>, Vec<Held>) {
+        let c = self.compiled();
+        let credential = tokens
+            .iter()
+            .any(|t| logfp::names_credential(t, &self.credentials));
+        // Whether a token anchors each PII check, asked once a check.
+        let mut anchored: Vec<Option<bool>> = vec![None; c.pii.len()];
+        let mut anchors = |row: usize| {
+            row.checked_sub(self.pii_base()).is_some_and(|k| {
+                *anchored[k].get_or_insert_with(|| tokens.iter().any(|t| c.pii[k].sensitive_in(t)))
+            })
+        };
+        held.into_iter()
+            .partition(|h| !self.observes(h.row) && (credential || anchors(h.row)))
+    }
+
+    /// `current` with each of `masked`, sorted by place, written as its row's
+    /// token and counted, overlapping values under one token named for the
+    /// first. `written` moves its spans and held values to the text returned.
+    fn write_held(
+        &self,
+        current: &[u8],
+        masked: Vec<Held>,
+        written: &mut Written,
+        report: &mut Report,
+    ) -> Vec<u8> {
+        let c = self.compiled();
+        let mut runs: Vec<Held> = Vec::new();
+        for h in masked {
+            report.add(h.row, FindKind::Redacted);
+            match runs.last_mut() {
+                Some(run) if h.span.start < run.span.end => {
+                    run.span.end = run.span.end.max(h.span.end);
+                }
+                _ => runs.push(h),
+            }
+        }
+        let mut o = Vec::with_capacity(current.len() + 32 * runs.len());
+        let mut copied = 0;
+        for run in &runs {
+            o.extend_from_slice(&current[copied..run.span.start]);
+            let to = o.len();
+            self.redactor
+                .write(&mut o, &c.meta[run.row].token, &current[run.span.clone()]);
+            written.wrote(run.span.clone(), to..o.len());
+            copied = run.span.end;
+        }
+        o.extend_from_slice(&current[copied..]);
+        written.settle();
+        o
     }
 
     /// [`Scrubber::scrub_str`] over `bytes`, which aren't UTF-8, read once
@@ -1779,10 +1811,18 @@ impl Scrubber {
         let mut masked = self.scrub_str(&read, key, scratch, report, written, unit);
         if !written.held.is_empty() || !written.spent.is_empty() {
             let current = masked.as_deref().unwrap_or(&read);
-            let settled = self.resolve_held(current.as_bytes(), written, report);
+            let settled = self.mask_vetoed(current.as_bytes(), written, report);
             masked = settled
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .or(masked);
+            // The record settles held values in the bytes this returns.
+            let held = written.held.iter_mut().map(|h| &mut h.span);
+            match (&invalid, &masked) {
+                (Some(invalid), m) => untagged_spans(m.as_deref().unwrap_or(&read), invalid, held),
+                (None, None) => encoded_spans(bytes, held, width),
+                (None, Some(_)) => {}
+            }
+            Self::defer_held(written, Some(&*unit), report);
         }
         let masked = masked?;
         Some(match invalid {
@@ -2922,17 +2962,23 @@ fn tag_invalid(bytes: &[u8]) -> Option<(String, Vec<&[u8]>)> {
     Some((read, invalid))
 }
 
+/// The sequence of `invalid` the tag character `c` stands for, `None` when
+/// `c` is no tag.
+fn tagged<'b>(c: char, invalid: &[&'b [u8]]) -> Option<&'b [u8]> {
+    u32::from(c)
+        .checked_sub(*TAGS.start())
+        .filter(|_| TAGS.contains(&u32::from(c)))
+        .and_then(|i| invalid.get(usize::try_from(i).ok()?))
+        .copied()
+}
+
 /// `text` as bytes, each tag character from [`tag_invalid`] written back as
 /// the sequence it stood for.
 fn untag(text: &str, invalid: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     let mut utf8 = [0; 4];
     for c in text.chars() {
-        let tagged = u32::from(c)
-            .checked_sub(*TAGS.start())
-            .filter(|_| TAGS.contains(&u32::from(c)))
-            .and_then(|i| invalid.get(usize::try_from(i).ok()?));
-        match tagged {
+        match tagged(c, invalid) {
             Some(bytes) => out.extend_from_slice(bytes),
             None => out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes()),
         }
@@ -2962,6 +3008,60 @@ fn decoded_spans<'s>(
     let moved = |p: usize| {
         let i = shifts.partition_point(|&(end, _)| end <= p);
         p + i.checked_sub(1).map_or(0, |i| shifts[i].1)
+    };
+    for span in spans {
+        *span = moved(span.start)..moved(span.end);
+    }
+}
+
+/// Moves `spans`, ranges of `bytes` read as [`decoded_spans`] reads them,
+/// back to ranges of `bytes`.
+fn encoded_spans<'s>(
+    bytes: &[u8],
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+    width: usize,
+) {
+    // Where each written sequence ends in the text, and how far back the
+    // bytes after it sit.
+    let mut shifts: Vec<(usize, usize)> = Vec::new();
+    let (mut at, mut by) = (0, 0);
+    for chunk in bytes.utf8_chunks() {
+        at += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            at += width;
+            by += width - chunk.invalid().len();
+            shifts.push((at, by));
+        }
+    }
+    shift_back(&shifts, spans);
+}
+
+/// Moves `spans`, ranges of `text`, to where they sit in [`untag`]'s bytes.
+fn untagged_spans<'s>(
+    text: &str,
+    invalid: &[&[u8]],
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let mut shifts: Vec<(usize, usize)> = Vec::new();
+    let mut by = 0;
+    for (at, c) in text.char_indices() {
+        if let Some(bytes) = tagged(c, invalid) {
+            by += c.len_utf8() - bytes.len();
+            shifts.push((at + c.len_utf8(), by));
+        }
+    }
+    shift_back(&shifts, spans);
+}
+
+/// Moves each of `spans` back by the shift of the last sequence ending at or
+/// before it, `shifts` holding each end and the total shift past it.
+fn shift_back<'s>(
+    shifts: &[(usize, usize)],
+    spans: impl IntoIterator<Item = &'s mut Range<usize>>,
+) {
+    let moved = |p: usize| {
+        let i = shifts.partition_point(|&(end, _)| end <= p);
+        p - i.checked_sub(1).map_or(0, |i| shifts[i].1)
     };
     for span in spans {
         *span = moved(span.start)..moved(span.end);

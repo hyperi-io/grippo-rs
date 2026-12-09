@@ -136,7 +136,7 @@ strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
 record = ["dep:ahash", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
 expr = ["strmatch", "record", "json"]
 # CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
-expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb"]
+expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
 domain = ["dep:psl"]
 # Field text to a typed integer, float, boolean or IP address.
 convert = []
@@ -194,6 +194,7 @@ schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 snap = { workspace = true, optional = true }
+stacker = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 toml = { workspace = true, features = ["parse", "serde", "std"], optional = true }

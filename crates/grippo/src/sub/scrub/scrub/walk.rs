@@ -29,9 +29,15 @@ use std::fmt::Write as _;
 
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
+use super::written::{Held, Written};
 use super::{
-    FieldException, FieldLayer, Layer, Report, Role, Scope, ScrubScratch, Scrubber, role_of,
+    FieldException, FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber,
+    role_of,
 };
+
+/// The values a [`super::LogFp`] exemption left in one event's value, by the
+/// event's index and place.
+type HeldIn<P> = (usize, P, Vec<Held>);
 
 /// What a value is, as far as the rules care.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,6 +311,7 @@ impl Scrubber {
             &mut credential,
         );
         let mut edits: Vec<(usize, P, Vec<u8>)> = Vec::new();
+        let mut held: Vec<HeldIn<P>> = Vec::new();
         let names = std::mem::take(&mut scratch.unit_names);
         let done = self.scrub_linked(
             events,
@@ -312,8 +319,8 @@ impl Scrubber {
             scratch,
             report,
             |i, at, out| edits.push((i, at, out)),
-            &mut stack,
-            &mut path,
+            &mut held,
+            (&mut stack, &mut path),
         );
         scratch.unit_names = names;
         scratch.stack = stack;
@@ -323,7 +330,11 @@ impl Scrubber {
         if self.keys_hold_secret(events, &left, scratch) {
             return Err(Malformed);
         }
-        let mut keys = self.key_edits(events, &left, scratch, report)?.into_iter();
+        let keys = self.key_edits(events, &left, scratch, report)?;
+        if !held.is_empty() {
+            self.settle_held((events, values), &mut edits, &keys, held, report)?;
+        }
+        let mut keys = keys.into_iter();
         let mut key = keys.next();
         for (i, at, out) in edits {
             while let Some((_, key_at, name)) = key.take_if(|(k, ..)| *k <= i) {
@@ -334,6 +345,70 @@ impl Scrubber {
         }
         for (_, key_at, name) in key.into_iter().chain(keys) {
             masked(key_at, name, Part::Key);
+        }
+        Ok(())
+    }
+
+    /// Masks each value an exemption left that a token the walk wrote, in
+    /// any value or key, makes sensitive, as a second scrub reads them in
+    /// its unit, and counts the rest as [`FindKind::LogFp`]. `edits`, by
+    /// event in order, gains or changes the values masked. A token written
+    /// here can make another value sensitive, so it reads again until none
+    /// is masked.
+    fn settle_held<'a, P: Copy>(
+        &self,
+        (events, values): (&[Event<'a, P>], &impl Values<'a, P>),
+        edits: &mut Vec<(usize, P, Vec<u8>)>,
+        keys: &[(usize, P, Vec<u8>)],
+        mut held: Vec<HeldIn<P>>,
+        report: &mut Report,
+    ) -> Result<(), Malformed> {
+        loop {
+            // Each entry of `held` with values to mask, by its place there.
+            let mut masked: Vec<(usize, Vec<Held>)> = Vec::new();
+            {
+                let tokens: Vec<Cow<'_, str>> = edits
+                    .iter()
+                    .chain(keys)
+                    .map(|(.., out)| String::from_utf8_lossy(out))
+                    .collect();
+                if tokens.is_empty() {
+                    break;
+                }
+                for (j, (.., left)) in held.iter_mut().enumerate() {
+                    let (now, kept) = self.vetoed(&tokens, std::mem::take(left));
+                    *left = kept;
+                    if !now.is_empty() {
+                        masked.push((j, now));
+                    }
+                }
+            }
+            if masked.is_empty() {
+                break;
+            }
+            for (j, mut now) in masked {
+                let (index, at, left) = &mut held[j];
+                now.sort_unstable_by_key(|h| (h.span.start, h.span.end));
+                let slot = edits.binary_search_by_key(index, |(i, ..)| *i);
+                let current = match slot {
+                    Ok(s) => std::mem::take(&mut edits[s].2),
+                    Err(_) => value_bytes(&events[*index], values).ok_or(Malformed)?,
+                };
+                let mut written = Written::holding(std::mem::take(left));
+                let out = self.write_held(&current, now, &mut written, report);
+                *left = written.held;
+                for row in written.spent {
+                    report.add(row, FindKind::LogFp);
+                }
+                match slot {
+                    Ok(s) => edits[s].2 = out,
+                    Err(s) => edits.insert(s, (*index, *at, out)),
+                }
+            }
+            report.set_changed();
+        }
+        for h in held.into_iter().flat_map(|(.., left)| left) {
+            report.add(h.row, FindKind::LogFp);
         }
         Ok(())
     }
@@ -385,8 +460,9 @@ impl Scrubber {
 
     /// [`Scrubber::scrub_events`] once `events` are linked and their pairs
     /// marked, with `lens` and `path` as working space. `masked` gets each
-    /// value replaced by its event's index. `names` are the record's names
-    /// and other text outside its events.
+    /// value replaced by its event's index, and `held` each value's
+    /// exemptions, to settle once every value is read. `names` are the
+    /// record's names and other text outside its events.
     #[allow(clippy::too_many_arguments, reason = "the walk's working buffers")]
     fn scrub_linked<'a, 'e, P: Copy>(
         &self,
@@ -395,8 +471,8 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
         mut masked: impl FnMut(usize, P, Vec<u8>),
-        lens: &mut Vec<usize>,
-        path: &mut Vec<&'e str>,
+        held: &mut Vec<HeldIn<P>>,
+        (lens, path): (&mut Vec<usize>, &mut Vec<&'e str>),
     ) -> Result<(), Malformed> {
         // The path's length after the event at each depth.
         lens.clear();
@@ -404,7 +480,7 @@ impl Scrubber {
             unit_text(events, values, out);
             names.write(out);
         };
-        let unit = RecordUnit::new(&fill);
+        let unit = RecordUnit::deferred(&fill);
         // The context of the event and each container above it.
         let mut context: Vec<InForce<'e>> = Vec::new();
         // Each credential list or object opened for an exception below it, by
@@ -547,6 +623,7 @@ impl Scrubber {
                     out
                 }
             };
+            hold(held, index, e.pos, unit.take_held());
             if let Some(out) = out {
                 masked(index, e.pos, out);
             }
@@ -589,7 +666,7 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
     ) {
         let container = matches!(e.kind, ValueKind::List | ValueKind::Map);
-        if !container || !self.layers.runs(Layer::Field) || (e.key.is_none() && e.also.is_none()) {
+        if !container || (e.key.is_none() && e.also.is_none()) {
             return;
         }
         let by_name = read_under(path, &[], e.also.as_ref());
@@ -598,7 +675,9 @@ impl Scrubber {
             Some(_) => self.credential_read(read, path, None, scratch).0,
             None => read,
         };
-        if !self.credential_at(read, None, scratch) {
+        // Above the scope, its name still renames the values below it.
+        if !self.layers.runs(Layer::Field) || !self.credential_at(read, None, scratch) {
+            self.name_below(e, path, opened);
             return;
         }
         let renamed = renamed_of(opened);
@@ -648,32 +727,34 @@ impl Scrubber {
         also: Option<&Also<'_>>,
         renamed: Option<&Renamed<'_>>,
     ) -> bool {
-        !self.exceptions.is_empty()
-            && self.on_any_path((path, also, renamed), FieldException::covers_in)
+        !self.exceptions.is_empty() && self.on_any_path((path, also, renamed), Reach::Covers)
     }
 
-    /// Whether `test` holds for an exception and a path the value at `path`
-    /// reads under: its record path, and each of the list or object
-    /// `renamed` names with the value's keys below it, each with and without
-    /// the name of its sibling or flag, `also`.
+    /// Whether an exception reaches the value at `path` as `reach` asks, by
+    /// any path it reads under: its record path with any of the renames the
+    /// lists and objects above it give, `renamed`, and its own, `also`.
     #[inline(never)]
     fn on_any_path(
         &self,
         (path, also, renamed): (&[&str], Option<&Also<'_>>, Option<&Renamed<'_>>),
-        test: impl Fn(&FieldException, &[&str], &[&str]) -> bool,
+        reach: Reach,
     ) -> bool {
-        let any =
-            |head: &[&str], tail: &[&str]| self.exceptions.iter().any(|x| test(x, head, tail));
-        let named = |head: &[&str]| read_under(head, &[], also).is_some_and(|n| any(&n, &[]));
-        any(path, &[])
-            || named(path)
-            || renamed.is_some_and(|(prefixes, cut)| {
-                let tail = &path[*cut..];
-                prefixes.iter().any(|prefix| {
-                    let full = || prefix.iter().chain(tail).copied().collect::<Vec<_>>();
-                    any(prefix, tail) || also.is_some() && named(&full())
-                })
-            })
+        let own = also.map(|also| (path.len(), Rename::of(also)));
+        let above = renamed.map_or(&[][..], Vec::as_slice);
+        self.exceptions.iter().any(|x| {
+            if above.is_empty() && own.is_none() {
+                return match reach {
+                    Reach::Covers => x.covers_in(path, &[]),
+                    Reach::Below => x.lies_below_in(path, &[]),
+                };
+            }
+            let n = x.segments.len();
+            let done = |at: usize| match reach {
+                Reach::Covers => at == n + usize::from(x.below),
+                Reach::Below => at < n || (x.below && at == n),
+            };
+            any_renaming(&x.segments, path, above.iter().copied().chain(own), done)
+        })
     }
 
     /// A value an exception on its sibling's or flag's name covers: left as it
@@ -704,8 +785,7 @@ impl Scrubber {
         also: Option<&Also<'_>>,
         renamed: Option<&Renamed<'_>>,
     ) -> bool {
-        !self.exceptions.is_empty()
-            && self.on_any_path((path, also, renamed), FieldException::lies_below_in)
+        !self.exceptions.is_empty() && self.on_any_path((path, also, renamed), Reach::Below)
     }
 
     /// Whether a credential list or object at `path` is walked into rather
@@ -833,15 +913,96 @@ enum Context<'p> {
 /// place in the path its words go before.
 type InForce<'p> = (usize, usize, Context<'p>);
 
-/// The paths names give a list or object, its own sibling's or flag's and
-/// each above it, with and without each, and the length of its record path:
-/// a value below it has each of those paths too, with its own keys after.
-type Renamed<'p> = (Vec<Vec<&'p str>>, usize);
+/// The renames a list or object and each above it give, by the length of
+/// the record path each applies at, in rising order. A value below reads
+/// under its record path with any of them applied.
+type Renamed<'p> = Vec<(usize, Rename<'p>)>;
 
-/// The most paths a [`Renamed`] keeps. Past it, a value below many names is
-/// read under the first ones only, so an exception on a later one is missed
-/// and the value is masked.
-const RENAMED_MAX: usize = 16;
+/// What a sibling's or flag's name does to the path it applies at.
+#[derive(Debug, Clone, Copy)]
+enum Rename<'p> {
+    /// Replaces its last key, as [`Also::Named`] reads.
+    Named(&'p str),
+    /// Follows its last key, as [`Also::Under`] reads.
+    Under(&'p str),
+}
+
+impl<'p> Rename<'p> {
+    fn of(also: &'p Also<'_>) -> Self {
+        match also {
+            Also::Named(name) => Self::Named(name.as_ref()),
+            Also::Under(name) => Self::Under(name.as_ref()),
+        }
+    }
+}
+
+/// How an exception has to reach a path.
+#[derive(Clone, Copy)]
+enum Reach {
+    /// It covers the value at the path.
+    Covers,
+    /// It names a value strictly below the path.
+    Below,
+}
+
+/// Whether `done` holds for how far along `segments` some reading of `path`
+/// runs, with any of `renames` applied in order. A reading that leaves
+/// `segments` runs to their length plus one.
+///
+/// Each step keeps every pair of offsets before and after the last key read,
+/// at most `(n + 2)^2` of them, so the cost grows with the number of renames
+/// rather than doubling with each. A key that misses keeps its pair, with no
+/// offset after, until a [`Rename::Named`] at that length has had the chance
+/// to replace it.
+fn any_renaming<'p>(
+    segments: &[String],
+    path: &[&str],
+    renames: impl Iterator<Item = (usize, Rename<'p>)>,
+    done: impl Fn(usize) -> bool,
+) -> bool {
+    let n = segments.len();
+    let step = |at: usize, key: &str| {
+        segments
+            .get(at)
+            .map_or(Some(n + 1), |segment| (segment == key).then_some(at + 1))
+    };
+    let push = |states: &mut Vec<(usize, Option<usize>)>, state| {
+        if !states.contains(&state) {
+            states.push(state);
+        }
+    };
+    let mut renames = renames.peekable();
+    let mut states: Vec<(usize, Option<usize>)> = vec![(0, Some(0))];
+    for len in 0..=path.len() {
+        if let Some(key) = len.checked_sub(1).map(|at| path[at]) {
+            let mut next = Vec::with_capacity(states.len());
+            for &(_, after) in &states {
+                if let Some(after) = after {
+                    push(&mut next, (after, step(after, key)));
+                }
+            }
+            states = next;
+        }
+        while let Some((_, rename)) = renames.next_if(|&(at, _)| at == len) {
+            for i in 0..states.len() {
+                let (before, after) = states[i];
+                let read = match rename {
+                    Rename::Named(name) if len > 0 => Some((before, step(before, name))),
+                    Rename::Named(_) => None,
+                    Rename::Under(name) => after.map(|after| (after, step(after, name))),
+                };
+                if let Some(read @ (_, Some(_))) = read {
+                    push(&mut states, read);
+                }
+            }
+        }
+        states.retain(|&(_, after)| after.is_some());
+        if states.is_empty() {
+            return false;
+        }
+    }
+    states.iter().any(|&(_, after)| after.is_some_and(&done))
+}
 
 /// The [`Renamed`] path of the last entry on the opened stack.
 fn renamed_of<'r, 'p>(opened: &'r [(usize, bool, Option<Renamed<'p>>)]) -> Option<&'r Renamed<'p>> {
@@ -855,8 +1016,8 @@ fn close(opened: &mut Vec<(usize, bool, Option<Renamed<'_>>)>) {
     opened.pop();
 }
 
-/// Pushes the list or object of event `e` at `path` on the `opened` stack as
-/// excepted, with its [`Renamed`] paths.
+/// Pushes the list or object of event `e` at `path` on the `opened` stack,
+/// masked as the entry above it is, with its [`Renamed`] paths.
 #[cold]
 #[inline(never)]
 fn push_named<'e, P: Copy>(
@@ -864,38 +1025,22 @@ fn push_named<'e, P: Copy>(
     path: &[&'e str],
     opened: &mut Vec<(usize, bool, Option<Renamed<'e>>)>,
 ) {
+    let masked = opened.last().is_some_and(|&(_, masked, _)| masked);
     let renamed = renamed_at(path, e.also.as_ref(), renamed_of(opened));
-    opened.push((e.depth, false, renamed));
+    opened.push((e.depth, masked, renamed));
 }
 
-/// The [`Renamed`] paths of a list or object at `path`: its record path and
-/// each path of the one `renamed` names with its keys below it, each with
-/// and without its own sibling's or flag's name, `also`, bar the record path
-/// itself. `None` when no name applies.
+/// The [`Renamed`] of a list or object at `path`: the renames of the one
+/// above it, `above`, then its own sibling's or flag's name, `also`. `None`
+/// when no name applies.
 fn renamed_at<'p>(
     path: &[&'p str],
     also: Option<&'p Also<'_>>,
-    renamed: Option<&Renamed<'p>>,
+    above: Option<&Renamed<'p>>,
 ) -> Option<Renamed<'p>> {
-    let mut named: Vec<Vec<&'p str>> = Vec::new();
-    let mut add = |p: Vec<&'p str>| {
-        if named.len() < RENAMED_MAX && !named.contains(&p) {
-            named.push(p);
-        }
-    };
-    if let Some(p) = read_under(path, &[], also) {
-        add(p);
-    }
-    if let Some((prefixes, cut)) = renamed {
-        for prefix in prefixes {
-            let base: Vec<&'p str> = prefix.iter().chain(&path[*cut..]).copied().collect();
-            if let Some(p) = read_under(&base, &[], also) {
-                add(p);
-            }
-            add(base);
-        }
-    }
-    (!named.is_empty()).then_some((named, path.len()))
+    let mut renames: Renamed<'p> = above.cloned().unwrap_or_default();
+    renames.extend(also.map(|also| (path.len(), Rename::of(also))));
+    (!renames.is_empty()).then_some(renames)
 }
 
 /// What becomes of a value below a credential list or object the walk went into.
@@ -1190,6 +1335,27 @@ pub(super) fn unit_text<'a, P: Copy>(
             }
             ValueKind::Null | ValueKind::List | ValueKind::Map => {}
         }
+    }
+}
+
+/// Adds `left`, the values an exemption left in event `index`, to `held`.
+fn hold<P>(held: &mut Vec<HeldIn<P>>, index: usize, at: P, left: Vec<Held>) {
+    if !left.is_empty() {
+        held.push((index, at, left));
+    }
+}
+
+/// The bytes of `e`'s string or scalar as the walk scrubbed them, `None` for
+/// any other value or one that doesn't read.
+fn value_bytes<'a, P: Copy>(e: &Event<'a, P>, values: &impl Values<'a, P>) -> Option<Vec<u8>> {
+    match e.kind {
+        ValueKind::Str => values.bytes(e.pos).map(Cow::into_owned),
+        ValueKind::Scalar => {
+            let mut number = String::new();
+            values.scalar(e.pos, &mut number)?;
+            Some(number.into_bytes())
+        }
+        ValueKind::Null | ValueKind::List | ValueKind::Map => None,
     }
 }
 

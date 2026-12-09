@@ -31,6 +31,7 @@ use std::str::FromStr;
 
 use super::field::CredentialMatcher;
 use super::pii::{self, Pii};
+use super::written::Held;
 
 /// One kind of log value a check would wrongly take for PII or a secret.
 /// Config names it as [`LogFp::name`] does.
@@ -187,6 +188,10 @@ pub(super) struct RecordUnit<'f> {
     fill: &'f dyn Fn(&mut String),
     text: RefCell<Option<String>>,
     seen: Cell<Seen>,
+    /// Values an exemption left in the value scrubbed last, for a record walk
+    /// to settle once every value's tokens are known. `None` settles them in
+    /// the value.
+    held: Option<RefCell<Vec<Held>>>,
 }
 
 impl<'f> RecordUnit<'f> {
@@ -196,7 +201,25 @@ impl<'f> RecordUnit<'f> {
             fill,
             text: RefCell::new(None),
             seen: Cell::new(Seen::default()),
+            held: None,
         }
+    }
+
+    /// [`RecordUnit::new`], its values' exemptions left to the walk:
+    /// [`RecordUnit::take_held`] has each value's.
+    pub(super) fn deferred(fill: &'f dyn Fn(&mut String)) -> Self {
+        Self {
+            held: Some(RefCell::default()),
+            ..Self::new(fill)
+        }
+    }
+
+    /// The values an exemption left in the value scrubbed last.
+    pub(super) fn take_held(&self) -> Vec<Held> {
+        self.held
+            .as_ref()
+            .map(|held| std::mem::take(&mut *held.borrow_mut()))
+            .unwrap_or_default()
     }
 }
 
@@ -248,6 +271,14 @@ impl<'u> Unit<'u> {
     /// Whether a name `credentials` reads as a credential's is in the unit.
     pub(super) fn names_credential(&mut self, credentials: &CredentialMatcher) -> bool {
         self.has(CREDENTIAL, |text| names_credential(text, credentials))
+    }
+
+    /// Moves `held` to the record walk when it settles them, leaving it
+    /// empty. Any other unit leaves `held` alone.
+    pub(super) fn defer(&self, held: &mut Vec<Held>) {
+        if let UnitOf::Record(RecordUnit { held: Some(to), .. }) = self.of {
+            to.borrow_mut().append(held);
+        }
     }
 
     fn has(&mut self, bit: u64, ask: impl FnOnce(&str) -> bool) -> bool {
@@ -720,19 +751,30 @@ impl Rows {
 /// (<https://www.iana.org/assignments/ssh-parameters/ssh-parameters.xhtml>)
 /// names the standard ones without `@`, so none of those is an address.
 /// RFC 4251 section 6 leaves `name@domain` to the domain's owner, and these
-/// are the ones OpenSSH's PROTOCOL files
+/// are the ones OpenSSH's PROTOCOL files and source tables
 /// (<https://github.com/openssh/openssh-portable/blob/master/PROTOCOL>),
 /// libssh (RFC 8731) and LSH define.
-const SSH_ALGORITHMS: [&str; 39] = [
+const SSH_ALGORITHMS: [&str; 64] = [
     "aes128-gcm@openssh.com",
     "aes256-gcm@openssh.com",
+    "associated-certs-v00@openssh.com",
+    "cancel-streamlocal-forward@openssh.com",
     "chacha20-poly1305@openssh.com",
     "curve25519-sha256@libssh.org",
+    "direct-streamlocal@openssh.com",
     "ecdsa-sha2-nistp256-cert-v01@openssh.com",
     "ecdsa-sha2-nistp384-cert-v01@openssh.com",
     "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+    "eow@openssh.com",
+    "expand-path@openssh.com",
     "ext-info-in-auth@openssh.com",
+    "forwarded-streamlocal@openssh.com",
+    "fstatvfs@openssh.com",
+    "fsync@openssh.com",
+    "hardlink@openssh.com",
+    "hmac-md5-96-etm@openssh.com",
     "hmac-md5-etm@openssh.com",
+    "hmac-sha1-96-etm@openssh.com",
     "hmac-sha1-etm@openssh.com",
     "hmac-sha2-256-etm@openssh.com",
     "hmac-sha2-512-etm@openssh.com",
@@ -741,28 +783,42 @@ const SSH_ALGORITHMS: [&str; 39] = [
     "keepalive@openssh.com",
     "kex-strict-c-v00@openssh.com",
     "kex-strict-s-v00@openssh.com",
+    "limits@openssh.com",
+    "lsetstat@openssh.com",
     "no-more-sessions@openssh.com",
     "ping@openssh.com",
+    "posix-rename@openssh.com",
     "publickey-hostbound-v00@openssh.com",
     "publickey-hostbound@openssh.com",
+    "restrict-destination-v00@openssh.com",
     "rijndael-cbc@lysator.liu.se",
     "rsa-sha2-256-cert-v01@openssh.com",
     "rsa-sha2-512-cert-v01@openssh.com",
     "session-bind@openssh.com",
     "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
     "sk-ecdsa-sha2-nistp256@openssh.com",
+    "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com",
+    "sk-ecdsa-sha2-nistp384@openssh.com",
+    "sk-provider@openssh.com",
     "sk-ssh-ed25519-cert-v01@openssh.com",
     "sk-ssh-ed25519@openssh.com",
     "sntrup761x25519-sha512@openssh.com",
     "ssh-dss-cert-v01@openssh.com",
     "ssh-ed25519-cert-v01@openssh.com",
     "ssh-rsa-cert-v01@openssh.com",
+    "statvfs@openssh.com",
     "streamlocal-forward@openssh.com",
     "tun@openssh.com",
     "umac-128-etm@openssh.com",
     "umac-128@openssh.com",
     "umac-64-etm@openssh.com",
     "umac-64@openssh.com",
+    "users-groups-by-id@openssh.com",
+    "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+    "webauthn-sk-ecdsa-sha2-nistp256@openssh.com",
+    "webauthn-sk-ecdsa-sha2-nistp384-cert-v01@openssh.com",
+    "webauthn-sk-ecdsa-sha2-nistp384@openssh.com",
+    "zlib@openssh.com",
 ];
 
 /// Whether `text[m]`, an address the email check took, is exactly one of the
