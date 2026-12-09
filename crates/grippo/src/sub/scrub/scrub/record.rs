@@ -29,10 +29,12 @@ use crate::sub::scrub::path::keys;
 use crate::sub::scrub::record::Spot;
 #[cfg(feature = "parse")]
 use crate::sub::scrub::record::{FirstRead, LayerCache, LayerPlan};
-use crate::sub::scrub::record::{Json, Kind, Miss, Name, Walk, Walked};
+use crate::sub::scrub::record::{Json, Kind, Miss, Name, NameKeys, Walk, Walked};
 #[cfg(feature = "xml")]
 use crate::sub::scrub::record::{Xml, XmlAt};
 
+#[cfg(feature = "parse")]
+use super::Names;
 use super::closed::{self, Unread};
 use super::field;
 use super::logfp::{Unit, UnitOf};
@@ -125,10 +127,10 @@ impl Scrubber {
         let mut unit = std::mem::take(&mut scratch.unit_names);
         unit.clear();
         let unit = RefCell::new(unit);
-        let name = |part: Name<'_>| {
+        let name = |part: Name<'_>, at: NameKeys<'_>| {
             let (Name::Literal(text) | Name::Path(text) | Name::Context(text)) = part;
             unit.borrow_mut().push(text, matches!(part, Name::Path(_)));
-            self.keep_fixed(&mut names.borrow_mut(), part);
+            self.keep_fixed(&mut names.borrow_mut(), part, at);
         };
         let walked = record.walk_named(
             |n| {
@@ -182,13 +184,16 @@ impl Scrubber {
     }
 
     /// Whether the secret layer finds a secret in a key of `events` that is
-    /// a value the record holds, each key read on its own so no match runs
-    /// across two, counting nothing.
+    /// a value the record holds, and is read as a name, each key read on its
+    /// own so no match runs across two, counting nothing.
     #[cold]
     #[inline(never)]
     fn key_holds_secret<P>(&self, events: &[Event<'_, P>], scratch: &mut ScrubScratch) -> bool {
         let mut probe = self.report();
-        events.iter().filter_map(Event::valued_key).any(|key| {
+        let read = self.events_read(events);
+        let reads = |i: usize| read.as_ref().is_none_or(|read| read[i]);
+        let keys = events.iter().enumerate().filter(|&(i, _)| reads(i));
+        keys.filter_map(|(_, e)| e.valued_key()).any(|key| {
             let key = key.as_bytes();
             let mut unit = Unit::new(UnitOf::Sensitive, key);
             self.scrub_secrets(
@@ -619,14 +624,29 @@ impl Scrubber {
         let spots = self.field_spots(fields, scratch, report)?;
         let names = crate::sub::scrub::record::names_after(fields, &spots)?;
         let mut held = self.take_names(scratch);
-        for name in &names {
-            self.keep_fixed(&mut held, Name::Path(name.as_bytes()));
+        if self.names_scoped() {
+            self.keep_scoped_paths(&mut held, &names);
+        } else {
+            for name in &names {
+                self.keep_fixed(&mut held, Name::Path(name.as_bytes()), None);
+            }
         }
         if self.names_hold_secret(held, scratch) {
             return Err(Miss::Malformed);
         }
         let renames = self.counted_renames(&names, scratch, report)?;
         Ok((!spots.is_empty() || renames).then_some((spots, renames)))
+    }
+
+    /// Holds the fixed names of `names`, fields' names, each read at its own path.
+    #[cfg(feature = "parse")]
+    #[cold]
+    #[inline(never)]
+    fn keep_scoped_paths(&self, held: &mut Names, names: &[Cow<'_, str>]) {
+        for name in names {
+            let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
+            self.keep_fixed(held, Name::Path(name.as_bytes()), Some(&path));
+        }
     }
 
     /// Writes a plan [`Scrubber::planned_fields`] made for `fields`.

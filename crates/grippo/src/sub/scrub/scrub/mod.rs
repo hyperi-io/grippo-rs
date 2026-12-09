@@ -56,7 +56,7 @@ pub use rules::{ScrubRules, ScrubRulesBuilder};
 pub use target::{Scrub, TextBytes};
 
 use crate::sub::scrub::path::keys;
-use crate::sub::scrub::record::Name;
+use crate::sub::scrub::record::{Name, NameKeys};
 use crate::sub::scrub::strmatch::{SignatureError, SignatureScratch};
 use field::CredentialMatcher;
 use logfp::{Unit, UnitOf};
@@ -1004,6 +1004,86 @@ impl Scrubber {
         self.scoped(path)
     }
 
+    /// Whether a scope or an exception can leave a name unread.
+    #[inline]
+    const fn names_scoped(&self) -> bool {
+        !self.scope.is_empty() || !self.exceptions.is_empty()
+    }
+
+    /// Whether a name whose value sits at `path`, its own key last, is read:
+    /// the scope holds `path` and no exception names it, as for its value.
+    fn reads_name(&self, path: &[&str]) -> bool {
+        self.scope_of(path) == Scope::In && !self.exceptions.iter().any(|x| x.covers(path))
+    }
+
+    /// Whether each of the last `n` keys of the path `at` visits is read as
+    /// a name, by [`Scrubber::reads_name`] on the path to it. `None` when
+    /// every name is read: no scope or exception, or a name the walk can't
+    /// place.
+    #[cold]
+    #[inline(never)]
+    fn names_read(&self, at: NameKeys<'_>, n: usize) -> Option<Vec<bool>> {
+        let keys = at.filter(|_| self.names_scoped())?;
+        let mut owned: Vec<String> = Vec::new();
+        keys(&mut |key| owned.push(key.to_owned()));
+        let path: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let first = path.len().checked_sub(n)?;
+        Some(
+            (first..path.len())
+                .map(|end| self.reads_name(&path[..=end]))
+                .collect(),
+        )
+    }
+
+    /// [`Scrubber::names_read`] for each key of `name`, a field's.
+    #[cfg(feature = "parse")]
+    fn keys_read(&self, name: &str) -> Option<Vec<bool>> {
+        if !self.names_scoped() {
+            return None;
+        }
+        let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
+        self.names_read(Some(&path), keys(name).count())
+    }
+}
+
+/// Which keys of a field's name are read as names, so the unscoped path
+/// compiles with no check at all.
+#[cfg(feature = "parse")]
+trait KeyReads {
+    /// Whether key `i` is read.
+    fn reads(&self, i: usize) -> bool;
+    /// Whether the name is read whole: every key is.
+    fn whole(&self) -> bool;
+}
+
+/// Every key read, as with no scope or exception.
+#[cfg(feature = "parse")]
+struct AllKeys;
+
+#[cfg(feature = "parse")]
+impl KeyReads for AllKeys {
+    #[inline]
+    fn reads(&self, _: usize) -> bool {
+        true
+    }
+    #[inline]
+    fn whole(&self) -> bool {
+        true
+    }
+}
+
+/// [`Scrubber::keys_read`]'s answer: `None` reads every key.
+#[cfg(feature = "parse")]
+impl KeyReads for Option<Vec<bool>> {
+    fn reads(&self, i: usize) -> bool {
+        self.as_ref().is_none_or(|read| read.get(i) != Some(&false))
+    }
+    fn whole(&self) -> bool {
+        self.as_ref().is_none_or(|read| !read.contains(&false))
+    }
+}
+
+impl Scrubber {
     /// As [`Scrubber::scope_of`], for a scrubber with a scope.
     #[inline(never)]
     fn scoped(&self, path: &[&str]) -> Scope {
@@ -2367,8 +2447,12 @@ impl Scrubber {
     /// secret layer and each key for the others. A field's name is a path
     /// its parser wrote, read a key at a time as the record reads it, so an
     /// RFC 5424 name such as `structured_data.origin@32473.ip` holds no
-    /// address.
-    pub(super) fn keep_fixed(&self, names: &mut Names, name: Name<'_>) {
+    /// address. Each name, and each key of a field's, is read only where its
+    /// value at `at` is, and a field's name whole only where every key is.
+    pub(super) fn keep_fixed(&self, names: &mut Names, name: Name<'_>, at: NameKeys<'_>) {
+        if self.names_scoped() {
+            return self.keep_scoped(names, name, at);
+        }
         // Other text the record holds, such as a namespace URI, can't be
         // rewritten either, so it is read as a literal name is.
         let (path, name) = match name {
@@ -2395,20 +2479,87 @@ impl Scrubber {
         }
     }
 
+    /// [`Scrubber::keep_fixed`] under a scope or an exception. Its key loop
+    /// is its own, as sharing one grew `keep_fixed` and cost the unscoped walk.
+    #[cold]
+    #[inline(never)]
+    fn keep_scoped(&self, names: &mut Names, name: Name<'_>, at: NameKeys<'_>) {
+        let (path, name) = match name {
+            Name::Literal(name) | Name::Context(name) => (false, name),
+            Name::Path(name) => (true, name),
+        };
+        let text = std::str::from_utf8(name).ok().filter(|_| path);
+        let n = text.map_or(1, |text| keys(text).count());
+        let read = self.names_read(at, n).filter(|read| read.len() == n);
+        let read_at = |i: usize| read.as_ref().is_none_or(|read| read[i]);
+        let Some(text) = text else {
+            if read_at(0) {
+                names.push(name);
+                if self.name_may_mask(name) {
+                    names.fixed.push(name);
+                }
+            }
+            return;
+        };
+        let whole = read.as_ref().is_none_or(|read| !read.contains(&false));
+        if whole {
+            names.push(name);
+        }
+        for (i, key) in keys(text).enumerate() {
+            if !read_at(i) {
+                continue;
+            }
+            if key.len() != name.len() || !whole {
+                names.push(key.as_bytes());
+            }
+            if self.name_may_mask(key.as_bytes()) {
+                names.fixed.push(key.as_bytes());
+            }
+        }
+    }
+
     /// Whether the secret layer finds a secret it would mask in `name`, a
-    /// field's, read whole and a key at a time, counting nothing.
+    /// field's, read whole and a key at a time where [`Scrubber::keep_fixed`]
+    /// reads them, counting nothing.
     #[cfg(feature = "parse")]
     pub(super) fn path_holds_secret(&self, name: &str, scratch: &mut ScrubScratch) -> bool {
+        if self.names_scoped() {
+            return self.path_holds_secret_scoped(name, scratch);
+        }
+        self.path_holds_secret_in(name, scratch, &AllKeys)
+    }
+
+    /// [`Scrubber::path_holds_secret`] under a scope or an exception.
+    #[cfg(feature = "parse")]
+    #[cold]
+    #[inline(never)]
+    fn path_holds_secret_scoped(&self, name: &str, scratch: &mut ScrubScratch) -> bool {
+        self.path_holds_secret_in(name, scratch, &self.keys_read(name))
+    }
+
+    /// [`Scrubber::path_holds_secret`], reading the keys `read` marks.
+    #[cfg(feature = "parse")]
+    #[inline]
+    fn path_holds_secret_in<R: KeyReads>(
+        &self,
+        name: &str,
+        scratch: &mut ScrubScratch,
+        read: &R,
+    ) -> bool {
         let token = self.pair_token.as_str();
         let holds = |text: &str, scratch: &mut ScrubScratch| {
             text != token && self.holds_secret(text.as_bytes(), scratch)
         };
-        holds(name, scratch) || keys(name).any(|key| holds(&key, scratch))
+        (read.whole() && holds(name, scratch))
+            || keys(name)
+                .enumerate()
+                .any(|(i, key)| read.reads(i) && holds(&key, scratch))
     }
 
     /// `name`, a field's, with each key the text and PII layers change
-    /// written as they write it, its finds counted as a value's. `None` when
-    /// they change no key.
+    /// written as they write it, its finds counted as a value's. A key the
+    /// scope or an exception leaves unread stays. `None` when they change no
+    /// key.
     #[cfg(feature = "parse")]
     pub(super) fn masked_path(
         &self,
@@ -2416,9 +2567,42 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<String> {
+        if self.names_scoped() {
+            return self.masked_path_scoped(name, scratch, report);
+        }
+        self.masked_path_in(name, scratch, report, &AllKeys)
+    }
+
+    /// [`Scrubber::masked_path`] under a scope or an exception.
+    #[cfg(feature = "parse")]
+    #[cold]
+    #[inline(never)]
+    fn masked_path_scoped(
+        &self,
+        name: &str,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<String> {
+        self.masked_path_in(name, scratch, report, &self.keys_read(name))
+    }
+
+    /// [`Scrubber::masked_path`], writing the keys `read` marks.
+    #[cfg(feature = "parse")]
+    #[inline]
+    fn masked_path_in<R: KeyReads>(
+        &self,
+        name: &str,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+        read: &R,
+    ) -> Option<String> {
         let mut out: Option<String> = None;
         for (n, key) in keys(name).enumerate() {
-            let masked = self.mask_name(key.as_bytes(), scratch, report);
+            let masked = if read.reads(n) {
+                self.mask_name(key.as_bytes(), scratch, report)
+            } else {
+                None
+            };
             if masked.is_some() && out.is_none() {
                 let mut before = String::with_capacity(name.len() + 16);
                 keys(name)

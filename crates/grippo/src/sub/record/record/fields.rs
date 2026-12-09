@@ -189,10 +189,11 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
     fn walk_named<F: FnMut(Node<'a, FieldsAt<'a>>)>(
         self,
         visit: F,
-        names_of: &dyn Fn(super::Name<'_>),
+        names_of: &dyn Fn(super::Name<'_>, super::NameKeys<'_>),
     ) -> Result<(), Miss> {
         for name in names(self) {
-            names_of(super::Name::Path(name.as_bytes()));
+            let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
+            names_of(super::Name::Path(name.as_bytes()), Some(&path));
         }
         self.walk(visit)
     }

@@ -401,12 +401,12 @@ A record a scrub can't read, or can't write back, fails closed: it comes back ma
 
 ## Names
 
-Every layer reads every name a record holds outside its values, and counts what it finds as a value's finds.
+Every layer reads every name a record holds outside its values, within the [scope](#scope) and exceptions as a value is, and counts what it finds as a value's finds.
 
 - A name a record can write text in is masked in place by the text and PII layers: a JSON key in raw JSON, a `serde_json::Value`, a JSON layer or a `Hint::Json` field, a key of a field's name, and the attribute a keyed rule names an XML element by. `{"alice@example.com":{"ms":3}}` comes back as `{"[EMAIL_REDACTED]":{"ms":3}}`.
 - A field's name is read a key at a time, as the record reads it. A parser quotes a key holding a dot, `["alice@example.com"]`, so an address there is one key, and an RFC 5424 name such as `structured_data.exampleSDID@32473.iut` holds none. An XML name or instruction target is read whole, dots and all.
 - A name no write-back can hold text in fails its record closed when those layers change it: an XML element's or attribute's name or namespace prefix, an instruction's target, and a parser's field name inside a layered record. So does a namespace declaration's URI, read decoded, and a keyed element's key a layer walked past.
-- A name holding a secret fails its record closed wherever it sits, and so does a namespace URI holding one. Each name is read on its own, so no match runs across two. A field's name is read whole and a key at a time, each key unquoted and unescaped, so a rule anchored on one key matches it. A `serde_json::Value` has the key renamed to the mask instead, one malformed count each.
+- A name holding a secret fails its record closed wherever it's read, and so does a namespace URI holding one. Each name is read on its own, so no match runs across two. A field's name is read whole and a key at a time, each key unquoted and unescaped, so a rule anchored on one key matches it. A `serde_json::Value` has the key renamed to the mask instead, one malformed count each.
 - Two names of one object that would read the same fail the record closed, as one would hide the other: two addresses under `Mask`, a secret key beside the mask, or a masked key beside one that reads as it. Fields compare their names a key at a time, so `["alice@example.com"].id` and `["bob@example.org"].status` fail closed, as do `["alice@example.com"]` and `["bob@example.org"].x`, a value and an object. A `serde_json::Value` becomes the mask, counted once. Names alike before stay alike, and `Hash` keeps two addresses apart.
 - A name below a list or object replaced whole goes with it, unread. The mask is never read as a secret, so a scrubbed record scrubs again unchanged.
 
@@ -423,7 +423,8 @@ AWS's documented example key, `AKIAIOSFODNN7EXAMPLE`, stays in the text. gitleak
 - No scope scrubs every layer.
 - A value outside the scope is left as it was and isn't counted. A list or object above a scoped path isn't masked whole under a credential name, and its members are walked.
 - An exception inside the scope still wins: `only_fields(["doc"]).except_fields(["doc.Event.n"])` leaves `n` alone and counts it as `excepted_field`.
-- [Names](#names) are read whatever the scope or exceptions, so a name outside the scope is still masked, or fails its record closed.
+- A [name](#names) is read only where its value would be, so a key outside the scope or under an exception is left as it was and fails nothing.
+- A keyed element's key a layer walked past has no path of its own, so it's read whatever the scope.
 - `scrub_field_with` honours the scope. `scrub_text_with` has no path, so a scope doesn't reach it.
 - A malformed scope path is skipped and listed in `skipped()`, or fails a `Strict` build, as a malformed exception does.
 - Where a key or a scoped key is past ASCII, they match when their skeletons do, so a key in another Unicode normal form or with look-alike letters is in scope. An exception matches a key only as written, so it never hides a field it doesn't name.
