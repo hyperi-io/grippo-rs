@@ -6905,8 +6905,8 @@ keep = "all"
 [[source.file]]
 path = "datasets/attack_techniques/T1059.001/powershell_script_block_logging/sbl_xml.log"
 sha256 = "6f0c23eeef584afd7403cbdad06206b6f0861d7d01c8051a7478eae00b012487"
-tags = ["xml-lines"]
-format = "xml"
+tags = ["text"]
+format = "text"
 unit = "line"
 keep = "all"
 

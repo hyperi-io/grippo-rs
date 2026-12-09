@@ -257,7 +257,7 @@ mod text_rows {
             script
         };
         let (mut commands, mut nested) = (0, 0);
-        for_each_record_of(&["xml-lines"], |r| {
+        for_each_record_of(&["xml-lines", "text"], |r| {
             for payload in encoded_commands(r.bytes) {
                 let script = script_of(payload, &r.at());
                 commands += 1;
