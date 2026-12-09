@@ -1090,6 +1090,80 @@ const fn want_cel(outcome: Outcome) -> Option<bool> {
     }
 }
 
+/// Text nested to every depth cel takes compiles on a 1 MiB thread, as a
+/// Windows main thread is, and shallow text on a 192 KiB one, with and
+/// without the fallback. Malformed text has
+/// one class either way, refused text is cel's to class, and past
+/// [`super::fallback::MAX_BRACKETS`] brackets deep both are `Limit`. The
+/// shapes: four the lowering refuses, one more with a literal of more `(`
+/// than cel takes, a syntax error, unclosed brackets, which 0.4.0's debug
+/// builds overflowed from 6 deep on cel's parser, and malformed operator and
+/// member chains with no brackets, which cel's parser recurses through too.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn deep_text_compiles_on_a_small_stack() {
+    use crate::sub::core::{Classify, ErrorClass};
+
+    use super::Fallback;
+    use super::fallback::MAX_BRACKETS;
+
+    let literal = format!(" == 2 || a == '{}'", "(".repeat(MAX_BRACKETS + 1));
+    let shapes: [(&str, &str, &str, &str); 9] = [
+        ("(", ")", "a + 1", " == 2"),
+        ("(", ")", "a + 1", &literal),
+        ("[", "]", "a + 1", " == []"),
+        ("f(", ")", "a", " == 1"),
+        ("{1: ", "}", "a + 1", " == {}"),
+        ("(", ")", "a + 1 b", " == 2"),
+        ("(", "", "a ==", ""),
+        ("1 + ", "", "a b", " == 2"),
+        ("", ".b", "a", " c == 2"),
+    ];
+    let mut wrong = Vec::new();
+    for ((open, close, core, tail), (stack, deepest)) in shapes.into_iter().flat_map(|shape| {
+        [
+            (shape, (1 << 20, MAX_BRACKETS + 1)),
+            (shape, (192 << 10, 8)),
+        ]
+    }) {
+        for depth in 1..=deepest {
+            let text = format!("{}{core}{}{tail}", open.repeat(depth), close.repeat(depth));
+            let classes = std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn({
+                    let text = text.clone();
+                    move || {
+                        let refuse = Options::default();
+                        let cel = Options::default().fallback(Fallback::Cel);
+                        [
+                            Program::compile_with(&text, &refuse)
+                                .err()
+                                .map(|r| r.class()),
+                            Program::compile_with(&text, &cel).err().map(|r| r.class()),
+                            ValueProgram::compile_with(&text, &refuse)
+                                .err()
+                                .map(|r| r.class()),
+                        ]
+                    }
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            let [refused, cel, _] = classes;
+            let nested = open.contains(['(', '[', '{']);
+            let right = if nested && depth > MAX_BRACKETS {
+                refused == Some(ErrorClass::Limit) && cel == refused
+            } else {
+                refused == Some(ErrorClass::Refused) || (refused.is_some() && cel == refused)
+            };
+            if !right {
+                wrong.push(format!("{stack} {depth} {text:?}: {classes:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Every single-line expression of the CEL conformance suite that grippo
 /// compiles gives cel's answer on an empty record, wherever cel's answer is
 /// a bool or an error. Counted per file, a hit when grippo compiled it.
