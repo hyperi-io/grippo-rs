@@ -43,16 +43,26 @@ fn table_row(name: &str, e: &FpEstimate) -> String {
     } else {
         String::new()
     };
-    format!(
-        "| `{}` | {} | {} | {} | {counted} | {} | {} | {} |\n",
-        cell(name),
-        e.value,
-        e.method.name(),
-        e.basis,
+    let mut out = String::from("|");
+    for text in [
+        format!("`{}`", cell(name)),
+        e.value.to_string(),
+        e.method.name().to_string(),
+        e.basis.to_string(),
+        counted,
         cell(shown(e.corpus)),
         cell(e.date),
-        cell(e.note)
-    )
+        cell(e.note),
+    ] {
+        // markdownlint's compact table style writes an empty cell as `| |`.
+        if text.is_empty() {
+            out.push_str(" |");
+        } else {
+            let _ = write!(out, " {text} |");
+        }
+    }
+    out.push('\n');
+    out
 }
 
 /// The rows of a tab-separated file after its header, split into cells.
@@ -487,7 +497,7 @@ fn the_docs_row_keeps_every_cell() {
     let line = table_row("field.X", &e);
     assert_eq!(
         line,
-        "| `field.X` | 5 | judged |  |  | a\\|b | 2026-12-06 | x \\| y |\n"
+        "| `field.X` | 5 | judged | | | a\\|b | 2026-12-06 | x \\| y |\n"
     );
     let bars = line.matches('|').count() - line.matches("\\|").count();
     assert_eq!(bars, 9, "eight cells make nine edges: {line}");

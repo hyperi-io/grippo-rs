@@ -9,11 +9,12 @@ extends:
   - alint://bundled/go@v1
 
 rules:
-  # A test fixture can be a byte-exact response body, so its last byte is data.
+  # A test fixture can be a byte-exact response body, so its last byte is data. Corpora and
+  # licence texts are third-party copies, kept byte for byte.
   - id: oss-final-newline
     paths:
       include: ["**/*.md", "**/*.txt", "**/*.toml", "**/*.yml", "**/*.yaml"]
-      exclude: ["**/fixtures/**", "**/testdata/**"]
+      exclude: ["**/fixtures/**", "**/testdata/**", "tests/corpus/**", "LICENSES/**"]
 
   # Third-party test corpora whose bidi controls are the test input, copied unchanged.
   - id: oss-no-bidi-controls
