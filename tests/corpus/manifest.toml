@@ -4564,7 +4564,7 @@ licence_file = "LICENSES/jc-MIT.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Fixture inputs for syslog, CEF, CSV, INI, HTTP headers and XML copied unchanged."
+changes = "Fixture inputs for syslog, CEF, CSV, INI, HTTP headers and XML, and parsed authorized_keys JSON, copied unchanged."
 
 [[source.file]]
 path = "tests/fixtures/generic/syslog-3164.out"
@@ -4776,6 +4776,13 @@ keep = "all"
 path = "tests/fixtures/generic/xml-nmap.xml"
 sha256 = "596e8b28d0285f9deabe2ecbc21c9ce286a2a8cfe31c8ee1eeae37aedbf12dca"
 tags = ["xml"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/fixtures/generic/authorized_keys--key-type-names.json"
+sha256 = "c24abe4d5b36306c784539cdb1593b8b942a12ba1a667154fcb1dbc5200fdf4c"
+tags = ["json"]
 unit = "file"
 keep = "all"
 

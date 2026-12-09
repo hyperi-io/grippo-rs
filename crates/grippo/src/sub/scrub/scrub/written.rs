@@ -42,6 +42,14 @@ pub(super) struct Held {
 }
 
 impl Written {
+    /// No tokens yet, and `held` left by exemptions.
+    pub fn holding(held: Vec<Held>) -> Self {
+        Self {
+            held,
+            ..Self::default()
+        }
+    }
+
     /// A token: input `from` replaced by output `to`.
     pub fn wrote(&mut self, from: Range<usize>, to: Range<usize>) {
         self.count += 1;
