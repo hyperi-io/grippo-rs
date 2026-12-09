@@ -17,13 +17,9 @@ import json
 import re
 import string
 
-from _extras import optional
 from grippo import Field, LiteralSet, Program, ProgramSet, Refusal, Scrubber, StrMatcher
-
-hypothesis = optional("hypothesis")
-st = optional("hypothesis.strategies")
-given = hypothesis.given
-settings = hypothesis.settings
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 # Text with astral and combining characters, where byte and `str` indices differ.
 TEXTS = st.text(
