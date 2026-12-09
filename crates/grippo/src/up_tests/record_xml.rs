@@ -261,6 +261,45 @@ mod scrub {
         let mut report = s.report();
         assert_eq!(masked(&s, Xml::new(doc), &mut report).len(), 0);
     }
+
+    /// Under a scope, a keyed element is read by its keyed name: its text is
+    /// masked where the scope names that key, and a secret as the key fails
+    /// the record closed where the scope covers it.
+    #[test]
+    fn a_keyed_element_is_scoped_by_its_keyed_name() {
+        // Made at run time, so the source holds nothing a scanner would flag.
+        let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
+        let tok = format!("ghp_{run}");
+        let rules = [crate::xml::Keyed::new("Event.EventData.Data", "Name")];
+        let gitleaks = crate::scrub::ScrubRules::gitleaks().unwrap();
+        let s = gitleaks.policy().only_fields(["Event.EventData.User"]);
+        let s = s.build().unwrap();
+        let doc = format!(
+            r#"<Event><EventData><Data Name="User">ok {tok}</Data><Data Name="Other">ok {tok}</Data></EventData></Event>"#
+        );
+        let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+        let mut report = s.report();
+        let from_xml = masked(&s, xml, &mut report);
+        let mut out = Vec::new();
+        xml.splice_text(&from_xml, &mut out).unwrap();
+        let scrubbed = Xml::new(&out).with_keyed(&rules);
+        assert_eq!(
+            read(scrubbed, &["Event", "EventData", "User"]),
+            Ok(Want::Str("ok [GITHUB_PAT_REDACTED]".to_owned()))
+        );
+        assert_eq!(
+            read(scrubbed, &["Event", "EventData", "Other"]),
+            Ok(Want::Str(format!("ok {tok}")))
+        );
+        let doc = format!(r#"<Event><EventData><Data Name="{tok}">1</Data></EventData></Event>"#);
+        let xml = Xml::new(doc.as_bytes()).with_keyed(&rules);
+        for (only, closed) in [("Event.EventData", true), ("Event.System", false)] {
+            let s = gitleaks.policy().only_fields([only]).build().unwrap();
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let got = s.scrub_record_with(xml, &mut scratch, &mut report, |_, _| {});
+            assert_eq!(got.is_err(), closed, "{only}");
+        }
+    }
 }
 
 /// A report's counts, in an order that doesn't depend on the walk's.

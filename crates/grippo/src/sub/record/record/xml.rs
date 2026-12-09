@@ -27,7 +27,7 @@ use std::ops::Range;
 
 use memchr::memchr3;
 
-use super::{Kind, Miss, Node, Reads, Record, Walk, Wanted};
+use super::{KeyPath as Path, Kind, Miss, Node, Reads, Record, Walk, Wanted};
 use crate::sub::record::xml::Keyed;
 use crate::sub::record::xml::paths::{
     Malformed, Passed, TagPart, ascii_label, attribute_special, close_tag, decode_attribute,
@@ -855,10 +855,10 @@ impl<'a> Walk<'a> for Xml<'a> {
     fn walk_named<F: FnMut(Node<'a, XmlAt>)>(
         self,
         visit: F,
-        names: &dyn Fn(super::Name<'_>),
+        names: &dyn Fn(super::Name<'_>, super::NameKeys<'_>),
     ) -> Result<(), Miss> {
-        let literal = |part: &[u8]| names(super::Name::Literal(part));
-        let context = |part: &[u8]| names(super::Name::Context(part));
+        let literal = |part: &[u8], path: Path<'_>| names(super::Name::Literal(part), Some(path));
+        let context = |part: &[u8], path: Path<'_>| names(super::Name::Context(part), Some(path));
         self.walk_names(visit, Some((&literal, &context)))
     }
 
@@ -920,8 +920,8 @@ impl<'a> Walk<'a> for Xml<'a> {
 }
 
 /// What [`scan`] hands a document's names to, and its namespace
-/// declarations' values, decoded.
-type Parts<'p> = (&'p dyn Fn(&[u8]), &'p dyn Fn(&[u8]));
+/// declarations' values, decoded, each with the path of the node it belongs to.
+type Parts<'p> = (&'p dyn Fn(&[u8], Path<'_>), &'p dyn Fn(&[u8], Path<'_>));
 
 /// One pass over the document `text`. The first, with no `visit`, checks it
 /// and records, for each element in the order they open, whether it has a
@@ -940,26 +940,23 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
         parts.map(|(_, values)| values),
     );
     let doc = text.as_bytes();
-    // Each open element: its name, and its slot in `parents`.
-    let mut open: Vec<(Range<usize>, usize)> = Vec::new();
-    // The open tag's attribute names, read in a list until there are
-    // `SCAN_ATTRIBUTES`, then in a set, so a repeat is found in linear time.
-    let mut names: Vec<&[u8]> = Vec::new();
-    let mut many: HashSet<&[u8]> = HashSet::new();
+    // Each open element: its name, its slot in `parents`, and its `<`.
+    let mut open: Vec<(Range<usize>, usize, usize)> = Vec::new();
+    let mut names = TagNames::default();
     let mut opened = 0;
     // Where the text beside a child element the walk is in began.
     let mut run: Option<usize> = None;
     let mut at = prolog(doc)?;
-    let bom = if doc.starts_with(b"\xEF\xBB\xBF") {
-        3
-    } else {
-        0
-    };
+    let bom = 3 * usize::from(doc.starts_with(b"\xEF\xBB\xBF"));
     outside(doc, bom, Some(bom), &mut visit, parts)?;
     loop {
         let lt = at;
         let qname = lt + 1..name_end(doc, lt + 1)?;
-        name_parts(parts, &doc[qname.clone()]);
+        let element = |visit: &mut dyn FnMut(&str)| {
+            keys_of(xml, text, &open, visit);
+            visit(&key_of(xml, text, &open, lt, qname.clone()));
+        };
+        name_parts(parts, &doc[qname.clone()], &element);
         let slot = opened;
         opened += 1;
         let mut part = qname.end;
@@ -967,33 +964,19 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
             match tag_part(doc, &mut part)? {
                 TagPart::Attribute(a) if visit.is_none() => {
                     let name = &doc[a.name];
-                    let seen = if names.len() < SCAN_ATTRIBUTES {
-                        let seen = names.contains(&name);
-                        names.push(name);
-                        seen
-                    } else {
-                        if many.is_empty() {
-                            many.extend(names.iter().copied());
-                        }
-                        !many.insert(name)
-                    };
-                    if seen {
+                    if names.repeats(name) {
                         return Err(Malformed);
                     }
-                    attribute_parts(doc, name, a.value, parts, declared)?;
+                    attribute_parts(doc, (name, a.value), parts, declared, &element)?;
                 }
                 TagPart::Attribute(_) => {}
                 TagPart::End { after, closed } => break (after, closed),
             }
         };
         names.clear();
-        // Clearing costs the set's capacity, so a tag after a wide one gets a new set.
-        if !many.is_empty() {
-            many = HashSet::new();
-        }
         match visit.as_deref_mut() {
             None => {
-                if let Some(&(_, parent)) = open.last() {
+                if let Some(&(_, parent, _)) = open.last() {
                     parents[parent] = true;
                 }
                 parents.push(false);
@@ -1005,7 +988,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                 } else {
                     Kind::Str
                 };
-                let above = open.iter().map(|(q, _)| local_name(&doc[q.clone()]));
+                let above = open.iter().map(|(q, ..)| local_name(&doc[q.clone()]));
                 let (key, named_by) = match xml.keyed_name(&above, lt)? {
                     Some((name, span)) => (name, Some(attribute_at(&span))),
                     None => (Cow::Borrowed(local(text, qname.clone())), None),
@@ -1036,12 +1019,12 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
             }
         }
         if !closed {
-            open.push((qname, slot));
+            open.push((qname, slot, lt));
         }
         at = content;
         // Content up to the next element's start, closing elements on the way.
         loop {
-            let Some((qname, slot)) = open.last().cloned() else {
+            let Some((qname, slot, _)) = open.last().cloned() else {
                 let end = outside(doc, at, None, &mut visit, parts)?;
                 return if end == doc.len() {
                     Ok(())
@@ -1077,7 +1060,11 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                 Some(b'!' | b'?') => {
                     let (after, cdata) = markup(doc, next)?;
                     reserved(doc, next, after, None)?;
-                    target_part(parts, doc, next, after);
+                    let pi = |visit: &mut dyn FnMut(&str)| {
+                        keys_of(xml, text, &open, visit);
+                        visit("#pi");
+                    };
+                    target_part(parts, doc, (next, after), &pi);
                     if cdata.is_none()
                         && let Some(visit) = visit.as_deref_mut()
                         && let Some((key, place)) = markup_text(doc, next, after)
@@ -1096,6 +1083,38 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
     }
 }
 
+/// An open tag's attribute names, read in a list until there are
+/// `SCAN_ATTRIBUTES`, then in a set, so a repeat is found in linear time.
+#[derive(Default)]
+struct TagNames<'d> {
+    few: Vec<&'d [u8]>,
+    many: HashSet<&'d [u8]>,
+}
+
+impl<'d> TagNames<'d> {
+    /// Adds `name`, and says whether the tag already held it.
+    fn repeats(&mut self, name: &'d [u8]) -> bool {
+        if self.few.len() < SCAN_ATTRIBUTES {
+            let seen = self.few.contains(&name);
+            self.few.push(name);
+            return seen;
+        }
+        if self.many.is_empty() {
+            self.many.extend(self.few.iter().copied());
+        }
+        !self.many.insert(name)
+    }
+
+    /// Empties the names for the next tag.
+    fn clear(&mut self) {
+        self.few.clear();
+        // Clearing costs the set's capacity, so a tag after a wide one gets a new set.
+        if !self.many.is_empty() {
+            self.many = HashSet::new();
+        }
+    }
+}
+
 /// Passes the white space, comments and processing instructions from `at`,
 /// visiting each comment and instruction that holds text at depth 0, and
 /// gives the offset of the first other byte, or the document's end. An XML
@@ -1106,7 +1125,7 @@ fn outside<'a, F: FnMut(Node<'a, XmlAt>)>(
     mut at: usize,
     declaration: Option<usize>,
     visit: &mut Option<&mut F>,
-    parts: Option<&dyn Fn(&[u8])>,
+    parts: Option<&dyn Fn(&[u8], Path<'_>)>,
 ) -> Result<usize, Malformed> {
     loop {
         while let Some(b' ' | b'\t' | b'\n' | b'\r') = doc.get(at) {
@@ -1118,7 +1137,9 @@ fn outside<'a, F: FnMut(Node<'a, XmlAt>)>(
         }
         let (after, _) = markup(doc, at)?;
         reserved(doc, at, after, declaration)?;
-        target_part(parts, doc, at, after);
+        target_part(parts, doc, (at, after), &|visit: &mut dyn FnMut(&str)| {
+            visit("#pi");
+        });
         if let Some(visit) = visit.as_deref_mut()
             && let Some((key, place)) = markup_text(doc, at, after)
         {
@@ -1140,25 +1161,30 @@ fn target(doc: &[u8], lt: usize, after: usize) -> Option<&[u8]> {
 }
 
 /// Hands `parts` the target of the processing instruction from `lt` to
-/// `after` whole, as a target is one name with no prefix.
-fn target_part(parts: Option<&dyn Fn(&[u8])>, doc: &[u8], lt: usize, after: usize) {
+/// `after` whole, as a target is one name with no prefix, at `path`.
+fn target_part(
+    parts: Option<&dyn Fn(&[u8], Path<'_>)>,
+    doc: &[u8],
+    (lt, after): (usize, usize),
+    path: Path<'_>,
+) {
     if let Some(parts) = parts
         && let Some(target) = target(doc, lt, after)
         && !target.is_empty()
     {
-        parts(target);
+        parts(target, path);
     }
 }
 
 /// Checks that the attribute `name` holds a value at `value` that decodes,
-/// and hands `parts` its name and `declared` a namespace declaration's value,
-/// decoded.
+/// and hands `parts` its name, at its `@` key below `element`, and
+/// `declared` a namespace declaration's value, decoded, at `element`.
 fn attribute_parts(
     doc: &[u8],
-    name: &[u8],
-    value: Range<usize>,
-    parts: Option<&dyn Fn(&[u8])>,
-    declared: Option<&dyn Fn(&[u8])>,
+    (name, value): (&[u8], Range<usize>),
+    parts: Option<&dyn Fn(&[u8], Path<'_>)>,
+    declared: Option<&dyn Fn(&[u8], Path<'_>)>,
+    element: Path<'_>,
 ) -> Result<(), Malformed> {
     let declared = declared.filter(|_| declaration(name));
     let mut decoded = Vec::new();
@@ -1168,24 +1194,61 @@ fn attribute_parts(
         }
     })
     .map_err(|_| Malformed)?;
-    name_parts(parts, name);
+    let attribute = |visit: &mut dyn FnMut(&str)| {
+        element(visit);
+        visit(&format!("@{}", String::from_utf8_lossy(local_name(name))));
+    };
+    name_parts(parts, name, &attribute);
     if let Some(declared) = declared {
-        declared(&decoded);
+        declared(&decoded, element);
     }
     Ok(())
 }
 
 /// Hands `parts` `qname` whole and, when it holds a `:`, each part split at
-/// it, so a rule reads the prefix and the local name together and apart.
-fn name_parts(parts: Option<&dyn Fn(&[u8])>, qname: &[u8]) {
+/// it, so a rule reads the prefix and the local name together and apart,
+/// each at `path`.
+fn name_parts(parts: Option<&dyn Fn(&[u8], Path<'_>)>, qname: &[u8], path: Path<'_>) {
     if let Some(parts) = parts {
-        parts(qname);
+        parts(qname, path);
         if qname.contains(&b':') {
             qname
                 .split(|&b| b == b':')
                 .filter(|p| !p.is_empty())
-                .for_each(parts);
+                .for_each(|part| parts(part, path));
         }
+    }
+}
+
+/// Visits the key of each element in `open`, root first, as [`key_of`] reads it.
+fn keys_of(
+    xml: Xml<'_>,
+    text: &str,
+    open: &[(Range<usize>, usize, usize)],
+    visit: &mut dyn FnMut(&str),
+) {
+    for (i, (qname, _, lt)) in open.iter().enumerate() {
+        visit(&key_of(xml, text, &open[..i], *lt, qname.clone()));
+    }
+}
+
+/// The key of the element at `lt` named `qname`, below the elements `above`:
+/// the name a keyed rule gives it, else its local name. Read only when a
+/// name's path is, so an unscoped scrub reads no keyed rule here. A keyed
+/// name that doesn't read is the walk's pass to refuse.
+fn key_of<'a>(
+    xml: Xml<'a>,
+    text: &'a str,
+    above: &[(Range<usize>, usize, usize)],
+    lt: usize,
+    qname: Range<usize>,
+) -> Cow<'a, str> {
+    let names = above
+        .iter()
+        .map(|(q, ..)| local_name(&xml.bytes[q.clone()]));
+    match xml.keyed_name(&names, lt) {
+        Ok(Some((name, _))) => name,
+        _ => Cow::Borrowed(local(text, qname)),
     }
 }
 

@@ -304,6 +304,15 @@ pub enum Name<'n> {
     Context(&'n [u8]),
 }
 
+/// Visits the keys of a node's path, root first, as a walk's nodes are keyed.
+#[doc(hidden)]
+pub type KeyPath<'k> = &'k dyn Fn(&mut dyn FnMut(&str));
+
+/// The [`KeyPath`] of the value a [`Name`] belongs to: a scrub reads the name
+/// where it reads that value. `None` where the walk can't place the name.
+#[doc(hidden)]
+pub type NameKeys<'k> = Option<KeyPath<'k>>;
+
 /// One value a walk reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -393,12 +402,13 @@ pub trait Walk<'a>: Record<'a> {
     /// processing instruction's target, as [`Name::Literal`], and a field's
     /// name as [`Name::Path`]. An XML namespace declaration's value, which
     /// is no node, goes as [`Name::Context`]. A JSON object's key is its
-    /// node's, at [`Node::key_at`].
+    /// node's, at [`Node::key_at`]. Each name comes with the path of the
+    /// value it belongs to, [`NameKeys`].
     #[doc(hidden)]
     fn walk_named<F: FnMut(Node<'a, Self::At>)>(
         self,
         visit: F,
-        _names: &dyn Fn(Name<'_>),
+        _names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> Result<(), Miss> {
         self.walk(visit)
     }

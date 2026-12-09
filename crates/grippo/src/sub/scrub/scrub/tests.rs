@@ -5589,6 +5589,16 @@ fn a_scope_scrubs_one_layer() {
             0,
         ),
         (xml, doc, &["nope"], &[], doc, 0, 0),
+        // An element named with PII outside the scope is no name to read.
+        (
+            xml,
+            r#"{"doc":"<e><GB82WEST12345698765432>1</GB82WEST12345698765432><n>alice@example.com</n></e>"}"#,
+            &["doc.e.n"],
+            &[],
+            r#"{"doc":"<e><GB82WEST12345698765432>1</GB82WEST12345698765432><n>[EMAIL_REDACTED]</n></e>"}"#,
+            0,
+            1,
+        ),
         (
             kv,
             &plain,
@@ -7565,7 +7575,7 @@ mod names {
         let (url_masked, url_rows) = masked(&s, url);
         assert!(!url_masked.contains("s3cret"), "{url_masked}");
         let email = rows(&[("email", "Pii Redacted 1")]);
-        let cases: [(Value, Value, Vec<(String, String)>); 6] = [
+        let cases: [(Value, Value, Vec<(String, String)>); 7] = [
             (
                 json!({"alice@example.com": {"ms": 3}}),
                 json!({"[EMAIL_REDACTED]": {"ms": 3}}),
@@ -7581,6 +7591,12 @@ mod names {
             (
                 json!({"password": {"alice@example.com": 1}}),
                 json!({"password": MASK}),
+                rows(&[(FIELD_RULE, "Field Redacted 1")]),
+            ),
+            // Keys there that would read alike collide with nothing.
+            (
+                json!({"password": {"alice@example.com": 1, "bob@example.org": 2}, "n": "x"}),
+                json!({"password": MASK, "n": "x"}),
                 rows(&[(FIELD_RULE, "Field Redacted 1")]),
             ),
             (
@@ -7772,7 +7788,7 @@ mod names {
         assert!(report.is_empty());
 
         // A value is scrubbed under its field's name as written, so an
-        // exception naming it holds, and the name is masked after.
+        // exception naming it holds, and the name under it is left too.
         let excepting = ScrubRules::new(&RuleConfig::default())
             .and_then(|rules| {
                 let path = r#"["alice@example.com"]"#;
@@ -7786,9 +7802,9 @@ mod names {
             FieldValue::borrowed(held, Hint::Text),
         );
         report.clear();
-        assert!(excepting.scrub_fields_with(&mut kept, &mut scratch, &mut report));
+        assert!(!excepting.scrub_fields_with(&mut kept, &mut scratch, &mut report));
         let got = super::field_pairs(&kept)[0];
-        assert_eq!(got, (r#"["[EMAIL_REDACTED]"]"#, &held[..]));
+        assert_eq!(got, (r#"["alice@example.com"]"#, &held[..]));
         assert_eq!(report.count(FIELD_RULE, FindKind::ExceptedField), 1);
 
         let mut two = Fields::new();
@@ -8049,5 +8065,96 @@ mod names {
         assert!(fields.iter().any(|(n, _)| n.contains("alice@example.com")));
         let (out, closed, _) = run("kv", line);
         assert!(closed > 0 && !out.contains('@'), "{out}");
+    }
+
+    /// A name is read only where its value is. Outside the scope or under an
+    /// exception, a token as a JSON key, a field's key or an XML name stays
+    /// and fails nothing. Inside the scope it fails the record closed, and a
+    /// `Value` has the key renamed to the mask.
+    #[test]
+    fn a_name_is_read_where_its_value_is() {
+        // Made at run time, so the source holds nothing a scanner would flag.
+        let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
+        let tok = format!("ghp_{run}");
+        let key = tok.as_str();
+        let (msg, masked) = (format!("ok {tok}"), "ok [GITHUB_PAT_REDACTED]");
+        let below = format!("r.headers.{tok}");
+        let excepted = [below.as_str(), &format!("r.headers.@{tok}")];
+        let input = json!({"r": {"msg": msg, "headers": {key: "1"}}});
+        let doc =
+            format!(r#"<r><msg>{msg}</msg><headers {tok}="1"><{tok}>1</{tok}></headers></r>"#);
+        let rules = ScrubRules::gitleaks().unwrap();
+        // Scope, exceptions, and whether they read the token's names.
+        let cases: [(&[&str], &[&str], bool); 3] = [
+            (&["r.msg"], &[], false),
+            (&[], &excepted, false),
+            (&["r.headers"], &[], true),
+        ];
+        for (only, except, read) in cases {
+            let name = format!("only {only:?} except {except:?}");
+            let s = rules.policy().only_fields(only).except_fields(except);
+            let s = s.build().unwrap();
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let mut fields = Fields::new();
+            fields.field("r.msg", FieldValue::borrowed(msg.as_bytes(), Hint::Text));
+            fields.field(&below, FieldValue::borrowed(b"1", Hint::Text));
+            let json = input.to_string();
+            let out = s.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+            let json_out = String::from_utf8(out.unwrap()).unwrap();
+            let json_closed = report.count(FIELD_RULE, FindKind::Malformed);
+            report.clear();
+            assert!(s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
+            let fields_closed = report.count(FIELD_RULE, FindKind::Malformed);
+            report.clear();
+            let out = s.scrub_xml_with(doc.as_bytes(), &mut scratch, &mut report);
+            let xml_out = String::from_utf8(out.unwrap()).unwrap();
+            let xml_closed = report.count(FIELD_RULE, FindKind::Malformed);
+            report.clear();
+            let mut value = input.clone();
+            assert!(s.scrub_value_with(&mut value, &mut scratch, &mut report));
+            let value_closed = report.count(FIELD_RULE, FindKind::Malformed);
+            if read {
+                assert!(
+                    json_closed > 0 && !json_out.contains(key),
+                    "{name}: {json_out}"
+                );
+                assert!(fields_closed > 0, "{name}");
+                assert!(
+                    super::field_pairs(&fields)
+                        .iter()
+                        .all(|(n, _)| !n.contains(key))
+                );
+                assert!(
+                    xml_closed > 0 && !xml_out.contains(key),
+                    "{name}: {xml_out}"
+                );
+                // The message sits outside the scope, so the token there stays.
+                assert_eq!(value["r"]["msg"], json!(msg), "{name}");
+                let headers = value["r"]["headers"].as_object().unwrap();
+                let keys: Vec<&str> = headers.keys().map(String::as_str).collect();
+                assert_eq!((keys, value_closed), (vec![MASK], 1), "{name}");
+                continue;
+            }
+            let want = json!({"r": {"msg": masked, "headers": {key: "1"}}});
+            assert_eq!(
+                serde_json::from_str::<Value>(&json_out).unwrap(),
+                want,
+                "{name}"
+            );
+            assert_eq!((value, value_closed), (want, 0), "{name}");
+            assert_eq!(json_closed + fields_closed + xml_closed, 0, "{name}");
+            let pairs = super::field_pairs(&fields);
+            let want: [(&str, &[u8]); 2] = [("r.msg", masked.as_bytes()), (&below, b"1")];
+            assert_eq!(pairs, want, "{name}");
+            assert_eq!(xml_out, doc.replace(&msg, masked), "{name}");
+        }
+        // Scoped, keys alike below a value masked whole still collide with nothing.
+        let scoped = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| rules.policy().only_fields(["password", "n"]).build())
+            .unwrap();
+        let input = json!({"password": {"alice@example.com": 1, "bob@example.org": 2}, "n": "x"});
+        let (got, got_rows) = scrubbed_three_ways(&scoped, &input);
+        assert_eq!(got, json!({"password": MASK, "n": "x"}));
+        assert_eq!(got_rows, rows(&[(FIELD_RULE, "Field Redacted 1")]));
     }
 }

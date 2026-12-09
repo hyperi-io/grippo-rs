@@ -36,7 +36,7 @@ use crate::sub::record::parse::{FieldBuffers, Fields, Parsed, Parser, Resolve, R
 use crate::sub::record::path::keys;
 
 use super::fields::json_unread;
-use super::{FieldsAt, Json, Kind, Miss, Node, Record, Walk};
+use super::{FieldsAt, Json, KeyPath, Kind, Miss, Name, NameKeys, Node, Record, Walk};
 #[cfg(feature = "xml")]
 use super::{Xml, XmlAt};
 
@@ -611,7 +611,7 @@ impl<'a> Walk<'a> for Source<'a> {
     fn walk_named<F: FnMut(Node<'a, SourceAt<'a>>)>(
         self,
         mut visit: F,
-        names: &dyn Fn(crate::sub::record::record::Name<'_>),
+        names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> Result<(), Miss> {
         match self.0 {
             Src::Json(r) => {
@@ -1056,14 +1056,14 @@ where
     /// So is a list or object whose bytes don't hold all of it, an element
     /// with text beside a child or two attributes of one local name.
     fn walk<F: FnMut(Node<'a, Self::At>)>(self, visit: F) -> Result<(), Miss> {
-        self.walk_named(visit, &|_| {})
+        self.walk_named(visit, &|_, _| {})
     }
 
     /// Each layer the walk reads hands on its own names.
     fn walk_named<F: FnMut(Node<'a, Self::At>)>(
         self,
         mut visit: F,
-        names: &dyn Fn(crate::sub::record::record::Name<'_>),
+        names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> Result<(), Miss> {
         if self.torn {
             return Err(Miss::Malformed);
@@ -1190,7 +1190,7 @@ where
         offset: usize,
         wrap: impl Fn(S::At) -> Place<'a, R::At>,
         visit: &mut Visit<'_, 'a, R::At>,
-        names: &dyn Fn(crate::sub::record::record::Name<'_>),
+        names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> Result<(), Miss>
     where
         S::At: PartialEq,
@@ -1217,7 +1217,13 @@ where
                     let key = layer.mount.first().cloned().map(Cow::Owned);
                     let root = root_node(k + 1, offset, key, false, None);
                     let mut push = |n| body_nodes.push(n);
-                    self.walk_inner(k + 1, offset + 1, root, &mut push, names)
+                    let prefix = |visit: &mut dyn FnMut(&str)| {
+                        layer.mount.first().into_iter().for_each(|key| visit(key));
+                    };
+                    let inner = |name: Name<'_>, keys: NameKeys<'_>| {
+                        name_under(names, &prefix, name, keys);
+                    };
+                    self.walk_inner(k + 1, offset + 1, root, &mut push, &inner)
                 };
                 self.opened(k).and_then(|o| o.body).filter(|_| walked)
             }
@@ -1292,7 +1298,13 @@ where
                     let key = node.key.clone();
                     let depth = offset + node.depth;
                     let root = root_node(k + 1, depth, key, node.key_is_value, key_at);
-                    if self.walk_inner(k + 1, offset + node.depth + 1, root, visit, names) {
+                    let prefix = |visit: &mut dyn FnMut(&str)| {
+                        path.iter().flatten().for_each(|key| visit(key));
+                    };
+                    let inner = |name: Name<'_>, keys: NameKeys<'_>| {
+                        name_under(names, &prefix, name, keys);
+                    };
+                    if self.walk_inner(k + 1, offset + node.depth + 1, root, visit, &inner) {
                         // A list's or object's bytes hold all below it, but an
                         // element's text leaves out its attributes, walked on here.
                         if matches!(node.kind, Kind::Map | Kind::List) {
@@ -1334,7 +1346,7 @@ where
         offset: usize,
         opened: Opened<'a>,
         visit: &mut Visit<'_, 'a, R::At>,
-        names: &dyn Fn(crate::sub::record::record::Name<'_>),
+        names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> bool {
         // A layer that isn't whole was marked unread when it opened.
         if opened.torn {
@@ -1358,7 +1370,7 @@ where
         offset: usize,
         root: Node<'a, LayeredAt<'a, R::At>>,
         visit: &mut Visit<'_, 'a, R::At>,
-        names: &dyn Fn(crate::sub::record::record::Name<'_>),
+        names: &dyn Fn(Name<'_>, NameKeys<'_>),
     ) -> bool {
         // A layer that isn't whole was marked unread when it opened.
         let Some(opened) = self.opened(j).filter(|o| !o.torn) else {
@@ -1385,6 +1397,24 @@ where
             (Err(_), Some(_)) => false,
         }
     }
+}
+
+/// Hands `names` the name `name` of a layer read from the value at `prefix`,
+/// its path that value's keys before its own.
+fn name_under(
+    names: &dyn Fn(Name<'_>, NameKeys<'_>),
+    prefix: KeyPath<'_>,
+    name: Name<'_>,
+    keys: NameKeys<'_>,
+) {
+    let Some(keys) = keys else {
+        return names(name, None);
+    };
+    let full = |visit: &mut dyn FnMut(&str)| {
+        prefix(visit);
+        keys(visit);
+    };
+    names(name, Some(&full));
 }
 
 /// The node for layer `j`'s whole record, under `key`, with whether that key

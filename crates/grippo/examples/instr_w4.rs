@@ -13,6 +13,7 @@
 //! - `filters`: twelve CEL `when` filters as one `ProgramSet` over the XML record.
 //! - `mask`: a scrubber with one rule, masking the host name, in place.
 //! - `scrub`: `Scrubber::gitleaks()`, every default rule and layer, in place.
+//! - `scoped`: the defaults scoped to `Event.EventData`, in place.
 //! - `all`: filters, then the mask, then the defaults.
 //!
 //! Run `instr_w4 all 200000` under `perf stat -e instructions:u`, or
@@ -32,7 +33,7 @@ use std::process::ExitCode;
 
 use grippo::expr::{Options, ProgramSet};
 use grippo::record::Xml;
-use grippo::scrub::{RuleConfig, Scrubber, XmlBytes};
+use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
 use instr::{Arm, Iteration};
 
 const FILTERS: [&str; 12] = [
@@ -76,7 +77,15 @@ fn arm(name: &'static str) -> Arm {
         });
         let mask = matches!(name, "mask" | "all")
             .then(|| Scrubber::new(&RuleConfig::from_toml(MASK).unwrap()).unwrap());
-        let defaults = matches!(name, "scrub" | "all").then(|| Scrubber::gitleaks().unwrap());
+        let defaults = match name {
+            "scrub" | "all" => Some(Scrubber::gitleaks().unwrap()),
+            "scoped" => {
+                let rules = ScrubRules::gitleaks().unwrap();
+                let policy = rules.policy().only_fields(["Event.EventData"]);
+                Some(policy.build().unwrap())
+            }
+            _ => None,
+        };
         let mut mask_kept = mask.as_ref().map(|s| (s.scratch(), s.report()));
         let mut kept = defaults.as_ref().map(|s| (s.scratch(), s.report()));
         let mut buffer = XmlBytes(Vec::with_capacity(4096));
@@ -105,7 +114,7 @@ fn arm(name: &'static str) -> Arm {
 }
 
 fn main() -> ExitCode {
-    let arms: Vec<Arm> = ["copy", "filters", "mask", "scrub", "all"]
+    let arms: Vec<Arm> = ["copy", "filters", "mask", "scrub", "scoped", "all"]
         .into_iter()
         .map(arm)
         .collect();

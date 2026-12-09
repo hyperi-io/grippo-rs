@@ -119,6 +119,11 @@ impl<'a, P> Event<'a, P> {
         self
     }
 
+    /// The value's key, `None` for a list's item.
+    pub(super) fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
     /// The value's key when it is a value the record holds.
     pub(super) fn valued_key(&self) -> Option<&str> {
         self.key.as_deref().filter(|_| self.key_is_value)
@@ -288,7 +293,7 @@ impl Scrubber {
     /// read: `Malformed` when one can't, when a key the edits leave holds a
     /// secret, or when two keys of one object would read the same that didn't
     /// before. A key below a list or object replaced whole goes with it,
-    /// unread.
+    /// unread, and so does one the scope or an exception leaves unread.
     pub(super) fn scrub_events<'a, P: Copy>(
         &self,
         events: &mut [Event<'a, P>],
@@ -326,7 +331,8 @@ impl Scrubber {
         scratch.stack = stack;
         scratch.path = recycle(path);
         done?;
-        let left = surviving(events, &edits);
+        let left = surviving(events, edits.iter().map(|(j, ..)| *j));
+        let left = self.names_left(events, left);
         if self.keys_hold_secret(events, &left, scratch) {
             return Err(Malformed);
         }
@@ -433,9 +439,9 @@ impl Scrubber {
     }
 
     /// Each key of the events `left` a write-back can replace that the text
-    /// or PII layers change, by event, with its new text. Every key is read,
-    /// out of scope or excepted too. `Malformed` when two keys of one object
-    /// would read the same that didn't before, as one would hide the other.
+    /// or PII layers change, by event, with its new text. `Malformed` when
+    /// two keys of one object would read the same that didn't before, as one
+    /// would hide the other, a key left unread among them.
     fn key_edits<P: Copy>(
         &self,
         events: &[Event<'_, P>],
@@ -456,6 +462,46 @@ impl Scrubber {
             return Err(Malformed);
         }
         Ok(keys)
+    }
+
+    /// Of the events `left`, those whose key is read as a name.
+    #[inline]
+    pub(super) fn names_left<P>(&self, events: &[Event<'_, P>], left: Vec<usize>) -> Vec<usize> {
+        if self.names_scoped() {
+            return self.names_left_scoped(events, left);
+        }
+        left
+    }
+
+    /// [`Scrubber::names_left`] under a scope or an exception.
+    #[cold]
+    #[inline(never)]
+    fn names_left_scoped<P>(&self, events: &[Event<'_, P>], left: Vec<usize>) -> Vec<usize> {
+        match self.events_read(events) {
+            Some(read) => left.into_iter().filter(|&i| read[i]).collect(),
+            None => left,
+        }
+    }
+
+    /// Whether each event's key is read as a name, by
+    /// [`Scrubber::reads_name`] on its path. `None` when every key is: no
+    /// scope and no exception.
+    pub(super) fn events_read<P>(&self, events: &[Event<'_, P>]) -> Option<Vec<bool>> {
+        if !self.names_scoped() {
+            return None;
+        }
+        let mut read = vec![false; events.len()];
+        let (mut lens, mut path): (Vec<usize>, Vec<&str>) = (Vec::new(), Vec::new());
+        for (e, read) in events.iter().zip(&mut read) {
+            lens.truncate(e.depth);
+            path.truncate(lens.last().copied().unwrap_or(0));
+            if let Some(key) = e.key.as_deref() {
+                path.push(key);
+                *read = self.reads_name(&path);
+            }
+            lens.push(path.len());
+        }
+        Some(read)
     }
 
     /// [`Scrubber::scrub_events`] once `events` are linked and their pairs
@@ -1377,12 +1423,13 @@ fn link<P>(events: &mut [Event<'_, P>], open: &mut Vec<usize>) {
     }
 }
 
-/// The index of each event the edits leave: a list or object `replaced` whole
-/// stays, its key with it, and its members go.
-fn surviving<P>(events: &[Event<'_, P>], replaced: &[(usize, P, Vec<u8>)]) -> Vec<usize> {
+/// The index of each event the edits leave: a list or object `replaced` whole,
+/// by event in order, stays, its key with it, and its members go.
+pub(super) fn surviving<P>(
+    events: &[Event<'_, P>],
+    replaced: impl Iterator<Item = usize>,
+) -> Vec<usize> {
     let mut whole = replaced
-        .iter()
-        .map(|(j, ..)| *j)
         .filter(|&j| matches!(events[j].kind, ValueKind::List | ValueKind::Map))
         .peekable();
     let mut left = Vec::with_capacity(events.len());

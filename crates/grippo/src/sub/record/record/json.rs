@@ -335,7 +335,7 @@ impl<'a> Walk<'a> for Json<'a> {
     fn walk_named<F: FnMut(Node<'a, &'a str>)>(
         self,
         visit: F,
-        _names: &dyn Fn(super::Name<'_>),
+        _names: &dyn Fn(super::Name<'_>, super::NameKeys<'_>),
     ) -> Result<(), Miss> {
         self.walk(visit)
     }
