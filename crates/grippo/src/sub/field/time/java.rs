@@ -10,7 +10,8 @@
 //!
 //! A pattern is translated when it is built into one step per letter or
 //! literal. A step reads the text the way jiff's strtime reads the directive
-//! for that letter, and the rest are pieces strtime has no directive for: a
+//! for that letter, except `yy`, which reads 2000 to 2099 as java.time does.
+//! The rest are pieces strtime has no directive for: a
 //! zone name or an offset that may be `Z`, digits read and dropped, and `n`'s
 //! nanosecond count. jiff then resolves the date and time. An optional section
 //! `[...]` is tried where it stands and skipped when the rest of the text
@@ -314,7 +315,7 @@ enum Step {
     Era,
     /// `%Y`: a sign, then up to 4 digits.
     Year,
-    /// `%y`: 69 to 99 are 19xx.
+    /// `yy`: 2000 to 2099, java.time's two-digit year with base 2000.
     Year2,
     Month,
     MonthAbbrev,
@@ -555,11 +556,7 @@ impl<'i> Path<'i> {
             }
             Step::Year2 => {
                 let (n, used) = number(rest, 2)?;
-                f.year = Some(Unit::Year.bound(
-                    if n <= 68 { n + 2000 } else { n + 1900 },
-                    1969,
-                    2068,
-                )?);
+                f.year = Some(Unit::Year.bound(n + 2000, 2000, 2099)?);
                 used
             }
             Step::Month => {
@@ -936,7 +933,8 @@ fn zone_id_len(b: &[u8]) -> usize {
 }
 
 /// `+HH`, `+HHMM`, `+HH:MM`, and seconds after either, as an offset and its
-/// length. Java's offsets stop at 18 hours either way.
+/// length. Java's offsets stop at 18 hours either way, and minutes and
+/// seconds at 59.
 fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
     let neg = *b.first()? == b'-';
     let two = |at: usize| (run(b, at) >= 2).then(|| num(&b[at..at + 2]));
@@ -949,6 +947,9 @@ fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
             end
         };
         let Some(v) = two(at) else { break };
+        if v > 59 {
+            return None;
+        }
         secs += v * unit;
         end = at + 2;
     }

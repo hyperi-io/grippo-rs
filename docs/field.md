@@ -138,7 +138,7 @@ A label is 16 hex digits of seconds and 8 of nanoseconds, with or without the `@
 
 | Letters | Reads |
 | --- | --- |
-| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits, so `23` fails and falls through to a `yy` format. `yy` reads 69 to 99 as 19xx |
+| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits, so `23` fails and falls through to a `yy` format. `yy` reads 2000 to 2099, as java.time's base 2000 does |
 | `M`, `MM`, `MMM`, `MMMM`, and `L` the same | The month as digits, `Nov` or `November` |
 | `d`, `dd`, `D` | The day of the month, or of the year |
 | `E` to `EEE`, `EEEE` | `Mon` or `Monday`, read and ignored: the date comes from the numbers |
@@ -147,7 +147,7 @@ A label is 16 hex digits of seconds and 8 of nanoseconds, with or without the `@
 | `m`, `s` | The minute and second |
 | `S` to `SSSSSSSSS` | Fraction digits. Any count reads, so `.SSS` takes `.25`. `StrptimeDialect::JavaStrict` reads exactly as many as there are letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500` |
 | `n`, `N` | Nanoseconds as a count: `.9196243` is 9,196,243 ns |
-| `X`, `x`, `Z` | A numeric offset up to 18 hours: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero |
+| `X`, `x`, `Z` | A numeric offset up to 18 hours, its minutes and seconds up to 59: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero |
 | `z`, `v`, `VV`, `ZZZZ` | A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA id, or an offset |
 | `G` | The era, `AD` or `BC`, where `BC` counts the year back from year 0 |
 | `Y` | A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January, as Java resolves it. Joda's `YYYY` was the year, so write `yyyy` |
