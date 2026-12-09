@@ -22,8 +22,8 @@ use super::prefix::Prefixes;
 use super::report::RuleMeta;
 use super::rule::{self, Allow, Rule};
 use super::{
-    FIELD_RULE, Layer, Layers, PII_RULES, Report, RuleId, RuleList, ScrubError, ScrubScratch,
-    SkipReason, SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
+    FIELD_RULE, Layer, Layers, Report, RuleId, RuleList, ScrubError, ScrubScratch, SkipReason,
+    SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
 };
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
 
@@ -96,6 +96,7 @@ impl ScrubRules {
             layers: Layers::ALL,
             only_rules: None,
             without: Vec::new(),
+            regions: Vec::new(),
         }
     }
 
@@ -195,10 +196,12 @@ impl ScrubRules {
         Report::new(Arc::clone(&self.0.meta), self.0.id)
     }
 
-    /// `true` when `id` is a config rule, a [`PII_RULES`] id or
+    /// `true` when `id` is a config rule, a PII check, a region's too, or
     /// [`FIELD_RULE`], built or not.
     pub(super) fn knows(&self, id: &str) -> bool {
-        self.0.config_ids.iter().any(|c| &**c == id) || PII_RULES.contains(&id) || id == FIELD_RULE
+        self.0.config_ids.iter().any(|c| &**c == id)
+            || pii::ROWS.iter().any(|row| row.id == id)
+            || id == FIELD_RULE
     }
 }
 
@@ -212,6 +215,7 @@ pub struct ScrubRulesBuilder {
     layers: Layers,
     only_rules: Option<Vec<String>>,
     without: Vec<String>,
+    regions: Vec<String>,
 }
 
 impl ScrubRulesBuilder {
@@ -251,7 +255,7 @@ impl ScrubRulesBuilder {
         self
     }
 
-    /// Leave these rules out by id: a config rule, one of [`PII_RULES`], or
+    /// Leave these rules out by id: a config rule, a PII check, or
     /// [`FIELD_RULE`], which drops the field and text layers. A rule left out
     /// is never evaluated and never counted.
     pub fn without_rules<I, S>(mut self, ids: I) -> Self
@@ -260,6 +264,18 @@ impl ScrubRulesBuilder {
         S: Into<String>,
     {
         self.without.extend(ids.into_iter().map(Into::into));
+        self
+    }
+
+    /// Add the PII checks of these regions, such as `au` for the ABN, ACN,
+    /// Medicare and TFN checks, beside those of the config's `pii.regions`.
+    /// Only the default checks run when neither names one.
+    pub fn regions<I, S>(mut self, regions: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.regions.extend(regions.into_iter().map(Into::into));
         self
     }
 
@@ -292,12 +308,24 @@ impl ScrubRulesBuilder {
     ///
     /// # Errors
     ///
-    /// [`ScrubError::UnknownRules`] naming each id in `only_rules` or
+    /// [`ScrubError::UnknownRegion`] for a region no PII check names, here or
+    /// in the config's `pii.regions`, and [`ScrubError::UnknownRules`] naming each id in `only_rules` or
     /// `without_rules` that no rule has. A rule the layers or [`Self::keep`]
     /// leave out is still known. [`ScrubError`] too when the global allowlist
     /// or the keyword set doesn't build, or under [`Strictness::Strict`] when
     /// a rule can't run.
-    pub fn build(self, config: &RuleConfig) -> Result<ScrubRules, ScrubError> {
+    pub fn build(mut self, config: &RuleConfig) -> Result<ScrubRules, ScrubError> {
+        self.regions.extend(config.pii.regions.iter().cloned());
+        if let Some(region) = self
+            .regions
+            .iter()
+            .find(|r| !pii::regions().any(|k| k == *r))
+        {
+            return Err(ScrubError::UnknownRegion {
+                region: region.clone(),
+                known: pii::regions().collect::<Vec<&str>>().join(", "),
+            });
+        }
         let unknown = self.unknown_rules(config);
         if !unknown.is_empty() {
             return Err(ScrubError::UnknownRules { unknown });
@@ -386,13 +414,13 @@ impl ScrubRulesBuilder {
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Field));
         meta.push(RuleMeta::new(FIELD_RULE, Layer::Text));
         let mut pii = if layers.runs(Layer::Pii) {
-            pii::defaults().map_err(|source| ScrubError::Builtin { source })?
+            pii::defaults(&self.regions).map_err(|source| ScrubError::Builtin { source })?
         } else {
             Vec::new()
         };
-        pii.retain(|p| !out(p.id));
-        let pii_gate = pii::Gate::new(&pii).map_err(|source| ScrubError::Builtin { source })?;
-        meta.extend(pii.iter().map(|p| RuleMeta::new(p.id, Layer::Pii)));
+        pii.retain(|p| !out(p.id()));
+        let pii_gate = pii::Gate::new(&pii)?;
+        meta.extend(pii.iter().map(|p| RuleMeta::new(p.id(), Layer::Pii)));
         let name_words = name_words
             .iter()
             .all(|w| w.is_ascii())

@@ -1993,7 +1993,8 @@ fn a_rule_is_left_out_by_id_in_any_layer() {
     );
 }
 
-/// The shipped config's ids, `PII_RULES` and `FIELD_RULE` go in every list.
+/// The shipped config's ids, every PII check's (a region's included) and
+/// `FIELD_RULE` go in every list.
 #[test]
 fn every_known_id_is_accepted_by_each_list() {
     let config = RuleConfig::from_toml(GITLEAKS).unwrap();
@@ -2004,7 +2005,8 @@ fn every_known_id_is_accepted_by_each_list() {
         .map(|r| r.id)
         .collect();
     assert_eq!(secret.len(), 222);
-    assert_eq!(known.len(), secret.len() + PII_RULES.len() + 2);
+    assert_eq!(known.len(), secret.len() + super::pii::ROWS.len() + 2);
+    assert!(known.iter().any(|r| r.id == "au-tfn"));
     assert!(known.contains(&RuleId {
         id: FIELD_RULE,
         layer: Layer::Field
@@ -2741,12 +2743,13 @@ fn a_redaction_leaves_invalid_bytes_outside_the_value_as_they_were() {
     assert!(out.starts_with(b"password=[CREDENTIAL_FIELD_REDACTED] "));
 }
 
-/// A card, grouped or after a card word, written with the digits and spaces
-/// of other scripts is found through the whole scrubber, gate and all.
+/// A card and an AU id written with the digits and spaces of other scripts
+/// are found through the whole scrubber, gate and all.
 #[test]
 fn pii_in_other_digits_and_spaces_is_found_end_to_end() {
     let s = ScrubRules::builder()
         .layers(Layers::PII)
+        .regions(["au"])
         .build(&RuleConfig::default())
         .and_then(|rules| rules.policy().build())
         .unwrap();
@@ -2764,6 +2767,10 @@ fn pii_in_other_digits_and_spaces_is_found_end_to_end() {
             for (text, token) in [
                 ("card 4111 1111 1111 1111 end", "[CREDIT_CARD_REDACTED]"),
                 ("pan 4111111111111111 end", "[CREDIT_CARD_REDACTED]"),
+                ("tfn 123 456 782 end", "[AU_TFN_REDACTED]"),
+                ("abn 53 004 085 616 end", "[AU_ABN_REDACTED]"),
+                ("acn 004 085 616 end", "[AU_ACN_REDACTED]"),
+                ("medicare 2428 77813 2 end", "[AU_MEDICARE_REDACTED]"),
             ] {
                 let written = script(text);
                 let (out, _) = scrub(&s, &written);
@@ -3658,6 +3665,185 @@ fn a_kind_anchors_the_same_from_every_source() {
             )],
         ),
     ]);
+}
+
+/// With `au` on, an AU number's kind, a pair's name, a flag and a key each
+/// anchor its check, a kind of several words included, in either key order,
+/// as do words split apart as `TFNo` and `medi_care` are, and a value under
+/// no AU word or inside a longer word is left. With no region nothing AU
+/// masks.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn au_kinds_pairs_flags_and_keys_anchor_with_the_region_on() {
+    let pii_only = |regions: &[&str]| {
+        ScrubRules::builder()
+            .layers(Layers::PII)
+            .regions(regions.iter().copied())
+            .build(&RuleConfig::default())
+            .and_then(|rules| rules.policy().build())
+            .unwrap()
+    };
+    let (tfn, abn) = ("[AU_TFN_REDACTED]", "[AU_ABN_REDACTED]");
+    let records = [
+        (
+            r#"{"type":"tfn","number":"123456782"}"#,
+            serde_json::json!({"type": "tfn", "number": tfn}),
+        ),
+        (
+            r#"{"number":123456782,"type":"Tax File Number"}"#,
+            serde_json::json!({"number": tfn, "type": "Tax File Number"}),
+        ),
+        (
+            r#"{"type":"Medicare Card","number":"2428778132"}"#,
+            serde_json::json!({"type": "Medicare Card", "number": "[AU_MEDICARE_REDACTED]"}),
+        ),
+        (
+            r#"{"type":"Australian Business Number","number":"53004085616"}"#,
+            serde_json::json!({"type": "Australian Business Number", "number": abn}),
+        ),
+        (
+            r#"{"type":"card","brand":"abn","detail":{"n":"123456782"}}"#,
+            serde_json::json!({"type": "card", "brand": "abn", "detail": {"n": "123456782"}}),
+        ),
+        (
+            r#"{"name":"abn","value":"53004085616"}"#,
+            serde_json::json!({"name": "abn", "value": abn}),
+        ),
+        (
+            r#"{"args":["--abn",51824753556,"--tfn",123456782,"--verbose",123456782]}"#,
+            serde_json::json!({"args": ["--abn", abn, "--tfn", tfn, "--verbose", 123_456_782]}),
+        ),
+        (
+            r#"{"abn":53004085616,"TFNs":["123456782"],"tax_file_no":"123456782"}"#,
+            serde_json::json!({"abn": abn, "TFNs": [tfn], "tax_file_no": tfn}),
+        ),
+        (
+            r#"{"TFNo":"123456782","a":{"TFNo":123456782},"tf_no":"123456782"}"#,
+            serde_json::json!({"TFNo": tfn, "a": {"TFNo": tfn}, "tf_no": tfn}),
+        ),
+        (
+            r#"{"type":"TFNo","number":"123456782"}"#,
+            serde_json::json!({"type": "TFNo", "number": tfn}),
+        ),
+        (
+            r#"{"MediCare":"2428778132","medi_care":2428778132}"#,
+            serde_json::json!({"MediCare": "[AU_MEDICARE_REDACTED]", "medi_care": "[AU_MEDICARE_REDACTED]"}),
+        ),
+        (
+            r#"{"outfname":"report-20240113.csv","abnormal":"53004085616"}"#,
+            serde_json::json!({"outfname": "report-20240113.csv", "abnormal": "53004085616"}),
+        ),
+        (
+            r#"{"msg":"exited abnormally 53 004 085 616"}"#,
+            serde_json::json!({"msg": "exited abnormally 53 004 085 616"}),
+        ),
+    ];
+    let (au, none) = (pii_only(&["au"]), pii_only(&[]));
+    for (text, want) in &records {
+        let scrub = |s: &Scrubber| -> serde_json::Value {
+            let out = s.scrub_json_with(text.as_bytes(), &mut s.scratch(), &mut s.report());
+            serde_json::from_slice(out.as_deref().unwrap_or(text.as_bytes())).unwrap()
+        };
+        assert_eq!(&scrub(&au), want, "au {text}");
+        let unchanged: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(scrub(&none), unchanged, "no region {text}");
+    }
+}
+
+/// A config's `[pii] regions` turns a region on as the builder does, and a
+/// region no check names fails the build either way, listing the known ones.
+#[test]
+fn a_config_or_the_builder_names_a_region() {
+    let config = RuleConfig::from_toml("[pii]\nregions = [\"au\"]\n").unwrap();
+    assert_eq!(config.pii.regions, ["au"]);
+    let ids = |rules: &ScrubRules| -> Vec<&'static str> {
+        rules.0.pii.iter().map(pii::Pii::id).collect()
+    };
+    let by_config = ScrubRules::new(&config).unwrap();
+    assert!(ids(&by_config).contains(&"au-tfn"));
+    let by_builder = ScrubRules::builder()
+        .regions(["au"])
+        .build(&RuleConfig::default())
+        .unwrap();
+    assert_eq!(ids(&by_config), ids(&by_builder));
+    let unknown = RuleConfig::from_toml("[pii]\nregions = [\"xx\"]\n").unwrap();
+    for err in [
+        ScrubRules::new(&unknown).unwrap_err(),
+        ScrubRules::builder()
+            .regions(["xx"])
+            .build(&RuleConfig::default())
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            err.to_string(),
+            "scrub: unknown PII region \"xx\", known: au"
+        );
+    }
+    assert!(RuleConfig::from_toml("[pii]\nregion = [\"au\"]\n").is_err());
+}
+
+/// With no region on, the default checks read a card word whole: a key
+/// holds it exactly, a name in text holds it or its plural, and a kind or a
+/// switch is it. A plural or acronym key, a word split by `_` and a kind with
+/// other words leave the number.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn default_checks_read_a_card_word_whole() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let n = "4111111111111111";
+    let card = "[CREDIT_CARD_REDACTED]";
+    let records = [
+        (
+            format!(r#"{{"card":"{n}"}}"#),
+            serde_json::json!({"card": card}),
+        ),
+        (
+            format!(r#"{{"customer_cc":"{n}"}}"#),
+            serde_json::json!({"customer_cc": card}),
+        ),
+        (
+            format!(r#"{{"msg":"cards {n}"}}"#),
+            serde_json::json!({"msg": format!("cards {card}")}),
+        ),
+        (
+            format!(r#"{{"msg":"ccNums={n}"}}"#),
+            serde_json::json!({"msg": format!("ccNums={card}")}),
+        ),
+        (
+            format!(r#"{{"type":"Debit Card","n":"{n}"}}"#),
+            serde_json::json!({"type": "Debit Card", "n": card}),
+        ),
+        (
+            format!(r#"{{"cards":"{n}"}}"#),
+            serde_json::json!({"cards": n}),
+        ),
+        (
+            format!(r#"{{"PANs":["{n}"],"customerCCs":"{n}","IDs":"{n}"}}"#),
+            serde_json::json!({"PANs": [n], "customerCCs": n, "IDs": n}),
+        ),
+        (
+            format!(r#"{{"msg":"c_c={n}"}}"#),
+            serde_json::json!({"msg": format!("c_c={n}")}),
+        ),
+        (
+            format!(r#"{{"type":"Medicare Card","n":"{n}"}}"#),
+            serde_json::json!({"type": "Medicare Card", "n": n}),
+        ),
+        (
+            format!(r#"{{"type":"card number","n":"{n}"}}"#),
+            serde_json::json!({"type": "card number", "n": n}),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (text, want) in &records {
+        let out = s.scrub_json_with(text.as_bytes(), &mut s.scratch(), &mut s.report());
+        let got: serde_json::Value =
+            serde_json::from_slice(out.as_deref().unwrap_or(text.as_bytes())).unwrap();
+        if &got != want {
+            wrong.push(format!("{text}: {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A value under a kind's anchor words alone masks only where its own PII

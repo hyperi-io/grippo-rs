@@ -1,19 +1,19 @@
 #  Project:   grippo
 #  File:      grippo-py/tests/test_pii_rules.py
-#  Purpose:   The PII rule ids are listed, and each fires on its published sample
+#  Purpose:   The PII and AU rule ids are listed, and each fires on its published sample
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""`PII_RULES` names every PII check, and each one masks."""
+"""`PII_RULES` names every default PII check, the AU ones follow, and each one masks."""
 
 import json
 from pathlib import Path
 
 import grippo
 import pytest
-from grippo import PII_RULES, Scrubber, known_rules, rule_token
+from grippo import PII_REGIONS, PII_RULES, Scrubber, known_rules, rule_token
 
 PII_EXPECTED = json.loads(
     (
@@ -29,19 +29,40 @@ SECTIONS = {
     "phone": ("phone", "valid"),
 }
 
+# The `au` region's rule ids, each run only once a build names the region.
+AU = {
+    "au-abn": ("au_abn", "valid_with_context"),
+    "au-acn": ("au_acn", "valid_with_context"),
+    "au-medicare": ("au_medicare", "valid_with_context"),
+    "au-tfn": ("au_tfn", "valid_with_context"),
+}
 
-def test_the_pii_rules_are_these() -> None:
+
+def test_the_pii_rules_are_these_and_the_au_ones_follow() -> None:
     assert tuple(SECTIONS) == PII_RULES
     pii = [rule for rule, layer in known_rules() if layer == "pii"]
-    assert pii == list(PII_RULES)
+    assert pii == [*PII_RULES, *AU]
 
 
-@pytest.mark.parametrize("rule", PII_RULES)
+def test_a_region_runs_only_once_named() -> None:
+    text = "TFN 123 456 782"
+    assert Scrubber(layers=["pii"]).scrub_text(text)[0] == text
+    out, _ = Scrubber(layers=["pii"], regions=["au"]).scrub_text(text)
+    assert out == "TFN [AU_TFN_REDACTED]"
+    out, _ = Scrubber('[pii]\nregions = ["au"]\n', layers=["pii"]).scrub_text(text)
+    assert out == "TFN [AU_TFN_REDACTED]"
+    assert PII_REGIONS == ("au",)
+    for regions in (["xx"], ["au", "AU"]):
+        with pytest.raises(ValueError, match="unknown PII region"):
+            Scrubber(regions=regions)
+
+
+@pytest.mark.parametrize("rule", [*PII_RULES, *AU])
 def test_each_pii_rule_masks_its_published_samples(rule: str) -> None:
-    section, kind = SECTIONS[rule]
+    section, kind = SECTIONS.get(rule) or AU[rule]
     samples = PII_EXPECTED[section][kind]
     assert samples
-    scrubber = Scrubber(layers=["pii"])
+    scrubber = Scrubber(layers=["pii"], regions=["au"] if rule in AU else None)
     token = f"[{rule_token(rule)}_REDACTED]"
     masked = 0
     for text, expected in samples:
