@@ -8,6 +8,9 @@
 
 [workspace]
 members = ["crates/grippo", "crates/grippo-bench", "crates/grippo-macros", "crates/grippo-testkit"]
+# grippo-bench's dev-dependency turns on most of grippo's features, so a bare
+# cargo command leaves it out and tests grippo on its own defaults.
+default-members = ["crates/grippo", "crates/grippo-macros", "crates/grippo-testkit"]
 # Built by maturin with its own lockfile, so a cargo build of grippo never links libpython.
 exclude = ["grippo-py", "fuzz", "tests/cel-chrono"]
 resolver = "3"
