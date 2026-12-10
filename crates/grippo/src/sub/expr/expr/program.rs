@@ -26,6 +26,7 @@ use crate::sub::expr::strmatch::StrMatcher;
 
 #[cfg(feature = "expr-cel")]
 use super::fallback::CelProgram;
+use super::lex::{self, Lexed};
 use super::parse::{self, Ast, Cmp, Func, Lit, Method, Path, Refusal};
 use super::value::{EvalError, read_error};
 
@@ -228,6 +229,8 @@ pub struct Program {
     /// The frame places a record's reads use: the slots, then the probes
     /// from `reads.probe_base` when there are any.
     frame_len: usize,
+    /// Each field path the text reads, as [`Program::reads`] lists them.
+    inputs: Box<[Box<[String]>]>,
     /// The interpreter that runs the text in place of `root`.
     #[cfg(feature = "expr-cel")]
     cel: Option<Box<CelProgram>>,
@@ -680,27 +683,28 @@ impl Program {
     /// limit, cel can't compile it either, it calls `matches()` without
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
-        match (options.fallback, Self::lower(text, options)) {
+        let lexed = lex::lex(text);
+        match (options.fallback, Self::lower(&lexed, options)) {
             (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
-                Self::cel(text, options, lowered)
+                Self::cel(&lexed, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
         }
     }
 
     #[cfg(feature = "expr-cel")]
-    fn cel(text: &str, options: &Options, _: Refusal) -> Result<Self, Refusal> {
-        CelProgram::compile(text, options).map(|cel| Self::from_cel(cel, options))
+    fn cel(lexed: &Lexed<'_>, options: &Options, _: Refusal) -> Result<Self, Refusal> {
+        CelProgram::compile(lexed, options).map(|cel| Self::from_cel(cel, options))
     }
 
     #[cfg(not(feature = "expr-cel"))]
-    fn cel(text: &str, _: &Options, lowered: Refusal) -> Result<Self, Refusal> {
-        Err(no_cel(text, lowered))
+    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: Refusal) -> Result<Self, Refusal> {
+        Err(no_cel(lexed.text, lowered))
     }
 
-    fn lower(text: &str, options: &Options) -> Result<Self, Refusal> {
-        let ast = parse::parse(text)?;
-        let mut lower = Lower::new(options, text.len(), MAX_FIELDS);
+    fn lower(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+        let ast = parse::parse(lexed)?;
+        let mut lower = Lower::new(options, lexed.text.len(), MAX_FIELDS);
         let root = lower.node(ast)?;
         let mut program = Self::from_lower(lower);
         // One read in the plan is the leaf's slot, with no dotted root key
@@ -731,6 +735,7 @@ impl Program {
             read,
             probes,
             unprobed,
+            inputs,
             max_fields,
             options,
             ..
@@ -746,6 +751,7 @@ impl Program {
             whole_record: options.whole_record,
             one_leaf: false,
             slots,
+            inputs: inputs.into(),
             root: Node::Const(true),
             #[cfg(feature = "expr-cel")]
             cel: None,
@@ -764,7 +770,7 @@ impl Program {
     /// one answer.
     #[cfg(all(test, feature = "expr-cel"))]
     pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, Refusal> {
-        CelProgram::compile(text, options).map(|cel| Self::from_cel(cel, options))
+        CelProgram::compile(&lex::lex(text), options).map(|cel| Self::from_cel(cel, options))
     }
 
     /// Which engine runs this program.
@@ -775,6 +781,24 @@ impl Program {
             return Engine::Cel;
         }
         Engine::Lowered
+    }
+
+    /// Each field path the expression reads, as its keys from the record's
+    /// root, once each, in the order the text first reads it, whichever
+    /// engine runs it. A `has()` reads its whole path, so `has(a.b)` lists
+    /// `["a", "b"]`. A computed index ends the path before it: `a[x]` lists
+    /// `["a"]` and `["x"]`, and `a[0]` lists `["a"]`. A name a comprehension
+    /// binds is no field. With [`Options::dotted_root_keys`], `a.b` lists the
+    /// root key `["a.b"]` before `["a", "b"]`, as it is tried first.
+    pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
+        #[cfg(feature = "expr-cel")]
+        let inputs = self
+            .cel
+            .as_ref()
+            .map_or(&self.inputs, |cel| &cel.reads.inputs);
+        #[cfg(not(feature = "expr-cel"))]
+        let inputs = &self.inputs;
+        inputs.iter().map(|p| &**p)
     }
 
     /// The expression's result on the JSON record `json`, every field it
@@ -1393,6 +1417,8 @@ pub(super) struct Lower {
     pub(super) probes: Vec<Vec<String>>,
     /// The root keys read with no probe left for them, each once.
     pub(super) unprobed: Vec<String>,
+    /// Each field path the text reads, once, in the order first read.
+    pub(super) inputs: Vec<Box<[String]>>,
     pub(super) len: usize,
     options: Options,
     /// The most slots this lowering may add.
@@ -1431,6 +1457,7 @@ impl Lower {
             max_fields,
             probes: Vec::new(),
             unprobed: Vec::new(),
+            inputs: Vec::new(),
             full: false,
         }
     }
@@ -1460,6 +1487,7 @@ impl Lower {
                         ));
                     }
                     let probe = self.probe(key);
+                    self.input(&path.0);
                     return Ok(Node::Leaf(Leaf::HasRoot {
                         key: key.clone(),
                         probe,
@@ -1473,7 +1501,9 @@ impl Lower {
                         missing_parent_false: self.options.missing_parent_false,
                     }));
                 }
-                let parent = self.read(&path.prefix(parent.len()))?;
+                let parent = self.slot(&path.prefix(parent.len()))?;
+                self.read.push(parent);
+                self.inputs_at(parent, &path.0);
                 Node::Leaf(Leaf::Has {
                     parent,
                     key: key.clone(),
@@ -1635,7 +1665,28 @@ impl Lower {
     pub(super) fn read(&mut self, path: &Path) -> Result<usize, Refusal> {
         let i = self.slot(path)?;
         self.read.push(i);
+        self.inputs_at(i, &path.0);
         Ok(i)
+    }
+
+    /// Records the root key each dotted path at `slot` and above tries
+    /// first, then `keys`.
+    fn inputs_at(&mut self, slot: usize, keys: &[String]) {
+        let mut at = Some(slot);
+        while let Some(i) = at {
+            if let Some(key) = self.slots[i].joined.as_ref().map(|j| j.key.clone()) {
+                self.input(&[key]);
+            }
+            at = self.slots[i].parent;
+        }
+        self.input(keys);
+    }
+
+    /// Records `keys` as a path the text reads, unless it already is one.
+    fn input(&mut self, keys: &[String]) {
+        if !self.inputs.iter().any(|p| **p == *keys) {
+            self.inputs.push(keys.into());
+        }
     }
 
     pub(super) const fn refuse(&self, why: &'static str) -> Refusal {

@@ -370,10 +370,12 @@ The `dialect-oracle` workflow runs both on every push to main, and on a pull req
 | `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` | general categories and 35 scripts. A bare script name is PCRE2's script extension, as in version 10.40 and later |
 | `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` | the character or characters each names |
 | `$`, `\Z` | the end, or before a final `\n`. `\z` is the end, `\A` the start |
+| `^` and `$` under `(?m)` | the start and after each `\n` but a final one, and the end and before each `\n` |
 | `.` | any character but `\n` |
 | `(?i)`, `(?s)`, `(?m)`, `(?x)`, `(?i:...)`, `(?-i)` | flags, scoped to the group. The x flag skips white space and `#` comments here |
 | `{` that opens no interval | the brace |
-| `^` and `$` under `(?m)`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` | the backtracking tier with `backtracking(true)` |
+| a `^` under `(?m)` that may end a match, as in `\n^`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` | the backtracking tier with `backtracking(true)` |
+| a repeat of `.`, `\R`, `\S`, `\h` or `\v` before what PCRE2 takes as sharing no character with it, when they do share one: `.+\R`, `\R?\s`, `\S+\h`, `\h?\S` | possessive on the backtracking tier, as PCRE2 makes it, so `\h?\S` skips U+00A0 as PCRE2's does |
 
 A class is built as a set of characters and written out whole, so `(?i)` folds its literals and ranges and leaves `\w` and `\p{Lu}` alone, as PCRE2 does. A `\p{Lu}`, `\p{Ll}` or `\p{Lt}` under `(?i)` is `\p{L&}`.
 
@@ -384,8 +386,7 @@ It refuses, by name:
 - a class range whose end is `\d` or `[:alpha:]`, a `-` after a class, a range backwards, and `[[.a.]]`.
 - `\1` to `\9` before their group closes, and two or more digits, which PCRE2 reads as a backreference or an octal character by how many groups follow.
 - a backreference under `(?i)`, which the backtracking tier compares as written.
-- `.+\R` and any `\R` after a repeat: PCRE2's automatic possessive repeat keeps the `.+` from giving back U+2028, so `.+\R` misses an `ab` followed by U+2028.
-- a repeat of `\h` or `\v` before `\S`, `\W` or `\D`: PCRE2's automatic possessive repeat takes `\h` and `\v` as inside white space, which U+0085 and U+00A0 aren't, so `\h?\S` skips U+00A0.
+- one of those repeats before a lookbehind's end or a possessive group, or ending a group PCRE2 copies for a count such as `{2}` or `{1,3}`, where PCRE2 reads each copy apart. A repeat before such a group reads as PCRE2's does.
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch. PCRE2 retries at the same place for a longer match after an empty one, and the search here moves on a character.
 
 An empty match may follow a match and the search after an empty match resumes one character on, as `Dialect::Java` iterates. `(?m)^` skips the end of a haystack that ends in a newline, as PCRE2's does.
@@ -440,7 +441,7 @@ It refuses, by name:
 - what CPython reads and this doesn't: conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch, for the empty-match retry above.
 
-`scripts/dialect_oracle.py python corpus` runs CPython 3.14.4 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 360 read. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
+`scripts/dialect_oracle.py python corpus` runs CPython 3.14.10 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 360 read. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
 
 ## Replacement syntaxes
 
@@ -454,7 +455,7 @@ It refuses, by name:
 
 `try_replacement` fails where the engine does: a Python group number or name the pattern lacks, a malformed `\g<...>`, a bad escape such as `\q` or `\u`, an octal escape past `\377`, and a trailing `\`. For sed it fails on a group past the last, a trailing `\`, and the case conversions `\L \U \l \u \E`, which aren't read. `replacement` falls back to the text as written where `try_replacement` would fail.
 
-`scripts/dialect_oracle.py replace-js`, `replace-python` and `replace-sed` run node, CPython 3.14.4 and GNU sed 4.9 over templates from the public code each row of `tests/fixtures/dialect/replace_*.jsonl` names, and over our own rows for each syntax. A sed pattern is read by sed as an extended expression, so only rows whose pattern both sed and the regex crate read are kept. The `random` mode writes seeded templates, read from `GRIPPO_DIALECT_REPLACE_JS_FIXTURE`, `_PYTHON_FIXTURE` and `_SED_FIXTURE`.
+`scripts/dialect_oracle.py replace-js`, `replace-python` and `replace-sed` run node, CPython 3.14.10 and GNU sed 4.9 over templates from the public code each row of `tests/fixtures/dialect/replace_*.jsonl` names, and over our own rows for each syntax. A sed pattern is read by sed as an extended expression, so only rows whose pattern both sed and the regex crate read are kept. The `random` mode writes seeded templates, read from `GRIPPO_DIALECT_REPLACE_JS_FIXTURE`, `_PYTHON_FIXTURE` and `_SED_FIXTURE`.
 
 The `dialect-oracle` workflow runs each engine on every push to main, on a pull request that touches a reader, the script or the fixtures, and every night. It builds pcre2test from the 10.49 release tarball by its digest, pins node and CPython, and fails when an engine no longer gives the committed answers or answers 2,000 random patterns differently.
 

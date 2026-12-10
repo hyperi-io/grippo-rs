@@ -6,7 +6,7 @@ Scrub finds secrets, credentials and personal data in a record's text and replac
 | --- | --- | --- | --- |
 | `grippo::scrub` | `scrub`, `scrub-json` for a `serde_json::Value`, `record` for raw JSON, parser fields and any record that walks, `xml` with `record` for raw XML, `scrub-phone` for phone numbers | `crates/grippo/src/sub/scrub/scrub/` | `crates/grippo/src/sub/scrub/scrub/gitleaks.toml` |
 
-Build one `Scrubber` and share it across threads. Each thread keeps a `ScrubScratch` and a `Report`, and reuses both from record to record.
+Build one `Scrubber` and share it across threads. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form, as below. `with_buffers` lends the pooled pair to any `_with` call.
 
 ```rust
 let config = RuleConfig::from_toml(
@@ -472,6 +472,20 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 - `known_rules(&config)` lists every id a build from that config accepts, with its layer, and reads no regex. Check a config's ids with it instead of a throwaway build.
 - `Scrubber::rules()` lists the rules a built scrubber runs, and `ScrubRules::rules()` the rules compiled. A rule left out by id, by a skip or by the layers isn't in either. `FIELD_RULE` shows under both `field` and `text`.
 - `Scrubber::skipped()` gives each `Skipped` a `target`, `SkipTarget::Rule(id)` or `SkipTarget::FieldPath(path)`. `ScrubRules::skipped()` lists the rules alone.
+
+## Opt-in rules
+
+These rules aren't in the bundled set. Append one to your config's `[[rules]]`, `GITLEAKS` or your own, and it runs under its id as any rule does.
+
+`windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A digit or an escaped `\n`, `\r` or `\t` before `net` doesn't hide it, as in the `00035net use` a script cuts its command from or a JSON string's `\r\nnet use`. The share may be quoted. A bare password may start with `\` and stops at `&`, `|`, `<` or `>`. A switch, `*`, `&&`, a redirect such as `2>nul`, an empty `""` or the next line is no password.
+
+```toml
+[[rules]]
+id = "windows-net-use-password"
+description = "The password net use takes after its share or /user: switch"
+regex = '''(?i)(?:\b|\d|\\[nrt])net(?:\.exe)?\\?"?[ \t]+use\b[^\r\n]*?[ \t](?:\\\\[^\s"]+|\\?"\\\\[^"\r\n]*"|/u(?:ser)?:\S+)[ \t]+(?:(\\?"[^"\r\n]+"|(?:\\[^\s"]|[0-9]*[^\s"/*\\&|<>0-9])[^\s"&|<>]*)|([0-9]+)(?:[\s"&|<]|$))'''
+keywords = ["net"]
+```
 
 ## Where a text value ends
 

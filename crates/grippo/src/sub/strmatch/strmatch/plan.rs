@@ -415,12 +415,11 @@ impl Plan {
                 .then(|| match_shape_find(op, &hay[..to]))
                 .flatten(),
             Self::LiteralOnly {
+                ac,
                 anchor: Anchor::AtStart,
-                literals,
-                case_insensitive,
                 ..
             } => (from == 0)
-                .then(|| match_set_start(literals, *case_insensitive, &hay[..to]))
+                .then(|| match_set_start(ac, &hay[..to]))
                 .flatten(),
             Self::Shape(op @ ShapeOp::ExactMatch(_)) => (from == 0 && to == hay.len())
                 .then(|| match_shape_find(op, hay))
@@ -1364,7 +1363,7 @@ fn match_set_is(
 ) -> bool {
     match anchor {
         Anchor::Anywhere => ac.find(hay).is_some(),
-        Anchor::AtStart => match_set_start(literals, case_insensitive, hay).is_some(),
+        Anchor::AtStart => match_set_start(ac, hay).is_some(),
         Anchor::AtEnd | Anchor::Exact => {
             match_set_end(literals, case_insensitive, anchor, hay, 0).is_some()
         }
@@ -1384,26 +1383,19 @@ fn match_set_find(
             start: m.start(),
             end: m.end(),
         }),
-        Anchor::AtStart => match_set_start(literals, case_insensitive, hay),
+        Anchor::AtStart => match_set_start(ac, hay),
         Anchor::AtEnd | Anchor::Exact => match_set_end(literals, case_insensitive, anchor, hay, 0),
     }
 }
 
-/// A set anchored at the start matches the first literal, in the order the
-/// automaton prefers them, that `hay` starts with. No scan runs past the
-/// start.
-fn match_set_start(literals: &[Box<[u8]>], case_insensitive: bool, hay: &[u8]) -> Option<Match> {
-    literals.iter().find_map(|l| {
-        let head = hay.get(..l.len())?;
-        let hit = if case_insensitive {
-            head.eq_ignore_ascii_case(l)
-        } else {
-            head == l.as_ref()
-        };
-        hit.then_some(Match {
-            start: 0,
-            end: l.len(),
-        })
+/// A set anchored at the start matches the literal `hay` starts with that
+/// the automaton prefers, in one anchored walk. The plan builds the automaton
+/// for anchored searches.
+fn match_set_start(ac: &AhoCorasick, hay: &[u8]) -> Option<Match> {
+    let input = aho_corasick::Input::new(hay).anchored(aho_corasick::Anchored::Yes);
+    ac.find(input).map(|m| Match {
+        start: 0,
+        end: m.end(),
     })
 }
 

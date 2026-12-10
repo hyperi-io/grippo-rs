@@ -28,7 +28,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::sub::expr::record::Record;
 
-use super::lex::{self, Mode, Tok, Token};
+use super::lex::{self, Lexed, Tok, Token};
 use super::names::names;
 use super::parse::{Ast, Path, RESERVED, Refusal};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
@@ -63,17 +63,14 @@ pub(super) struct Nesting {
     pub(super) levels: usize,
 }
 
-/// The [`Nesting`] of `text`.
-pub(super) fn nesting(text: &str) -> Nesting {
-    let Ok(tokens) = lex::tokens_with(text, Mode::Lenient) else {
-        return Nesting::default();
-    };
+/// The [`Nesting`] of `lexed`.
+pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
     // An open `?` runs to the `,` or closing bracket of its own bracket level,
     // so `outer` holds the depth and open `?`s of each enclosing level that
     // has any, and text with no `?` never allocates.
     let mut outer: Vec<(usize, usize)> = Vec::new();
     let (mut depth, mut most, mut here, mut open, mut levels) = (0_usize, 0, 0_usize, 0_usize, 0);
-    for t in &tokens {
+    for t in &lexed.tokens {
         let opens = match t.tok {
             Tok::LParen | Tok::LBracket => true,
             Tok::RParen | Tok::RBracket => false,
@@ -88,7 +85,7 @@ pub(super) fn nesting(text: &str) -> Nesting {
                 levels = levels.max(depth + open);
                 continue;
             }
-            Tok::Other => match text.as_bytes()[t.span.start] {
+            Tok::Other => match lexed.text.as_bytes()[t.span.start] {
                 b'{' => true,
                 b'}' => false,
                 _ => continue,
@@ -126,7 +123,7 @@ pub(super) fn nesting(text: &str) -> Nesting {
 /// `text` parsed as the fallback runs it: cel's standard macros, and
 /// backtick-quoted field names, as the lowering reads them.
 pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
-    on_stack(nesting(text).levels, || parser().parse(text))
+    on_stack(nesting(&lex::lex(text)).levels, || parser().parse(text))
 }
 
 /// The parser the fallback reads text with, expanding the environment's
@@ -179,7 +176,7 @@ pub(super) struct CelProgram {
     /// cel's tree, each field path and `has()` it reads written as a variable.
     expr: IdedExpr,
     /// The lowering's reads of those paths and `has()` tests.
-    reads: Program,
+    pub(super) reads: Program,
     /// Each variable, and the read that gives its value.
     vars: Vec<(String, Read)>,
     /// The frame `reads` fills for one record.
@@ -203,7 +200,8 @@ impl CelProgram {
     ///
     /// A [`Refusal`] for text cel doesn't compile, or for a `matches()` call
     /// without `Options::allow_regex`.
-    pub(super) fn compile(text: &str, options: &Options) -> Result<Self, Refusal> {
+    pub(super) fn compile(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+        let text = lexed.text;
         if let Some(why) = &built().1 {
             return Err(Refusal::new(
                 0..text.len(),
@@ -212,24 +210,26 @@ impl CelProgram {
             ));
         }
         // cel's parser recurses a level a bracket before it counts its limit.
-        let nested = nesting(text);
+        let nested = nesting(lexed);
         if nested.brackets > MAX_BRACKETS {
             return Err(too_deep(text));
         }
-        on_stack(nested.levels, || Self::parsed(text, options))
+        on_stack(nested.levels, || Self::parsed(lexed, options))
     }
 
     /// [`CelProgram::compile`] of text no deeper than cel parses.
-    fn parsed(text: &str, options: &Options) -> Result<Self, Refusal> {
-        let (source, written) = rewrite(text, options.root_presence);
+    fn parsed(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+        let text = lexed.text;
+        let (source, written) = rewrite(lexed, options.root_presence);
         let (mut expr, info) = parser()
             .parse_with_source_info(&source)
             .map_err(|e| parse_refusal(text, &source, &e))?;
-        let tokens = lex::tokens_with(&source, Mode::Lenient).unwrap_or_default();
+        let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+        let tokens = relexed.as_ref().map_or(&lexed.tokens, |l| &l.tokens);
         let mut walk = Walk {
             wants: Vec::new(),
             bound: Vec::new(),
-            tokens: &tokens,
+            tokens,
             info: &info,
             written: &written,
             tested: vec![false; written.len()],
@@ -448,11 +448,12 @@ fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal
 /// cel's refusal of `text` when its parser rejects it, `None` when it parses.
 /// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
 pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
-    let nested = nesting(text);
+    let lexed = lex::lex(text);
+    let nested = nesting(&lexed);
     if nested.brackets > MAX_BRACKETS {
         return Some(too_deep(text));
     }
-    let (source, _) = rewrite(text, root_presence);
+    let (source, _) = rewrite(&lexed, root_presence);
     // parse_refusal runs cel's parser again, so it needs the grown stack too.
     on_stack(nested.levels, || {
         parser()
@@ -526,10 +527,8 @@ enum Kind {
 /// `text` with each `has(name)` on a bare name, under `root_presence`, and
 /// each backtick-quoted root name written as a variable of the same length.
 /// Line breaks are kept, so cel's error positions still point into `text`.
-fn rewrite(text: &str, root_presence: bool) -> (Cow<'_, str>, Vec<Written>) {
-    let Ok(tokens) = lex::tokens_with(text, Mode::Lenient) else {
-        return (Cow::Borrowed(text), Vec::new());
-    };
+fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> (Cow<'a, str>, Vec<Written>) {
+    let (text, tokens) = (lexed.text, &lexed.tokens);
     let taken: Vec<&str> = tokens
         .iter()
         .filter_map(|t| match t.tok {
@@ -1115,24 +1114,26 @@ fn quoted(s: &str) -> Result<String, EvalError> {
 /// each named call. `None` when cel doesn't parse the text, or it nests
 /// deeper than [`CelProgram::compile`] parses.
 pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
-    let nested = nesting(text);
+    let lexed = lex::lex(text);
+    let nested = nesting(&lexed);
     if nested.brackets > MAX_BRACKETS {
         return None;
     }
-    on_stack(nested.levels, || parsed_reads(text, root_presence))
+    on_stack(nested.levels, || parsed_reads(&lexed, root_presence))
 }
 
 /// [`reads`] of text no deeper than cel parses.
-fn parsed_reads(text: &str, root_presence: bool) -> Option<Reads> {
-    let (source, written) = rewrite(text, root_presence);
+fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
+    let (source, written) = rewrite(lexed, root_presence);
     let (mut expr, info) = parser().parse_with_source_info(&source).ok()?;
     let mut out = Reads::default();
     calls(&expr, &info, &mut out);
-    let tokens = lex::tokens_with(&source, Mode::Lenient).unwrap_or_default();
+    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+    let tokens = relexed.as_ref().map_or(&lexed.tokens, |l| &l.tokens);
     let mut walk = Walk {
         wants: Vec::new(),
         bound: Vec::new(),
-        tokens: &tokens,
+        tokens,
         info: &info,
         written: &written,
         tested: vec![false; written.len()],

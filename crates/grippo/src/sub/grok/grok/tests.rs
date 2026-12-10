@@ -1415,26 +1415,78 @@ fn a_lone_pattern_stops_trying_first_on_a_run_of_misses() {
     assert!(g.tries_first());
 }
 
-/// Compiled code tries first under the same score: a run of misses, early
-/// or late, turns it off, and hits turn it back on.
+/// Where every pattern can only match at the start, a first try settles a
+/// miss with the regex's answer. A miss walks the line where the DFA rejects
+/// it for less, so a run of misses turns the first try off, for interpreted
+/// steps and compiled code alike, and a run of hits turns it back on.
 #[test]
-fn compiled_code_stops_trying_first_on_a_run_of_misses() {
-    let g = Grok::builder("grok:a")
-        .pattern("^%{COMBINEDAPACHELOG}$")
-        .build()
-        .unwrap();
-    let hit = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326 "-" "curl/8""#;
-    let late = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" OK 2326"#;
-    assert!(g.explain().contains("compiled code"));
-    for miss in [r#"{"level":"info"}"#, late] {
+fn a_run_of_settled_misses_turns_the_first_try_off() {
+    let apache = r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" 200 2326 "-" "curl/8""#;
+    let apache_late =
+        r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /a.gif HTTP/1.0" OK 2326"#;
+    let rows: [(&[&str], &[&str], &[&str]); 3] = [
+        (
+            &["^%{INT:n} %{WORD:w}$"],
+            &["no match here!", "7", "x=", "a b c"],
+            &["7 up", "7 \u{e9}t\u{e9}"],
+        ),
+        (
+            &[
+                "^%{INT:n} %{WORD:w}$",
+                "^x=%{INT:x}",
+                "^%{WORD:a} %{WORD:b}$",
+            ],
+            &["no match here!", "7", "x=", "a b c"],
+            &["7 up", "x=12 y", "a b", "7 \u{e9}t\u{e9}"],
+        ),
+        (
+            &["^%{COMBINEDAPACHELOG}$"],
+            &[r#"{"level":"info"}"#, apache_late],
+            &[apache],
+        ),
+    ];
+    for (patterns, misses, hits) in rows {
+        let g = grok(patterns);
+        assert!(g.tries_first(), "{patterns:?}");
         for _ in 0..40 {
-            assert_eq!(parse(&g, miss), None);
+            for line in misses {
+                assert_eq!(parse(&g, line), None, "{line}");
+                assert_eq!(parse_by_regex(&g, line), None, "{line}");
+            }
         }
-        assert!(!g.tries_first(), "{miss}");
+        assert!(!g.tries_first(), "{patterns:?}");
         for _ in 0..20 {
-            assert!(parse(&g, hit).is_some());
+            for line in hits {
+                assert_eq!(parse(&g, line), parse_by_regex(&g, line), "{line}");
+            }
         }
-        assert!(g.tries_first(), "{miss}");
+        assert!(g.tries_first(), "{patterns:?}");
+    }
+    assert!(
+        grok(&["^%{COMBINEDAPACHELOG}$"])
+            .explain()
+            .contains("compiled code")
+    );
+}
+
+/// A first try an earlier plan leaves open hasn't won the line, though a
+/// later plan matches it, so a run of such lines turns the first try off
+/// and keeps it off.
+#[test]
+fn an_open_first_try_loses_the_line_to_a_later_plan() {
+    use super::plan::First;
+    let g = grok(&[
+        "^%{IPORHOST:host} %{DATA:prog}: %{GREEDYDATA:msg}!$",
+        "^%{GREEDYDATA:rest}$",
+    ]);
+    let line = "10.1.2.3.4 p: m";
+    assert_eq!(g.first_and_located(line.as_bytes()).unwrap().0, First::Open);
+    for _ in 0..64 {
+        assert_eq!(parse(&g, line), parse_by_regex(&g, line));
+    }
+    for n in 0..64 {
+        assert!(!g.tries_first(), "line {n}");
+        assert_eq!(parse(&g, line), parse_by_regex(&g, line));
     }
 }
 

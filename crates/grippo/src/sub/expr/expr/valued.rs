@@ -18,6 +18,7 @@ use crate::sub::expr::record::{Json, Miss, ReadsBuilder, Record, Stage};
 
 #[cfg(feature = "expr-cel")]
 use super::fallback::CelProgram;
+use super::lex::{self, Lexed};
 use super::parse::{self, Lit, Refusal};
 #[cfg(not(feature = "expr-cel"))]
 use super::program::no_cel;
@@ -68,27 +69,28 @@ impl ValueProgram {
     /// limit, cel can't compile it either, it calls `matches()` without
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
-        match (options.fallback, Self::lower(text, options)) {
+        let lexed = lex::lex(text);
+        match (options.fallback, Self::lower(&lexed, options)) {
             (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
-                Self::cel(text, options, lowered)
+                Self::cel(&lexed, options, lowered)
             }
             (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
         }
     }
 
     #[cfg(feature = "expr-cel")]
-    fn cel(text: &str, options: &Options, _: Refusal) -> Result<Self, Refusal> {
-        CelProgram::compile(text, options).map(|cel| Self::from_cel(cel, options))
+    fn cel(lexed: &Lexed<'_>, options: &Options, _: Refusal) -> Result<Self, Refusal> {
+        CelProgram::compile(lexed, options).map(|cel| Self::from_cel(cel, options))
     }
 
     #[cfg(not(feature = "expr-cel"))]
-    fn cel(text: &str, _: &Options, lowered: Refusal) -> Result<Self, Refusal> {
-        Err(no_cel(text, lowered))
+    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: Refusal) -> Result<Self, Refusal> {
+        Err(no_cel(lexed.text, lowered))
     }
 
-    fn lower(text: &str, options: &Options) -> Result<Self, Refusal> {
-        let ast = parse::parse_value(text)?;
-        let mut lower = Lower::new(options, text.len(), MAX_FIELDS);
+    fn lower(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+        let ast = parse::parse_value(lexed)?;
+        let mut lower = Lower::new(options, lexed.text.len(), MAX_FIELDS);
         let root = node(&mut lower, ast)?;
         Ok(Self {
             filter: Program::from_lower(lower),
@@ -111,7 +113,7 @@ impl ValueProgram {
     /// one answer.
     #[cfg(all(test, feature = "expr-cel"))]
     pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, Refusal> {
-        CelProgram::compile(text, options).map(|cel| Self::from_cel(cel, options))
+        CelProgram::compile(&lex::lex(text), options).map(|cel| Self::from_cel(cel, options))
     }
 
     /// Which engine runs this expression.
@@ -122,6 +124,16 @@ impl ValueProgram {
             return Engine::Cel;
         }
         Engine::Lowered
+    }
+
+    /// Each field path the expression reads, as [`Program::reads`] lists
+    /// them.
+    pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
+        #[cfg(feature = "expr-cel")]
+        if let Some(cel) = &self.cel {
+            return cel.reads.reads();
+        }
+        self.filter.reads()
     }
 
     /// The expression's value on the JSON record `json`, or the error cel

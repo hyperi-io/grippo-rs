@@ -3243,7 +3243,7 @@ licence_file = "LICENSES/Azure-Sentinel-MIT.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Raw-log text files from Sample Data/CEF and Sample Data/Syslog, the long ones cut to their first 40 to 150 lines."
+changes = "Raw-log text files from Sample Data/CEF and Sample Data/Syslog, the long ones cut to their first 40 to 150 lines. From the Trend Micro Vision One process events, the records holding a shared access token, one compact JSON record a line."
 
 [[source.file]]
 path = "Sample Data/CEF/CitrixADC.txt"
@@ -3321,6 +3321,13 @@ sha256 = "ffdd371ca735cb3f822ae30d66446314da5a52b34e119af084158ca332d0a68b"
 tags = ["mixed"]
 unit = "line"
 keep = "head 60"
+
+[[source.file]]
+path = "Sample Data/ASIM/TrendMicroVisionOne_ASimProcessEvent_RawLogs.json"
+sha256 = "1d79dfc4dedb308db9e6ec264582e4d3fe0e0eb7336180eaf53df693a016c7a9"
+tags = ["json"]
+unit = "line"
+keep = "extract json-array grep sharedAccessToken"
 
 [[source]]
 id = "crowdsec-hub"
@@ -4564,7 +4571,7 @@ licence_file = "LICENSES/jc-MIT.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Fixture inputs for syslog, CEF, CSV, INI, HTTP headers and XML, and parsed authorized_keys JSON, copied unchanged."
+changes = "Fixture inputs for syslog, CEF, CSV, INI, HTTP headers and XML, and parsed authorized_keys and debconf-show JSON, copied unchanged."
 
 [[source.file]]
 path = "tests/fixtures/generic/syslog-3164.out"
@@ -4782,6 +4789,13 @@ keep = "all"
 [[source.file]]
 path = "tests/fixtures/generic/authorized_keys--key-type-names.json"
 sha256 = "c24abe4d5b36306c784539cdb1593b8b942a12ba1a667154fcb1dbc5200fdf4c"
+tags = ["json"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/fixtures/generic/debconf-show.json"
+sha256 = "8378cc4362611f33b8911e455a9f100fef443967b5e73b99663732aa8cba415e"
 tags = ["json"]
 unit = "file"
 keep = "all"
@@ -6817,7 +6831,7 @@ licence_file = "LICENSES/attack_data-Apache-2.0.txt"
 needs_notice = false
 mode = "committed"
 fetch = "lfs"
-changes = "Fetched through Git LFS. The Sysmon log cut to its first 4,000 events and gzipped, the CrowdStrike log gzipped, the security log unchanged."
+changes = "Fetched through Git LFS. The Sysmon log cut to its first 4,000 events and gzipped, the CrowdStrike log gzipped, the security log and the Confluence nginx log unchanged. The wmic and SOAPHound Sysmon logs cut to the first event holding a password, with the events before it."
 
 [[source.file]]
 path = "datasets/attack_techniques/T1003.001/atomic_red_team/windows-sysmon.log"
@@ -6844,6 +6858,57 @@ format = "ndjson"
 unit = "line"
 keep = "all"
 gzip = true
+
+[[source.file]]
+path = "datasets/attack_techniques/T1190/confluence/nginx_kv_confluence_CVE-2024-21683.log"
+sha256 = "3af5ff7fc6e169237652580760af15a3189535d438613011917c60058693ef61"
+tags = ["kv"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "datasets/attack_techniques/T1057/process_commandline_discovery/wmic-cmdline-sysmon.log"
+sha256 = "5b7b4161a782df302abf11d6485e7b64489ec080aea94d05ed8ca0a6edd89f13"
+tags = ["xml-lines"]
+format = "xml"
+unit = "line"
+keep = "head 9"
+
+[[source.file]]
+path = "datasets/attack_techniques/T1059.001/soaphound/sysmon_soaphound.log"
+sha256 = "99d01ead83b5a6d435c25fc101a1886a698ca0880c8da769d6914bbd23a475cc"
+tags = ["xml-lines"]
+format = "xml"
+unit = "line"
+keep = "head 1"
+
+[[source]]
+id = "attack-data-local"
+name = "attack_data samples, local tier"
+url = "https://github.com/splunk/attack_data"
+ref = "838ae65661214c16248638c025e75a8f2447e927"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+needs_notice = false
+mode = "local"
+fetch = "lfs"
+changes = "Local only, unchanged."
+
+[[source.file]]
+path = "datasets/attack_techniques/T1047/atomic_red_team/windows-sysmon.log"
+sha256 = "64651720e10813aa57d0f25ce149005ab06039b1974dbc09818b1fb45fbbc196"
+tags = ["xml-lines"]
+format = "xml"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "datasets/attack_techniques/T1059.001/powershell_script_block_logging/sbl_xml.log"
+sha256 = "6f0c23eeef584afd7403cbdad06206b6f0861d7d01c8051a7478eae00b012487"
+tags = ["text"]
+format = "text"
+unit = "line"
+keep = "all"
 
 [[source]]
 id = "fail2ban-logs"
@@ -17495,3 +17560,134 @@ tags = ["csv", "windows-time", "crlf"]
 format = "csv"
 unit = "line"
 keep = "all"
+
+[[source]]
+id = "kubernetes-website"
+name = "Kubernetes documentation"
+url = "https://github.com/kubernetes/website"
+ref = "400bc58aa6ff1505776b840709e32c8a3c36af7e"
+licence = "CC-BY-4.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/kubernetes-website-CC-BY-4.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "Three example manifests copied unchanged. From the stateful application task page, the line running the mysql client with its password."
+
+[[source.file]]
+path = "content/en/examples/secret/basicauth-secret.yaml"
+sha256 = "9fae57e26cc61f9e4ced1e95aa6ac0edc710d5282b41ce9488b6be971d57cdaf"
+tags = ["yaml"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "content/en/examples/secret/bootstrap-token-secret-base64.yaml"
+sha256 = "eca1edc436d5df4b371af23b2b956108930681769a72228316c93cfcb5f28527"
+tags = ["yaml"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "content/en/examples/application/mysql/mysql-deployment.yaml"
+sha256 = "97507f14b5062dcd7b058541fa5c0cd96ec7a54cd88b0421ccbca414a8f15883"
+tags = ["yaml"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "content/en/docs/tasks/run-application/run-single-instance-stateful-application.md"
+sha256 = "321153fa1be6370a1080d5d5182f2700fe8e3914963252660fe1029afbf7d047"
+tags = ["text"]
+unit = "line"
+keep = "extract lines grep -ppassword"
+
+[[source]]
+id = "sql-docs"
+name = "SQL Server documentation"
+url = "https://github.com/MicrosoftDocs/sql-docs"
+ref = "4d3abadf27064f4c92a2b9757d20b37554e8fb21"
+licence = "CC-BY-4.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/sql-docs-CC-BY-4.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "From the sqlcmd and mssql-conf pages, the sqlcmd command lines passing a password with -P."
+
+[[source.file]]
+path = "docs/tools/sqlcmd/sqlcmd-utility.md"
+sha256 = "caafad50f6a7d56b2f4959ff432778bd40ae4bc0255c4abac5e42e85436d6b09"
+tags = ["text"]
+unit = "line"
+keep = "extract lines grep 'sqlcmd -U someuser -P'"
+
+[[source.file]]
+path = "docs/linux/configure/mssql-conf.md"
+sha256 = "8f14cc1c3867c1c4d33a58df86383c6f8b08cb743eb1ddd708d804dc12c7e8cc"
+tags = ["text"]
+unit = "line"
+keep = "extract lines grep 'sqlcmd -S localhost,<new_tcp_port>'"
+
+[[source]]
+id = "cfn-templates"
+name = "AWS CloudFormation Sample Templates"
+url = "https://github.com/aws-cloudformation/aws-cloudformation-templates"
+ref = "a0f43bc6d20813052892546f445037cf84c75b54"
+licence = "Apache-2.0"
+licence_read = "LICENSE.txt"
+licence_file = "LICENSES/aws-cloudformation-templates-Apache-2.0.txt"
+needs_notice = true
+notice = """
+AWS CloudFormation Sample Templates
+Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+"""
+mode = "committed"
+fetch = "git"
+changes = "The AD Connector template copied unchanged."
+
+[[source.file]]
+path = "Solutions/ADConnector/templates/ADCONNECTOR.cfn.yaml"
+sha256 = "645726e610b795ebf50829048237a06b4d3fc0c6c83536cd6a6ad9fbece768a1"
+tags = ["yaml"]
+unit = "file"
+keep = "all"
+
+[[source]]
+id = "curl-docs"
+name = "curl command-line documentation"
+url = "https://github.com/curl/curl"
+ref = "4e059691b374113f56477b07be656b14ae302a33"
+licence = "curl"
+licence_read = "COPYING"
+licence_file = "LICENSES/curl-curl.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "From the --user option's page, the example line passing a user and password."
+
+[[source.file]]
+path = "docs/cmdline-opts/user.md"
+sha256 = "50b335f1cb836b920fa1089b9ef25d7b1923997de315775a5e9b0503d394d25a"
+tags = ["text"]
+unit = "line"
+keep = "extract lines grep user:secret"
+
+[[source]]
+id = "otrf-apt29"
+name = "OTRF Security Datasets, APT29 evaluation day 2"
+url = "https://github.com/OTRF/Security-Datasets"
+ref = "d9d40ef123d2c87d5d3df28c96bcab4f0faccc87"
+licence = "MIT"
+licence_read = "LICENSE (the README's licence heading says GPL-3.0, so the source stays local)"
+needs_notice = false
+mode = "local"
+fetch = "git"
+changes = "Local only. The day 2 host log unzipped, keeping the event records that hold `/user:`."
+
+[[source.file]]
+path = "datasets/compound/apt29/day2/apt29_evals_day2_manual.zip"
+sha256 = "377f8cba5db95a453a3ee8bd19f493efafc23724541482a4da99da28ee4665f9"
+tags = ["json"]
+unit = "line"
+keep = "extract lines grep /user:"

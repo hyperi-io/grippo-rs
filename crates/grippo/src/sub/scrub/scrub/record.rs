@@ -127,10 +127,11 @@ impl Scrubber {
         let mut unit = std::mem::take(&mut scratch.unit_names);
         unit.clear();
         let unit = RefCell::new(unit);
+        let memo = RefCell::new(std::mem::take(&mut scratch.keys));
         let name = |part: Name<'_>, at: NameKeys<'_>| {
             let (Name::Literal(text) | Name::Path(text) | Name::Context(text)) = part;
             unit.borrow_mut().push(text, matches!(part, Name::Path(_)));
-            self.keep_fixed(&mut names.borrow_mut(), part, at);
+            self.keep_fixed(&mut names.borrow_mut(), part, at, &mut memo.borrow_mut());
         };
         let walked = record.walk_named(
             |n| {
@@ -143,6 +144,7 @@ impl Scrubber {
             },
             &name,
         );
+        scratch.keys = memo.into_inner();
         let mut unit = unit.into_inner();
         record.passed_keys(&mut |key| unit.push(key.as_bytes(), false));
         // Fields' names are read once their edits are planned.
@@ -279,6 +281,11 @@ impl Scrubber {
             }
             Ok(())
         })
+    }
+
+    /// [`Scrubber::scrub_json_with`] on buffers from [`Scrubber::with_buffers`].
+    pub fn scrub_json(&self, json: &[u8]) -> Option<Vec<u8>> {
+        self.with_buffers(|scratch, report| self.scrub_json_with(json, scratch, report))
     }
 
     /// Scrub a raw JSON record. `None` when nothing changed, else the record
@@ -625,10 +632,15 @@ impl Scrubber {
         let names = crate::sub::scrub::record::names_after(fields, &spots)?;
         let mut held = self.take_names(scratch);
         if self.names_scoped() {
-            self.keep_scoped_paths(&mut held, &names);
+            self.keep_scoped_paths(&mut held, &names, &mut scratch.keys);
         } else {
             for name in &names {
-                self.keep_fixed(&mut held, Name::Path(name.as_bytes()), None);
+                self.keep_fixed(
+                    &mut held,
+                    Name::Path(name.as_bytes()),
+                    None,
+                    &mut scratch.keys,
+                );
             }
         }
         if self.names_hold_secret(held, scratch) {
@@ -642,10 +654,15 @@ impl Scrubber {
     #[cfg(feature = "parse")]
     #[cold]
     #[inline(never)]
-    fn keep_scoped_paths(&self, held: &mut Names, names: &[Cow<'_, str>]) {
+    fn keep_scoped_paths(
+        &self,
+        held: &mut Names,
+        names: &[Cow<'_, str>],
+        memo: &mut super::KeyMemo,
+    ) {
         for name in names {
             let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
-            self.keep_fixed(held, Name::Path(name.as_bytes()), Some(&path));
+            self.keep_fixed(held, Name::Path(name.as_bytes()), Some(&path), memo);
         }
     }
 

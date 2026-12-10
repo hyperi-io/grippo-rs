@@ -2685,6 +2685,139 @@ fn a_non_ascii_keyword_gates_the_text_it_names() {
     assert_eq!(out, None);
 }
 
+/// The `net use` rule docs/scrub.md ships, read from the doc, masks the
+/// password after `/user:` in the APT29 day 2 records, as JSON and as raw
+/// text, and finds nothing in their Mimikatz lines, where a switch follows
+/// the user.
+#[test]
+fn the_documented_net_use_rule_masks_its_password() {
+    use crate::sub::scrub::shared_tests::corpus::{MANIFEST, lines, load};
+    const ID: &str = "windows-net-use-password";
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scrub.md"))
+        .unwrap();
+    let section = doc
+        .split("## Opt-in rules")
+        .nth(1)
+        .expect("an opt-in section");
+    let snippet = section
+        .split("```toml\n")
+        .nth(1)
+        .and_then(|s| s.split("```").next())
+        .expect("a toml block");
+    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    config
+        .rules
+        .extend(RuleConfig::from_toml(snippet).unwrap().rules);
+    let s = Scrubber::new(&config).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    // Built here so no credential literal sits in source.
+    let password = format!("V@m0s0rc0!{}", 2020);
+    let source = MANIFEST.iter().find(|s| s.id == "otrf-apt29").unwrap();
+    match load(source, &source.files[0]) {
+        None => println!("otrf-apt29 not in the cache: run scripts/corpus_fetch.py"),
+        Some(bytes) => {
+            let (mut net_use, mut cut) = (0, 0);
+            for (n, line) in lines(&bytes) {
+                let text = String::from_utf8_lossy(line);
+                let is_net_use = text.contains(" use y: ");
+                net_use += usize::from(is_net_use);
+                // A script cuts the command from a string with a count in front.
+                cut += usize::from(text.contains("00035net use y: "));
+                report.clear();
+                let json = s.scrub_json_with(line, &mut scratch, &mut report);
+                let json = String::from_utf8_lossy(json.as_deref().unwrap_or(line)).into_owned();
+                let found = report.count(ID, FindKind::Redacted);
+                report.clear();
+                let raw = s.scrub_text_with(line, &mut scratch, &mut report);
+                let raw = String::from_utf8_lossy(raw.as_deref().unwrap_or(line)).into_owned();
+                let raw_found = report.count(ID, FindKind::Redacted);
+                if is_net_use {
+                    assert!(!json.contains(&password) && found > 0, "{n}: {json}");
+                    assert!(!raw.contains(&password) && raw_found > 0, "{n}: {raw}");
+                } else {
+                    assert_eq!((found, raw_found), (0, 0), "{n}: {text}");
+                }
+            }
+            assert_eq!((net_use, cut), (9, 4));
+        }
+    }
+    // Hand-written supplements: what is no password, then the forms the
+    // records don't hold.
+    for (text, masked) in [
+        (r"net use \\srv\share /user:CORP\bob /persistent:no", None),
+        (r"net use x: \\srv\share /user:bob *", None),
+        (r"net use x: \\srv\share * /user:bob", None),
+        (r#"net use \\srv\ipc$ "" /user:"""#, None),
+        (r"net use x: \\srv\share && dir x:", None),
+        (r"net use x: \\srv\share 2>nul", None),
+        (r#"net use x: "\\srv\my share" s3cret"#, Some("s3cret")),
+        (
+            r#"{"c":"net use x: \"\\\\srv\\my share\" s3cret"}"#,
+            Some("s3cret"),
+        ),
+        (r"net use x: \\srv\share 1234 /user:bob", Some("1234")),
+        (r"net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
+        // The password before the user, as `net help use` lists it, or alone.
+        (r"net use x: \\srv\share s3cret /user:bob", Some("s3cret")),
+        (r"net use x: \\srv\share p4ss", Some("p4ss")),
+        (r"net use \\srv\ipc$ /u:CORP\bob p4ss", Some("p4ss")),
+        (
+            r"net use x: \\srv\share /user:bob \newSecret",
+            Some(r"\newSecret"),
+        ),
+        (
+            r#"NET.EXE use x: \\srv\s /user:bob "two words""#,
+            Some("two words"),
+        ),
+        (r"runas /user:bob cmd", None),
+        // A digit before a longer word that starts with `net` isn't the command.
+        (r"1netstat use x: \\srv\share /user:bob p4ss", None),
+        // It over-matches a name that ends in a digit and `net`.
+        (r"v2net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
+        // A password may start with a backslash, upper case after it too.
+        (
+            r"net use x: \\srv\share /user:bob \Secret123",
+            Some(r"\Secret123"),
+        ),
+        (
+            r"net use x: \\srv\share /user:bob \Tango1",
+            Some(r"\Tango1"),
+        ),
+        (
+            r#"{"c":"net use x: \\\\srv\\s /user:bob \\\\Secret1"}"#,
+            Some("Secret1"),
+        ),
+        // A command with no password doesn't reach into the next line.
+        ("net use x: /user:bob\necho hello", None),
+    ] {
+        report.clear();
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        match masked {
+            Some(value) => assert!(
+                !out.contains(value) && report.count(ID, FindKind::Redacted) == 1,
+                "{text}: {out}"
+            ),
+            None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
+        }
+    }
+    // A bare password ends at the next command or redirect.
+    for (text, kept) in [
+        (
+            r"net use x: \\srv\share /user:bob p@ss&echo done",
+            "&echo done",
+        ),
+        (r"net use x: \\srv\share p@ss>nul", ">nul"),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        assert!(
+            !out.contains("p@ss") && out.ends_with(kept),
+            "{text}: {out}"
+        );
+    }
+}
+
 /// A redaction rewrites the values it finds and leaves every other byte as it
 /// was, bytes that are not UTF-8 included, so what is lost doesn't depend on
 /// whether something was found.
@@ -8342,5 +8475,101 @@ mod names {
         let (got, got_rows) = scrubbed_three_ways(&scoped, &input);
         assert_eq!(got, json!({"password": MASK, "n": "x"}));
         assert_eq!(got_rows, rows(&[(FIELD_RULE, "Field Redacted 1")]));
+    }
+}
+
+/// Each plain call gives what its `_with` form gives, over the scrub corpus.
+#[test]
+fn the_plain_calls_scrub_as_their_with_forms() {
+    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
+    let s = Scrubber::gitleaks().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let tags = ["syslog", "cef", "kv", "text", "json", "ndjson", "naughty"];
+    let n = for_each_record_of(&tags, |r| {
+        let with = s.scrub_text_with(r.bytes, &mut scratch, &mut report);
+        assert_eq!(s.scrub_text(r.bytes), with, "{}:{}", r.file, r.line);
+        let with = s.scrub_json_with(r.bytes, &mut scratch, &mut report);
+        assert_eq!(s.scrub_json(r.bytes), with, "{}:{}", r.file, r.line);
+        #[cfg(feature = "scrub-json")]
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(r.bytes) {
+            let (mut plain, mut with) = (value.clone(), value);
+            let changed = s.scrub_value_with(&mut with, &mut scratch, &mut report);
+            assert_eq!(s.scrub_value(&mut plain), changed, "{}:{}", r.file, r.line);
+            assert_eq!(plain, with, "{}:{}", r.file, r.line);
+        }
+    });
+    assert!(n > 100, "{n}");
+}
+
+/// `with_buffers` lends an empty report each time, and a call inside it gets
+/// a pair of its own.
+#[test]
+fn with_buffers_lends_an_empty_report_and_a_nested_call_its_own_pair() {
+    let config = RuleConfig::from_toml(
+        r#"
+        [[rules]]
+        id = "api-key"
+        regex = '''key=([a-z0-9]+)'''
+        entropy = 1.0
+        "#,
+    )
+    .unwrap();
+    let s = Scrubber::new(&config).unwrap();
+    let text = b"key=x9q2 key=z7k1";
+    let redacted = |report: &Report| report.count("api-key", FindKind::Redacted);
+    let outer = s.with_buffers(|scratch, report| {
+        s.scrub_text_with(text, scratch, report);
+        let inner = s.with_buffers(|scratch, report| {
+            assert_eq!(redacted(report), 0);
+            s.scrub_text_with(b"key=x9q2", scratch, report);
+            redacted(report)
+        });
+        assert_eq!(inner, 1);
+        redacted(report)
+    });
+    assert_eq!(outer, 2);
+    assert_eq!(s.with_buffers(|_, report| redacted(report)), 0);
+}
+
+/// A buffer a call grew past the lease's limit doesn't stay in the pool,
+/// when the call panics as well.
+#[test]
+fn a_buffer_grown_past_the_limit_leaves_the_pool() {
+    use crate::sub::core::lease::{KEEP_BYTES, Scratch};
+    let s = Scrubber::gitleaks().unwrap();
+    let grow = |scratch: &mut ScrubScratch| {
+        scratch.lower.reserve(1 << 20);
+        scratch.spliced.reserve(1 << 20);
+        scratch.names.lines.lines.reserve(1 << 20);
+        scratch.names.fixed.ends.reserve(1 << 20);
+        scratch.unit_names.push(&vec![b'k'; 1 << 20], false);
+        scratch.number.reserve(1 << 20);
+        scratch.pending.reserve(1 << 20);
+        scratch.spellings.reserve(1 << 20);
+    };
+    for panics in [false, true] {
+        let call = std::panic::AssertUnwindSafe(|| {
+            s.with_buffers(|scratch, _| {
+                grow(scratch);
+                assert!(!panics, "a caught panic");
+            });
+        });
+        assert_eq!(std::panic::catch_unwind(call).is_err(), panics);
+        let pair = s.compiled().pool.get(|| (s.scratch(), s.report()));
+        let scratch = &pair.0;
+        let rooms = [
+            scratch.lower.room(),
+            scratch.spliced.room(),
+            scratch.names.lines.room(),
+            scratch.names.fixed.room(),
+            scratch.unit_names.room(),
+            scratch.number.room(),
+            scratch.pending.room(),
+            scratch.spellings.room(),
+        ];
+        assert!(
+            rooms.iter().all(|&r| r <= KEEP_BYTES),
+            "{panics}: {rooms:?}"
+        );
     }
 }

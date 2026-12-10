@@ -12,7 +12,7 @@ grippo is sync. It takes bytes and a sink and returns, with no runtime, no I/O a
 
 Build an engine once and share it: an `Arc`, a `static`, or a borrow into scoped threads. Building is the slow part: the stock scrub rules build in about 130 ms. An engine never changes after it.
 
-The scratch is the other half. A `ScanScratch`, a `ScrubScratch` and a `Report` each belong to one task or thread and are reused from record to record. A `FrameState` belongs to one connection or stream. All four are `Send`, so a task that holds one across an `.await` still spawns on a multi-thread runtime.
+The scratch is the other half. A `ScanScratch`, a `ScrubScratch` and a `Report` each belong to one task or thread and are reused from record to record. A `FrameState` belongs to one connection or stream. All four are `Send`, so a task that holds one across an `.await` still spawns on a multi-thread runtime. The plain scrub calls (`scrub_text`, `scrub_json`, `scrub_value`) and a plain `parse` take theirs from a pool the engine holds and give it back before they return.
 
 ```rust
 let plan = Arc::new(ParsePlan::from_chain("syslog > auto", &parsers)?);

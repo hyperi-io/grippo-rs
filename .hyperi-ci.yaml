@@ -11,6 +11,9 @@ classification: oss
 language: rust
 quality:
   enabled: true
+  # Third-party sample data, held byte for byte by sha256 in tests/corpus/manifest.toml.
+  exclude_paths:
+    - tests/corpus
   # A consumer enables a narrow feature set, so a lint or a test target that breaks under
   # one feature alone fails the stage.
   rust:
@@ -22,10 +25,6 @@ quality:
   local_gates:
     - name: wasm32-wasip2 build, default features
       command: ["cargo", "build", "-p", "grippo", "--target", "wasm32-wasip2"]
-    # The test environment hyperi-ci builds holds pytest and the wheel only, so the
-    # hypothesis and stubtest tests run here, on each of test_pythons.
-    - name: grippo-py tests with hypothesis and stubtest
-      command: ["python3", "scripts/py_gate.py"]
     - name: expr-cel beside cel's chrono feature refuses the fallback
       command: ["cargo", "test", "--manifest-path", "tests/cel-chrono/Cargo.toml"]
     # The release packages every published crate. A packaging error shows only there.

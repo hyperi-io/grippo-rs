@@ -26,24 +26,44 @@ concurrency:
 
 jobs:
   local-tier:
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 90
-    env:
-      GRIPPO_CORPUS: ${{ github.workspace }}/../grippo-corpus
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The fetch script's default cache. actions/cache won't save a path holding `..`.
+      # A pull request reads main's cache, so main's run seeds every pull request after it.
+      - id: corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.GRIPPO_CORPUS }}
+          path: ~/.cache/grippo-corpus
           key: grippo-corpus-${{ hashFiles('tests/corpus/manifest.toml') }}
           restore-keys: grippo-corpus-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.4"
-      - name: Fetch the local tier, and re-check the committed one against upstream
-        run: python3 scripts/corpus_fetch.py --check
+          python-version: "3.14.10"
+      # Each cached file is checked by sha256 and only a miss is downloaded.
+      # corpus-upstream.yml re-checks the sources against upstream each week.
+      - name: Fetch the local tier
+        run: python3 scripts/corpus_fetch.py
+      # Saved before the tests, so a failing test still keeps the download.
+      - if: steps.corpus.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/grippo-corpus
+          key: ${{ steps.corpus.outputs.cache-primary-key }}
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: stable

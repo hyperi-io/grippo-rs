@@ -27,6 +27,9 @@ classifiers = [
 [project.urls]
 Repository = "https://github.com/hyperi-io/grippo-rs"
 
+[dependency-groups]
+test = ["hypothesis==6.170.17", "mypy==2.4.1"]
+
 [tool.maturin]
 module-name = "grippo._grippo"
 python-source = "python"

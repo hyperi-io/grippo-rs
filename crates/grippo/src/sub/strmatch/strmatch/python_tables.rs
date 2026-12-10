@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Written by `scripts/python_tables.py` from Python 3.14.4. Do not edit.
+//! Written by `scripts/python_tables.py` from Python 3.14.10. Do not edit.
 
 /// What `\w` matches.
 pub(super) const WORD: &[(char, char)] = &[
