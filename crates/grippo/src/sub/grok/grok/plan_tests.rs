@@ -1463,7 +1463,7 @@ fn the_budgets_take_the_lines_they_are_for() {
         );
     }
     // A plain miss decides inside a first try and is not the budget's doing.
-    assert_eq!(g.first_and_located(b"alpha").unwrap().0, First::Open);
+    assert_eq!(g.first_and_located(b"alpha").unwrap().0, First::Missed);
     // A short line under a long plan: both budgets have the plan's steps in them.
     let fields: Vec<String> = (0..24).map(|i| format!("%{{INT:n{i}}}")).collect();
     let long_plan = grok(&format!("^{}$", fields.join("-")));
@@ -2781,24 +2781,25 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
 }
 
 /// A stock parser on the common access-log format, with a real line its code
-/// settles and a real line of another format that it rejects.
+/// settles and a real line it can't settle.
 fn stock_stream() -> (Grok, Vec<u8>, Vec<u8>) {
     use crate::sub::grok::shared_tests::corpus::for_each_record_of;
     let g = grok("^%{COMMONAPACHELOG}$");
     let (mut hit, mut miss) = (None, None);
-    for_each_record_of(&["access", "syslog"], |r| match g.stock_says(r.bytes) {
+    let tags = ["access", "syslog", "mixed", "text", "cloud-alb", "cloud-s3"];
+    for_each_record_of(&tags, |r| match g.stock_says(r.bytes) {
         Some(Some(Parsed::Done)) if hit.is_none() => hit = Some(r.bytes.to_vec()),
-        Some(Some(Parsed::NoMatch)) if miss.is_none() => miss = Some(r.bytes.to_vec()),
+        Some(None) if miss.is_none() => miss = Some(r.bytes.to_vec()),
         _ => {}
     });
     (
         g,
         hit.expect("a line the stock code settles"),
-        miss.expect("a line the stock code rejects"),
+        miss.expect("a line the stock code can't settle"),
     )
 }
 
-/// Lines the stock code rejects turn the first try off.
+/// Lines the stock code can't settle turn the first try off.
 fn turn_off(g: &Grok, miss: &[u8]) {
     for _ in 0..64 {
         parse_fields(g, miss);

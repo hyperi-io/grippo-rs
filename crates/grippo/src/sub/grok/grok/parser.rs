@@ -71,8 +71,7 @@ pub struct Grok {
     /// A `PikeVM` on the combined regex sizes slots for every pattern's
     /// groups, so a long list's cache grows with patterns times groups.
     each: Vec<Regex>,
-    /// Native steps per pattern, when every pattern lowers and the list's
-    /// order can be kept: one pattern, or all anchored at the start.
+    /// Native steps per pattern, when every pattern lowers.
     native: Option<Native>,
     /// The regex's lazy DFA pair, which finds a match with the first try off,
     /// built on the first such line. `None` where the list starts with `^` or
@@ -101,16 +100,16 @@ struct Native {
     at_start: bool,
     captures: Vec<Vec<Capture>>,
     /// How recent lines went for a first try, from `-SCORE_MAX` to
-    /// `SCORE_MAX`: up when the steps matched from the start, down otherwise.
+    /// `SCORE_MAX`: up when a first try settled the line, down otherwise.
     score: AtomicI32,
 }
 
 /// The bound of [`Native::score`], and where a parser starts: trying first.
 pub(super) const SCORE_MAX: i32 = 32;
 
-/// What a match from the start adds to the score, against 1 off for any
-/// other line. A first try saves a hit the DFA's pass over the whole line and
-/// costs a miss a few steps, so it pays from about one hit in five.
+/// What a settled line adds to the score, against 1 off for any other line.
+/// A first try saves a settled line the DFA's pass, and on an anchored list
+/// costs any other line a try of each pattern, so it pays from about one in five.
 pub(super) const SCORE_HIT: i32 = 4;
 
 /// What a first try that ran out of budget takes off the score: it cost the
@@ -120,7 +119,8 @@ const SCORE_SPENT: i32 = 16;
 /// How a line went, for the score.
 #[derive(Clone, Copy)]
 enum Went {
-    /// The steps matched it from the start, inside a first try's budget.
+    /// A first try settled it: a match from the start, or no match where
+    /// every pattern can only start there.
     First,
     /// Any other line.
     Other,
@@ -170,6 +170,18 @@ impl Native {
         } else {
             std::str::from_utf8(input).is_ok()
         }
+    }
+
+    /// Whether a first try would get as far as pattern `pid` on `input`: it
+    /// runs for this list, and every pattern before `pid` settles a miss.
+    /// `steps` is scratch, overwritten.
+    fn reaches(&self, pid: usize, input: &[u8], steps: &mut Vec<(usize, Range<usize>)>) -> bool {
+        self.plans.len() == 1
+            || self.at_start
+                && self.plans[..pid].iter().all(|plan| {
+                    Self::reads_as_regex(plan, input)
+                        && plan.first_try(input, steps) == First::Missed
+                })
     }
 
     /// Write each field the steps captured for pattern `pid`.
@@ -1187,9 +1199,9 @@ impl Grok {
         regex_ns: Option<&mut Option<f32>>,
     ) -> Result<Option<usize>, ParseError> {
         if let Some(native) = &self.native {
-            // Compiled code is a first try too, under the same score. A late
-            // miss walks most of the line, so every miss counts against it.
-            // One it can't settle is counted once, below.
+            // Compiled code is a first try too, under the same score: a miss
+            // it settles counts for it where every match starts at 0. One it
+            // can't settle is counted once, below.
             let mut tried = false;
             let mut spent = false;
             let on = native.tries_first();
@@ -1210,6 +1222,8 @@ impl Grok {
                 && on
             {
                 match run_steps(code, &native.captures[0], input, out) {
+                    // A miss walks the line where the DFA off the first try
+                    // rejects it for less, so every miss counts against it.
                     Ok(Parsed::NoMatch) => {
                         native.score(Went::Other);
                         self.tier(tally, Engine::Field);
@@ -1226,22 +1240,33 @@ impl Grok {
                     }
                 }
             }
-            // One pattern tries its steps from the start before any regex
-            // pass: the DFA reads the whole line, and a match at the start is
-            // the leftmost. The steps read characters as the regex does only
-            // on input they are known to read alike, so a match counts then.
-            let first = !tried && native.plans.len() == 1 && native.tries_first();
+            // A match at the start is the leftmost, and where every pattern
+            // can only match there a no from each is the regex's no. An answer
+            // counts only on input the steps read as the regex does.
+            let first =
+                !tried && (native.plans.len() == 1 || native.at_start) && native.tries_first();
             if first {
                 let mut steps = super::scratch::steps();
-                match native.plans[0].first_try(input, &mut steps) {
-                    First::Matched if Native::reads_as_regex(&native.plans[0], input) => {
-                        native.score(Went::First);
-                        self.tier(tally, Engine::Field);
-                        native.write(0, &steps, input, out);
-                        return Ok(Some(0));
+                for (pid, plan) in native.plans.iter().enumerate() {
+                    let alike = Native::reads_as_regex(plan, input);
+                    match plan.first_try(input, &mut steps) {
+                        First::Matched if alike => {
+                            native.score(Went::First);
+                            self.tier(tally, Engine::Field);
+                            native.write(pid, &steps, input, out);
+                            return Ok(Some(pid));
+                        }
+                        First::Missed if alike && native.at_start => continue,
+                        First::Spent => spent = true,
+                        First::Matched | First::Missed | First::Open => {}
                     }
-                    First::Spent => spent = true,
-                    First::Matched | First::Open => {}
+                    tried = true;
+                    break;
+                }
+                if !tried {
+                    native.score(Went::Other);
+                    self.tier(tally, Engine::Field);
+                    return Ok(None);
                 }
             }
             let missed = if spent { Went::Spent } else { Went::Other };
@@ -1302,15 +1327,17 @@ impl Grok {
             let mut steps = super::scratch::steps();
             let located = native.plans[pid].run_at(input, start, &mut steps);
             if located.outcome == Outcome::Matched {
-                // Whether a first try would have won this line. Where compiled
-                // code ran and couldn't settle it, one would not have.
-                native.score(if located.first_fits && !tried {
-                    Went::First
-                } else {
-                    Went::Other
-                });
                 self.tier(tally, Engine::Field);
                 native.write(pid, &steps, input, out);
+                // Whether a first try would have won this line. Where compiled
+                // code or a first try ran and couldn't settle it, one would not have.
+                native.score(
+                    if located.first_fits && !tried && native.reaches(pid, input, &mut steps) {
+                        Went::First
+                    } else {
+                        Went::Other
+                    },
+                );
                 return Ok(Some(pid));
             }
         }
