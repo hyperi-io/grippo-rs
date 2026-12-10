@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use crate::charset::Charset;
 use crate::decode::{Codec, Decoder};
 use crate::scrub::{FindKind, GITLEAKS, Report, RuleConfig, Scrubber};
-use crate::shared_tests::windows_text::lab;
+use crate::shared_tests::windows_text::{encoded_commands, lab};
 
 /// gitleaks' own true positive for its `aws-access-token` rule.
 const KEY: &str = "AKIALALEMEL33243OLIB"; // nosemgrep
@@ -35,7 +35,7 @@ fn encode(script: &str) -> Vec<u16> {
 
 /// The script a command line holds, by the layers a chain names.
 fn script_of(line: &str) -> Vec<u8> {
-    let payload = payloads(line.as_bytes())[0];
+    let payload = encoded_commands(line.as_bytes())[0];
     let mut bytes = Vec::new();
     Decoder::new(Codec::Base64 {
         url_safe: false,
@@ -70,7 +70,9 @@ fn a_key_in_an_encoded_command_is_redacted_after_base64_and_utf16() {
     let line = command_line(&encode(&script));
     let (_, report) = scrub(line.as_bytes());
     assert_eq!(aws(&report), 0, "base64 hides the key from the rules");
-    let utf16 = STANDARD.decode(payloads(line.as_bytes())[0]).unwrap();
+    let utf16 = STANDARD
+        .decode(encoded_commands(line.as_bytes())[0])
+        .unwrap();
     let (_, report) = scrub(&utf16);
     assert_eq!(aws(&report), 0, "UTF-16 hides it too");
     let text = script_of(&line);
@@ -111,21 +113,4 @@ fn a_real_encoded_command_from_a_lab_vm_scrubs_its_password() {
         assert_eq!(aws(&report), 0, "{image}: a documented example key stays");
         assert!(out.contains(EXAMPLE_KEY), "{image}: {out}");
     }
-}
-
-/// Each `-EncodedCommand` payload in `line`: the base64 text after the flag.
-fn payloads(line: &[u8]) -> Vec<&[u8]> {
-    const FLAG: &[u8] = b"-EncodedCommand ";
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = memchr::memmem::find(&line[from..], FLAG) {
-        let start = from + at + FLAG.len();
-        let len = line[start..]
-            .iter()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
-            .count();
-        found.push(&line[start..start + len]);
-        from = start + len;
-    }
-    found
 }

@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import tomllib
 import urllib.parse
@@ -114,6 +115,19 @@ def ex_nasa_anon(data: bytes) -> list[str]:
     return out
 
 
+def ex_lines(data: bytes) -> list[str]:
+    """Return each line as it stands."""
+    return data.decode("utf-8").splitlines()
+
+
+def ex_json_array(data: bytes) -> list[str]:
+    """Return each member of a JSON array, written compact on one line."""
+    return [
+        json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        for record in json.loads(data)
+    ]
+
+
 # The `keep = "extract NAME"` rules, one record a line.
 EXTRACT = {
     "uap-ua-strings": ex_uap,
@@ -122,6 +136,8 @@ EXTRACT = {
     "py-parse-args": ex_py_parse,
     "cel-exprs": ex_cel,
     "nasa-anon": ex_nasa_anon,
+    "lines": ex_lines,
+    "json-array": ex_json_array,
 }
 
 # Extracts whose repeated lines are real records, kept as they come.
@@ -130,11 +146,13 @@ KEEP_REPEATS = {"nasa-anon"}
 
 def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
-    head N lines, or extract NAME [head N]. An upstream .gz is read unpacked.
-    Packing for `gzip = true` is left to the caller."""
+    head N lines, or extract NAME [grep TEXT] [head N], grep keeping the
+    records holding TEXT. Words split as a shell does, so TEXT can be quoted.
+    An upstream .gz is read unpacked. Packing for `gzip = true` is left to
+    the caller."""
     if row["path"].endswith(".gz"):
         data = gzip.decompress(data)
-    words = row["keep"].split()
+    words = shlex.split(row["keep"])
     if words[0] == "all":
         if words[1:2] == ["drop"]:
             first, last = (int(n) for n in words[2].split("-"))
@@ -147,8 +165,11 @@ def kept(data: bytes, row: dict) -> bytes:
         lines = [x for x in EXTRACT[words[1]](data) if x]
         if words[1] not in KEEP_REPEATS:
             lines = list(dict.fromkeys(lines))
-        if len(words) == 4:
-            lines = lines[: int(words[3])]
+        options = dict(zip(words[2::2], words[3::2], strict=True))
+        if "grep" in options:
+            lines = [x for x in lines if options["grep"] in x]
+        if "head" in options:
+            lines = lines[: int(options["head"])]
         return ("\n".join(lines) + "\n").encode("utf-8", "surrogateescape")
     raise SystemExit(f"unknown keep {row['keep']!r}")
 
