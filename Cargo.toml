@@ -112,6 +112,10 @@ missing_panics_doc = "warn"
 broken_intra_doc_links = "warn"
 private_intra_doc_links = "warn"
 
+# Tests spend far longer running unoptimised than opt-level 1 adds to the build.
+[profile.test]
+opt-level = 1
+
 # The release path every bench and example builds on, and bench inherits it.
 # docs/build-optimisation.md covers the target flags and PGO on top.
 [profile.release]
