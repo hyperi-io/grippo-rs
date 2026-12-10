@@ -421,15 +421,11 @@ impl fmt::Display for CelProgram {
 /// [`rewrite`] wrote with every byte length kept: each of cel's messages a
 /// line of `why`, and the span the character its first error is at.
 fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal {
-    // A macro error counts its column in bytes and never shows in a parse
-    // with no macros. Grammar and token errors count characters and do.
+    // A macro error counts its column in bytes, and grammar and token errors
+    // count characters. cel 0.16 gives a token error a non-zero `expr_id` and
+    // a grammar error the "Syntax error: " prefix, so a macro error has neither.
     let first = errors.errors.first();
-    let grammar = macroless().parse(source).err();
-    let bytes = first.is_some_and(|e| {
-        !grammar
-            .as_ref()
-            .is_some_and(|g| g.errors.iter().any(|m| m.msg == e.msg && m.pos == e.pos))
-    });
+    let bytes = first.is_some_and(|e| e.expr_id == 0 && !e.msg.starts_with("Syntax error: "));
     // The rewritten text keeps each byte where it was, so its byte offset is
     // the text's.
     let at = first
@@ -454,13 +450,8 @@ pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
         return Some(too_deep(text));
     }
     let (source, _) = rewrite(&lexed, root_presence);
-    // parse_refusal runs cel's parser again, so it needs the grown stack too.
-    on_stack(nested.levels, || {
-        parser()
-            .parse(&source)
-            .err()
-            .map(|errors| parse_refusal(text, &source, &errors))
-    })
+    on_stack(nested.levels, || parser().parse(&source).err())
+        .map(|errors| parse_refusal(text, &source, &errors))
 }
 
 /// The refusal of `text` nested deeper than [`MAX_BRACKETS`], with or
@@ -471,15 +462,6 @@ const fn too_deep(text: &str) -> Refusal {
         Cow::Borrowed("nesting deeper than cel compiles"),
         ErrorClass::Limit,
     )
-}
-
-/// The fallback's parser with no macros, so `has(x)` and `m.all(k, v, p)`
-/// are the calls they're written as.
-fn macroless() -> cel::parser::Parser {
-    cel::Env::default()
-        .parser()
-        .enable_optional_syntax(false)
-        .enable_ident_escape_syntax(true)
 }
 
 /// The byte offset of cel's 1-based line and column, counted in bytes or
