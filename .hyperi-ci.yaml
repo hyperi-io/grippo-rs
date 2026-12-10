@@ -31,6 +31,9 @@ quality:
     # The release packages every published crate. A packaging error shows only there.
     - name: every crate packages
       command: ["cargo", "package", "--workspace", "--no-verify", "--allow-dirty", "--exclude", "grippo-testkit"]
+    # grippo-bench is out of default-members, so the quality stage's clippy never reaches it.
+    - name: grippo-bench clippy
+      command: ["cargo", "clippy", "-p", "grippo-bench", "--all-targets", "--all-features", "--", "-D", "warnings"]
 test:
   enabled: true
   coverage: false
