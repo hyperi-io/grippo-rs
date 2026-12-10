@@ -6831,7 +6831,7 @@ licence_file = "LICENSES/attack_data-Apache-2.0.txt"
 needs_notice = false
 mode = "committed"
 fetch = "lfs"
-changes = "Fetched through Git LFS. The Sysmon log cut to its first 4,000 events and gzipped, the CrowdStrike log gzipped, the security log and the Confluence nginx log unchanged. The wmic and SOAPHound Sysmon logs cut to the first event holding a password, with the events before it."
+changes = "Fetched through Git LFS. The Sysmon log cut to its first 4,000 events and gzipped, the CrowdStrike log gzipped, the security log and the Confluence nginx log unchanged. The wmic and SOAPHound Sysmon logs cut to the first event holding a password, with the events before it. The T1078 default-account Sysmon log unchanged."
 
 [[source.file]]
 path = "datasets/attack_techniques/T1003.001/atomic_red_team/windows-sysmon.log"
@@ -6881,6 +6881,14 @@ tags = ["xml-lines"]
 format = "xml"
 unit = "line"
 keep = "head 1"
+
+[[source.file]]
+path = "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log"
+sha256 = "410bda666eef3df47b3634b9dec8de4b861132bf00fe1aa7fc9f09681f20c09e"
+tags = ["xml-lines"]
+format = "xml"
+unit = "line"
+keep = "all"
 
 [[source]]
 id = "attack-data-local"
