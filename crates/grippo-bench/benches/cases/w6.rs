@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w6.rs
+// File:      crates/grippo-bench/benches/cases/w6.rs
 // Purpose:   W6, a binary source: msgpack and OTLP protobuf records into typed rows and into Fields
 // Language:  Rust
 //
@@ -20,23 +20,7 @@
 //!   records.
 //! - `fields`: a reused `Fields`, then one numeric filter over it, `int(column) >`
 //!   the column's median, on the first integer column that reads as a CEL path.
-//!
-//! Run `instr_w6 otlp-typed 20000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w6`.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-#[path = "../benches/common/sinks.rs"]
-mod sinks;
-
-use std::process::ExitCode;
 use std::time::Instant;
 
 use base64::Engine;
@@ -48,10 +32,12 @@ use grippo::format::protobuf::Protobuf;
 use grippo::framing::otlp_pool;
 use grippo::framing::{FrameState, FramingConfig, FramingPlan};
 use grippo::parse::{Fields, Parser};
-use instr::{Arm, Iteration};
+use grippo_testkit::corpus;
 use prost::Message;
 use prost_reflect::DynamicMessage;
-use sinks::{Kind, RowSink, Schema};
+
+use crate::sinks::{Kind, RowSink, Schema};
+use grippo_bench::{Arm, Iteration};
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
@@ -231,14 +217,15 @@ fn arm(name: &'static str, sink: &'static str) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
-    let arms: Vec<Arm> = ["msgpack", "otlp"]
+/// Each source through each sink.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
+    ["msgpack", "otlp"]
         .into_iter()
         .flat_map(|name| {
             ["typed", "fields"]
                 .into_iter()
                 .map(move |sink| arm(name, sink))
         })
-        .collect();
-    instr::run("instr_w6", &arms)
+        .collect()
 }

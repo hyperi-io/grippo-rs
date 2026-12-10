@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w2.rs
+// File:      crates/grippo-bench/benches/cases/w2.rs
 // Purpose:   W2, a transform: grok, two gsubs, three converts, a date read and written, two conditions
 // Language:  Rust
 //
@@ -18,25 +18,11 @@
 //!   written as RFC 3339 with milliseconds in UTC.
 //! - `conditions`: the grok, then `int(response) >= 400` and `verb == "GET"`.
 //! - `all`: every step.
-//!
-//! Run `instr_w2 all 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w2`.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
 #![allow(
     clippy::literal_string_with_formatting_args,
     reason = "a grok pattern names its captures in braces"
 )]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-
-use std::process::ExitCode;
 
 use grippo::convert::{self, Width};
 use grippo::expr::{Outcome, Program};
@@ -46,8 +32,10 @@ use grippo::strmatch::{ReplaceSyntax, Replacement, StrMatcher};
 use grippo::time::{
     Fraction, RenderFormat, StrptimeDialect, TimeDefaults, TimeFormat, parse, render_into,
 };
-use instr::{Arm, Iteration};
+use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
+
+use grippo_bench::{Arm, Iteration};
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
@@ -175,10 +163,11 @@ fn arm(name: &'static str) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
-    let arms: Vec<Arm> = ["grok", "gsub", "convert", "date", "conditions", "all"]
+/// Each step on its own after the grok, and all of them.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
+    ["grok", "gsub", "convert", "date", "conditions", "all"]
         .into_iter()
         .map(arm)
-        .collect();
-    instr::run("instr_w2", &arms)
+        .collect()
 }
