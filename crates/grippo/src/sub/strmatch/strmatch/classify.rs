@@ -43,7 +43,7 @@ use super::cached::CachedRegex;
 use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 use super::plan::Backtrack;
-use super::plan::{Anchor, JavaEnd, LineEnd, Plan, ShapeOp, SmallByteSet};
+use super::plan::{Anchor, EndLiterals, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet};
 use super::{BuildError, Tier};
 
 /// Soft-cap on the size of a character class we'll attempt to reduce to
@@ -198,11 +198,16 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
         None
     };
     let chars = opts.char_boundaries;
-    let (plan, descriptor) = choose(pattern, &hir, &engine, opts.case_insensitive, chars)?;
-    let groups = groups(pattern, &plan, &hir, &engine, chars)?;
+    let (plan, descriptor, end_set) = choose(pattern, &hir, &engine, opts.case_insensitive, chars)?;
+    // Java's `$` finds an end-anchored set's hits by its literals.
+    let literal_hits = end_set.is_some() && ends.is_some();
+    let groups = groups(pattern, &plan, literal_hits, &hir, &engine, chars)?;
     let non_empty = hir.properties().minimum_len().is_some_and(|len| len > 0);
     let plan = match ends {
-        Some(ends) => line_end(pattern, plan, &groups, &ends, chars, non_empty)?,
+        Some(ends) => {
+            let end = end_set.or_else(|| plan.end_literals());
+            line_end(pattern, plan, end, &groups, &ends, chars, non_empty)?
+        }
         None => plan,
     };
     Ok(Classified {
@@ -224,12 +229,13 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
 fn line_end(
     pattern: &str,
     plan: Plan,
+    end: Option<EndLiterals>,
     groups: &Groups,
     ends: &JavaEnds,
     chars: bool,
     non_empty: bool,
 ) -> Result<Plan, BuildError> {
-    let java = match plan.end_literals() {
+    let java = match end {
         Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
             literals,
             case_insensitive,
@@ -301,10 +307,11 @@ fn choose(
     engine: &Hir,
     case_insensitive: bool,
     chars: bool,
-) -> Result<(Plan, Descriptor), BuildError> {
+) -> Result<Choice, BuildError> {
     // 1. Hard rejection: any feature we can't safely reduce.
     if let Some((reason, hint)) = hard_reject(hir) {
-        return meta_plan(pattern, engine, chars, reason, hint);
+        let (plan, descriptor) = meta_plan(pattern, engine, chars, reason, hint)?;
+        return Ok((plan, descriptor, None));
     }
 
     // 2. Single-pattern simple shape (skipped when case-insensitive --
@@ -316,50 +323,33 @@ fn choose(
             reason: shape_reason(&shape),
             hint: "",
         };
-        return Ok((Plan::Shape(shape), descriptor));
+        return Ok((Plan::Shape(shape), descriptor, None));
     }
 
     // 3. Top-level alternation of literals (and Concat-wrapped
     //    anchored alternation: `^(?:foo|bar)$`).
-    if let Some((ac, anchor, literals)) = try_literal_alternation(hir, case_insensitive) {
-        return Ok(literal_plan(
-            ac,
-            anchor,
-            literals,
-            case_insensitive,
-            "literal-only:alternation",
-        ));
+    if let Some(set) = try_literal_alternation(hir, case_insensitive) {
+        let reason = "literal-only:alternation";
+        return set_plan(pattern, engine, chars, set, case_insensitive, reason);
     }
 
     // 4. Case-insensitive single-literal fast path. We've already
     //    refused the Shape tier above, but the pattern may still
     //    reduce to a single literal byte sequence -- route it through
     //    a one-element AC so the case-folding happens at match time.
-    if case_insensitive
-        && let Some((ac, anchor, literals)) = try_single_literal_for_case_insensitive(hir)
-    {
-        return Ok(literal_plan(
-            ac,
-            anchor,
-            literals,
-            case_insensitive,
-            "literal-only:case-insensitive",
-        ));
+    if case_insensitive && let Some(set) = try_single_literal_for_case_insensitive(hir) {
+        let reason = "literal-only:case-insensitive";
+        return set_plan(pattern, engine, chars, set, case_insensitive, reason);
     }
 
     // 5. Extractor fallback: literals are exact and finite.
-    if let Some((ac, anchor, literals)) = try_extractor_fallback(hir, case_insensitive) {
-        return Ok(literal_plan(
-            ac,
-            anchor,
-            literals,
-            case_insensitive,
-            "literal-only:extracted",
-        ));
+    if let Some(set) = try_extractor_fallback(hir, case_insensitive) {
+        let reason = "literal-only:extracted";
+        return set_plan(pattern, engine, chars, set, case_insensitive, reason);
     }
 
     // 6. Fall through to the meta engine.
-    meta_plan(
+    let (plan, descriptor) = meta_plan(
         pattern,
         engine,
         chars,
@@ -367,40 +357,64 @@ fn choose(
         "the pattern combines anchors, classes, and quantifiers in a way that \
          prevents safe literal reduction; consider splitting into smaller \
          patterns or accepting the Regex tier",
-    )
+    )?;
+    Ok((plan, descriptor, None))
 }
 
-fn literal_plan(
-    ac: AhoCorasick,
-    anchor: Anchor,
-    literals: Vec<Vec<u8>>,
+/// The plan, its descriptor, and an end-anchored set's literals for `line_end`.
+type Choice = (Plan, Descriptor, Option<EndLiterals>);
+
+/// An end-anchored set keeps the `LiteralSet` tier but searches on the regex
+/// engine, which beat a reverse scan of the literals on every end row.
+fn set_plan(
+    pattern: &str,
+    engine: &Hir,
+    chars: bool,
+    (ac, anchor, literals): (AhoCorasick, Anchor, Vec<Vec<u8>>),
     case_insensitive: bool,
     reason: &'static str,
-) -> (Plan, Descriptor) {
-    let plan = Plan::LiteralOnly {
-        ac: Box::new(ac),
-        anchor,
-        literals: literals_to_boxed(literals),
-        case_insensitive,
-    };
+) -> Result<Choice, BuildError> {
     let descriptor = Descriptor {
         tier: Tier::LiteralSet,
         reason,
         hint: "",
     };
-    (plan, descriptor)
+    let start = match anchor {
+        Anchor::Anywhere => SetStart::Anywhere,
+        Anchor::AtStart => SetStart::AtStart,
+        Anchor::AtEnd | Anchor::Exact => {
+            let plan = Plan::Meta(Box::new(build_meta(pattern, engine, chars)?));
+            let end = (
+                literals_to_boxed(literals),
+                case_insensitive,
+                anchor == Anchor::Exact,
+            );
+            return Ok((plan, descriptor, Some(end)));
+        }
+    };
+    let plan = Plan::LiteralOnly {
+        ac: Box::new(ac),
+        start,
+        literals: literals_to_boxed(literals),
+        case_insensitive,
+    };
+    Ok((plan, descriptor, None))
 }
 
-/// A literal plan finds a hit with no regex. Groups past group 0 need the
-/// engine, built once here and run only on a hit.
+/// A literal plan, or a regex plan whose hits `literal_hits` finds by
+/// literal, finds a hit with no regex. Groups past group 0 need the engine,
+/// built once here and run only on a hit.
 fn groups(
     pattern: &str,
     plan: &Plan,
+    literal_hits: bool,
     hir: &Hir,
     engine: &Hir,
     chars: bool,
 ) -> Result<Groups, BuildError> {
-    if let Plan::Meta(r) = plan {
+    if let Plan::Meta(r) = plan
+        && !literal_hits
+    {
         return Ok(Groups {
             info: r.group_info().clone(),
             anchored: None,
