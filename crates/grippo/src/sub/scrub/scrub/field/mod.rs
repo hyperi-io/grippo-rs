@@ -489,6 +489,11 @@ impl CredentialMatcher {
             .map(String::as_str)
     }
 
+    /// A term this matcher reads as a credential, to name a value no name of its own reaches.
+    pub(super) fn any_term(&self) -> Option<&str> {
+        self.terms.first().map(String::as_str)
+    }
+
     pub(crate) fn name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
         // A name spells a term from its own letters alone, and a parent counts
         // only under a bare name, which a plain name can rule out by its letters.
@@ -2109,7 +2114,9 @@ fn shell_escaped(rest: &str) -> bool {
 /// `-api-key hunter2`.
 ///
 /// The value is the next shell word after blanks, quoted, `\"` quoted, bare
-/// or pieces of each joined, unless it is a flag itself. It ends by the close of a string holding the
+/// or pieces of each joined, unless it is a flag itself. A value opening a
+/// typographic quote, as PowerShell reads `“hunter 2”`, runs to its closer
+/// on the line. It ends by the close of a string holding the
 /// flag, as [`Strings`] finds it, and a bare value also at a `\"`, which
 /// closes a string inside a JSON string. After a flag naming an authorization
 /// header, or a value that is an authentication scheme, the next word is
@@ -2128,6 +2135,7 @@ fn mask_flags<'a>(
     let mut copied = 0;
     let mut from = 0;
     let mut writes = Writes::default();
+    let mut unclosed = Unclosed::default();
     while let Some(name_start) = next_flag(bytes, from) {
         // Another flag's argument, as in `--cmd "--password x"`, is read as text.
         from = name_start;
@@ -2156,7 +2164,20 @@ fn mask_flags<'a>(
         let past_mask = mask
             .token_at(&text[value_start..])
             .map_or(value_start, |len| (value_start + len).min(limit));
-        let mut value_end = shell_word_end(past_mask).max(past_mask);
+        // A typographic-quoted value, as in `-Password “hunter 2”`, runs to its closer.
+        let opens = past_mask == value_start
+            && text[value_start..]
+                .chars()
+                .next()
+                .is_some_and(|c| !flag_closers(c).is_empty());
+        // An unclosed one masks to the end of the text holding it.
+        let quoted = opens.then(|| {
+            unclosed
+                .end_in(text, value_start, flag_closers)
+                .filter(|&end| end <= limit)
+                .unwrap_or(limit)
+        });
+        let mut value_end = quoted.unwrap_or_else(|| shell_word_end(past_mask).max(past_mask));
         if value_end <= value_start
             || (found == NameMatch::Plural && is_number(&bytes[value_start..value_end]))
         {
@@ -2328,19 +2349,66 @@ fn opens_typographic_quote(text: &str, from: usize) -> bool {
         .is_some_and(|c| !typographic_closers(c).is_empty())
 }
 
-/// The end of the typographic-quoted value opening at `from`, on one line, or `None` when no quote closes it there or the character at `from` opens none.
-fn typographic_end(text: &str, from: usize) -> Option<usize> {
+/// The quotes PowerShell closes a string opening with `open` on: any double
+/// quote for a double one, any single quote for a single one, else
+/// [`typographic_closers`].
+const fn flag_closers(open: char) -> &'static [char] {
+    match open {
+        '\u{201c}' | '\u{201d}' | '\u{201e}' => &['"', '\u{201c}', '\u{201d}', '\u{201e}'],
+        '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => {
+            &['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}']
+        }
+        _ => typographic_closers(open),
+    }
+}
+
+/// The quotes closing the typographic quote `item` opens and leaves open, as
+/// `“hunter` does, by PowerShell's sets.
+pub(super) fn unclosed_quote(item: &str) -> Option<&'static [char]> {
+    let closers = flag_closers(item.chars().next()?);
+    (!closers.is_empty() && closed_end(item, 0, closers).is_none()).then_some(closers)
+}
+
+/// The end of the value opening at `from` and closed, on its line, by one of
+/// `closers`.
+fn closed_end(text: &str, from: usize, closers: &[char]) -> Option<usize> {
     let open = text[from..].chars().next()?;
-    let closers = typographic_closers(open);
     if closers.is_empty() {
         return None;
     }
     let body = from + open.len_utf8();
-    text[body..]
-        .char_indices()
-        .take_while(|&(_, c)| c != '\n')
-        .find(|&(_, c)| closers.contains(&c))
-        .map(|(i, c)| body + i + c.len_utf8())
+    closer_end(&text[body..], closers).map(|end| body + end)
+}
+
+/// The end of the first of `closers` in `text`. A set holding `"` or `'` is
+/// PowerShell's, whose strings span lines, where two closers in a row are one
+/// literal quote, and in double quotes a backtick escapes the character after
+/// it. Any other set stops at a line break.
+pub(super) fn closer_end(text: &str, closers: &[char]) -> Option<usize> {
+    let tick = closers.contains(&'"');
+    let doubled = powershell_quotes(closers);
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\n' if !doubled => return None,
+            '`' if tick => {
+                chars.next();
+            }
+            c if closers.contains(&c) => {
+                if doubled && chars.next_if(|&(_, n)| closers.contains(&n)).is_some() {
+                    continue;
+                }
+                return Some(i + c.len_utf8());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `closers` is one of PowerShell's quote sets, which hold `"` or `'`.
+fn powershell_quotes(closers: &[char]) -> bool {
+    closers.contains(&'"') || closers.contains(&'\'')
 }
 
 /// How an unquoted value after a credential key reads on past its first word.
@@ -3221,9 +3289,50 @@ struct Values<'a> {
     closable: Option<[Option<usize>; 2]>,
     /// The strings an unquoted value stops at the close of.
     strings: Strings<'a>,
-    /// Each set of typographic closers found missing from a run of a line, so
-    /// a later value in that run reads no further.
-    unclosed: Vec<(&'static [char], Range<usize>)>,
+    unclosed: Unclosed,
+}
+
+/// Each set of typographic closers found missing from a run of a line, so a
+/// later value opening in that run reads no further and a line of unclosed
+/// quotes reads in linear time.
+#[derive(Default)]
+struct Unclosed(Vec<(&'static [char], Range<usize>)>);
+
+impl Unclosed {
+    /// The end of the typographic-quoted value at `from`, closed on its
+    /// line by a quote [`typographic_closers`] gives for its opening one.
+    fn end(&mut self, text: &str, from: usize) -> Option<usize> {
+        self.end_in(text, from, typographic_closers)
+    }
+
+    /// The end of the quoted value at `from`, closed by a quote
+    /// `closers_of` gives for its opening one.
+    fn end_in(
+        &mut self,
+        text: &str,
+        from: usize,
+        closers_of: fn(char) -> &'static [char],
+    ) -> Option<usize> {
+        let closers = closers_of(text[from..].chars().next()?);
+        if closers.is_empty()
+            || self
+                .0
+                .iter()
+                .any(|(c, run)| *c == closers && run.contains(&from))
+        {
+            return None;
+        }
+        let end = closed_end(text, from, closers);
+        if end.is_none() {
+            let line = text[from..]
+                .find('\n')
+                .filter(|_| !powershell_quotes(closers))
+                .map_or(text.len(), |i| from + i);
+            self.0.retain(|(c, _)| *c != closers);
+            self.0.push((closers, from..line));
+        }
+        end
+    }
 }
 
 impl<'a> Values<'a> {
@@ -3233,7 +3342,7 @@ impl<'a> Values<'a> {
             line_end: None,
             closable: None,
             strings: Strings::new(text),
-            unclosed: Vec::new(),
+            unclosed: Unclosed(Vec::new()),
         }
     }
 
@@ -3348,25 +3457,9 @@ impl<'a> Values<'a> {
     }
 
     /// The end of the typographic-quoted value at `from`, as
-    /// [`typographic_end`] reads it.
+    /// [`Unclosed::end`] reads it.
     fn typographic(&mut self, from: usize) -> Option<usize> {
-        let closers = typographic_closers(self.text[from..].chars().next()?);
-        if self
-            .unclosed
-            .iter()
-            .any(|(c, run)| *c == closers && run.contains(&from))
-        {
-            return None;
-        }
-        let end = typographic_end(self.text, from);
-        if end.is_none() {
-            let line = self.text[from..]
-                .find('\n')
-                .map_or(self.text.len(), |i| from + i);
-            self.unclosed.retain(|(c, _)| *c != closers);
-            self.unclosed.push((closers, from..line));
-        }
-        end
+        self.unclosed.end(self.text, from)
     }
 
     /// Read the value after a colon at `from`, as `header` says a value after
