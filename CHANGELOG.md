@@ -3,6 +3,16 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.3](https://github.com/hyperi-io/grippo-rs/compare/v0.4.2...v0.4.3) (2026-12-10)
+
+### Bug Fixes
+
+* make repeats possessive where PCRE2 does ([a203b09](https://github.com/hyperi-io/grippo-rs/commit/a203b0909b352b95941f66429cf9e765177adf72))
+
+### Performance Improvements
+
+* cache text and PII checks for record names ([df7a531](https://github.com/hyperi-io/grippo-rs/commit/df7a531c591656099202b6f884bf403192067f87))
+
 ## [0.4.2](https://github.com/hyperi-io/grippo-rs/compare/v0.4.1...v0.4.2) (2026-12-09)
 
 ### Bug Fixes

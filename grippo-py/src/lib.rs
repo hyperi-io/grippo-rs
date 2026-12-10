@@ -16,13 +16,12 @@ mod strmatch;
 mod walk;
 
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex};
 
 use grippo::scrub::field::{self, CredentialMatcher};
 use grippo::scrub::{
     AllowMarker, AllowlistConfig, FIELD_RULE, GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers,
     LogFp, MIN_HASH_KEY, PII_RULES, Redaction, Report as RustReport, RuleConfig,
-    ScrubRules as RustRules, ScrubScratch, Scrubber as RustScrubber, Skipped, Strictness,
+    ScrubRules as RustRules, Scrubber as RustScrubber, Skipped, Strictness,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -110,10 +109,6 @@ impl Report {
     }
 }
 
-/// Per-call buffers kept for reuse. They belong to the rules, so every policy
-/// over them shares one pool.
-type Spare = Arc<Mutex<Vec<(ScrubScratch, RustReport)>>>;
-
 /// A scrubber built once and shared across threads.
 #[pyclass(frozen, module = "grippo")]
 struct Scrubber {
@@ -121,23 +116,9 @@ struct Scrubber {
     /// The terms `inner` reads field names with, or `None` when it runs no
     /// field layer.
     credentials: Option<CredentialMatcher>,
-    /// Reused per-call buffers.
-    spare: Spare,
 }
 
 impl Scrubber {
-    fn with_buffers<T>(&self, f: impl FnOnce(&mut ScrubScratch, &mut RustReport) -> T) -> T {
-        let taken = self.spare.lock().ok().and_then(|mut s| s.pop());
-        let (mut scratch, mut report) =
-            taken.unwrap_or_else(|| (self.inner.scratch(), self.inner.report()));
-        report.clear();
-        let out = f(&mut scratch, &mut report);
-        if let Ok(mut s) = self.spare.lock() {
-            s.push((scratch, report));
-        }
-        out
-    }
-
     /// The scrubbed copy of `text`, `None` when the scrub changes nothing,
     /// and what `finish` reads from the report.
     fn scrub_str<'py, R: Send>(
@@ -148,7 +129,7 @@ impl Scrubber {
         let py = text.py();
         let bytes = text_bytes(text)?;
         let (out, read) = gil::detached(py, || {
-            self.with_buffers(|scratch, report| {
+            self.inner.with_buffers(|scratch, report| {
                 let out = self.inner.scrub_text_with(&bytes, scratch, report);
                 (out, finish(report))
             })
@@ -422,11 +403,7 @@ impl Scrubber {
                 .detach(|| compile.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             let (inner, credentials) = args.build(&compiled)?;
-            Ok(Self {
-                inner,
-                credentials,
-                spare: Arc::default(),
-            })
+            Ok(Self { inner, credentials })
         })
     }
 
@@ -469,7 +446,7 @@ impl Scrubber {
         }
         let default = default.unwrap_or_else(|| py.get_type::<PyString>().into_any());
         let run = || {
-            self.with_buffers(|scratch, report| {
+            self.inner.with_buffers(|scratch, report| {
                 let limits = walk::Limits {
                     default,
                     max_depth,
@@ -546,8 +523,6 @@ fn rule_rows<'py, 'r>(
 #[pyclass(frozen, module = "grippo")]
 struct ScrubRules {
     inner: RustRules,
-    /// Per-call buffers, shared by every policy over these rules.
-    spare: Spare,
 }
 
 #[pymethods]
@@ -582,10 +557,7 @@ impl ScrubRules {
             let inner = py
                 .detach(|| builder.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            Ok(Self {
-                inner,
-                spare: Arc::default(),
-            })
+            Ok(Self { inner })
         })
     }
 
@@ -630,11 +602,7 @@ impl ScrubRules {
                 skip_log_fp: log_fp_members(skip_log_fp)?,
             };
             let (inner, credentials) = args.build(&self.inner)?;
-            Ok(Scrubber {
-                inner,
-                credentials,
-                spare: Arc::clone(&self.spare),
-            })
+            Ok(Scrubber { inner, credentials })
         })
     }
 

@@ -367,6 +367,10 @@ name = "instr_set"
 required-features = ["expr"]
 
 [[example]]
+name = "instr_ipset"
+required-features = ["field"]
+
+[[example]]
 name = "instr_one"
 required-features = ["expr"]
 

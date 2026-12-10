@@ -256,23 +256,23 @@ ns a record, anchored.
 | firewall, early miss | tuned | 29.4 | 43.2 | 24.3 | 1,103 | 0.83 |
 | | portable | 34.7 | 42.9 | 24.5 | 1,043 | 0.71 |
 
-Instructions and malloc calls a record, anchored, tuned build.
+Instructions and malloc calls a record, anchored, tuned build, on the build host (10 Dec 2026, grippo at 55003c35, 5 repeats, a second pass within 0.1%).
 
 | Rule, set | grippo | regex | regex, locations reused | grok crate | Mallocs: grippo | regex | reused | grok crate |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| syslog, hit | 3,105 | 19,651 | 19,466 | 12,575 | 0.00 | 1.00 | 0.00 | 4.00 |
-| syslog, late miss | 503 | 591 | 403 | 58,054 | 0.00 | 1.00 | 0.00 | 4.00 |
-| syslog, early miss | 432 | 521 | 333 | 22,993 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, hit | 4,794 | 24,122 | 23,938 | 16,593 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, late miss | 643 | 667 | 479 | 68,884 | 0.00 | 1.00 | 0.00 | 4.00 |
-| access, early miss | 438 | 521 | 333 | 61,167 | 0.00 | 1.00 | 0.00 | 4.00 |
-| firewall, hit | 8,981 | 28,562 | 28,379 | 15,514 | 0.00 | 1.00 | 0.00 | 4.00 |
-| firewall, late miss | 472 | 549 | 361 | 5,869 | 0.00 | 1.00 | 0.00 | 3.69 |
-| firewall, early miss | 430 | 521 | 333 | 6,347 | 0.00 | 1.00 | 0.00 | 3.00 |
+| syslog, hit | 2,338 | 19,657 | 19,471 | 12,498 | 0.00 | 1.00 | 0.00 | 4.00 |
+| syslog, late miss | 332 | 593 | 405 | 58,054 | 0.00 | 1.00 | 0.00 | 4.00 |
+| syslog, early miss | 166 | 523 | 335 | 22,931 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, hit | 4,051 | 24,125 | 23,939 | 16,579 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, late miss | 199 | 669 | 481 | 68,875 | 0.00 | 1.00 | 0.00 | 4.00 |
+| access, early miss | 194 | 523 | 335 | 61,142 | 0.00 | 1.00 | 0.00 | 4.00 |
+| firewall, hit | 3,978 | 28,564 | 28,381 | 15,514 | 0.00 | 1.00 | 0.00 | 4.00 |
+| firewall, late miss | 208 | 551 | 363 | 5,871 | 0.00 | 1.00 | 0.00 | 3.69 |
+| firewall, early miss | 194 | 523 | 335 | 6,349 | 0.00 | 1.00 | 0.00 | 3.00 |
 
-- On a hit grippo takes 237 to 732 ns, 2.1 to 5.4 times faster than the best other engine, on both builds. It runs 3,105, 4,794 and 8,981 instructions, 3.3, 2.2 and 1.02 times fewer than the unanchored spelling of the same rule.
+- On a hit grippo runs 2,338, 4,051 and 3,978 instructions, 8.3, 5.9 and 7.1 times fewer than `captures_read`. In the 6 Dec timings above it takes 237 to 732 ns, 2.1 to 5.4 times faster than the best other engine, on both builds.
 - grippo makes no malloc on any anchored row. `captures` makes 1 and `grok` 3 to 4.
-- On a miss the best other engine takes 4 to 31% less time than grippo on all 12 rows, and `captures_read` uses 20 to 26% fewer instructions. A reject costs grippo 430 to 643 instructions where `captures_read` takes 333 to 479. These are the rows grippo loses.
+- On a miss grippo runs 166 to 332 instructions where `captures_read` takes 335 to 481, 1.2 to 2.4 times fewer. After a run of misses the parser stops trying its steps first, and a line goes to the needs check and the anchored DFA. The ns miss rows above predate that and still show grippo behind. They haven't been re-timed.
 - `grok` refuses a line in 0.8 to 7.1 us, 24 to 180 times grippo's time.
 - `Grok::explain` prices the hits at 269, 396 and 294 ns at 256 B. The anchored hits take 237 to 250, 442 to 464 and 697 to 732 ns on lines of 123, 117 and 113 B. The unanchored gap closes on syslog and the access log. The firewall rule stays 2.4 to 2.5 times over, and we haven't found why.
 
