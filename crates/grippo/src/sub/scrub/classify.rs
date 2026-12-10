@@ -18,8 +18,11 @@ impl Classify for ScrubError {
         match self {
             Self::Config(_) | Self::CredentialTerm { .. } => ErrorClass::Malformed,
             Self::Allowlist { class, .. } => *class,
+            Self::TooManyPiiChecks { .. } => ErrorClass::Limit,
             Self::Builtin { source } => crate::sub::strmatch::regex_error_class(source.as_ref()),
-            Self::UnknownRules { .. } | Self::LayersNotCompiled { .. } => ErrorClass::Missing,
+            Self::UnknownRules { .. }
+            | Self::UnknownRegion { .. }
+            | Self::LayersNotCompiled { .. } => ErrorClass::Missing,
             Self::Skipped { .. } | Self::FieldRuleAllowlist => ErrorClass::Refused,
             Self::Keywords(e) => e.class(),
         }
@@ -68,6 +71,20 @@ mod tests {
                     unknown: Vec::new(),
                 },
                 ErrorClass::Missing,
+            ),
+            (
+                ScrubError::UnknownRegion {
+                    region: "xx".into(),
+                    known: "au".into(),
+                },
+                ErrorClass::Missing,
+            ),
+            (
+                ScrubError::TooManyPiiChecks {
+                    checks: 33,
+                    most: 32,
+                },
+                ErrorClass::Limit,
             ),
             (
                 ScrubError::CredentialTerm { term: "-".into() },

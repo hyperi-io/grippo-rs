@@ -1,5 +1,5 @@
 {
- "_source": "scalo-py d90018b26d, its L3 validators run on each sample of pii_test_fixtures.toml (sha256 be218e7e). A section no grippo check owns records each sample unchanged.",
+ "_source": "scalo-py d90018b26d, its L3 validators run on each sample of pii_test_fixtures.toml (sha256 be218e7e)",
  "au_abn": {
   "invalid_in_context": [
    [
@@ -28,19 +28,19 @@
   "valid_with_context": [
    [
     "ABN: 53 004 085 616",
-    "ABN: 53 004 085 616"
+    "ABN: [AU_ABN_REDACTED]"
    ],
    [
     "abn=53004085616",
-    "abn=53004085616"
+    "abn=[AU_ABN_REDACTED]"
    ],
    [
     "Australian Business Number: 53004085616",
-    "Australian Business Number: 53004085616"
+    "Australian Business Number: [AU_ABN_REDACTED]"
    ],
    [
     "Customer ABN 51824753556 invoice",
-    "Customer ABN 51824753556 invoice"
+    "Customer ABN [AU_ABN_REDACTED] invoice"
    ]
   ]
  },
@@ -64,15 +64,15 @@
   "valid_with_context": [
    [
     "ACN: 004 085 616",
-    "ACN: 004 085 616"
+    "ACN: [AU_ACN_REDACTED]"
    ],
    [
     "acn=004085616",
-    "acn=004085616"
+    "acn=[AU_ACN_REDACTED]"
    ],
    [
     "Australian Company Number 004085616",
-    "Australian Company Number 004085616"
+    "Australian Company Number [AU_ACN_REDACTED]"
    ]
   ]
  },
@@ -100,15 +100,15 @@
   "valid_with_context": [
    [
     "Medicare card 2428 77813 2",
-    "Medicare card 2428 77813 2"
+    "Medicare card [AU_MEDICARE_REDACTED]"
    ],
    [
     "medicare=2428778132",
-    "medicare=2428778132"
+    "medicare=[AU_MEDICARE_REDACTED]"
    ],
    [
     "Medicare Number 2428778132",
-    "Medicare Number 2428778132"
+    "Medicare Number [AU_MEDICARE_REDACTED]"
    ]
   ]
  },
@@ -136,15 +136,15 @@
   "valid_with_context": [
    [
     "TFN: 123 456 782",
-    "TFN: 123 456 782"
+    "TFN: [AU_TFN_REDACTED]"
    ],
    [
     "tfn=123456782",
-    "tfn=123456782"
+    "tfn=[AU_TFN_REDACTED]"
    ],
    [
     "Tax File Number 123456782 verified",
-    "Tax File Number 123456782 verified"
+    "Tax File Number [AU_TFN_REDACTED] verified"
    ]
   ]
  },

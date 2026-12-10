@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use grippo::scrub::field::{self, CredentialMatcher};
 use grippo::scrub::{
     AllowMarker, AllowlistConfig, FIELD_RULE, GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers,
-    LogFp, MIN_HASH_KEY, PII_RULES, Redaction, Report as RustReport, RuleConfig,
+    LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES, Redaction, Report as RustReport, RuleConfig,
     ScrubRules as RustRules, Scrubber as RustScrubber, Skipped, Strictness,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -341,7 +341,10 @@ impl Scrubber {
     /// least 16 bytes unless `short_hash_key` and never empty.
     /// `only_rules` builds just those config rules, and `without_rules`
     /// leaves rules out by id, a PII check or the credential-field rule too.
-    /// An id no rule has is a `ValueError`. `log_fp` checks LogFP members,
+    /// An id no rule has is a `ValueError`. `regions` adds a region's PII
+    /// checks, as `["au"]` does the ABN, ACN, Medicare and TFN ones, beside
+    /// a config's `[pii] regions`. `PII_REGIONS` lists them, and an unknown
+    /// one is a `ValueError`. `log_fp` checks LogFP members,
     /// log values a check would wrongly take for PII, as any other value:
     /// names such as `["epoch_ms"]`, or `"all"`. Every member but
     /// `digit_columns` is left alone by default, unless a key or word that
@@ -349,7 +352,7 @@ impl Scrubber {
     /// names alone, after `log_fp`, `digit_columns` the one it changes by
     /// default.
     #[new]
-    #[pyo3(signature = (config=None, *, redaction="mask", hash_key=None, layers=None, except_fields=None, only_fields=None, credential_terms=None, observe_rules=None, allow=None, allow_rules=None, allow_marker="ignore", strict=true, only_rules=None, without_rules=None, short_hash_key=false, log_fp=None, skip_log_fp=None))]
+    #[pyo3(signature = (config=None, *, redaction="mask", hash_key=None, layers=None, except_fields=None, only_fields=None, credential_terms=None, observe_rules=None, allow=None, allow_rules=None, allow_marker="ignore", strict=true, only_rules=None, without_rules=None, regions=None, short_hash_key=false, log_fp=None, skip_log_fp=None))]
     #[allow(
         clippy::too_many_arguments,
         reason = "one keyword argument a setting, as Python callers write them"
@@ -370,6 +373,7 @@ impl Scrubber {
         strict: bool,
         only_rules: Option<Vec<String>>,
         without_rules: Option<Vec<String>>,
+        regions: Option<Vec<String>>,
         short_hash_key: bool,
         log_fp: Option<&Bound<'_, PyAny>>,
         skip_log_fp: Option<&Bound<'_, PyAny>>,
@@ -398,6 +402,9 @@ impl Scrubber {
             }
             if let Some(ids) = without_rules {
                 compile = compile.without_rules(ids);
+            }
+            if let Some(regions) = regions {
+                compile = compile.regions(regions);
             }
             let compiled = py
                 .detach(|| compile.build(&rules))
@@ -532,8 +539,10 @@ impl ScrubRules {
     /// these or fewer. `only_rules` builds just those config rules, and
     /// `without_rules` leaves rules out by id, a PII check or the
     /// credential-field rule too. An id no rule has is a `ValueError`.
+    /// `regions` adds a region's PII checks, as `["au"]` does, and an
+    /// unknown region is a `ValueError`.
     #[new]
-    #[pyo3(signature = (config=None, *, layers=None, strict=true, only_rules=None, without_rules=None))]
+    #[pyo3(signature = (config=None, *, layers=None, strict=true, only_rules=None, without_rules=None, regions=None))]
     fn new(
         py: Python<'_>,
         config: Option<&str>,
@@ -541,6 +550,7 @@ impl ScrubRules {
         strict: bool,
         only_rules: Option<Vec<String>>,
         without_rules: Option<Vec<String>>,
+        regions: Option<Vec<String>>,
     ) -> PyResult<Self> {
         guarded(|| {
             let rules = rule_config(config)?;
@@ -553,6 +563,9 @@ impl ScrubRules {
             }
             if let Some(ids) = without_rules {
                 builder = builder.without_rules(ids);
+            }
+            if let Some(regions) = regions {
+                builder = builder.regions(regions);
             }
             let inner = py
                 .detach(|| builder.build(&rules))
@@ -772,5 +785,6 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("HASH_ALGORITHM", HASH_ALGORITHM)?;
     m.add("FIELD_RULE", FIELD_RULE)?;
     m.add("PII_RULES", PyTuple::new(m.py(), PII_RULES)?)?;
+    m.add("PII_REGIONS", PyTuple::new(m.py(), PII_REGIONS)?)?;
     Ok(())
 }

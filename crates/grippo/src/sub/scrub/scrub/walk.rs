@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
+use super::pii::Gate;
 use super::written::{Held, Written};
 use super::{
     FieldException, FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber,
@@ -65,12 +66,12 @@ pub(super) struct Event<'a, P> {
     key_at: Option<P>,
     /// A name a sibling gives the value, read beside its own key.
     also: Option<Also<'a>>,
-    /// The PII anchor words its object's kind members give it, as `card` is
-    /// in `{"type": "card", "number": ...}`, a bit each from
-    /// [`super::pii::anchor_bits`]. Its PII checks, and those of every value
-    /// a list or object holds, read them as keys above the value's. They
-    /// never make a value a credential.
-    anchors: u16,
+    /// The PII checks its object's kind members anchor, as `card` does in
+    /// `{"type": "card", "number": ...}`, a bit each from
+    /// [`Gate::kind_anchors`]. Its PII checks, and those of every value a
+    /// list or object holds, read each check's word as a key above the
+    /// value's. They never make a value a credential.
+    anchors: u32,
 }
 
 /// A name a value of an object is read under, from a sibling, beside its
@@ -323,6 +324,7 @@ impl Scrubber {
         mark_objects(
             events,
             values,
+            &self.compiled().pii_gate,
             flags.then_some(&self.credentials),
             &mut credential,
         );
@@ -557,8 +559,8 @@ impl Scrubber {
             }
             if let Some(k) = e.key.as_deref() {
                 path.push(k);
-                if e.anchors != 0 {
-                    context.push((e.depth, path.len() - 1, Context::Anchors(e.anchors)));
+                for word in self.compiled().pii_gate.anchor_words(e.anchors) {
+                    context.push((e.depth, path.len() - 1, word));
                 }
             }
             // A container's name gives every value below it PII context, as a key above them
@@ -566,7 +568,7 @@ impl Scrubber {
             if matches!(e.kind, ValueKind::List | ValueKind::Map)
                 && let Some(Also::Named(name) | Also::Under(name)) = &e.also
             {
-                context.push((e.depth, path.len(), Context::Name(name.as_ref())));
+                context.push((e.depth, path.len(), name.as_ref()));
             }
             lens.push(path.len());
             i += 1;
@@ -956,19 +958,12 @@ fn flag_name<'a>(
     }
 }
 
-/// Words a value or a container gives the PII checks of itself and of every
-/// value below it, never its credential name.
-#[derive(Debug, Clone, Copy)]
-enum Context<'p> {
-    /// A kind's anchor set, from [`super::pii::anchor_bits`].
-    Anchors(u16),
-    /// The name a sibling or a flag gives a list or object.
-    Name(&'p str),
-}
-
-/// A [`Context`] in force: the depth of the event that gives it, and the
-/// place in the path its words go before.
-type InForce<'p> = (usize, usize, Context<'p>);
+/// A word a value or a container gives the PII checks of itself and of
+/// every value below it, never its credential name: a kind's word for a
+/// check it anchors, or the name a sibling or a flag gives a list or object.
+/// Beside it, the depth of the event that gives it and the place in the path
+/// it goes before.
+type InForce<'p> = (usize, usize, &'p str);
 
 /// The renames a list or object and each above it give, by the length of
 /// the record path each applies at, in rising order. A value below reads
@@ -1126,8 +1121,8 @@ fn read_and_keys<'p>(
     (read, keys)
 }
 
-/// The path a value is read under: `path` with the words of each of
-/// `context` at its place, then its own key replaced by a pair's name, or a
+/// The path a value is read under: `path` with each word of `context` at its
+/// place, then its own key replaced by a pair's name, or a
 /// list's name set below it. `None` when it is `path`.
 fn read_under<'p>(
     path: &[&'p str],
@@ -1137,25 +1132,15 @@ fn read_under<'p>(
     if context.is_empty() && also.is_none() {
         return None;
     }
-    let mut out: Vec<&'p str> = Vec::with_capacity(path.len() + 2 * context.len() + 1);
-    let push = |out: &mut Vec<&'p str>, words: Context<'p>| match words {
-        Context::Anchors(bits) => {
-            for word in super::pii::anchor_words(bits) {
-                out.push(word);
-            }
-        }
-        Context::Name(name) => out.push(name),
-    };
+    let mut out: Vec<&'p str> = Vec::with_capacity(path.len() + context.len() + 1);
     let mut sets = context.iter().peekable();
     for (i, key) in path.iter().enumerate() {
-        while let Some(&(_, _, words)) = sets.next_if(|&&(_, at, _)| at == i) {
-            push(&mut out, words);
+        while let Some(&(_, _, word)) = sets.next_if(|&&(_, at, _)| at == i) {
+            out.push(word);
         }
         out.push(*key);
     }
-    for &(_, _, words) in sets {
-        push(&mut out, words);
-    }
+    out.extend(sets.map(|&(_, _, word)| word));
     match also {
         Some(Also::Named(name)) => {
             out.pop()?;
@@ -1187,6 +1172,7 @@ fn read_under<'p>(
 fn mark_objects<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
+    gate: &Gate,
     flags: Option<&CredentialMatcher>,
     credential: &mut impl FnMut(&str) -> bool,
 ) {
@@ -1194,7 +1180,7 @@ fn mark_objects<'a, P: Copy>(
         .first()
         .is_some_and(|e| e.depth == 0 && e.key.is_some())
     {
-        mark_members(events, values, (0, events.len()), credential);
+        mark_members(events, values, (0, events.len()), gate, credential);
     }
     for i in 0..events.len() {
         let end = events[i].next;
@@ -1217,7 +1203,7 @@ fn mark_objects<'a, P: Copy>(
             }
         }
         if events[i].kind == ValueKind::Map {
-            mark_members(events, values, (i + 1, end), credential);
+            mark_members(events, values, (i + 1, end), gate, credential);
         }
     }
 }
@@ -1228,6 +1214,7 @@ fn mark_members<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
     (first, end): (usize, usize),
+    gate: &Gate,
     credential: &mut impl FnMut(&str) -> bool,
 ) {
     let role = |e: &Event<'a, P>| e.key.as_deref().map_or(Role::Other, role_of);
@@ -1241,7 +1228,7 @@ fn mark_members<'a, P: Copy>(
         (role(e) == Role::Kind)
             .then(|| text(e))
             .flatten()
-            .map_or(0, |text| super::pii::anchor_bits(&text))
+            .map_or(0, |text| gate.kind_anchors(&text))
     };
     let (mut name, mut value, mut anchors) = (None, None, 0);
     let (mut names, mut held, mut labels) = (0, 0, false);

@@ -19,6 +19,7 @@ __all__ = [
     "FIELD_RULE",
     "HASH_ALGORITHM",
     "MASK_VALUE",
+    "PII_REGIONS",
     "PII_RULES",
     "SENSITIVE_FIELDS",
     "Call",
@@ -46,6 +47,7 @@ FIELD_NAMES: tuple[str, ...]
 FIELD_RULE: str
 HASH_ALGORITHM: str
 MASK_VALUE: str
+PII_REGIONS: tuple[str, ...]
 PII_RULES: tuple[str, ...]
 SENSITIVE_FIELDS: frozenset[str]
 
@@ -108,6 +110,7 @@ class Scrubber:
         strict: bool = True,
         only_rules: Sequence[str] | None = None,
         without_rules: Sequence[str] | None = None,
+        regions: Sequence[str] | None = None,
         short_hash_key: bool = False,
         log_fp: Sequence[_LogFpName] | Literal["all"] | None = None,
         skip_log_fp: Sequence[_LogFpName] | Literal["all"] | None = None,
@@ -124,6 +127,8 @@ class Scrubber:
         id recovered by trying every value. An empty key is refused either way.
         `only_rules` builds just those config rules. `without_rules` leaves
         rules out by id, a PII check or the credential-field rule included.
+        `regions` adds a region's PII checks: `["au"]` adds `au-abn`,
+        `au-acn`, `au-medicare` and `au-tfn`.
 
         `only_fields` scrubs only those field paths and below. `observe_rules`
         counts those rules' finds and leaves their bytes. `allow` adds an
@@ -150,7 +155,8 @@ class Scrubber:
                 that can't run unless `strict=False`, a setting grippo lacks,
                 a `hash_key` without `redaction="hash"`, a `hash_key` under 16
                 bytes without `short_hash_key`, an empty `hash_key`, an id in
-                `only_rules` or `without_rules` that no rule has, a
+                `only_rules` or `without_rules` that no rule has, a region
+                no PII check names, a
                 `credential_terms` entry with no letter or digit in it, or a
                 `log_fp` or `skip_log_fp` name no member has.
         """
@@ -229,18 +235,21 @@ class ScrubRules:
         strict: bool = True,
         only_rules: Sequence[str] | None = None,
         without_rules: Sequence[str] | None = None,
+        regions: Sequence[str] | None = None,
     ) -> Self:
         """Compile a gitleaks TOML config, gitleaks' own by default.
 
         `layers` are the layers to compile, all by default, and a policy runs
         these or fewer. `only_rules` compiles just those config rules.
         `without_rules` leaves rules out by id, a PII check or the
-        credential-field rule included. `strict` is as `Scrubber` takes it.
+        credential-field rule included. `regions` adds a region's PII checks,
+        as `Scrubber` takes it. `strict` is as `Scrubber` takes it.
 
         Raises:
             ValueError: For a config that doesn't parse, a rule that can't run
-                unless `strict=False`, a layer grippo lacks, or an id in
-                `only_rules` or `without_rules` that no rule has.
+                unless `strict=False`, a layer grippo lacks, a region no PII
+                check names, or an id in `only_rules` or `without_rules` that
+                no rule has.
         """
 
     def policy(

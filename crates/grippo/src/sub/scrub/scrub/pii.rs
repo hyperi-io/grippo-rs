@@ -8,11 +8,12 @@
 
 //! The PII layer.
 //!
-//! Each validator finds candidates with its pattern, then keeps one only when
-//! its check passes and, for a card not grouped as cards are printed, a card
-//! word sits in the 30 characters before it. Validators run in a fixed order,
-//! each over the text the last one wrote, so a token one writes is never a
-//! candidate for the next.
+//! Each validator is a row of [`ROWS`]. It finds candidates with its pattern,
+//! then keeps one only when its check passes and, for a card not grouped as
+//! cards are printed or a region's national id, one of its words sits in the
+//! 30 characters before it. Validators run in a fixed order, each over the
+//! text the last one wrote, so a token one writes is never a candidate for
+//! the next. A region's rows run only once the build names it.
 //!
 //! A number's digits are decimal digits of any script and its groups are set
 //! apart by any space separator, in the pattern that finds it and in the check
@@ -26,6 +27,7 @@ use regex_automata::meta::{BuildError, Regex};
 use regex_automata::{Anchored, Input, MatchKind, PatternSet};
 use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 
+use super::ScrubError;
 use super::classes::{class_ranges, range_of};
 use super::field::{is_ignorable, is_mark};
 use super::logfp::{self, LogFp};
@@ -59,18 +61,217 @@ pub(super) fn decimal(c: char) -> Option<u8> {
 /// Characters before a candidate searched for a keyword.
 const PROXIMITY: usize = 30;
 
-/// How a candidate is confirmed.
+/// How a row finds its candidates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Check {
-    /// Luhn over 13 to 19 ASCII digits.
-    Luhn,
-    /// ISO 7064 mod 97 and the country's IBAN format.
-    Iban,
-    /// The pattern is the check.
+enum Scan {
+    /// From the starts the address scan picks, which is the row's gate.
     Email,
-    /// libphonenumber parses it as an international number and calls it valid.
+    /// Every card the pattern reads whole, nested and overlapping ones included.
+    Cards,
+    /// Each match, cut back to the longest end the check accepts.
+    Ids,
+}
+
+/// What a candidate needs beside a passing check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    /// Nothing more.
+    None,
+    /// One of the row's words before it, or a key they anchor.
+    Word,
+    /// As [`Anchor::Word`], or grouped as cards are printed.
+    WordOrGrouped,
+}
+
+/// The [`LogFp`] member a confirmed candidate is, from its text, its span,
+/// whether its key counts, and the digit rows read before it.
+type LogFpOf = fn(&str, &Range<usize>, bool, &mut logfp::Rows) -> Option<LogFp>;
+
+/// One PII check.
+#[derive(Debug)]
+pub(super) struct Row {
+    pub id: &'static str,
+    /// The region whose opt-in turns the row on, `None` for a default row.
+    pub region: Option<&'static str>,
+    pattern: fn() -> &'static str,
+    scan: Scan,
+    check: fn(&str) -> bool,
+    anchor: Anchor,
+    /// Words that anchor a candidate before it or as a key, each as whole
+    /// words or their plural, and leave no [`LogFp`] member exempt anywhere
+    /// in its record. A word may hold spaces.
+    words: &'static [&'static str],
+    /// The [`SCRIPT_CARD_WORDS`] anchor as `words` do.
+    script: bool,
+    log_fp: LogFpOf,
+}
+
+/// How a row reads its words in a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spelling {
+    /// A default row's: a key holds a word exactly, a name in text a word or
+    /// its plural, and a kind or a switch is the word.
+    Whole,
+    /// A region's: a run of words, plural included, read across separators,
+    /// so `tf_no` and `TFNs` hold `tfno` and `tfn`.
+    Across,
+}
+
+impl Row {
+    const fn spelling(&self) -> Spelling {
+        if self.region.is_some() {
+            Spelling::Across
+        } else {
+            Spelling::Whole
+        }
+    }
+
+    /// Whether a name whose words are `words`, lower-cased and joined by `_`
+    /// as a credential name's are, holds one of this row's words.
+    fn keyed_by(&self, words: &str) -> bool {
+        match self.spelling() {
+            Spelling::Whole => words.split('_').any(|w| self.words.contains(&w)),
+            Spelling::Across => self.words.iter().any(|w| holds_words(words, w)),
+        }
+    }
+
+    /// Whether `value`, a member naming its object's kind, anchors this row.
+    fn kind_of(&self, value: &str) -> bool {
+        match self.spelling() {
+            Spelling::Whole => is_one_of(value, self.words),
+            Spelling::Across => self.keyed_by(&super::field::joined_words(value)),
+        }
+    }
+}
+
+/// Whether `value`, without case, spaces, `_` or `-`, is one of `words`,
+/// with `debit card` read as `card`.
+fn is_one_of(value: &str, words: &[&str]) -> bool {
+    if value.len() > 24 {
+        return false;
+    }
+    let is = |word: &str| {
+        value
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-'))
+            .flat_map(char::to_lowercase)
+            .eq(word.chars())
+    };
+    if is("debitcard") {
+        words.contains(&"card")
+    } else {
+        words.iter().any(|w| is(w))
+    }
+}
+
+/// A row no [`LogFp`] member exempts.
+const NO_LOG_FP: LogFpOf = |_, _, _, _| None;
+
+/// An AU row: found as an id and anchored by one of `words` before it or as
+/// a key. A confirmed one always had its anchor, so no [`LogFp`] member
+/// exempts it.
+const fn au(
+    id: &'static str,
+    pattern: fn() -> &'static str,
+    check: fn(&str) -> bool,
+    words: &'static [&'static str],
+) -> Row {
+    Row {
+        id,
+        region: Some("au"),
+        pattern,
+        scan: Scan::Ids,
+        check,
+        anchor: Anchor::Word,
+        words,
+        script: false,
+        log_fp: NO_LOG_FP,
+    }
+}
+
+/// Every check, in the order they run.
+pub(super) static ROWS: &[Row] = &[
+    Row {
+        id: "credit-card",
+        region: None,
+        pattern: || CARD_PATTERN.as_str(),
+        scan: Scan::Cards,
+        check: luhn,
+        anchor: Anchor::WordOrGrouped,
+        words: &CARD_WORDS,
+        script: true,
+        log_fp: |text, m, counted, rows| {
+            logfp::bare(text, m, counted).or_else(|| logfp::around(text, m, rows))
+        },
+    },
+    Row {
+        id: "iban",
+        region: None,
+        pattern: || r"(?-u:\b)[A-Za-z]{2}\d{2}(?:[\p{Zs}\p{Pd}\t._]{0,3}[A-Za-z0-9]){11,30}",
+        scan: Scan::Ids,
+        check: iban,
+        anchor: Anchor::None,
+        words: &[],
+        script: false,
+        log_fp: NO_LOG_FP,
+    },
+    Row {
+        id: "email",
+        region: None,
+        pattern: || EMAIL_BODY,
+        scan: Scan::Email,
+        check: |candidate| !systemd_unit(candidate),
+        anchor: Anchor::None,
+        words: &EMAIL_WORDS,
+        script: false,
+        log_fp: |text, m, _, _| logfp::ssh_algo(text, m).then_some(LogFp::SshAlgo),
+    },
     #[cfg(feature = "scrub-phone")]
-    Phone,
+    Row {
+        id: "phone",
+        region: None,
+        pattern: || r"\+?\d[\d \-.()]{6,20}\d",
+        scan: Scan::Ids,
+        check: phone,
+        anchor: Anchor::None,
+        words: &[],
+        script: false,
+        log_fp: NO_LOG_FP,
+    },
+    au(
+        "au-abn",
+        || AU_ABN.as_str(),
+        au_abn,
+        &["abn", "australian business number"],
+    ),
+    au(
+        "au-acn",
+        || AU_ACN.as_str(),
+        au_acn,
+        &["acn", "australian company number"],
+    ),
+    au(
+        "au-medicare",
+        || AU_MEDICARE.as_str(),
+        au_medicare,
+        &["medicare"],
+    ),
+    au(
+        "au-tfn",
+        || AU_TFN.as_str(),
+        au_tfn,
+        &["tfn", "tfno", "tax file number", "tax file no"],
+    ),
+];
+
+/// Each region a row names, once, in row order.
+pub(super) fn regions() -> impl Iterator<Item = &'static str> {
+    let mut seen: Vec<&str> = Vec::new();
+    ROWS.iter().filter_map(move |row| {
+        let region = row.region.filter(|r| !seen.contains(r))?;
+        seen.push(region);
+        Some(region)
+    })
 }
 
 /// What a candidate is read with beside its text.
@@ -113,13 +314,11 @@ impl<'a> Tokens<'a> {
     }
 }
 
-/// One validator: its report id, pattern and check.
+/// One validator: a row and its compiled pattern.
 #[derive(Debug)]
 pub(super) struct Pii {
-    pub id: &'static str,
-    pattern: &'static str,
     regex: Regex,
-    check: Check,
+    row: &'static Row,
 }
 
 /// The email body, found from a start the scanner has already checked. A
@@ -161,27 +360,32 @@ fn digit_run(body: &str) -> String {
     )
 }
 
-/// Every validator, in the order they run.
-pub(super) fn defaults() -> Result<Vec<Pii>, Box<BuildError>> {
-    let table: &[(&'static str, &'static str, Check)] = &[
-        ("credit-card", CARD_PATTERN.as_str(), Check::Luhn),
-        (
-            "iban",
-            r"(?-u:\b)[A-Za-z]{2}\d{2}(?:[\p{Zs}\p{Pd}\t._]{0,3}[A-Za-z0-9]){11,30}",
-            Check::Iban,
-        ),
-        ("email", EMAIL_BODY, Check::Email),
-        #[cfg(feature = "scrub-phone")]
-        ("phone", r"\+?\d[\d \-.()]{6,20}\d", Check::Phone),
-    ];
-    table
-        .iter()
-        .map(|&(id, re, check)| {
+/// The ABN's pattern, 11 digits, its ends as a card's.
+static AU_ABN: LazyLock<String> =
+    LazyLock::new(|| digit_run(r"\d\p{Zs}?\d{3}\p{Zs}?\d{3}\p{Zs}?\d{2}"));
+
+/// The ACN's pattern, 9 digits.
+static AU_ACN: LazyLock<String> = LazyLock::new(|| digit_run(r"\d{2}\p{Zs}?\d{3}\p{Zs}?\d{2}"));
+
+/// The Medicare number's pattern, 10 or 11 digits.
+static AU_MEDICARE: LazyLock<String> =
+    LazyLock::new(|| digit_run(r"\d{3}\p{Zs}?\d{5}\p{Zs}?(?:\d\p{Zs}?)?"));
+
+/// The TFN's pattern, 8 or 9 digits.
+static AU_TFN: LazyLock<String> = LazyLock::new(|| digit_run(r"\d{2}\p{Zs}?\d{3}\p{Zs}?\d{1,2}"));
+
+/// The validators of the default rows and those of `regions`, in the order
+/// they run.
+pub(super) fn defaults<S: AsRef<str>>(regions: &[S]) -> Result<Vec<Pii>, Box<BuildError>> {
+    ROWS.iter()
+        .filter(|row| {
+            row.region
+                .is_none_or(|region| regions.iter().any(|r| r.as_ref() == region))
+        })
+        .map(|row| {
             Ok(Pii {
-                id,
-                pattern: re,
-                regex: Regex::new(re).map_err(Box::new)?,
-                check,
+                regex: Regex::new((row.pattern)()).map_err(Box::new)?,
+                row,
             })
         })
         .collect()
@@ -210,7 +414,17 @@ pub(super) struct Gate {
     /// [`logfp::COUNT_WORDS`] first, so an ASCII key holding none of them is
     /// read no further.
     key_words: Option<super::rule::ShortWords>,
+    /// Each check a word anchors, as its bit and its row, in check order.
+    kinds: Box<[(u32, &'static Row)]>,
 }
+
+/// The longest member naming its object's kind that [`Gate::kind_anchors`]
+/// reads, which is longer than every row's words.
+const KIND_MAX: usize = 40;
+
+/// The most letters and digits of a key with separators that [`Gate::key_may`]
+/// reads across them, past which it may anchor.
+const KEY_LETTERS: usize = 64;
 
 /// What a key's words may do, from [`Gate::key_may`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -301,7 +515,20 @@ fn without_boundaries(hir: &Hir) -> Hir {
 impl Gate {
     /// A gate over `pii`. The email validator stays out: its pattern is tried
     /// from starts its own scan picks, and that scan is its gate.
-    pub(super) fn new(pii: &[Pii]) -> Result<Self, Box<BuildError>> {
+    ///
+    /// # Errors
+    ///
+    /// [`ScrubError::TooManyPiiChecks`] past [`u32::BITS`] checks, which a
+    /// check's bit can't tell apart, and [`ScrubError::Builtin`] when the
+    /// search doesn't build.
+    pub(super) fn new(pii: &[Pii]) -> Result<Self, ScrubError> {
+        let most = u32::BITS as usize;
+        if pii.len() > most {
+            return Err(ScrubError::TooManyPiiChecks {
+                checks: pii.len(),
+                most,
+            });
+        }
         let (mut exact, mut loose) = (Vec::new(), Vec::new());
         let mut validators = Vec::new();
         let mut always = 0_u32;
@@ -309,8 +536,9 @@ impl Gate {
         let mut least = Vec::new();
         for (k, validator) in pii.iter().enumerate() {
             // A pattern left out of the search runs on every text.
-            match regex_syntax::parse(validator.pattern) {
-                Ok(hir) if validator.check != Check::Email => {
+            let is_email = validator.row.scan == Scan::Email;
+            match regex_syntax::parse((validator.row.pattern)()) {
+                Ok(hir) if !is_email => {
                     least.push(Least::of(&hir));
                     loose.push(without_boundaries(&hir));
                     exact.push(hir);
@@ -318,7 +546,7 @@ impl Gate {
                 }
                 _ => {
                     always |= 1 << k;
-                    if validator.check == Check::Email {
+                    if is_email {
                         email |= 1 << k;
                     }
                 }
@@ -329,19 +557,22 @@ impl Gate {
             Regex::builder()
                 .configure(Regex::config().match_kind(MatchKind::All))
                 .build_many_from_hir(hirs)
-                .map_err(Box::new)
+                .map_err(|e| ScrubError::Builtin {
+                    source: Box::new(e),
+                })
         };
-        let mut words: Vec<&str> = logfp::COUNT_WORDS.to_vec();
-        for validator in pii {
-            match validator.check {
-                Check::Luhn => words.extend(CARD_WORDS),
-                Check::Email => words.extend(EMAIL_WORDS),
-                Check::Iban => {}
-                #[cfg(feature = "scrub-phone")]
-                Check::Phone => {}
-            }
-        }
-        let key_words = super::rule::ShortWords::new(words);
+        let first_words = pii
+            .iter()
+            .flat_map(|v| v.row.words)
+            .filter_map(|w| w.split(' ').next());
+        let key_words =
+            super::rule::ShortWords::new(logfp::COUNT_WORDS.into_iter().chain(first_words));
+        let kinds = pii
+            .iter()
+            .zip(0_u32..)
+            .filter(|(v, _)| v.row.anchor != Anchor::None && !v.row.words.is_empty())
+            .map(|(v, k)| (1 << k, v.row))
+            .collect();
         Ok(Self {
             any: build(&exact)?,
             loose: build(&loose)?,
@@ -350,12 +581,37 @@ impl Gate {
             email,
             least,
             key_words,
+            kinds,
         })
+    }
+
+    /// A bit for each check that `value`, a member naming its object's kind,
+    /// anchors as the check's [`Spelling`] reads it: `Debit Card` is `card`,
+    /// and with `au` on `Medicare Card` holds `medicare`. `0` for a value
+    /// longer than [`KIND_MAX`].
+    pub(super) fn kind_anchors(&self, value: &str) -> u32 {
+        if value.len() > KIND_MAX {
+            return 0;
+        }
+        self.kinds
+            .iter()
+            .filter(|(_, row)| row.kind_of(value))
+            .fold(0, |bits, (bit, _)| bits | bit)
+    }
+
+    /// The word a kind puts above a value for each check of `bits`, from
+    /// [`Self::kind_anchors`]: the check's first word.
+    pub(super) fn anchor_words(&self, bits: u32) -> impl Iterator<Item = &'static str> + '_ {
+        self.kinds
+            .iter()
+            .filter(move |(bit, _)| bits & bit != 0)
+            .filter_map(|(_, row)| row.words.first().copied())
     }
 
     /// What `key`, a field's or a flag's, may do as [`Pii::keyed_by`] and
     /// [`logfp::counts`] read its words. Each part is `false` only when no
-    /// word of theirs starts where one of the key's words can. A key that
+    /// word of theirs starts where one of the key's words can, an anchor's
+    /// word read across the key's separators too. A key that
     /// isn't [`super::field::is_plain`], past ASCII or holding `\` or ESC, may
     /// do both, since its skeleton may spell a word its bytes don't.
     pub(super) fn key_may(&self, key: &str) -> KeyMay {
@@ -395,6 +651,27 @@ impl Gate {
             }
             !(may.anchor && may.count)
         });
+        // A check's word may run across separators, as `tf_no` spells `tfno`.
+        if !may.anchor && !b.iter().all(u8::is_ascii_alphanumeric) {
+            let (mut letters, mut from) = ([0_u8; KEY_LETTERS], [0_usize; KEY_LETTERS]);
+            let mut n = 0;
+            for (i, &c) in b
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.is_ascii_alphanumeric())
+            {
+                if n == KEY_LETTERS {
+                    may.anchor = true;
+                    return may;
+                }
+                (letters[n], from[n]) = (c, i);
+                n += 1;
+            }
+            ac.each(&letters[..n], |word, at| {
+                may.anchor = word >= logfp::COUNT_WORDS.len() && starts(from[at.start]);
+                !may.anchor
+            });
+        }
         may
     }
 
@@ -468,6 +745,11 @@ impl Gate {
 }
 
 impl Pii {
+    /// The check's rule id.
+    pub(super) const fn id(&self) -> &'static str {
+        self.row.id
+    }
+
     pub(super) fn memory_usage(&self) -> usize {
         self.regex.memory_usage()
     }
@@ -484,8 +766,8 @@ impl Pii {
     /// right by start. Cards may overlap, so a caller that exempts a candidate
     /// merges the ones it keeps with [`merge_spans`].
     pub(super) fn confirmed_each(&self, text: &str, cx: Context<'_>) -> Vec<Range<usize>> {
-        match self.check {
-            Check::Email => {
+        match self.row.scan {
+            Scan::Email => {
                 let mut found = Vec::new();
                 email_candidates(&self.regex, text, &mut |m| {
                     if self.accepts(text, &m, cx) {
@@ -494,10 +776,8 @@ impl Pii {
                 });
                 found
             }
-            Check::Luhn => self.cards(text, cx),
-            Check::Iban => self.shortened(text, cx),
-            #[cfg(feature = "scrub-phone")]
-            Check::Phone => self.shortened(text, cx),
+            Scan::Cards => self.cards(text, cx),
+            Scan::Ids => self.shortened(text, cx),
         }
     }
 
@@ -522,13 +802,7 @@ impl Pii {
             return None;
         }
         let counted = cx.counted || logfp::counted_after(&text[..m.start]);
-        let member = match self.check {
-            Check::Email => logfp::ssh_algo(text, m).then_some(LogFp::SshAlgo),
-            Check::Luhn => logfp::bare(text, m, counted).or_else(|| logfp::around(text, m, rows)),
-            Check::Iban => None,
-            #[cfg(feature = "scrub-phone")]
-            Check::Phone => None,
-        };
+        let member = (self.row.log_fp)(text, m, counted, rows);
         if member == Some(LogFp::DigitColumns)
             && rows.row(text, m).is_none_or(|row| worded(row.start))
         {
@@ -537,46 +811,29 @@ impl Pii {
         member
     }
 
-    /// Whether a word that anchors this check sits before `at`: a card word
-    /// or an email label, as [`anchored`] reads one.
+    /// Whether a word that anchors this check sits before `at`, as
+    /// [`anchored`] reads one, or for a card a [`SCRIPT_CARD_WORDS`] word.
     fn worded(&self, text: &str, at: usize, tokens: Tokens<'_>) -> bool {
-        match self.check {
-            Check::Luhn => {
-                anchored(text, at, &CARD_WORDS, tokens)
-                    || has_script_word(text, at, tokens)
-                    || has_script_word(text, at, Tokens::default())
-            }
-            Check::Email => anchored(text, at, &EMAIL_WORDS, tokens),
-            Check::Iban => false,
-            #[cfg(feature = "scrub-phone")]
-            Check::Phone => false,
-        }
+        let row = self.row;
+        (!row.words.is_empty() && anchored(text, at, row, tokens))
+            || (row.script
+                && (has_script_word(text, at, tokens)
+                    || has_script_word(text, at, Tokens::default())))
     }
 
     /// Whether a word that anchors this check sits anywhere in `unit`, the
     /// whole text or record a candidate came from, as a word or in a name,
     /// which leaves no [`LogFp`] member of it exempt.
     pub(super) fn sensitive_in(&self, unit: &str) -> bool {
-        match self.check {
-            Check::Luhn => word_in(unit, &CARD_WORDS) || script_word_in(unit),
-            Check::Email => word_in(unit, &EMAIL_WORDS),
-            Check::Iban => false,
-            #[cfg(feature = "scrub-phone")]
-            Check::Phone => false,
-        }
+        let row = self.row;
+        (!row.words.is_empty() && word_in(unit, row)) || (row.script && script_word_in(unit))
     }
 
     /// Whether a field whose key reads as `words`, lower-cased and joined by
-    /// `_` as a credential name's are, anchors this check as a word before a
-    /// candidate does: a card word for a card, an email label for an address.
+    /// `_` as a credential name's are, holds one of this check's words as a
+    /// run of whole words or their plural, as `TFNs` and `TaxFileNumbers` do.
     pub(super) fn keyed_by(&self, words: &str) -> bool {
-        match self.check {
-            Check::Luhn => words.split('_').any(|w| CARD_WORDS.contains(&w)),
-            Check::Email => names_email(words),
-            Check::Iban => false,
-            #[cfg(feature = "scrub-phone")]
-            Check::Phone => false,
-        }
+        self.row.keyed_by(words)
     }
 
     /// Each candidate in `text` this validator accepts, by start.
@@ -613,16 +870,20 @@ impl Pii {
     /// check. A key that anchors the check anchors every candidate under it.
     fn accepts(&self, text: &str, m: &Range<usize>, cx: Context<'_>) -> bool {
         // Characters that print nothing are no part of a card's digits or grouping.
-        let candidate = match self.check {
-            Check::Luhn => without_ignorable(&text[m.clone()]),
-            _ => Cow::Borrowed(&text[m.clone()]),
+        let candidate = if self.row.scan == Scan::Cards {
+            without_ignorable(&text[m.clone()])
+        } else {
+            Cow::Borrowed(&text[m.clone()])
         };
         // A Luhn-valid digit run alone is too often an id or an epoch.
-        let anchored = self.check != Check::Luhn
-            || cx.keyed
-            || card_grouped(&candidate)
-            || self.worded(text, m.start, cx.tokens);
-        anchored && self.check(&candidate)
+        let anchored = match self.row.anchor {
+            Anchor::None => true,
+            Anchor::Word => cx.keyed || self.worded(text, m.start, cx.tokens),
+            Anchor::WordOrGrouped => {
+                cx.keyed || card_grouped(&candidate) || self.worded(text, m.start, cx.tokens)
+            }
+        };
+        anchored && (self.row.check)(&candidate)
     }
 
     /// Each card in `text` the pattern reads whole and this validator accepts, by
@@ -659,16 +920,6 @@ impl Pii {
         }
         found
     }
-
-    fn check(&self, candidate: &str) -> bool {
-        match self.check {
-            Check::Luhn => luhn(candidate),
-            Check::Iban => iban(candidate),
-            Check::Email => !systemd_unit(candidate),
-            #[cfg(feature = "scrub-phone")]
-            Check::Phone => phone(candidate),
-        }
-    }
 }
 
 /// systemd's unit types that are no top-level domain. `target` is left out,
@@ -697,39 +948,44 @@ fn systemd_unit(candidate: &str) -> bool {
 /// Labels that make an address one, so no `LogFP` member exempts it.
 const EMAIL_WORDS: [&str; 6] = ["email", "mail", "mailbox", "mailto", "recipient", "sender"];
 
-/// The anchor set of `value`, a member naming its object's kind, read
-/// without case or separators: a bit for its card word, at the word's place
-/// in [`CARD_WORDS`], with `debit card` read as `card`. `0` for any other
-/// value.
-pub(super) fn anchor_bits(value: &str) -> u16 {
-    const { assert!(CARD_WORDS.len() <= u16::BITS as usize) };
-    if value.len() > 24 {
-        return 0;
+/// Whether a switch's name is a card word, so it keeps the card checks
+/// rather than naming a credential term it starts. `--card-co` isn't one and
+/// starts `card_code`.
+pub(super) fn names_card(name: &str) -> bool {
+    is_one_of(name, &CARD_WORDS)
+}
+
+/// Whether `words`, a name's words joined by `_`, holds a run of whole words
+/// that spells `word` with its blanks and their `_` left out, the last with a
+/// plural's `s` or `es` or none, so `tf_no` holds `tfno`.
+fn holds_words(words: &str, word: &str) -> bool {
+    let w = words.as_bytes();
+    let ends = |at: usize| w.get(at).is_none_or(|&c| c == b'_');
+    (0..w.len()).any(|i| {
+        (i == 0 || w[i - 1] == b'_')
+            && spelled_to(w, i, word.as_bytes(), |c| c == b'_').is_some_and(|end| {
+                ends(end)
+                    || (w.get(end) == Some(&b's') && ends(end + 1))
+                    || (w.get(end..end + 2) == Some(b"es") && ends(end + 2))
+            })
+    })
+}
+
+/// Where `word`'s letters, in any ASCII case and with its blanks left out,
+/// end when `text` spells them from `at` with `sep` bytes between them left
+/// out, or `None` when it doesn't.
+fn spelled_to(text: &[u8], at: usize, word: &[u8], sep: impl Fn(u8) -> bool) -> Option<usize> {
+    let mut i = at;
+    for &c in word.iter().filter(|&&c| c != b' ') {
+        while i > at && text.get(i).is_some_and(|&t| sep(t)) {
+            i += 1;
+        }
+        if !text.get(i).is_some_and(|t| t.eq_ignore_ascii_case(&c)) {
+            return None;
+        }
+        i += 1;
     }
-    let plain: String = value
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '_' | '-'))
-        .flat_map(char::to_lowercase)
-        .collect();
-    let word = if plain == "debitcard" { "card" } else { &plain };
-    CARD_WORDS
-        .iter()
-        .position(|w| *w == word)
-        .map_or(0, |i| 1 << i)
-}
-
-/// The words of the anchor set `bits`, in [`CARD_WORDS`] order.
-pub(super) fn anchor_words(bits: u16) -> impl Iterator<Item = &'static str> {
-    CARD_WORDS
-        .iter()
-        .enumerate()
-        .filter(move |&(i, _)| bits >> i & 1 == 1)
-        .map(|(_, w)| *w)
-}
-
-/// Whether `words`, a name's words joined by `_`, label an email address.
-fn names_email(words: &str) -> bool {
-    words.split('_').any(|w| EMAIL_WORDS.contains(&w))
+    Some(i)
 }
 
 /// Words that make a Luhn-valid number a card, wherever it is grouped.
@@ -857,8 +1113,8 @@ fn window_start(text: &str, at: usize, tokens: Tokens<'_>) -> usize {
 /// one with `tokens` each one character, or with none, the tokens' own words
 /// then counting. Each read only adds to the other, so neither anchor is
 /// narrower.
-fn anchored(text: &str, at: usize, words: &[&str], tokens: Tokens<'_>) -> bool {
-    has_word(text, at, words, tokens) || has_word(text, at, words, Tokens::default())
+fn anchored(text: &str, at: usize, row: &Row, tokens: Tokens<'_>) -> bool {
+    has_word(text, at, row, tokens) || has_word(text, at, row, Tokens::default())
 }
 
 /// `true` when a word sits in the [`PROXIMITY`] characters before `at`,
@@ -869,17 +1125,17 @@ fn anchored(text: &str, at: usize, words: &[&str], tokens: Tokens<'_>) -> bool {
 /// without spaces, doesn't join the word. A name there counts as a structured
 /// key of that name does ([`name_between`]). A word in one of `tokens` holds
 /// no keyword.
-fn has_word(text: &str, at: usize, words: &[&str], tokens: Tokens<'_>) -> bool {
+fn has_word(text: &str, at: usize, row: &Row, tokens: Tokens<'_>) -> bool {
     let window = window_start(text, at, tokens);
-    word_between(text, window, at, words, tokens) || name_between(text, window, at, words, tokens)
+    word_between(text, window, at, row.words, tokens) || name_between(text, window, at, row, tokens)
 }
 
 /// `true` when one of `words` sits anywhere in `text`, as a word or in a
 /// name, as [`has_word`] reads one.
-fn word_in(text: &str, words: &[&str]) -> bool {
+fn word_in(text: &str, row: &Row) -> bool {
     let tokens = Tokens::default();
-    word_between(text, 0, text.len(), words, tokens)
-        || name_between(text, 0, text.len(), words, tokens)
+    word_between(text, 0, text.len(), row.words, tokens)
+        || name_between(text, 0, text.len(), row, tokens)
 }
 
 /// `true` when one of `words` sits in `text[from..at]` as a whole word, as
@@ -917,6 +1173,12 @@ fn plural_end(b: &[u8], end: usize, at: usize) -> usize {
     }
 }
 
+/// Whether `word` is `w` or its plural with `s` or `es`.
+fn plural_of(word: &str, w: &str) -> bool {
+    word.strip_prefix(w)
+        .is_some_and(|tail| matches!(tail, "" | "s" | "es"))
+}
+
 /// The most bytes read back past a window's start to the start of the name
 /// it cuts.
 const NAME_READ: usize = 64;
@@ -928,13 +1190,14 @@ pub(super) fn is_name_char(c: char) -> bool {
 }
 
 /// `true` when a name in `text[window..at]`, read into its words as a
-/// structured key's is ([`super::field::joined_words`]), holds one of
-/// `words`. So `creditCardNumber`, `customer_cc` and `ccNum` give `card` and
-/// `cc` as keys of those names do, and a plural word, as in `emails`,
-/// counts. A name the window cuts is read whole to split its words, and only
-/// the words wholly inside the window count. A name in one of `tokens` is
-/// none.
-fn name_between(text: &str, window: usize, at: usize, words: &[&str], tokens: Tokens<'_>) -> bool {
+/// structured key's is ([`super::field::joined_words`]), holds one of the
+/// row's words or its plural, as its [`Spelling`] reads them. So
+/// `creditCardNumber`, `ccNum` and `emails` give `card`, `cc` and `email`,
+/// and for a region `taxFileNumber` gives `tax file number`. A name the
+/// window cuts is read whole to split its words, and only the words wholly
+/// inside the window count. A name in one of `tokens` is none.
+fn name_between(text: &str, window: usize, at: usize, row: &Row, tokens: Tokens<'_>) -> bool {
+    let words = row.words;
     let mut start = window;
     let floor = window.saturating_sub(NAME_READ);
     while let Some(c) = text[..start]
@@ -947,22 +1210,39 @@ fn name_between(text: &str, window: usize, at: usize, words: &[&str], tokens: To
         }
         start -= c.len_utf8();
     }
-    let holds = |spelled: &str| {
-        let padded = format!("_{spelled}_");
-        words.iter().any(|w| {
-            ["", "s", "es"]
-                .iter()
-                .any(|plural| padded.contains(&format!("_{w}{plural}_")))
-        })
+    let holds = |spelled: &str| match row.spelling() {
+        Spelling::Whole => spelled
+            .split('_')
+            .any(|word| words.iter().any(|w| plural_of(word, w))),
+        Spelling::Across => words.iter().any(|w| holds_words(spelled, w)),
     };
-    // Only a name that could spell a word is read into its words.
+    // Only a name that could spell a word's first word is read into its words.
+    // A name with no separator spells one only as a plain run of its letters.
+    // Separators are read out first, so a word spelled across them is a run of letters.
     let may = |name: &str| {
-        !name.is_ascii()
-            || words.iter().any(|w| {
-                name.as_bytes()
-                    .windows(w.len())
-                    .any(|s| s.eq_ignore_ascii_case(w.as_bytes()))
-            })
+        if !name.is_ascii() {
+            return true;
+        }
+        let sep = |c: u8| matches!(c, b'_' | b'-' | b'.');
+        let (mut letters, mut n) = ([0_u8; KEY_LETTERS], 0);
+        for &c in name.as_bytes().iter().filter(|&&c| !sep(c)) {
+            if n == KEY_LETTERS {
+                let b = name.as_bytes();
+                return words.iter().any(|w| {
+                    let first = w.split(' ').next().unwrap_or(w).as_bytes();
+                    (0..b.len()).any(|i| spelled_to(b, i, first, sep).is_some())
+                });
+            }
+            letters[n] = c;
+            n += 1;
+        }
+        let letters = &letters[..n];
+        words.iter().any(|w| {
+            let first = w.split(' ').next().unwrap_or(w).as_bytes();
+            letters
+                .windows(first.len())
+                .any(|s| s.eq_ignore_ascii_case(first))
+        })
     };
     let mut next = start;
     for name in text[start..at].split(|c: char| !is_name_char(c)) {
@@ -1160,14 +1440,14 @@ fn is_number_separator(c: char) -> bool {
     matches!(c, '.' | '_') || is_group_separator(c)
 }
 
-/// `candidate` without its number separators, when what is left is all
-/// decimal digits.
-fn digits(candidate: &str) -> Option<Digits> {
+/// `candidate` without the characters `drop` accepts, when what is left is
+/// all decimal digits.
+fn digits(candidate: &str, drop: impl Fn(char) -> bool) -> Option<Digits> {
     let mut d = Digits {
         buf: [0; 24],
         len: 0,
     };
-    for c in candidate.chars().filter(|&c| !is_number_separator(c)) {
+    for c in candidate.chars().filter(|&c| !drop(c)) {
         let digit = decimal(c)?;
         *d.buf.get_mut(d.len)? = digit;
         d.len += 1;
@@ -1201,7 +1481,7 @@ fn phone(candidate: &str) -> bool {
 }
 
 fn luhn(candidate: &str) -> bool {
-    let Some(d) = digits(candidate) else {
+    let Some(d) = digits(candidate, is_number_separator) else {
         return false;
     };
     if !(13..=19).contains(&d.len()) {
@@ -1232,6 +1512,88 @@ fn iban(candidate: &str) -> bool {
         .trim()
         .to_uppercase();
     compact.parse::<iban::Iban>().is_ok()
+}
+
+/// The ATO's mod 89 check over 11 digits.
+fn au_abn(candidate: &str) -> bool {
+    let Some(d) = digits(candidate, is_group_separator) else {
+        return false;
+    };
+    if d.len() != 11 {
+        return false;
+    }
+    let weights: [i64; 9] = [3, 5, 7, 9, 11, 13, 15, 17, 19];
+    let s: i64 = weights
+        .iter()
+        .zip(&d[2..])
+        .map(|(w, &n)| -w * i64::from(n))
+        .sum();
+    let check = 11 + (s - 1).rem_euclid(89);
+    check == i64::from(d[0]) * 10 + i64::from(d[1])
+}
+
+/// The ASIC check digit over 9 digits.
+fn au_acn(candidate: &str) -> bool {
+    let Some(d) = digits(candidate, is_group_separator) else {
+        return false;
+    };
+    if d.len() != 9 {
+        return false;
+    }
+    let s: i64 = d[..8]
+        .iter()
+        .zip(-8_i64..)
+        .map(|(&n, w)| i64::from(n) * w)
+        .sum();
+    s.rem_euclid(10) == i64::from(d[8])
+}
+
+/// The ATO's mod 11 check over 9 digits, or 8 by any of the three weightings
+/// published sources give, since the ATO publishes none.
+fn au_tfn(candidate: &str) -> bool {
+    const NINE: [u32; 9] = [1, 4, 3, 7, 5, 8, 6, 9, 10];
+    const EIGHT: [[u32; 8]; 3] = [
+        [1, 4, 3, 7, 5, 8, 6, 9],
+        [4, 3, 7, 5, 8, 6, 9, 10],
+        [10, 7, 8, 4, 6, 3, 5, 1],
+    ];
+    let Some(d) = digits(candidate, is_group_separator) else {
+        return false;
+    };
+    let weighs = |weights: &[u32]| {
+        let s: u32 = weights
+            .iter()
+            .zip(d.iter())
+            .map(|(w, &n)| w * u32::from(n))
+            .sum();
+        s.is_multiple_of(11)
+    };
+    match d.len() {
+        9 => weighs(&NINE),
+        8 => EIGHT.iter().any(|weights| weighs(weights)),
+        _ => false,
+    }
+}
+
+/// The Medicare check digit over 10 or 11 digits.
+fn au_medicare(candidate: &str) -> bool {
+    let Some(d) = digits(candidate, is_group_separator) else {
+        return false;
+    };
+    if d.len() != 10 && d.len() != 11 {
+        return false;
+    }
+    // Digit 10 is the card's issue number and 11 the person's on it, neither 0.
+    if !(2..=6).contains(&d[0]) || d[9] == 0 || d.get(10) == Some(&0) {
+        return false;
+    }
+    let weights = [1, 3, 7, 9, 1, 3, 7, 9];
+    let s: u32 = weights
+        .iter()
+        .zip(d.iter())
+        .map(|(w, &n)| w * u32::from(n))
+        .sum();
+    s % 10 == u32::from(d[8])
 }
 
 #[cfg(test)]
