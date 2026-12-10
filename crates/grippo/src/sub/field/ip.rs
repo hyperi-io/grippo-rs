@@ -1,16 +1,17 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/field/ip.rs
-// Purpose:   IP networks in CIDR notation, and whether one holds an address
+// Purpose:   IP networks in CIDR notation, sets of them, and whether one holds an address
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! An IP network written `10.0.0.0/8` or `fe80::/10`, and whether it holds an
-//! address. What to do with the answer stays with the caller.
+//! An IP network written `10.0.0.0/8` or `fe80::/10`, a set of networks and
+//! named ranges, and whether either holds an address. What to do with the
+//! answer stays with the caller.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 
 use thiserror::Error;
@@ -140,6 +141,221 @@ impl IpNetwork {
     pub fn contains_network(&self, other: &Self) -> bool {
         other.prefix >= self.prefix && self.contains(other.addr)
     }
+
+    /// The first and last address, as [`IpSet`] keys them.
+    fn range(&self) -> (u128, u128) {
+        match self.addr {
+            IpAddr::V4(a) => {
+                let (bits, mask) = (a.to_bits(), mask_v4(self.prefix));
+                (
+                    MAPPED | u128::from(bits & mask),
+                    MAPPED | u128::from(bits | !mask),
+                )
+            }
+            IpAddr::V6(a) => {
+                let (bits, mask) = (a.to_bits(), mask_v6(self.prefix));
+                (bits & mask, bits | !mask)
+            }
+        }
+    }
+}
+
+/// The addresses a list of networks, addresses and range names holds,
+/// compiled once so [`IpSet::contains`] is one binary search.
+///
+/// The list reads as Elasticsearch's `network_direction` processor reads
+/// `internal_networks`: an address is in the set when any entry holds it.
+/// An IPv4 address and its IPv4-mapped IPv6 form are one address, so
+/// `10.0.0.1` and `::ffff:10.0.0.1` answer alike.
+///
+/// | Name | Holds |
+/// |---|---|
+/// | `loopback` | `127.0.0.0/8`, `::1` |
+/// | `unspecified` | `0.0.0.0`, `::` |
+/// | `multicast` | `224.0.0.0/4`, `ff00::/8` |
+/// | `link_local_unicast` | `169.254.0.0/16`, `fe80::/10` |
+/// | `link_local_multicast` | `224.0.0.0/24`, `ffX2::/16` for any flags nibble X |
+/// | `interface_local_multicast` | `ffX1::/16` for any flags nibble X |
+/// | `private` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fd00::/8` |
+/// | `unicast`, `global_unicast` | all but `255.255.255.255`, `unspecified`, `loopback`, `multicast` and `link_local_unicast` |
+/// | `public` | all but `255.255.255.255`, `private`, `loopback`, `unspecified` and the three link and interface-local names |
+///
+/// `private` holds `fd00::/8`, not RFC 4193's `fc00::/7`, which is an entry
+/// of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IpSet {
+    /// Sorted inclusive ranges that neither overlap nor touch.
+    ranges: Box<[(u128, u128)]>,
+}
+
+/// Why a set didn't build, naming the entry by its place in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum IpSetError {
+    /// Not a range name, an address or a network in CIDR notation.
+    #[error("entry {index} is not a range name, an address or a network: {cause}")]
+    Entry {
+        /// Where the entry is in the list, from 0.
+        index: usize,
+        /// Why it didn't read as a network.
+        cause: IpNetworkError,
+    },
+    /// A prefix length on an IPv4-mapped IPv6 address, such as
+    /// `::ffff:10.0.0.0/104`. Elasticsearch refuses it because the length
+    /// could be meant for either family.
+    #[error("entry {index} puts a prefix length on an IPv4-mapped IPv6 address")]
+    MappedPrefix {
+        /// Where the entry is in the list, from 0.
+        index: usize,
+    },
+}
+
+impl IpSet {
+    /// The set `entries` hold: each a range name from the table, an address,
+    /// or a network in CIDR notation with its host bits ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`IpSetError`] for the first entry that is none of those.
+    pub fn new<I, S>(entries: I) -> Result<Self, IpSetError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut ranges = Vec::new();
+        for (index, entry) in entries.into_iter().enumerate() {
+            let entry = entry.as_ref();
+            if !named(entry, &mut ranges) {
+                ranges.push(entry_range(entry, index)?);
+            }
+        }
+        merge(&mut ranges);
+        Ok(Self {
+            ranges: ranges.into_boxed_slice(),
+        })
+    }
+
+    /// Whether any entry holds `ip`.
+    #[must_use]
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let at = key(ip);
+        let after = self.ranges.partition_point(|&(first, _)| first <= at);
+        after > 0 && at <= self.ranges[after - 1].1
+    }
+}
+
+/// Where IPv4 sits in IPv6: `::ffff:0.0.0.0/96`.
+const MAPPED: u128 = 0xffff << 32;
+
+/// `ip` as one number over both families.
+fn key(ip: IpAddr) -> u128 {
+    match ip {
+        IpAddr::V4(a) => MAPPED | u128::from(a.to_bits()),
+        IpAddr::V6(a) => a.to_bits(),
+    }
+}
+
+fn entry_range(entry: &str, index: usize) -> Result<(u128, u128), IpSetError> {
+    let bad = |cause| IpSetError::Entry { index, cause };
+    if !entry.contains('/') {
+        let addr: IpAddr = entry.parse().map_err(|_| bad(IpNetworkError::Shape))?;
+        return Ok((key(addr), key(addr)));
+    }
+    let net = IpNetwork::parse(entry.as_bytes()).map_err(bad)?;
+    if let IpAddr::V6(a) = net.addr
+        && a.to_ipv4_mapped().is_some()
+    {
+        return Err(IpSetError::MappedPrefix { index });
+    }
+    Ok(net.range())
+}
+
+/// Push the ranges `name` holds onto `out`, or say it isn't a range name.
+fn named(name: &str, out: &mut Vec<(u128, u128)>) -> bool {
+    let v4 = |a: [u8; 4], prefix: u8| {
+        IpNetwork {
+            addr: a.into(),
+            prefix,
+        }
+        .range()
+    };
+    let v6 = |a: u128, prefix: u8| {
+        IpNetwork {
+            addr: Ipv6Addr::from_bits(a).into(),
+            prefix,
+        }
+        .range()
+    };
+    // ffX1::/16 or ffX2::/16, for each of the 16 flags nibbles X.
+    let scoped =
+        |scope: u128| (0..16).map(move |flags| v6((0xff00 | flags << 4 | scope) << 112, 16));
+    match name {
+        "loopback" => out.extend([v4([127, 0, 0, 0], 8), v6(1, 128)]),
+        "unspecified" => out.extend([v4([0; 4], 32), v6(0, 128)]),
+        "multicast" => out.extend([v4([224, 0, 0, 0], 4), v6(0xff << 120, 8)]),
+        "link_local_unicast" => out.extend([v4([169, 254, 0, 0], 16), v6(0xfe80 << 112, 10)]),
+        "link_local_multicast" => {
+            out.push(v4([224, 0, 0, 0], 24));
+            out.extend(scoped(2));
+        }
+        "interface_local_multicast" => out.extend(scoped(1)),
+        "private" => out.extend([
+            v4([10, 0, 0, 0], 8),
+            v4([172, 16, 0, 0], 12),
+            v4([192, 168, 0, 0], 16),
+            v6(0xfd << 120, 8),
+        ]),
+        "unicast" | "global_unicast" => out.extend(outside(&[
+            "unspecified",
+            "loopback",
+            "multicast",
+            "link_local_unicast",
+        ])),
+        "public" => out.extend(outside(&[
+            "private",
+            "loopback",
+            "unspecified",
+            "link_local_unicast",
+            "link_local_multicast",
+            "interface_local_multicast",
+        ])),
+        _ => return false,
+    }
+    true
+}
+
+/// Every address but `255.255.255.255` and those the range `names` hold.
+fn outside(names: &[&str]) -> Vec<(u128, u128)> {
+    let broadcast = key(IpAddr::from([255; 4]));
+    let mut held = vec![(broadcast, broadcast)];
+    for name in names {
+        named(name, &mut held);
+    }
+    merge(&mut held);
+    let mut gaps = Vec::with_capacity(held.len() + 1);
+    let mut next = Some(0_u128);
+    for (first, last) in held {
+        if let Some(n) = next
+            && first > n
+        {
+            gaps.push((n, first - 1));
+        }
+        next = last.checked_add(1);
+    }
+    gaps.extend(next.map(|n| (n, u128::MAX)));
+    gaps
+}
+
+/// Sort `ranges` and join each pair that overlaps or touches.
+fn merge(ranges: &mut Vec<(u128, u128)>) {
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, kept| {
+        let joins = next.0 <= kept.1.saturating_add(1);
+        if joins {
+            kept.1 = kept.1.max(next.1);
+        }
+        joins
+    });
 }
 
 impl FromStr for IpNetwork {
