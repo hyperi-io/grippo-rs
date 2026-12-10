@@ -61,7 +61,7 @@ Text cel's parser rejects is a `Malformed` `Refusal` with cel's messages as `why
 cel has two parsers: ANTLR, which `Env::parser()` returns, and a Pratt parser behind cel's `parser_pratt` feature. The fallback reads each line with the Pratt parser where it gives ANTLR's tree, and with ANTLR otherwise:
 
 - A lex error, `0X`, a raw bytes literal written `rb`, or a NUL byte goes to ANTLR, which refuses what the Pratt parser reads.
-- So does text whose nesting and operators add up past 32: ANTLR counts each operator of a chain against its recursion limit, and the Pratt parser doesn't.
+- So does text whose nesting and operators add up past 32, where the two parsers' limits on deep text differ.
 - cel's Pratt parser expands only the standard macros and keeps no offsets. Text calling `optMap`, `optFlatMap`, `existsOne`, a `transform` macro or a three-argument `all`, `exists` or `exists_one`, a name in backticks, and `names()` go to ANTLR.
 - Any Pratt error falls back to ANTLR, so a refusal's message and span are ANTLR's.
 

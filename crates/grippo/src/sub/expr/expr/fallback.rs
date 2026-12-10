@@ -129,9 +129,8 @@ pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
     })
 }
 
-/// Text whose nesting and operators add up past this goes to ANTLR, which
-/// counts each operator of a chain against its recursion limit where the Pratt
-/// parser doesn't.
+/// Text whose nesting and operators add up past this goes to ANTLR, where the
+/// two parsers' limits on deep text differ.
 const PRATT_LEVELS: usize = 32;
 
 /// `lexed`'s nesting, and each operator, selection and index it holds.
