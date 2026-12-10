@@ -184,6 +184,28 @@ enum Spot<'p> {
     },
     /// The flags a `(?` turns on: those before any `-`.
     Flags(&'p [u8]),
+    /// An ASCII word boundary group, `(?-u:\b)`, or `(?-u:\B)` when `not`.
+    Boundary {
+        #[cfg_attr(
+            not(any(feature = "backtracking", feature = "format-kv-patterns")),
+            expect(dead_code, reason = "only the backtracking tier's rewrite reads it")
+        )]
+        not: bool,
+    },
+}
+
+/// `pattern` with each ASCII word boundary group written as lookaround, for
+/// fancy-regex, which refuses `(?-u:\b)`.
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+pub(super) fn ascii_boundaries_text(pattern: &str) -> Cow<'_, str> {
+    let read = rewrite_text(pattern, |spot| {
+        Ok(match spot {
+            Spot::Boundary { not: false } => Some(WORD_BOUNDARY_LOOKAROUND),
+            Spot::Boundary { not: true } => Some(NOT_WORD_BOUNDARY_LOOKAROUND),
+            _ => None,
+        })
+    });
+    read.unwrap_or(Cow::Borrowed(pattern))
 }
 
 /// `pattern` with each spot `edit` returns text for replaced by that text.
@@ -221,6 +243,12 @@ fn rewrite_text<'p>(
             b']' if depth > 0 => {
                 depth -= 1;
                 (None, 1)
+            }
+            b'(' if depth == 0 && b[i..].starts_with(br"(?-u:\b)") => {
+                (Some(Spot::Boundary { not: false }), 8)
+            }
+            b'(' if depth == 0 && b[i..].starts_with(br"(?-u:\B)") => {
+                (Some(Spot::Boundary { not: true }), 8)
             }
             b'(' if depth == 0 => {
                 outer.push((dot_all, multi_line));

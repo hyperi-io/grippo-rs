@@ -419,9 +419,10 @@ enum Member {
     None,
 }
 
-/// `pattern` in PCRE2's syntax rewritten to the regex crate's.
-pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
-    let (first, seen) = read(pattern, Asserts::default())?;
+/// `pattern` in PCRE2's syntax rewritten to the regex crate's, a lookaround
+/// `^` taking a lone `\r` as a line end too when `crlf`.
+pub(super) fn syntax(pattern: &str, crlf: bool) -> Result<Read, &'static str> {
+    let (first, seen) = read(pattern, Asserts::default(), crlf)?;
     let fancy = first.backtrack.is_some();
     let caret = seen.caret && (fancy || caret_ends(&first.text));
     let looks = Asserts {
@@ -429,7 +430,7 @@ pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
         caret,
     };
     let read = if looks.boundary || looks.caret {
-        read(pattern, looks)?.0
+        read(pattern, looks, crlf)?.0
     } else {
         first
     };
@@ -589,11 +590,12 @@ fn caret_ends(text: &str) -> bool {
 
 /// `pattern` read once, writing `looks` as lookaround, and the assertions it
 /// has.
-fn read(pattern: &str, looks: Asserts) -> Result<(Read, Asserts), &'static str> {
+fn read(pattern: &str, looks: Asserts, crlf: bool) -> Result<(Read, Asserts), &'static str> {
     let mut p = Pcre {
         toks: Vec::new(),
         repeats: Vec::new(),
         looks,
+        crlf,
         seen: Asserts::default(),
         src: pattern,
         at: 0,
@@ -627,6 +629,8 @@ struct Pcre<'p> {
     looks: Asserts,
     /// The assertions read.
     seen: Asserts,
+    /// A lone `\r` also ends a line.
+    crlf: bool,
     src: &'p str,
     at: usize,
     out: String,
@@ -998,7 +1002,12 @@ impl<'p> Pcre<'p> {
             self.push(r"\A", 1);
         } else if self.looks.caret {
             self.need_backtracking(MULTILINE);
-            self.push(r"(?:\A|(?<=\n)(?!\z))", 1);
+            let text = if self.crlf {
+                r"(?:\A|(?:(?<=\n)|(?<=\r)(?!\n))(?!\z))"
+            } else {
+                r"(?:\A|(?<=\n)(?!\z))"
+            };
+            self.push(text, 1);
         } else {
             self.seen.caret = true;
             self.push("(?m:^)", 1);

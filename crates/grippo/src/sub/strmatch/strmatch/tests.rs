@@ -5005,6 +5005,39 @@ mod pcre2_dialect {
         }
     }
 
+    /// With `crlf` on, a `^` that may end a match takes a lone `\r` as a line
+    /// end, and not the `\r` of a `\r\n`.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn crlf_reads_a_caret_on_the_backtracking_tier() {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .crlf(true)
+            .backtracking(true)
+            .build(r"(?m)^\b")
+            .unwrap_or_else(|e| panic!("{e}"));
+        for (hay, want) in [("a\rb", [(0, 0), (2, 2)]), ("a\r\nb", [(0, 0), (3, 3)])] {
+            let got: Vec<(usize, usize)> = m
+                .find_iter(hay.as_bytes())
+                .map(|g| (g.start, g.end))
+                .collect();
+            assert_eq!(got, want, "{hay:?}");
+        }
+    }
+
+    /// The fallback swaps only a real `(?-u:\b)` group, never the same bytes
+    /// spelled across an escaped `(`.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn the_fallback_swaps_only_boundary_groups() {
+        let m = StrMatcher::builder()
+            .backtracking(true)
+            .build(r"(\(?-u:\b)(?=x)")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let got: Vec<(usize, usize)> = m.find_iter(b"(-u:x").map(|g| (g.start, g.end)).collect();
+        assert_eq!(got, [(0, 4)]);
+    }
+
     #[test]
     fn without_the_backtracking_tier_it_names_the_tier() {
         let build = |p: &str| StrMatcher::builder().dialect(Dialect::Pcre).build(p);

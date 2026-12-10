@@ -477,15 +477,9 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
     if opts.case_insensitive && opts.ascii_fold_only {
         return Err(dialect_error(pattern, FOLD_BACKTRACK_REFUSED));
     }
-    let mut text: Cow<'_, str> = Cow::Borrowed(text);
-    // fancy-regex refuses an ASCII word boundary, which a dialect writes for
-    // the linear tiers before a later fallback lands here.
-    if text.contains(r"(?-u:\b)") || text.contains(r"(?-u:\B)") {
-        let read = text
-            .replace(r"(?-u:\b)", dialect::WORD_BOUNDARY_LOOKAROUND)
-            .replace(r"(?-u:\B)", dialect::NOT_WORD_BOUNDARY_LOOKAROUND);
-        text = Cow::Owned(read);
-    }
+    // A dialect writes `(?-u:\b)` for the linear tiers before a later
+    // fallback lands here.
+    let mut text: Cow<'_, str> = dialect::ascii_boundaries_text(text);
     if opts.java_dot {
         let read = dialect::java_dots_text(&text).map_err(|hint| dialect_error(pattern, hint))?;
         text = Cow::Owned(read.into_owned());
