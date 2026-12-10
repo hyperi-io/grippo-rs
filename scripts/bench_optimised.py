@@ -16,15 +16,15 @@ component, and llvm-bolt with merge-fdata for --bolt.
 
     scripts/bench_optimised.py lines --features format-ndjson --bolt --run
 
-With --instructions it runs an example workload (examples/instr_w1.rs and its
-siblings) instead: each arm under `perf stat -e instructions:u` at N and at 0,
+With --instructions it runs an instruction example (examples/instr_*.rs)
+instead: each arm under `perf stat -e instructions:u` at N and at 0,
 reported as (the count at N less the count at 0) / N, with the spread of the
 repeats. --control builds the tree twice and reads the second against the first.
 --base REV builds REV, then the working tree, at one path and reads the tree
 against REV: a build in another directory moves the counts with no code change.
 
-    scripts/bench_optimised.py instr_w1 --instructions --control \\
-        --features format-ndjson,convert,time
+    scripts/bench_optimised.py instr_lines --instructions --control \\
+        --features format-ndjson,json
     scripts/bench_optimised.py instr_scrub --instructions --base ga/beta \\
         --features scrub,record,parse
 """
