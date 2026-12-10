@@ -440,7 +440,7 @@ It refuses, by name:
 - what CPython reads and this doesn't: conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch, for the empty-match retry above.
 
-`scripts/dialect_oracle.py python corpus` runs CPython 3.14.4 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 360 read. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
+`scripts/dialect_oracle.py python corpus` runs CPython 3.14.10 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 360 read. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
 
 ## Replacement syntaxes
 
@@ -454,7 +454,7 @@ It refuses, by name:
 
 `try_replacement` fails where the engine does: a Python group number or name the pattern lacks, a malformed `\g<...>`, a bad escape such as `\q` or `\u`, an octal escape past `\377`, and a trailing `\`. For sed it fails on a group past the last, a trailing `\`, and the case conversions `\L \U \l \u \E`, which aren't read. `replacement` falls back to the text as written where `try_replacement` would fail.
 
-`scripts/dialect_oracle.py replace-js`, `replace-python` and `replace-sed` run node, CPython 3.14.4 and GNU sed 4.9 over templates from the public code each row of `tests/fixtures/dialect/replace_*.jsonl` names, and over our own rows for each syntax. A sed pattern is read by sed as an extended expression, so only rows whose pattern both sed and the regex crate read are kept. The `random` mode writes seeded templates, read from `GRIPPO_DIALECT_REPLACE_JS_FIXTURE`, `_PYTHON_FIXTURE` and `_SED_FIXTURE`.
+`scripts/dialect_oracle.py replace-js`, `replace-python` and `replace-sed` run node, CPython 3.14.10 and GNU sed 4.9 over templates from the public code each row of `tests/fixtures/dialect/replace_*.jsonl` names, and over our own rows for each syntax. A sed pattern is read by sed as an extended expression, so only rows whose pattern both sed and the regex crate read are kept. The `random` mode writes seeded templates, read from `GRIPPO_DIALECT_REPLACE_JS_FIXTURE`, `_PYTHON_FIXTURE` and `_SED_FIXTURE`.
 
 The `dialect-oracle` workflow runs each engine on every push to main, on a pull request that touches a reader, the script or the fixtures, and every night. It builds pcre2test from the 10.49 release tarball by its digest, pins node and CPython, and fails when an engine no longer gives the committed answers or answers 2,000 random patterns differently.
 
