@@ -670,11 +670,16 @@ impl Walk<'_> {
                 *name = self.var(Want::Has(Path(vec![w.name.clone()], 1)));
             }
             Expr::Call(call) => {
+                let qualified = call
+                    .target
+                    .as_deref()
+                    .and_then(|t| namespaced(t, &call.func_name));
                 // `.matches(a, "x")` calls `matches` too: a leading dot makes
                 // the name absolute.
-                self.regex |= function(&call.func_name, call.target.as_deref()) == "matches";
-                if let Some(target) = &mut call.target
-                    && namespaced(target, &call.func_name).is_none()
+                let name = qualified.as_deref().unwrap_or(&call.func_name);
+                self.regex |= name.strip_prefix('.').unwrap_or(name) == "matches";
+                if qualified.is_none()
+                    && let Some(target) = &mut call.target
                 {
                     self.expr(target);
                 }
@@ -870,25 +875,15 @@ fn namespaced(target: &IdedExpr, name: &str) -> Option<String> {
     if named != keys.len() + 1 {
         return None;
     }
-    let root = root.strip_prefix('.').unwrap_or(root);
-    let qualified = once(root)
-        .chain(keys)
-        .chain(once(name))
-        .collect::<Vec<&str>>()
-        .join(".");
+    let mut qualified = root.strip_prefix('.').unwrap_or(root).to_owned();
+    for key in keys.iter().chain(once(&name)) {
+        qualified.push('.');
+        qualified.push_str(key);
+    }
     env()
         .function(&qualified)
         .is_some_and(|f| f.overloads().any(|o| !o.is_member_function()))
         .then_some(qualified)
-}
-
-/// The function a call cel parsed resolves to: the qualified name for a
-/// namespaced call, else its name, a leading dot, which makes it absolute,
-/// dropped.
-fn function(func_name: &str, target: Option<&IdedExpr>) -> String {
-    target
-        .and_then(|t| namespaced(t, func_name))
-        .unwrap_or_else(|| func_name.strip_prefix('.').unwrap_or(func_name).to_owned())
 }
 
 /// The path of `keys` below the root field `root`.
@@ -1167,7 +1162,11 @@ fn calls(e: &IdedExpr, info: &SourceInfo, out: &mut Reads) {
                 out.calls.push(TreeCall {
                     open: open as usize,
                     method: target.is_some() && namespace.is_none(),
-                    function: namespace.unwrap_or_else(|| function(&call.func_name, None)),
+                    // A leading dot makes the name absolute.
+                    function: namespace.unwrap_or_else(|| {
+                        let name = &call.func_name;
+                        name.strip_prefix('.').unwrap_or(name).to_owned()
+                    }),
                 });
             }
             for e in target.into_iter().chain(&call.args) {

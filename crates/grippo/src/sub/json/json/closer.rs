@@ -90,6 +90,34 @@ impl Closer {
         Closed::Through(blocks.len() * BLOCK)
     }
 
+    /// Read the whole 64-byte blocks of `bytes`, inside a string, until its
+    /// closing quote or `cut` outside an escape. The depth is left alone, and
+    /// the bytes past the last whole block are left to the caller.
+    #[must_use]
+    pub fn string_end(&mut self, bytes: &[u8], cut: Option<u8>) -> Closed {
+        let (blocks, _) = bytes.as_chunks::<BLOCK>();
+        for (i, block) in blocks.iter().enumerate() {
+            let Classes {
+                quotes,
+                backslashes,
+                ..
+            } = Classes::of(block);
+            let (escaped, next_escaped) = escapes(backslashes, self.escaped);
+            let shut = quotes & !escaped;
+            let cut_at = cut.map_or(0, |byte| mask(block, byte) & !escaped);
+            if shut | cut_at != 0 {
+                let bit = (shut | cut_at).trailing_zeros() as usize;
+                return if shut >> bit & 1 != 0 {
+                    Closed::At(i * BLOCK + bit)
+                } else {
+                    Closed::Cut(i * BLOCK + bit)
+                };
+            }
+            self.escaped = next_escaped != 0;
+        }
+        Closed::Through(blocks.len() * BLOCK)
+    }
+
     /// One block. The scan changes only when the block is regular and doesn't
     /// stop.
     #[inline]
@@ -100,15 +128,7 @@ impl Closer {
             opens,
             closes,
         } = Classes::of(block);
-        let carried = u64::from(self.escaped);
-        // A byte is escaped when an odd run of backslashes precedes it.
-        let (escaped, next_escaped) = if backslashes == 0 {
-            (carried, 0)
-        } else {
-            let potential = backslashes & !carried;
-            let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
-            (codes ^ (backslashes | carried), (codes & backslashes) >> 63)
-        };
+        let (escaped, next_escaped) = escapes(backslashes, self.escaped);
         let before = 0_u64.wrapping_sub(u64::from(self.in_string));
         let strings = prefix_xor(quotes & !escaped) ^ before;
         let mut depth = self.depth;
@@ -132,6 +152,20 @@ impl Closer {
         }
         Ok(stop)
     }
+}
+
+/// The bytes of a block a backslash escapes, given its backslashes and
+/// whether the block opens escaped, and whether the next block opens escaped.
+/// A byte is escaped when an odd run of backslashes precedes it.
+#[inline]
+fn escapes(backslashes: u64, carried: bool) -> (u64, u64) {
+    let carried = u64::from(carried);
+    if backslashes == 0 {
+        return (carried, 0);
+    }
+    let potential = backslashes & !carried;
+    let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
+    (codes ^ (backslashes | carried), (codes & backslashes) >> 63)
 }
 
 /// Why a block can't be read on the masks.
@@ -259,6 +293,27 @@ mod tests {
         let mut closer = Closer::new(1, false, false);
         assert_eq!(closer.blocks(&block, None), Closed::At(0));
         assert_eq!(Closer::new(usize::MAX, false, false).depth(), CEILING);
+    }
+
+    /// A string ends at its first unescaped quote, whichever block a run of
+    /// backslashes before a quote ends in.
+    #[test]
+    fn a_string_ends_at_its_first_unescaped_quote() {
+        for run in 1..=4 {
+            for at in 60..68 {
+                let mut text = vec![b'a'; at];
+                text.extend(std::iter::repeat_n(b'\\', run));
+                text.extend(b"\"xx\"");
+                text.resize(192, b' ');
+                let close = at + run + if run % 2 == 1 { 3 } else { 0 };
+                let mut closer = Closer::new(1, true, false);
+                assert_eq!(
+                    closer.string_end(&text, None),
+                    Closed::At(close),
+                    "{run} at {at}"
+                );
+            }
+        }
     }
 
     #[test]

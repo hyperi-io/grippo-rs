@@ -200,9 +200,9 @@ impl Scan {
     /// Scan `buf` from `at` for the value's end. Under `seq` an RS outside a
     /// string's escape cuts the value short.
     ///
-    /// Inside a container it reads 64 bytes a step, and a block with a
-    /// backslash outside a string, with the bytes after the last whole block,
-    /// are read a byte at a time as a string or a scalar is.
+    /// Inside a container or a string it reads 64 bytes a step, and a block
+    /// with a backslash outside a string, with the bytes after the last whole
+    /// block, are read a byte at a time as a string or a scalar is.
     pub fn run(&mut self, buf: &[u8], mut at: usize, seq: bool) -> Step {
         if self.escape {
             if at >= buf.len() {
@@ -223,6 +223,19 @@ impl Scan {
                 Closed::Through(n) | Closed::Irregular(n) => {
                     self.depth = u32::try_from(closer.depth()).unwrap_or(u32::MAX);
                     self.string = closer.in_string();
+                    self.escape = closer.escaped();
+                    at += n;
+                }
+            }
+        } else if self.string {
+            let mut closer = Closer::new(1, true, false);
+            match closer.string_end(buf.get(at..).unwrap_or_default(), seq.then_some(RS)) {
+                Closed::At(i) => {
+                    *self = Self::done();
+                    return Step::End(at + i + 1);
+                }
+                Closed::Cut(i) => return Step::Cut(at + i),
+                Closed::Through(n) | Closed::Irregular(n) => {
                     self.escape = closer.escaped();
                     at += n;
                 }
@@ -625,21 +638,22 @@ mod tests {
             prop_assert_eq!(fast, slow);
         }
 
-        /// Reading a container 64 bytes a step gives the step and the state
-        /// the byte scan does, whole or fed in pieces.
+        /// Reading a container or a string 64 bytes a step gives the step and
+        /// the state the byte scan does, whole or fed in pieces.
         #[test]
         fn the_block_scan_agrees_with_the_byte_scan(
+            open in prop::sample::select(b"{\"".to_vec()),
             tail in prop::collection::vec(prop::sample::select(ALPHABET), 0..700),
             seq in any::<bool>(),
             mut cuts in prop::collection::vec(0_usize..700, 0..4),
         ) {
-            let mut buf = vec![b'{'];
+            let mut buf = vec![open];
             buf.extend(tail);
-            let mut slow = Scan::open(b'{').unwrap();
+            let mut slow = Scan::open(open).unwrap();
             let want = slow.run_bytes(&buf, 1, seq);
 
             cuts.sort_unstable();
-            let mut fast = Scan::open(b'{').unwrap();
+            let mut fast = Scan::open(open).unwrap();
             let (mut at, mut got) = (1, Step::More);
             for end in cuts.into_iter().map(|c| c.min(buf.len())).chain([buf.len()]) {
                 if end < at {
