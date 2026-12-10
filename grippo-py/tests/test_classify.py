@@ -442,3 +442,20 @@ def test_names_leaves_out_bound_variables_and_type_names(
     text: str, fields: list[str]
 ) -> None:
     assert names(text).fields == fields
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["expression"] for c in CASES])
+def test_a_program_reads_the_fields_the_classifier_lists(case: dict) -> None:
+    text = case["expression"].strip()
+    program = Program.compile(
+        text,
+        root_presence=True,
+        missing_parent_false=True,
+        allow_regex=True,
+        fallback=True,
+    )
+    reads = [".".join(path) for path in program.reads()]
+    if "fields" in case:
+        assert reads == case["fields"]
+    else:
+        assert reads == list(dict.fromkeys(names(text).fields))
