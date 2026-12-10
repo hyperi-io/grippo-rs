@@ -639,15 +639,15 @@ Reading fields through the `record` trait costs nothing this bench can see. Agai
 
 One lowered `==` on a string costs 1.34 times the hand-written sonic-rs read and compare: 1,134 instructions against 849 on a 64-byte record, down from 1,458 (`eq/lowered` and `eq/hand` below).
 
-The 986 rows above on three 55 to 64 byte records, in instructions a record (`scripts/bench_optimised.py instr_set --instructions --features expr`, build host, 6 Dec 2026, 3 repeats):
+The 986 rows above on three 55 to 64 byte records, in instructions a record, cycles in brackets (`scripts/bench_optimised.py instr_set --instructions --side --features expr`, build host, 11 Dec 2026, 20,000 iterations, 3 repeats, instruction spread at most 3.7%):
 
 | Record | `matching` | `first` | Hand-written: two sonic-rs reads, two `HashMap` lookups |
 | --- | --- | --- | --- |
-| row 0 matches | 4,848 | 4,486 | 2,523 |
-| the last row matches | 4,595 | 4,568 | 2,631 |
-| no row matches | 4,524 | 4,555 | 2,694 |
+| row 0 matches | 2,258 (983) | 1,963 (925) | 2,413 (1,012) |
+| the last row matches | 2,325 (989) | 2,260 (1,050) | 2,583 (1,089) |
+| no row matches | 2,217 (910) | 2,136 (937) | 2,685 (1,045) |
 
-`matching` took 10,517 to 10,609 before the set stopped walking a slot for every indexed row. Both still lose to the hand-written loop by 1.7 to 1.9 times. `first` reads raw JSON in the one pass `matching` reads, so it gives the same row on a broken record, and that pass costs more than two sonic-rs reads.
+The set now beats the hand-written loop: `matching` takes 0.90 to 0.94 times its instructions and `first` 0.80 to 0.87 times. On 6 Dec `matching` took 4,524 to 4,848 and lost by 1.7 to 1.9 times. The CEL changes in #74 to #80 closed the gap. Cycles vary by up to 53% over the repeats on this host, so read them as a rough guide. `first` reads raw JSON in the one pass `matching` reads, so it gives the same row on a broken record.
 
 ## The driver
 
@@ -789,6 +789,28 @@ That split trims ASCII whitespace where the parser trims Unicode whitespace, and
 | the regex crate's `captures_iter`, a line | 35,236 | 14,786 |
 
 CSV runs 2.3x under the csv crate. logfmt runs 8.9x under a regex, and 1.3x over the split doing the same work on the corpus in instructions (1.4x in cycles). That is a loss on the books. logfmt reads a whole line on the general reading, with a substring search for each delimiter, where the pair reading above has its own scan for one-byte delimiters.
+
+## Formats over the crates they wrap
+
+The http, ini, toml, msgpack and protobuf parsers each wrap a crate, so their examples count what grippo adds on top of it. W3C has no crate, so `instr_w3c` reads against the csv crate and a hand-written split that reads quoted values and `-` as grippo does. Every arm checks the bytes are UTF-8 where grippo does and writes the same fields and hints into a sink. Each example holds the arms to grippo's fields before anything is counted.
+
+Each arm does grippo's checks too. The split and the csv arm quote names as grippo does and reject a row with the wrong column count. The rmpv arm rejects bytes after the map, and the toml, rmpv and prost-reflect walks hold each document to grippo's depth and field-name limits. The httparse arm reads the headers that bound a body, names the body's format and gives the same parse result, though the corpus holds `curl -I` output with no bodies.
+
+Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --instructions --side`, build host, 11 Dec 2026, 3 repeats, 0.00% instruction spread, cycles spread up to 19%):
+
+| Format and input | grippo | The alternative | grippo over it |
+| --- | --- | --- | --- |
+| W3C, 2 IIS files of 8 lines | 68,354 (22,384) | hand split 40,663 (15,589) | 1.68x |
+| | | csv crate 570,756 (159,041) | 0.12x |
+| HTTP, 3 corpus header blocks, no body | 16,291 (6,273) | httparse 14,768 (5,992) | +10.3% |
+| INI, 4 corpus files | 1,312,736 (574,176) | configparser 1,318,653 (571,162) | -0.4% |
+| TOML, 266 toml-test valid files | 4,504,330 (2,971,735) | toml 4,163,021 (2,843,310) | +8.2% |
+| MessagePack, 162 maps | 4,612,228 (2,434,037) | rmpv 3,942,291 (1,993,329) | +17.0% |
+| OTLP protobuf, 1 `LogRecord` | 65,444 (29,842) | prost-reflect 55,784 (25,203) | +17.3% |
+
+INI costs what configparser costs. The protobuf row is the one `LogRecord` in the OpenTelemetry logs example, and a row on a bigger OTLP corpus follows.
+
+Five rows are losses on the books. W3C runs 8.4x under the csv crate but 1.7x over the split, because it splits each line twice (once to count its columns) and scans each field name for characters to quote on every line, where the split quotes them once at `#Fields`. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case. TOML, MessagePack and protobuf write through the tree walker, which allocates a string for every key.
 
 ## Against ripgrep
 
