@@ -130,9 +130,8 @@ pub(super) enum Plan {
     /// A scan over a finite literal set, optionally anchored at the start.
     /// Regex engine never runs at match time.
     ///
-    /// `literals` + `case_insensitive` are kept so `StrMatcherSet`
-    /// can fold them into a cross-pattern merged AC without
-    /// re-parsing, and so the scan and the anchored paths can compare them.
+    /// `literals` + `case_insensitive` are kept whole so `StrMatcherSet`
+    /// can fold them into a cross-pattern merged AC without re-parsing.
     LiteralOnly {
         scan: Box<LiteralScan>,
         start: SetStart,
@@ -222,12 +221,7 @@ impl Plan {
     #[inline]
     fn is_match_other(&self, hay: &[u8]) -> bool {
         match self {
-            Self::LiteralOnly {
-                scan,
-                start,
-                literals,
-                case_insensitive,
-            } => match_set_is(scan, *start, literals, *case_insensitive, hay),
+            Self::LiteralOnly { scan, start, .. } => match_set_is(scan, *start, hay),
             Self::Shape(op) => match_shape_is(op, hay),
             Self::Meta(r) => r.is_match(hay),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -292,12 +286,7 @@ impl Plan {
     #[inline(never)]
     fn find_other(&self, hay: &[u8]) -> Option<Match> {
         match self {
-            Self::LiteralOnly {
-                scan,
-                start,
-                literals,
-                case_insensitive,
-            } => match_set_find(scan, *start, literals, *case_insensitive, hay),
+            Self::LiteralOnly { scan, start, .. } => match_set_find(scan, *start, hay),
             Self::Shape(op) => match_shape_find(op, hay),
             Self::Meta(r) => r.find(hay).map(|m| Match {
                 start: m.start(),
@@ -323,18 +312,11 @@ impl Plan {
             return Ok(None);
         }
         let found = match self {
-            Self::LiteralOnly {
-                scan,
-                start,
-                literals,
-                case_insensitive,
-            } => match start {
-                SetStart::Anywhere => scan
-                    .find_in(literals, *case_insensitive, hay, from, hay.len())
-                    .map(|m| Match {
-                        start: m.start(),
-                        end: m.end(),
-                    }),
+            Self::LiteralOnly { scan, start, .. } => match start {
+                SetStart::Anywhere => scan.find_in(hay, from, hay.len()).map(|m| Match {
+                    start: m.start(),
+                    end: m.end(),
+                }),
                 SetStart::AtStart => (from == 0).then(|| match_set_start(scan, hay)).flatten(),
             },
             Self::Shape(op) => match op {
@@ -411,14 +393,11 @@ impl Plan {
             Self::LiteralOnly {
                 scan,
                 start: SetStart::Anywhere,
-                literals,
-                case_insensitive,
-            } => scan
-                .find_in(literals, *case_insensitive, hay, from, to)
-                .map(|m| Match {
-                    start: m.start(),
-                    end: m.end(),
-                }),
+                ..
+            } => scan.find_in(hay, from, to).map(|m| Match {
+                start: m.start(),
+                end: m.end(),
+            }),
             Self::Meta(r) => r.search(&Input::new(hay).span(from..to)).map(|m| Match {
                 start: m.start(),
                 end: m.end(),
@@ -486,14 +465,9 @@ impl Plan {
     /// the backtracking tier does.
     pub(super) fn for_each_match(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
         match self {
-            Self::LiteralOnly {
-                scan,
-                start,
-                literals,
-                case_insensitive,
-            } => match start {
+            Self::LiteralOnly { scan, start, .. } => match start {
                 SetStart::Anywhere => {
-                    each_set(scan.find_iter(literals, *case_insensitive, hay), &mut f);
+                    each_set(scan.find_iter(hay), &mut f);
                 }
                 SetStart::AtStart => {
                     if let Some(m) = match_set_start(scan, hay) {
@@ -645,9 +619,11 @@ impl Plan {
             Self::LiteralOnly {
                 scan,
                 start: SetStart::Anywhere,
-                literals,
-                case_insensitive,
-            } => Kind::Set(scan.find_iter(literals, *case_insensitive, hay)),
+                ..
+            } => match &**scan {
+                LiteralScan::Automaton(ac) => Kind::Set(ac.find_iter(hay)),
+                scan => Kind::Scan(scan.find_iter(hay)),
+            },
             Self::LiteralOnly { .. } => Kind::Once(self.find(hay)),
             Self::Shape(ShapeOp::ContainsByte(b)) => Kind::Byte(memchr::memchr_iter(*b, hay)),
             Self::Shape(ShapeOp::ByteSet(s)) => match s.n() {
@@ -772,7 +748,7 @@ enum Kind<'m, 'h> {
         hay: &'h [u8],
         at: usize,
     },
-    Set(ScanIter<'m, 'h>),
+    Set(aho_corasick::FindIter<'m, 'h>),
     /// The Regex tier on a leased cache, with the regex crate's rule for
     /// empty matches.
     Regex {
@@ -819,6 +795,9 @@ enum Kind<'m, 'h> {
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     Eager(std::vec::IntoIter<Match>),
     Done,
+    /// A literal set on a packed or rare-byte scan, appended after `Done` so
+    /// the arms `next` runs inline keep their layout.
+    Scan(ScanIter<'m, 'h>),
 }
 
 /// The next match from `input`'s start on `lease`'s cache, by the regex
@@ -1013,6 +992,10 @@ impl<'m, 'h> Matches<'m, 'h> {
             }
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Kind::Eager(found) => found.next(),
+            Kind::Scan(hits) => hits.next().map(|m| Match {
+                start: m.start(),
+                end: m.end(),
+            }),
             Kind::Byte(_)
             | Kind::Byte2(_)
             | Kind::Byte3(_)
@@ -1133,6 +1116,18 @@ impl Iterator for Matches<'_, '_> {
             }
             return acc;
         }
+        if let Kind::Scan(hits) = &mut self.kind {
+            for m in hits {
+                acc = f(
+                    acc,
+                    Match {
+                        start: m.start(),
+                        end: m.end(),
+                    },
+                );
+            }
+            return acc;
+        }
         for m in self {
             acc = f(acc, m);
         }
@@ -1149,6 +1144,7 @@ impl Iterator for Matches<'_, '_> {
             Kind::Byte2(hits) => hits.count(),
             Kind::Byte3(hits) => hits.count(),
             Kind::Set(hits) => hits.count(),
+            Kind::Scan(hits) => hits.count(),
             Kind::Literal {
                 finder,
                 hay,
@@ -1356,36 +1352,21 @@ fn end_literal(
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn match_set_is(
-    scan: &LiteralScan,
-    start: SetStart,
-    literals: &[Box<[u8]>],
-    case_insensitive: bool,
-    hay: &[u8],
-) -> bool {
+fn match_set_is(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> bool {
     match start {
-        SetStart::Anywhere => scan
-            .find_in(literals, case_insensitive, hay, 0, hay.len())
-            .is_some(),
+        SetStart::Anywhere => scan.is_match(hay),
         SetStart::AtStart => match_set_start(scan, hay).is_some(),
     }
 }
 
-#[inline]
-fn match_set_find(
-    scan: &LiteralScan,
-    start: SetStart,
-    literals: &[Box<[u8]>],
-    case_insensitive: bool,
-    hay: &[u8],
-) -> Option<Match> {
+// Kept out of `find_other`, so the scan's dispatch doesn't crowd its shape arm.
+#[inline(never)]
+fn match_set_find(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> Option<Match> {
     match start {
-        SetStart::Anywhere => scan
-            .find_in(literals, case_insensitive, hay, 0, hay.len())
-            .map(|m| Match {
-                start: m.start(),
-                end: m.end(),
-            }),
+        SetStart::Anywhere => scan.find_in(hay, 0, hay.len()).map(|m| Match {
+            start: m.start(),
+            end: m.end(),
+        }),
         SetStart::AtStart => match_set_start(scan, hay),
     }
 }
@@ -1423,7 +1404,11 @@ fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
     }
 }
 
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "a start-class find is under 100 instructions, so a call shows"
+)]
+#[inline(always)]
 fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
     match op {
         ShapeOp::ContainsByte(b) => memchr::memchr(*b, hay).map(|i| Match {

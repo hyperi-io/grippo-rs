@@ -43,7 +43,7 @@ use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 use super::plan::Backtrack;
 use super::plan::{Anchor, EndLiterals, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet};
-use super::scan::LiteralScan;
+use super::scan::{LiteralScan, undominated};
 use super::{BuildError, Tier};
 use crate::sub::kernel::kernel::ByteClass;
 
@@ -406,6 +406,13 @@ fn set_plan(
         hint: "",
     };
     let (scan, start) = match anchor {
+        // The scan drops literals leftmost-first never reaches, where no
+        // capture could report them. The plan keeps every literal, for
+        // `StrMatcherSet`'s leftmost-longest merge.
+        Anchor::Anywhere if engine.properties().explicit_captures_len() == 0 => (
+            LiteralScan::new(&undominated(&literals, fold), fold),
+            SetStart::Anywhere,
+        ),
         Anchor::Anywhere => (LiteralScan::new(&literals, fold), SetStart::Anywhere),
         Anchor::AtStart => (LiteralScan::anchored(&literals, fold), SetStart::AtStart),
         Anchor::AtEnd | Anchor::Exact => {

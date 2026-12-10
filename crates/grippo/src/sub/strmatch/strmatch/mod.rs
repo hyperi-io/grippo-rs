@@ -1085,19 +1085,16 @@ pub struct StrMatcherSet {
 /// repeat.
 struct MergedAc {
     scan: scan::LiteralScan,
-    /// The set matches without ASCII case.
-    fold: bool,
     pattern_indices: Vec<usize>,
 }
 
-/// A leftmost-longest scan verifies no candidate, so these read no literals.
 impl MergedAc {
     fn find(&self, hay: &[u8]) -> Option<aho_corasick::Match> {
-        self.scan.find_in(&[], self.fold, hay, 0, hay.len())
+        self.scan.find_in(hay, 0, hay.len())
     }
 
     const fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> scan::ScanIter<'m, 'h> {
-        self.scan.find_iter(&[], self.fold, hay)
+        self.scan.find_iter(hay)
     }
 }
 
@@ -1280,10 +1277,9 @@ impl StrMatcherBuilder {
         let merged = if merge_lits.is_empty() {
             None
         } else {
-            let fold = self.ascii_case_insensitive;
             let scan = scan::LiteralScan::with_kind(
                 &merge_lits,
-                fold,
+                self.ascii_case_insensitive,
                 aho_corasick::MatchKind::LeftmostLongest,
                 None,
             )
@@ -1293,7 +1289,6 @@ impl StrMatcherBuilder {
             })?;
             Some(MergedAc {
                 scan,
-                fold,
                 pattern_indices,
             })
         };

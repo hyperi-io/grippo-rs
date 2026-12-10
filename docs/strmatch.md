@@ -36,7 +36,7 @@ strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/t
 | --- | --- | --- | --- |
 | `Byte` | `memchr`, `memchr2`, `memchr3`, a one-byte `starts_with`, `ends_with` or `==` | 30 | `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$` |
 | `Literal` | `memmem::Finder`, a multi-byte `starts_with`, `ends_with` or `==` | 200 | `AKIA`, `^https:`, `error$`, `^GET /` |
-| `LiteralSet` | aho-corasick over two or more literals, one linear scan. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
+| `LiteralSet` | Two or more literals in one linear scan. Up to 64 exact literals of 2 bytes or more, or up to 8 folded literals of 3 bytes or more, search on Teddy, as the regex crate does. One folded literal with a rare byte searches for that byte's two cases. Larger sets search on aho-corasick. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
 | `Regex` | `regex_automata::meta::Regex`, with its prefilters | none | word boundaries, multi-line anchors, variable-length quantifiers, large classes |
 | `Backtracking` | fancy-regex, opt-in | none | lookaround and backreferences, which the other engines reject |
 

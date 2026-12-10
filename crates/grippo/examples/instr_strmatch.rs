@@ -23,6 +23,15 @@
 //!   variants of the first four bytes, each candidate then compared.
 //! - `find-set-error`, `find-set-accepted`: case-sensitive literal sets on the
 //!   sshd line, a miss with one common start byte and a hit with two.
+//! - `find-set-lower`, `-3`, `-prefix`, `-prefix-rev`, `-2byte`, `-17`: more
+//!   sets on the sshd line: lower case, three phrases, one literal starting
+//!   the other in both orders, 2-byte literals, and 17 words.
+//! - `find-iter-set-17-hit` to `-64-miss`: every match of 17, 32 or 64 words in
+//!   the first 4 KiB of the sshd log, sshd words that hit on most lines or
+//!   firewall-log words that never hit.
+//! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
+//! - `x-set-find`, `x-set-ci-find`: the unanchored sets
+//!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
 //! - `find-iter-literal-dense`: a two-byte literal on every quoted value of
 //!   the firewall line.
 //! - `next-past-end`: a literal matched once at the start of a real 21 KB
@@ -78,6 +87,10 @@ const SHORT: &[u8] =
     b"2026-05-13T11:00:00.123+11:00 INFO request_id=req_abc123 user=alice action=login src=10.0.0.1";
 
 const SPLIT: &str = "[ =]";
+
+/// 17 sshd words.
+const SET_17: &str = "error|exception|denied|refused|timeout|invalid|closed|reset|session|\
+                      accepted|disconnect|password|preauth|publickey|kex|cipher|banner";
 
 const REGEX: &str = r"user=\w+ action=(login|logout)";
 
@@ -285,7 +298,11 @@ fn proto_window(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) 
         let mut variants: Vec<Vec<u8>> = vec![Vec::new()];
         for &b in &needle[..needle.len().min(4)] {
             let cases = [b.to_ascii_lowercase(), b.to_ascii_uppercase()];
-            let cases = if cases[0] == cases[1] { &cases[..1] } else { &cases[..] };
+            let cases = if cases[0] == cases[1] {
+                &cases[..1]
+            } else {
+                &cases[..]
+            };
             variants = variants
                 .iter()
                 .flat_map(|v| cases.iter().map(move |&c| [v.as_slice(), &[c]].concat()))
@@ -481,6 +498,39 @@ fn sshd_line() -> &'static [u8] {
     Vec::leak(line)
 }
 
+/// The first 4 KiB of the sshd log, cut at a line end.
+fn sshd_head() -> &'static [u8] {
+    let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
+    let end = log[..log.len().min(4096)]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(log.len(), |i| i + 1);
+    Vec::leak(log[..end].to_vec())
+}
+
+/// `n` words of the sshd log as one alternation: most lines of
+/// [`sshd_head`] hold one.
+fn sshd_set(n: usize) -> &'static str {
+    let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
+    let words = corpus::words(&log, n);
+    assert_eq!(words.len(), n);
+    String::leak(words.join("|"))
+}
+
+/// `n` words of a web firewall log that [`sshd_head`] never holds, as one
+/// alternation: every hit Teddy reports there is false.
+fn firewall_set(n: usize) -> &'static str {
+    let head = sshd_head();
+    let log = corpus::file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
+    let words: Vec<String> = corpus::words(&log, usize::MAX)
+        .into_iter()
+        .filter(|w| !head.windows(w.len()).any(|h| h == w.as_bytes()))
+        .take(n)
+        .collect();
+    assert_eq!(words.len(), n);
+    String::leak(words.join("|"))
+}
+
 const fn short() -> &'static [u8] {
     SHORT
 }
@@ -550,6 +600,8 @@ fn main() -> ExitCode {
         ("x-start-class-find", "^[0-7]", short, Op::Find),
         ("x-start-digits-find", r"(?-u)^\d\d", short, Op::Find),
         ("x-start-run-find", "^[A-Z]{2}-", short, Op::Find),
+        ("x-set-find", "(bundle|controller)_", short, Op::Find),
+        ("x-set-ci-find", "(?i)and |or ", short, Op::Find),
     ] {
         arms.push(ours(name, pattern, line, op));
         arms.push(theirs(&format!("{name}-regex"), pattern, line, op));
@@ -557,6 +609,7 @@ fn main() -> ExitCode {
     for (name, pattern) in [
         ("find-ascii-ci-secret", "secret"),
         ("find-ascii-ci-password", "password"),
+        ("find-ascii-ci-set", "error|exception"),
     ] {
         arms.push(ours_ascii_ci(name, pattern, sshd_line));
         arms.push(theirs_ascii_ci(
@@ -581,9 +634,32 @@ fn main() -> ExitCode {
     for (name, pattern) in [
         ("find-set-error", "error|exception"),
         ("find-set-accepted", "Accepted|Failed"),
+        ("find-set-lower", "accepted|failed"),
+        ("find-set-3", "Failed password|Invalid user|Disconnected"),
+        ("find-set-prefix", "fail|failed"),
+        ("find-set-prefix-rev", "failed|fail"),
+        ("find-set-2byte", "id|ok"),
+        ("find-set-17", SET_17),
     ] {
         arms.push(ours(name, pattern, sshd_line, Op::Find));
-        arms.push(theirs(&format!("{name}-regex"), pattern, sshd_line, Op::Find));
+        arms.push(theirs(
+            &format!("{name}-regex"),
+            pattern,
+            sshd_line,
+            Op::Find,
+        ));
+    }
+    for n in [17, 32, 64] {
+        for (hits, pattern) in [("hit", sshd_set(n)), ("miss", firewall_set(n))] {
+            let name = format!("find-iter-set-{n}-{hits}");
+            arms.push(ours(&name, pattern, sshd_head, Op::FindIter));
+            arms.push(theirs(
+                &format!("{name}-regex"),
+                pattern,
+                sshd_head,
+                Op::FindIter,
+            ));
+        }
     }
     for (name, pattern, line) in [
         ("x-java-empty-for", EMPTY, short as fn() -> &'static [u8]),
