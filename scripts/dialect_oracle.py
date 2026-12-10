@@ -60,6 +60,7 @@ ENGINES = {
     "js-casefold": {"fixture": FIXTURES / "casefold_js.jsonl"},
     "js": {"fixture": FIXTURES / "js.jsonl"},
     "python": {"fixture": FIXTURES / "python.jsonl"},
+    "python-multiline": {"fixture": FIXTURES / "python_multiline.jsonl"},
     "replace-js": {"fixture": FIXTURES / "replace_js.jsonl"},
     "replace-python": {"fixture": FIXTURES / "replace_python.jsonl"},
     "replace-sed": {"fixture": FIXTURES / "replace_sed.jsonl"},
@@ -543,7 +544,7 @@ def run_local(dialect: str, rows: list[dict], hays: list[str]) -> str:
         return run_pcre2(rows, hays)
     if dialect == "js":
         return run_node("match", rows, hays)
-    if dialect == "python":
+    if dialect in ("python", "python-multiline"):
         engine = f"CPython {sys.version.split()[0]} re, str patterns"
         answered = [json.dumps(python_match(r, hays), ensure_ascii=True) for r in rows]
         meta = json.dumps({"engine": engine, "hays": hays}, ensure_ascii=True)

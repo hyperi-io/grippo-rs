@@ -431,7 +431,7 @@ It refuses, by name: the legacy octal and identity escapes of the web-compatibil
 | `(?aiLmsux)` at the start, `(?i:...)`, `(?-i:...)` | flags for the whole pattern, and scoped to a group for `i m s x` |
 | `{,n}` | zero to n |
 | `\x41`, `\u00e9`, `\U0001f600`, `\101`, `\0` | the character each names |
-| `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B`, `m` with `$` | the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires |
+| `(?>...)`, `a++`, lookaround, `\1`, a Unicode `\b` or `\B` | the backtracking tier with `backtracking(true)`. A lookbehind must be one width, as CPython requires |
 
 A search that finds an empty match looks for a non-empty one at the same place before moving on, as `finditer` and `sub` do since 3.7.
 
@@ -441,7 +441,7 @@ It refuses, by name:
 - what CPython reads and this doesn't: conditionals `(?(1)a|b)`, `\N{name}`, `a` or `u` inside a scoped group, a backreference under `i` (CPython compares by case folding, the backtracking tier as written) and a capture group in a lookbehind.
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch, for the empty-match retry above.
 
-`scripts/dialect_oracle.py python corpus` runs CPython 3.14.10 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 360 read. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
+`scripts/dialect_oracle.py python corpus` runs CPython 3.14.10 over 430 patterns from public MIT and BSD code, each named by source line and commit, on 29 haystacks. With the backtracking tier built, 425 read with CPython's matches and 5 refuse by name: two conditionals, two lazy repeats that can match empty and a backreference under `i`. Without it, 362 read. `scripts/dialect_oracle.py python-multiline corpus` runs CPython over the multi-line `$` patterns of that corpus and our own, on real syslog lines joined by LF and by CRLF. `scripts/dialect_oracle.py python random` writes the same for seeded random patterns, which the test reads from `GRIPPO_DIALECT_PYTHON_FIXTURE`.
 
 ## Replacement syntaxes
 

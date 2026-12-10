@@ -28,10 +28,6 @@ use super::python_tables as tables;
 /// The most an interval's count may be here.
 const INTERVAL_MAX: u32 = 1000;
 
-/// Why a multi-line `$` needs the backtracking tier.
-const MULTILINE: &str = "a multi-line $ runs only on the backtracking tier: turn on \
-     StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
-
 /// Why a Unicode `\b` needs the backtracking tier.
 const WORD_BOUNDARY: &str = "a Unicode \\b or \\B is written as lookaround over Python's \\w, \
      which only the backtracking tier reads: turn on StrMatcherBuilder::backtracking (the \
@@ -264,8 +260,8 @@ impl<'p> Py<'p> {
                 }
                 b'$' => {
                     if self.flags.m {
-                        self.need_backtracking(MULTILINE);
-                        self.push(r"(?=\n|\z)", 1);
+                        // CPython's, before each `\n` and at the end.
+                        self.push("(?m:$)", 1);
                     } else {
                         self.push("(?-m:$)", 1);
                     }

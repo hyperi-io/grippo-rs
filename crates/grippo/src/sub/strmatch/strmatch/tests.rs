@@ -5305,17 +5305,15 @@ mod pcre2_dialect {
     /// option says.
     #[test]
     fn crlf_reads_multi_line_anchors_at_each_terminator() {
-        let build = |p: &str| {
-            StrMatcher::builder()
-                .dialect(Dialect::Pcre)
-                .crlf(true)
-                .build(p)
-        };
-        for (pattern, hay, want) in [
-            ("(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
-            ("(?m)a$", "a\r\nb", vec![(0, 1)]),
+        let build =
+            |dialect: Dialect, p: &str| StrMatcher::builder().dialect(dialect).crlf(true).build(p);
+        for (dialect, pattern, hay, want) in [
+            (Dialect::Pcre, "(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
+            (Dialect::Pcre, "(?m)a$", "a\r\nb", vec![(0, 1)]),
+            (Dialect::Python, "(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
+            (Dialect::Python, "(?m)a$", "a\ra\r\nb", vec![(0, 1), (2, 3)]),
         ] {
-            let m = build(pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+            let m = build(dialect, pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
             let got: Vec<(usize, usize)> = m
                 .find_iter(hay.as_bytes())
                 .map(|g| (g.start, g.end))
@@ -5685,6 +5683,33 @@ mod python_oracle {
         super::oracle::assert_hints(&out, CORPUS_REFUSED);
     }
 
+    /// Real syslog lines joined by LF and by CRLF, with blank lines and
+    /// trailing blanks, read as `CPython` reads `$` with the m flag and without.
+    #[test]
+    fn multi_line_ends_read_as_cpython_does() {
+        let out = check_python(include_str!(
+            "../../../../../../tests/fixtures/dialect/python_multiline.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!(out.rows, 14, "rows CPython reads");
+        // Lookahead needs the backtracking tier, and nothing else here does.
+        let read = if cfg!(any(
+            feature = "backtracking",
+            feature = "format-kv-patterns"
+        )) {
+            14
+        } else {
+            13
+        };
+        assert_eq!(out.read, read, "rows read: {:?}", out.refused);
+        assert_eq!(out.skipped, 0, "every span has a UTF-8 offset");
+        assert_eq!(
+            out.compared,
+            out.read * 10,
+            "each read row ran on every haystack"
+        );
+    }
+
     /// The corpus rows.
     const CORPUS_ROWS: usize = 430;
 
@@ -5695,7 +5720,7 @@ mod python_oracle {
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     const CORPUS_READ: usize = 425;
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
-    const CORPUS_READ: usize = 360;
+    const CORPUS_READ: usize = 362;
 
     /// What the refusals name and how many rows each refused.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -5710,7 +5735,6 @@ mod python_oracle {
         ("a pattern that can match empty", 2),
         ("a backreference under the i flag", 1),
         ("a backreference, \\1 or \\k<name>,", 3),
-        ("a multi-line $", 2),
         ("a possessive quantifier", 1),
         ("a Unicode \\b or \\B", 17),
         ("lookaround, (?=...)", 42),
@@ -5905,15 +5929,14 @@ mod python_dialect {
     #[test]
     fn without_the_backtracking_tier_it_names_the_tier() {
         let build = |p: &str| StrMatcher::builder().dialect(Dialect::Python).build(p);
-        for pattern in [
-            "a++", "(?>a)", "(?<=a)b", "(a)\\1", "(?m)a$", "\\bfoo", "a(?=b)",
-        ] {
+        for pattern in ["a++", "(?>a)", "(?<=a)b", "(a)\\1", "\\bfoo", "a(?=b)"] {
             assert!(
                 matches!(build(pattern), Err(BuildError::Dialect { hint, .. }) if hint.contains("backtracking")),
                 "{pattern:?}"
             );
         }
         assert!(build("(?a)\\bfoo\\b").is_ok());
+        assert_eq!(build("(?m)a$").map(|m| m.tier()).ok(), Some(Tier::Regex));
     }
 }
 
