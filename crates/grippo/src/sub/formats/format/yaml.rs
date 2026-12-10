@@ -24,6 +24,7 @@ use noyalib::{ErrorKind, Number, ParserConfig, ParserLimits};
 
 use super::tree::{MAX_DEPTH, Tree};
 use crate::sub::core::number::Number as Num;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -60,30 +61,32 @@ impl Yaml {
     }
 }
 
-/// Write `value`, the next value in `tree`.
-fn walk<'a>(tree: &mut Tree<'_, 'a>, value: BorrowedValue<'a>) -> Result<(), ParseError> {
+/// Write `value` under `name`.
+fn walk<'a>(
+    tree: &mut Tree<'_, 'a>,
+    name: Option<&str>,
+    value: BorrowedValue<'a>,
+) -> Result<(), ParseError> {
     match value {
-        BorrowedValue::Null => tree.skip(),
+        BorrowedValue::Null => {}
         BorrowedValue::Bool(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
-        BorrowedValue::Number(n) => number(tree, &n)?,
-        BorrowedValue::String(s) => tree.scalar(text(s))?,
+        BorrowedValue::Number(n) => number(tree, name, &n)?,
+        BorrowedValue::String(s) => tree.scalar(name, text(s))?,
         BorrowedValue::Sequence(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item)?;
-            }
-            tree.close();
+            tree.list(|tree| {
+                items
+                    .into_iter()
+                    .try_for_each(|item| walk(tree, name, item))
+            })?;
         }
         BorrowedValue::Mapping(map) => {
-            tree.open_map()?;
-            for (key, item) in map {
-                tree.key(key);
-                walk(tree, item)?;
-            }
-            tree.close();
+            tree.map(name, |tree| {
+                map.into_iter()
+                    .try_for_each(|(key, item)| walk(tree, Some(&key_part(key)), item))
+            })?;
         }
     }
     Ok(())
@@ -91,13 +94,19 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: BorrowedValue<'a>) -> Result<(), Par
 
 /// A number as a value: an integer in base 10, a float in its shortest form,
 /// and an infinity or NaN as text.
-fn number(tree: &mut Tree<'_, '_>, n: &Number) -> Result<(), ParseError> {
+fn number(tree: &mut Tree<'_, '_>, name: Option<&str>, n: &Number) -> Result<(), ParseError> {
     match *n {
-        Number::Integer(i) => tree.number(Num::Int(i)),
-        Number::Float(f) if f.is_finite() => tree.number(Num::Float(f)),
-        Number::Float(f) => tree.scalar(FieldValue::owned(format!("{f}").into_bytes(), Hint::Text)),
+        Number::Integer(i) => tree.number(name, Num::Int(i)),
+        Number::Float(f) if f.is_finite() => tree.number(name, Num::Float(f)),
+        Number::Float(f) => tree.scalar(
+            name,
+            FieldValue::owned(format!("{f}").into_bytes(), Hint::Text),
+        ),
         // An unsigned integer, when a crate in the build turns on noyalib's `lossless-u64`.
-        _ => tree.scalar(FieldValue::owned(n.to_string().into_bytes(), Hint::Int)),
+        _ => tree.scalar(
+            name,
+            FieldValue::owned(n.to_string().into_bytes(), Hint::Int),
+        ),
     }
 }
 
@@ -149,7 +158,7 @@ impl Parser for Yaml {
         match value {
             BorrowedValue::Mapping(_) => {
                 let mut tree = Tree::new(out, input.len());
-                let walked = walk(&mut tree, value);
+                let walked = walk(&mut tree, None, value);
                 tree.finish(walked)?;
                 Ok(Parsed::Done)
             }
