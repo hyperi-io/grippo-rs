@@ -30,6 +30,9 @@
 //! place with `scrub_in_place_with`, against `scrub_json_with`, which hands back a
 //! new buffer on a find. Unpinned too.
 //!
+//! `url_userinfo_100K` masks a URL with a 100 KB password, against the
+//! `regex` crate replacing the same userinfo.
+//!
 //! Run with `cargo bench --bench scrub --features scrub`.
 
 #![allow(
@@ -44,7 +47,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use grippo::scrub::{GITLEAKS, Layers, RuleConfig, ScrubRules, Scrubber};
+use grippo::scrub::{GITLEAKS, Layers, RuleConfig, ScrubRules, Scrubber, field};
 
 /// A log line about 256 bytes long ending in `tail`.
 fn line(n: usize, tail: &str) -> String {
@@ -302,6 +305,30 @@ fn json_log_line(c: &mut Criterion, scrubber: &Scrubber, token: &str) {
     g.finish();
 }
 
+/// A URL with a 100 KB password masked by `mask_text`, by `mask_url_userinfo`
+/// and by the `regex` crate's replace of the same userinfo.
+fn url_userinfo(c: &mut Criterion) {
+    let line = format!("postgres://svc:{}@db:5432/app", "p".repeat(100_000));
+    let masked = "postgres://svc:***@db:5432/app";
+    let re = regex::Regex::new(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*):[^\s/@]*@").unwrap();
+    let matcher = field::CredentialMatcher::default_terms();
+    assert_eq!(field::mask_text(&line, matcher, "***"), masked);
+    assert_eq!(field::mask_url_userinfo(&line, "***", true), masked);
+    assert_eq!(re.replace_all(&line, "$1:***@"), masked);
+    let mut g = c.benchmark_group("scrub/url_userinfo_100K");
+    g.throughput(Throughput::Bytes(line.len() as u64));
+    g.bench_function("mask_text", |b| {
+        b.iter(|| black_box(field::mask_text(black_box(&line), matcher, "***")));
+    });
+    g.bench_function("mask_url_userinfo", |b| {
+        b.iter(|| black_box(field::mask_url_userinfo(black_box(&line), "***", true)));
+    });
+    g.bench_function("regex", |b| {
+        b.iter(|| black_box(re.replace_all(black_box(&line), "$1:***@")));
+    });
+    g.finish();
+}
+
 /// What a policy costs beside the rules: compiling every regex against
 /// building a `Scrubber` over rules that exist.
 fn build(c: &mut Criterion) {
@@ -318,5 +345,5 @@ fn build(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, bench, build);
+criterion_group!(benches, bench, url_userinfo, build);
 criterion_main!(benches);
