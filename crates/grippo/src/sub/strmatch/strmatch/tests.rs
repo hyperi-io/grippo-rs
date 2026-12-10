@@ -77,6 +77,51 @@ fn literal_tier_starts_with_multi_byte() {
     assert!(!m.is_match(b"prefix/api/v1/orders"));
 }
 
+/// A start-anchored run of ASCII classes tests one byte a position. A
+/// Unicode `\d` keeps the regex engine, which matches the Arabic-Indic three.
+#[test]
+fn start_class_runs_test_each_byte() {
+    let three = "\u{0663}7".as_bytes();
+    let rows: &[(&str, Tier, &[u8], Option<(usize, usize)>)] = &[
+        ("^[0-7]", Tier::Byte, b"5 rows", Some((0, 1))),
+        ("^[0-7]", Tier::Byte, b"8 rows", None),
+        ("^[0-7]", Tier::Byte, b"", None),
+        (r"(?-u)^\d\d", Tier::Byte, b"42K", Some((0, 2))),
+        (r"(?-u)^\d\d", Tier::Byte, b"4", None),
+        (r"(?-u)^\d", Tier::Byte, three, None),
+        (r"^\d", Tier::Regex, three, Some((0, 2))),
+        ("^[A-Z]{2}-", Tier::Byte, b"AB-12", Some((0, 3))),
+        ("^[A-Z]{2}-", Tier::Byte, b"Ab-12", None),
+        ("^[A-Z]{2}-", Tier::Byte, b"xAB-12", None),
+        ("(?i)^[a-c]x", Tier::Byte, b"BX", Some((0, 2))),
+        ("^(?:a|b)c", Tier::Byte, b"bcx", Some((0, 2))),
+        ("^[^a]", Tier::Regex, b"b", Some((0, 1))),
+        ("^([0-7])", Tier::LiteralSet, b"5", Some((0, 1))),
+        ("^[0-7]$", Tier::LiteralSet, b"5", Some((0, 1))),
+        (
+            "^[0-7]{17}",
+            Tier::Regex,
+            b"01234567012345670",
+            Some((0, 17)),
+        ),
+    ];
+    for &(pattern, tier, hay, want) in rows {
+        let m = StrMatcher::new(pattern).unwrap();
+        assert_eq!(m.tier(), tier, "{pattern}");
+        let found = m.find(hay).map(|f| (f.start, f.end));
+        assert_eq!(found, want, "{pattern} on {hay:?}");
+        assert_eq!(m.is_match(hay), want.is_some(), "{pattern} on {hay:?}");
+        assert_eq!(
+            m.find_iter(hay).count(),
+            usize::from(want.is_some()),
+            "{pattern}"
+        );
+        if tier == Tier::Byte {
+            assert_eq!(m.reason(), "shape:start-classes", "{pattern}");
+        }
+    }
+}
+
 #[test]
 fn literal_tier_ends_with_multi_byte() {
     let m = StrMatcher::new(r"\.log$").unwrap();
@@ -903,7 +948,7 @@ fn anchored_literal_sets_agree_with_the_regex() {
     // (pattern, tier)
     let rows = [
         ("^/api/(orders|users)$", Tier::LiteralSet),
-        ("^(?:a|b)c", Tier::LiteralSet),
+        ("^(?:ab|b)c", Tier::LiteralSet),
         ("(?:a|b)c$", Tier::LiteralSet),
         ("(?:a|ab)$", Tier::LiteralSet),
         ("^(a|ab)$", Tier::LiteralSet),
@@ -1845,6 +1890,9 @@ mod ops {
             "^(?:GET|POST|HEAD) ",
             "(?i)^(?:get|post|h) ",
             "^(?:1|12|127)",
+            "^[0-7]",
+            r"(?-u)^\d{4}-\d\d-",
+            "^[A-Z]{2,2}[a-z ]",
             r"\d+",
             r"\s+",
             "a*",

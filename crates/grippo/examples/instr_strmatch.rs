@@ -43,6 +43,10 @@
 //!   rewritten to mark the terminator in group 1.
 //! - `x-once-end-for`, `x-once-start-for`: an end- and a start-anchored
 //!   pattern, which match once at most, in a `for` loop.
+//! - `x-start-digit-find`, `x-start-class-find`: `^\d` and `^[0-7]` on the
+//!   short line, one byte compared.
+//! - `x-start-digits-find`, `x-start-run-find`: an ASCII `^\d\d` and
+//!   `^[A-Z]{2}-`, one class test a byte.
 //!
 //! An arm ending `-regex` is the regex crate's. It builds against any tree with
 //! `StrMatcher`, so one file measures a branch against its base. Run
@@ -435,6 +439,10 @@ fn main() -> ExitCode {
         ("x-byte-split-for", SPLIT, short, Op::SplitFor),
         ("x-once-end-for", LAST_PAIR, long_line, Op::FindFor),
         ("x-once-start-for", FIRST_FIELD, long_line, Op::FindFor),
+        ("x-start-digit-find", r"^\d", short, Op::Find),
+        ("x-start-class-find", "^[0-7]", short, Op::Find),
+        ("x-start-digits-find", r"(?-u)^\d\d", short, Op::Find),
+        ("x-start-run-find", "^[A-Z]{2}-", short, Op::Find),
     ] {
         arms.push(ours(name, pattern, line, op));
         arms.push(theirs(&format!("{name}-regex"), pattern, line, op));

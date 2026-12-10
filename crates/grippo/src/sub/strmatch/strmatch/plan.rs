@@ -23,6 +23,7 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 use super::Match;
 use super::cached::{CachedRegex, Lease};
 use super::dialect::Terminators;
+use crate::sub::kernel::kernel::ByteClass;
 
 /// Where in the haystack a match must occur.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,8 @@ pub(super) enum ShapeOp {
     Contains(Box<memchr::memmem::Finder<'static>>),
     /// `/^foo/` -- anchored at start.
     StartsWith(Box<[u8]>),
+    /// `/^[0-7]/`, `/^[A-Z]{2}-/` -- one ASCII class per byte from the start.
+    StartClasses(Box<[ByteClass]>),
     /// `/foo$/` -- anchored at end.
     EndsWith(Box<[u8]>),
     /// `/^foo$/` -- must cover the whole haystack.
@@ -325,10 +328,15 @@ impl Plan {
                 }
             },
             Self::Shape(op) => match op {
-                ShapeOp::StartsWith(_) | ShapeOp::ExactMatch(_) if from > 0 => None,
-                ShapeOp::StartsWith(_) | ShapeOp::ExactMatch(_) | ShapeOp::EndsWith(_) => {
-                    match_shape_find(op, hay).filter(|m| m.start >= from)
+                ShapeOp::StartsWith(_) | ShapeOp::StartClasses(_) | ShapeOp::ExactMatch(_)
+                    if from > 0 =>
+                {
+                    None
                 }
+                ShapeOp::StartsWith(_)
+                | ShapeOp::StartClasses(_)
+                | ShapeOp::ExactMatch(_)
+                | ShapeOp::EndsWith(_) => match_shape_find(op, hay).filter(|m| m.start >= from),
                 ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::Contains(_) => {
                     match_shape_find(op, &hay[from..]).map(|m| Match {
                         start: m.start + from,
@@ -376,6 +384,7 @@ impl Plan {
             Self::Shape(
                 ShapeOp::StartsWith(lit) | ShapeOp::EndsWith(lit) | ShapeOp::ExactMatch(lit),
             ) => Some(lit.len()),
+            Self::Shape(ShapeOp::StartClasses(run)) => Some(run.len()),
             _ => None,
         }
     }
@@ -411,7 +420,7 @@ impl Plan {
             }),
             // Anchored at the start, these read only `hay[..to]`, and a set
             // keeps its first literal that fits.
-            Self::Shape(op @ ShapeOp::StartsWith(_)) => (from == 0)
+            Self::Shape(op @ (ShapeOp::StartsWith(_) | ShapeOp::StartClasses(_))) => (from == 0)
                 .then(|| match_shape_find(op, &hay[..to]))
                 .flatten(),
             Self::LiteralOnly {
@@ -1440,6 +1449,12 @@ fn match_set_end(
 // Shape dispatch -- one match arm per op, 1-3 instructions each
 // ---------------------------------------------------------------------------
 
+/// Whether each byte of `hay`'s start is in its position's class.
+#[inline]
+fn starts_in(run: &[ByteClass], hay: &[u8]) -> bool {
+    hay.len() >= run.len() && run.iter().zip(hay).all(|(class, b)| class.has(*b))
+}
+
 #[inline]
 fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
     match op {
@@ -1447,6 +1462,7 @@ fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
         ShapeOp::ByteSet(s) => s.contains_any_in(hay).is_some(),
         ShapeOp::Contains(f) => f.find(hay).is_some(),
         ShapeOp::StartsWith(lit) => hay.starts_with(lit),
+        ShapeOp::StartClasses(run) => starts_in(run, hay),
         ShapeOp::EndsWith(lit) => hay.ends_with(lit),
         ShapeOp::ExactMatch(lit) => hay == lit.as_ref(),
     }
@@ -1470,6 +1486,10 @@ fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
         ShapeOp::StartsWith(lit) => hay.starts_with(lit).then_some(Match {
             start: 0,
             end: lit.len(),
+        }),
+        ShapeOp::StartClasses(run) => starts_in(run, hay).then_some(Match {
+            start: 0,
+            end: run.len(),
         }),
         // `then_some` eagerly evaluates the Match struct, so the subtraction
         // `hay.len() - lit.len()` underflows (panics in debug, wraps in release)
@@ -1536,7 +1556,10 @@ fn each_shape(op: &ShapeOp, hay: &[u8], f: &mut impl FnMut(Match) -> bool) {
             }
         }
         // An anchored op has at most one match, so the single find covers it.
-        ShapeOp::StartsWith(_) | ShapeOp::EndsWith(_) | ShapeOp::ExactMatch(_) => {
+        ShapeOp::StartsWith(_)
+        | ShapeOp::StartClasses(_)
+        | ShapeOp::EndsWith(_)
+        | ShapeOp::ExactMatch(_) => {
             if let Some(m) = match_shape_find(op, hay) {
                 f(m);
             }
