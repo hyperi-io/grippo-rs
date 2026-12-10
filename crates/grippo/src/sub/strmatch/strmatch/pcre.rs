@@ -5,12 +5,18 @@
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
+//
+// AUTOPOSSTAB is copied from PCRE2 10.49, src/pcre2_auto_possess.c lines 75-93, which is
+// BSD-3-Clause, Copyright (c) 1997-2007 University of Cambridge and (c) 2007-2024 Philip Hazel.
+// The notice is in LICENSES/pcre2-BSD-3-Clause.txt.
 
 //! The PCRE2 dialect: a pattern read in UTF mode without UCP, with the
 //! default newline (LF) and `\R` as every Unicode line break. The pass reads
 //! an allowlist of PCRE2's grammar and writes the regex crate's syntax, or
 //! `fancy-regex`'s for what only backtracking reads. Anything outside the
 //! list is refused with the construct's name.
+
+use std::sync::LazyLock;
 
 use super::charset::{self, Set};
 use super::dialect::{
@@ -31,62 +37,362 @@ const LINEBREAK: &str = "\\R is atomic in PCRE2, which gives back nothing of a \
      and only the backtracking tier reads that: turn on StrMatcherBuilder::backtracking (the \
      strmatch-backtracking feature)";
 
-/// Why `\R` after a repeat is refused.
-const LINEBREAK_AFTER_REPEAT: &str = "\\R after a repeat, where PCRE2's automatic possessive \
-     repeats stop the repeat giving back a character \\R could take, which this dialect doesn't \
-     read: put \\R first, or write the repeat as a possessive one";
+/// Why a repeat PCRE2 makes possessive needs the backtracking tier.
+const AUTO_POSSESSIVE: &str = "a repeat PCRE2 makes possessive, since it reads what follows as \
+     sharing no character with it when some are shared, and only the backtracking tier reads \
+     that: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
 
-/// Why a repeat of `\h` or `\v` before `\S`, `\W` or `\D` is refused.
-const SPACE_THEN_NOT: &str = "a repeat of \\h or \\v before \\S, \\W or \\D, where PCRE2's \
-     automatic possessive repeats treat \\h and \\v as inside white space, which they aren't \
-     for U+0085 and U+00A0, and so skip a match: write the repeat as a possessive one, or \
-     use \\s";
+/// Why a repeat PCRE2 may make possessive is refused.
+const AUTO_POSSESSIVE_UNREAD: &str = "a repeat of ., \\R, \\S, \\h or \\v that PCRE2 may make \
+     possessive, before a lookbehind's end, a possessive group or the end of a group PCRE2 \
+     copies for a count such as {2} or {1,3}, which this dialect doesn't follow: write the \
+     repeat as a possessive one, or the group another way";
 
-/// What the last token was, for the `\h` and `\v` quirk.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Space {
-    /// Neither a `\h` or `\v` nor a repeat of one.
-    #[default]
-    No,
-    /// A `\h` or `\v` just read, which the loop's `next` carries one step.
-    Atom,
-    /// The token before this one is a `\h` or `\v`.
-    After,
-    /// A repeated `\h` or `\v` just read.
-    Repeat,
-    /// The token before this one is a repeated `\h` or `\v`.
-    AfterRepeat,
+/// Why a repeat PCRE2 may stop checking partway is refused.
+const AUTO_POSSESSIVE_LIMIT: &str = "a repeat of ., \\R, \\S, \\h or \\v that PCRE2 may make \
+     possessive, in a pattern long enough that PCRE2's check may stop at its 999-step limit \
+     before it, which this dialect can't count exactly: write the repeat as a possessive one, \
+     or split the pattern";
+
+/// PCRE2's table of the character types a repeat of the row's type may be
+/// made possessive before, a `1` where it may. Rows and columns are, in
+/// order: `\D \d \S \s \W \w . .(s) \C \P \p \R \H \h \V \v \X`, and the
+/// columns go on with `\Z \z $ $(m)`.
+#[rustfmt::skip]
+const AUTOPOSSTAB: [[u8; 21]; 17] = [
+/* \D \d \S \s \W \w  . .+ \C \P \p \R \H \h \V \v \X \Z \z  $ $M */
+  [ 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* \D */
+  [ 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1 ],  /* \d */
+  [ 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1 ],  /* \S */
+  [ 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* \s */
+  [ 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* \W */
+  [ 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1 ],  /* \w */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* .  */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* .+ */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* \C */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ],  /* \P */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ],  /* \p */
+  [ 0, 1, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0 ],  /* \R */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0 ],  /* \H */
+  [ 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0 ],  /* \h */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0 ],  /* \V */
+  [ 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0 ],  /* \v */
+  [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 ],  /* \X */
+];
+
+/// AUTOPOSSTAB's index for `.`, and for `.` under the s flag.
+const ANY: usize = 6;
+const ALL_ANY: usize = 7;
+/// AUTOPOSSTAB's index for `\S`.
+const NOT_SPACE: usize = 2;
+/// AUTOPOSSTAB's index for `\R`.
+const ANY_NEWLINE: usize = 11;
+/// AUTOPOSSTAB's column for `\Z`, then `\z`, `$` and `$` under the m flag.
+const END_OR_NEWLINE: usize = 17;
+const END: usize = 18;
+const DOLLAR: usize = 19;
+
+/// How many walk steps the repeats of one pattern may take: PCRE2's
+/// `rec_limit` of 1000 lets 999 through, and a repeat past them stays plain.
+const WALK_LIMIT: u32 = 999;
+
+/// A walk count past [`WALK_LIMIT`], for one that can't be bounded.
+const UNBOUNDED: u64 = WALK_LIMIT as u64 + 1;
+
+/// AUTOPOSSTAB's index for the class escape `letter`.
+const fn type_index(letter: u8) -> usize {
+    match letter {
+        b'D' => 0,
+        b'd' => 1,
+        b'S' => 2,
+        b's' => 3,
+        b'W' => 4,
+        b'w' => 5,
+        b'H' => 12,
+        b'h' => 13,
+        b'V' => 14,
+        _ => 15,
+    }
 }
 
-impl Space {
-    /// The state at the start of the next token.
-    const fn next(self) -> Self {
-        match self {
-            Self::Atom => Self::After,
-            Self::Repeat => Self::AfterRepeat,
-            _ => Self::No,
+/// The characters AUTOPOSSTAB's type `t` matches, `None` for one this
+/// dialect doesn't read or an anchor.
+fn type_set(t: usize) -> Option<Set> {
+    match t {
+        0..=5 => Some(space_set(b"DdSsWw"[t])),
+        ANY => Some(charset::negated(charset::single('\n'))),
+        ALL_ANY => Some(charset::negated(Set::empty())),
+        ANY_NEWLINE => Some(charset::vertical_space()),
+        12..=15 => Some(space_set(b"HhVv"[t - 12])),
+        _ => None,
+    }
+}
+
+/// Whether two sets share a character.
+fn meet(a: &Set, b: &Set) -> bool {
+    let mut both = a.clone();
+    both.intersect(b);
+    both.iter().next().is_some()
+}
+
+/// The AUTOPOSSTAB cells whose two types share a character, where a
+/// possessive repeat matches differently.
+static OVERLAPS: LazyLock<[[bool; 21]; 17]> = LazyLock::new(|| {
+    let sets: Vec<Option<Set>> = (0..21).map(type_set).collect();
+    let mut cells = [[false; 21]; 17];
+    for (row, cells) in cells.iter_mut().enumerate() {
+        for (column, cell) in cells.iter_mut().enumerate() {
+            *cell = AUTOPOSSTAB[row][column] == 1
+                && matches!((&sets[row], &sets[column]), (Some(a), Some(b)) if meet(a, b));
         }
     }
+    cells
+});
 
-    /// The state once a quantifier is read after the current token.
-    const fn repeat(self) -> Self {
-        match self {
-            Self::After => Self::Repeat,
-            other => other,
+/// What an item is to PCRE2's possessive check.
+enum Op {
+    /// A character type, by its AUTOPOSSTAB index.
+    Type(usize),
+    /// A literal character, with its other cases under the i flag.
+    Chars(Set),
+    /// A class of more than one character, all ASCII white space.
+    Spaces,
+    /// Anything else, which the check never reads past.
+    Other,
+}
+
+/// How a group is repeated, for PCRE2's possessive check.
+#[derive(Clone, Copy)]
+enum Rep {
+    /// A count with an upper bound, as `?` or `{1,3}`.
+    Once,
+    /// A count with none, as `+` or `{2,}`.
+    Many,
+    /// `{0}`.
+    Zero,
+    /// A possessive group.
+    Unread,
+}
+
+/// What kind of group a `(` opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    Atomic,
+    Ahead,
+    Behind,
+}
+
+/// The reader's record of the pattern, for PCRE2's possessive check.
+enum Tok {
+    /// An item, `empty` when its repeat can match nothing.
+    Item { op: Op, empty: bool },
+    /// A group's `(`, with the index of its `)`, whether it may be skipped,
+    /// how it is repeated, whether PCRE2 copies it for its count and how
+    /// many copies it writes at most.
+    Open {
+        kind: Kind,
+        close: usize,
+        zero: bool,
+        rep: Rep,
+        copied: bool,
+        copies: u64,
+    },
+    /// A `|`, and the index of its group's `(`, `None` at the top.
+    Alt { open: Option<usize> },
+    /// A group's `)`, and the index of its `(`.
+    Close { open: usize },
+}
+
+/// A repeated item that isn't possessive, which PCRE2's check may walk from.
+struct Repeat {
+    /// Its item's index.
+    tok: usize,
+    /// The end of its quantifier in the output.
+    end: usize,
+    lazy: bool,
+    /// Its count has a range, as `+` or `{2,5}` do and `{3}` doesn't.
+    variable: bool,
+}
+
+/// What PCRE2's check of a repeat finds.
+enum Walk {
+    /// The repeat stays as written.
+    No,
+    /// PCRE2 makes the repeat possessive, `true` when a cell whose types
+    /// share a character took part.
+    Yes(bool),
+    /// The check reached a part this dialect doesn't follow.
+    Unread,
+}
+
+/// Whether PCRE2 reads `op` as sharing no character with the repeated
+/// type `base`, and if so whether the two do share one. A port of the
+/// character tests in `compare_opcodes`, `src/pcre2_auto_possess.c`.
+fn apart(base: usize, op: &Op) -> Option<bool> {
+    match op {
+        Op::Type(t) => (AUTOPOSSTAB[base][*t] == 1).then(|| OVERLAPS[base][*t]),
+        Op::Chars(chars) => match type_set(base) {
+            Some(set) if base != ANY && base != ALL_ANY && !meet(&set, chars) => Some(false),
+            _ => None,
+        },
+        Op::Spaces => (base == NOT_SPACE).then_some(false),
+        Op::Other => None,
+    }
+}
+
+/// PCRE2's walk from one repeat over what can follow it.
+struct Walker<'t> {
+    toks: &'t [Tok],
+    /// The repeat's token.
+    from: usize,
+    /// The repeated type, or `None` for the widest walk, which reads every
+    /// item as sharing no character with the repeat.
+    base: Option<usize>,
+    lazy: bool,
+    steps: &'t mut u32,
+}
+
+impl Walker<'_> {
+    /// A port of `compare_opcodes`, `src/pcre2_auto_possess.c`, from the token
+    /// at `at`.
+    fn walk(&mut self, mut at: usize) -> Walk {
+        if *self.steps == 0 {
+            return Walk::No;
+        }
+        *self.steps -= 1;
+        let (mut entered, mut overlap) = (false, false);
+        // Each copied group's `(` the walk went back to, and the steps left then.
+        let mut passes: Vec<(usize, u32)> = Vec::new();
+        loop {
+            let Some(tok) = self.toks.get(at) else {
+                return if self.lazy {
+                    Walk::No
+                } else {
+                    Walk::Yes(overlap)
+                };
+            };
+            match tok {
+                Tok::Alt { open: None } => at = self.toks.len(),
+                Tok::Alt { open: Some(open) } => match self.toks.get(*open) {
+                    Some(Tok::Open { close, .. }) => at = *close,
+                    _ => return Walk::Unread,
+                },
+                Tok::Close { open } => {
+                    let Some(Tok::Open {
+                        kind, rep, copied, ..
+                    }) = self.toks.get(*open)
+                    else {
+                        return Walk::Unread;
+                    };
+                    // The `)` of a group around the repeat that PCRE2 copies for its count.
+                    let copy = *copied && (*open..at).contains(&self.from);
+                    let stop = self.lazy || (entered && *kind != Kind::Plain);
+                    match (rep, kind) {
+                        (Rep::Unread, _) => return Walk::Unread,
+                        _ if stop => return Walk::No,
+                        // A plain copy's `)` leads into the next copy, and PCRE2
+                        // reads the repeat in each copy apart.
+                        (_, Kind::Plain) if copy => {
+                            if self.base.is_some() {
+                                return Walk::Unread;
+                            }
+                            // A pass through a copy that took no steps takes none
+                            // in every later copy, so the walk leaves after the last.
+                            let left = *self.steps;
+                            match passes.iter_mut().find(|(o, _)| o == open) {
+                                Some((_, was)) if *was == left => {
+                                    if matches!(rep, Rep::Many) {
+                                        return Walk::No;
+                                    }
+                                    at += 1;
+                                }
+                                Some((_, was)) => {
+                                    *was = left;
+                                    at = *open;
+                                }
+                                None => {
+                                    passes.push((*open, left));
+                                    at = *open;
+                                }
+                            }
+                        }
+                        // The copies of `(?>...){2,}` end at an atomic `)` and the
+                        // last at a repeating one, which PCRE2 reads differently.
+                        (Rep::Many, Kind::Atomic | Kind::Ahead) if copy => return Walk::Unread,
+                        // PCRE2 doesn't walk past a repeating `)`.
+                        (Rep::Many, _) => return Walk::No,
+                        (_, Kind::Plain) => at += 1,
+                        (_, Kind::Atomic | Kind::Ahead) => return Walk::Yes(overlap),
+                        (_, Kind::Behind) => return Walk::Unread,
+                    }
+                }
+                Tok::Open {
+                    kind,
+                    close,
+                    zero,
+                    rep,
+                    ..
+                } => {
+                    match (rep, kind) {
+                        (Rep::Unread, _) => return Walk::Unread,
+                        (Rep::Zero, _) | (_, Kind::Ahead | Kind::Behind) => return Walk::No,
+                        _ => {}
+                    }
+                    let (open, close) = (at, *close);
+                    if *zero {
+                        match self.walk(close + 1) {
+                            Walk::Yes(o) => overlap |= o,
+                            other => return other,
+                        }
+                    }
+                    let mut start = open + 1;
+                    for i in open + 1..close {
+                        if matches!(self.toks[i], Tok::Alt { open: Some(o) } if o == open) {
+                            match self.walk(start) {
+                                Walk::Yes(o) => overlap |= o,
+                                other => return other,
+                            }
+                            start = i + 1;
+                        }
+                    }
+                    entered = true;
+                    at = start;
+                }
+                Tok::Item { op, empty } => {
+                    let Some(o) = self.base.map_or(Some(false), |base| apart(base, op)) else {
+                        return Walk::No;
+                    };
+                    overlap |= o;
+                    if !empty {
+                        return Walk::Yes(overlap);
+                    }
+                    at += 1;
+                }
+            }
         }
     }
+}
 
-    /// Whether the previous token was a repeated `\h` or `\v`.
-    const fn repeated(self) -> bool {
-        matches!(self, Self::AfterRepeat)
-    }
+/// A quantifier's counts and suffix.
+struct Count {
+    min: u32,
+    /// `None` when unbounded.
+    max: Option<u32>,
+    lazy: bool,
+    possessive: bool,
 }
 
 /// Flags a pattern can switch with `(?...)`.
 #[derive(Clone, Copy, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one switch per flag a pattern can set"
+)]
 struct Flags {
     i: bool,
     m: bool,
+    s: bool,
     x: bool,
 }
 
@@ -94,10 +400,11 @@ struct Flags {
 struct Open {
     /// The flags in force outside the group, back again at its `)`.
     outer: Flags,
-    /// The group is lookaround, which no quantifier may follow.
-    look: bool,
+    kind: Kind,
     /// The capture group's number, `0` for a group that isn't one.
     number: usize,
+    /// The index of its `(` token.
+    tok: usize,
 }
 
 /// A class member, read one at a time.
@@ -244,8 +551,8 @@ pub(super) fn proxy_of(text: &str) -> String {
 /// boolean says whether the pattern has either.
 fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'static str> {
     let mut p = Pcre {
-        repeated: false,
-        space: Space::default(),
+        toks: Vec::new(),
+        repeats: Vec::new(),
         lookaround_boundary,
         boundary: false,
         src: pattern,
@@ -261,6 +568,7 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
     if !p.open.is_empty() {
         return Err("a ( with no ) to close it");
     }
+    p.possess()?;
     Ok((
         Read {
             text: p.out,
@@ -271,10 +579,10 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
 }
 
 struct Pcre<'p> {
-    /// A variable repeat has been read.
-    repeated: bool,
-    /// Whether the last token was a `\h` or `\v`, or a repeat of one.
-    space: Space,
+    /// The pattern as PCRE2's possessive check reads it.
+    toks: Vec<Tok>,
+    /// The repeats the check may make possessive.
+    repeats: Vec<Repeat>,
     /// Write `\b` and `\B` as lookaround.
     lookaround_boundary: bool,
     /// A `\b` or `\B` was read.
@@ -318,6 +626,230 @@ impl<'p> Pcre<'p> {
         self.backtrack.get_or_insert(why);
     }
 
+    /// Record an item for PCRE2's possessive check.
+    fn item(&mut self, op: Op) {
+        self.toks.push(Tok::Item { op, empty: false });
+    }
+
+    /// Record the literal `c`, with its other cases under the i flag.
+    fn char_item(&mut self, c: char) {
+        let set = charset::single(c);
+        let set = if self.flags.i {
+            charset::folded(set)
+        } else {
+            set
+        };
+        self.item(Op::Chars(set));
+    }
+
+    /// Record a `(` of `kind` and return its index.
+    fn open_tok(&mut self, kind: Kind) -> usize {
+        self.toks.push(Tok::Open {
+            kind,
+            close: 0,
+            zero: false,
+            rep: Rep::Once,
+            copied: false,
+            copies: 1,
+        });
+        self.toks.len() - 1
+    }
+
+    /// Apply the quantifier just read to the last item or group recorded.
+    fn repeat_last(&mut self, count: &Count) {
+        let index = self.toks.len().saturating_sub(1);
+        match self.toks.last_mut() {
+            Some(Tok::Item { .. }) if count.max == Some(0) => {
+                self.toks.pop();
+            }
+            Some(Tok::Item { empty, .. }) => {
+                *empty = count.min == 0;
+                if !count.possessive && (count.min, count.max) != (1, Some(1)) {
+                    self.repeats.push(Repeat {
+                        tok: index,
+                        end: self.out.len(),
+                        lazy: count.lazy,
+                        variable: count.max != Some(count.min),
+                    });
+                }
+            }
+            Some(Tok::Close { open }) => {
+                let open = *open;
+                // PCRE2 writes `{2,4}` as two copies then two optional ones,
+                // which a repeat before the group reads as `{1}` would.
+                let (zero, rep, copied) = match (count.min, count.max) {
+                    _ if count.possessive => (false, Rep::Unread, false),
+                    (0, Some(0)) => (true, Rep::Zero, false),
+                    (min, Some(max)) => (min == 0, Rep::Once, max > 1),
+                    (min, None) => (min == 0, Rep::Many, min > 1),
+                };
+                // `{n,}` is written as n copies, the last repeating, and `+` and
+                // `*` as one.
+                let most = count.max.unwrap_or(count.min);
+                if let Some(Tok::Open {
+                    zero: z,
+                    rep: r,
+                    copied: c,
+                    copies,
+                    ..
+                }) = self.toks.get_mut(open)
+                {
+                    *z = zero;
+                    *r = rep;
+                    *c = copied;
+                    *copies = u64::from(most.max(1));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Make possessive each repeat PCRE2 makes possessive where that
+    /// changes what it matches, or refuse the pattern where the check
+    /// can't be followed.
+    ///
+    /// PCRE2 walks from every repeat against one budget of 999 steps, and
+    /// a repeat it reaches with none left stays plain. `before` bounds the
+    /// steps taken before a repeat's first copy from below and `high` those
+    /// before its last from above: one past `before` stays plain, one inside
+    /// `high` is read exactly, and between them it's refused.
+    fn possess(&mut self) -> Result<(), &'static str> {
+        let (copies, outer) = self.copies();
+        let mut sum = 0u64;
+        let widest: Vec<u64> = self
+            .repeats
+            .iter()
+            .map(|repeat| {
+                if sum > u64::from(WALK_LIMIT) {
+                    return UNBOUNDED;
+                }
+                let w = self.widest_walk(repeat);
+                sum = sum.saturating_add(copies[repeat.tok].saturating_mul(w));
+                w
+            })
+            .collect();
+        let (mut low, mut high) = (0u32, 0u64);
+        // A copied group's copies are walked in turn, so only the first copy of
+        // an earlier repeat in it comes before a repeat's first copy.
+        let (mut group, mut start, mut first) = (None, 0u32, 0u32);
+        let mut ends: Vec<(usize, bool)> = Vec::new();
+        for (i, repeat) in self.repeats.iter().enumerate() {
+            let Some(Tok::Item { op, .. }) = self.toks.get(repeat.tok) else {
+                continue;
+            };
+            let times = copies[repeat.tok];
+            // Each copy's walk takes a step at least.
+            let count = u32::try_from(times).unwrap_or(u32::MAX);
+            if outer[repeat.tok] != group {
+                (group, start, first) = (outer[repeat.tok], low, 0);
+            }
+            let before = start.saturating_add(first);
+            let base = match op {
+                Op::Type(t) if *t < AUTOPOSSTAB.len() && repeat.variable => *t,
+                _ => {
+                    // PCRE2 walks from every variable repeat of a character or a class.
+                    let walks = repeat.variable && matches!(op, Op::Chars(_) | Op::Spaces);
+                    low = low.saturating_add(count * u32::from(walks));
+                    first = first.saturating_add(u32::from(walks));
+                    high = high.saturating_add(times.saturating_mul(widest[i]));
+                    continue;
+                }
+            };
+            let mut steps = WALK_LIMIT.saturating_sub(before);
+            let budget = steps;
+            let mut walker = Walker {
+                toks: &self.toks,
+                from: repeat.tok,
+                base: Some(base),
+                lazy: repeat.lazy,
+                steps: &mut steps,
+            };
+            let walk = walker.walk(repeat.tok + 1);
+            let used = budget - steps;
+            low = low
+                .saturating_add(used)
+                .saturating_add(count.saturating_sub(1));
+            first = first.saturating_add(used);
+            let taken = match walk {
+                Walk::Yes(true) => {
+                    // Every copy's walk comes before the outermost copied group ends.
+                    let later = outer[repeat.tok].map_or(0, |close| {
+                        self.repeats[i + 1..]
+                            .iter()
+                            .zip(&widest[i + 1..])
+                            .take_while(|(r, _)| r.tok < close)
+                            .map(|(r, w)| copies[r.tok].saturating_mul(*w))
+                            .fold(0, u64::saturating_add)
+                    });
+                    let need = high
+                        .saturating_add(times.saturating_mul(used.into()))
+                        .saturating_add(later);
+                    if need > u64::from(WALK_LIMIT) {
+                        return Err(AUTO_POSSESSIVE_LIMIT);
+                    }
+                    ends.push((repeat.end, repeat.lazy));
+                    u64::from(used)
+                }
+                Walk::Yes(false) => u64::from(used),
+                Walk::Unread if OVERLAPS[base].iter().any(|cell| *cell) => {
+                    return Err(AUTO_POSSESSIVE_UNREAD);
+                }
+                Walk::No | Walk::Unread => widest[i].max(used.into()),
+            };
+            high = high.saturating_add(times.saturating_mul(taken));
+        }
+        if !ends.is_empty() {
+            self.need_backtracking(AUTO_POSSESSIVE);
+        }
+        for (end, lazy) in ends.into_iter().rev() {
+            if lazy {
+                self.out.replace_range(end - 1..end, "+");
+            } else {
+                self.out.insert(end, '+');
+            }
+        }
+        Ok(())
+    }
+
+    /// The most steps PCRE2's walk from `repeat` can take, past
+    /// [`WALK_LIMIT`] where it can't be bounded.
+    fn widest_walk(&self, repeat: &Repeat) -> u64 {
+        let mut steps = WALK_LIMIT + 1;
+        let mut walker = Walker {
+            toks: &self.toks,
+            from: repeat.tok,
+            base: None,
+            lazy: repeat.lazy,
+            steps: &mut steps,
+        };
+        match walker.walk(repeat.tok + 1) {
+            Walk::Unread => UNBOUNDED,
+            _ => u64::from(WALK_LIMIT + 1 - steps),
+        }
+    }
+
+    /// For each token, how many copies PCRE2 writes of it at most, and the
+    /// `)` of the outermost group around it written more than once.
+    fn copies(&self) -> (Vec<u64>, Vec<Option<usize>>) {
+        let mut around: Vec<(u64, usize)> = Vec::new();
+        let (mut copies, mut outer) = (Vec::new(), Vec::new());
+        for tok in &self.toks {
+            if let Tok::Close { .. } = tok {
+                around.pop();
+            }
+            let times = around.iter().fold(1u64, |n, (c, _)| n.saturating_mul(*c));
+            copies.push(times);
+            outer.push(around.iter().find(|(c, _)| *c > 1).map(|&(_, close)| close));
+            if let Tok::Open {
+                copies: c, close, ..
+            } = tok
+            {
+                around.push((*c, *close));
+            }
+        }
+        (copies, outer)
+    }
+
     /// Read the whole pattern outside a class.
     fn sequence(&mut self) -> Result<(), &'static str> {
         let mut atom = false;
@@ -325,25 +857,29 @@ impl<'p> Pcre<'p> {
             if self.flags.x && self.skip_extended()? {
                 continue;
             }
-            self.space = self.space.next();
             let now = match b {
                 b'\\' => self.escape()?,
                 b'[' => Some(self.class()?),
                 b'(' => self.group()?,
                 b')' => self.close_group()?,
                 b'.' => {
+                    self.item(Op::Type(if self.flags.s { ALL_ANY } else { ANY }));
                     self.push(".", 1);
                     Some(true)
                 }
                 b'|' => {
+                    let open = self.open.last().map(|o| o.tok);
+                    self.toks.push(Tok::Alt { open });
                     self.push("|", 1);
                     Some(false)
                 }
                 b'^' => {
+                    self.item(Op::Other);
                     self.caret();
                     Some(false)
                 }
                 b'$' => {
+                    self.item(Op::Type(DOLLAR + usize::from(self.flags.m)));
                     self.dollar(false);
                     Some(false)
                 }
@@ -354,22 +890,28 @@ impl<'p> Pcre<'p> {
                     );
                 }
                 b'*' | b'+' | b'?' => {
-                    self.quantifier();
+                    let count = self.quantifier();
+                    self.repeat_last(&count);
                     Some(false)
                 }
                 b'{' => match self.interval()? {
-                    Some(()) if !atom => {
+                    Some(_) if !atom => {
                         return Err("a quantifier with nothing before it to repeat, or after \
                                     an anchor, a flag group or another quantifier");
                     }
-                    Some(()) => Some(false),
+                    Some(count) => {
+                        self.repeat_last(&count);
+                        Some(false)
+                    }
                     None => {
+                        self.char_item('{');
                         self.push("\\x{7B}", 1);
                         Some(true)
                     }
                 },
                 _ => {
                     let c = self.rest().chars().next().unwrap_or_default();
+                    self.char_item(c);
                     literal(c, &mut self.out);
                     self.at += c.len_utf8();
                     Some(true)
@@ -433,29 +975,43 @@ impl<'p> Pcre<'p> {
     }
 
     /// Read `* + ?` and a lazy `?` or possessive `+` after it.
-    fn quantifier(&mut self) {
-        self.repeated = true;
-        self.space = self.space.repeat();
+    fn quantifier(&mut self) -> Count {
+        let (min, max) = match self.byte(0) {
+            Some(b'*') => (0, None),
+            Some(b'+') => (1, None),
+            _ => (0, Some(1)),
+        };
         let q = &self.rest()[..1];
         self.push(q, 1);
-        self.suffix();
+        let (lazy, possessive) = self.suffix();
+        Count {
+            min,
+            max,
+            lazy,
+            possessive,
+        }
     }
 
-    /// Read the `?` or `+` after a quantifier.
-    fn suffix(&mut self) {
+    /// Read the `?` or `+` after a quantifier, returning whether it was
+    /// lazy and whether it was possessive.
+    fn suffix(&mut self) -> (bool, bool) {
         match self.byte(0) {
-            Some(b'?') => self.push("?", 1),
+            Some(b'?') => {
+                self.push("?", 1);
+                (true, false)
+            }
             Some(b'+') => {
                 self.need_backtracking(POSSESSIVE);
                 self.push("+", 1);
+                (false, true)
             }
-            _ => {}
+            _ => (false, false),
         }
     }
 
     /// Read `{n}`, `{n,}` or `{n,m}` and its suffix. `None` when the `{`
     /// opens no interval, which PCRE2 reads as the brace.
-    fn interval(&mut self) -> Result<Option<()>, &'static str> {
+    fn interval(&mut self) -> Result<Option<Count>, &'static str> {
         let rest = self.rest().as_bytes();
         let digits = |from: usize| {
             rest[from..]
@@ -503,14 +1059,16 @@ impl<'p> Pcre<'p> {
         if n > INTERVAL_MAX || m.is_some_and(|m| m > INTERVAL_MAX || m < n) {
             return Err("an interval count past 65535, or an upper count under the lower");
         }
-        if high.is_some() && m != Some(n) {
-            self.repeated = true;
-            self.space = self.space.repeat();
-        }
+        let max = if high.is_some() { m } else { Some(n) };
         let interval = &self.rest()[..=end];
         self.push(interval, end + 1);
-        self.suffix();
-        Ok(Some(()))
+        let (lazy, possessive) = self.suffix();
+        Ok(Some(Count {
+            min: n,
+            max,
+            lazy,
+            possessive,
+        }))
     }
 
     /// Read a group's opening and push its state. Returns whether a
@@ -525,22 +1083,24 @@ impl<'p> Pcre<'p> {
         }
         if self.byte(1) != Some(b'?') {
             let number = self.capture();
+            let tok = self.open_tok(Kind::Plain);
             self.open.push(Open {
                 outer,
-                look: false,
+                kind: Kind::Plain,
                 number,
+                tok,
             });
             self.push("(", 1);
             return Ok(Some(false));
         }
         let (a, b) = (self.byte(2), self.byte(3));
-        let (text, width, look, backtrack) = match (a, b) {
-            (Some(b':'), _) => ("(?:", 3, false, None),
-            (Some(b'='), _) => ("(?=", 3, true, Some(LOOKAROUND)),
-            (Some(b'!'), _) => ("(?!", 3, true, Some(LOOKAROUND)),
-            (Some(b'>'), _) => ("(?>", 3, false, Some(ATOMIC)),
-            (Some(b'<'), Some(b'=')) => ("(?<=", 4, true, Some(LOOKAROUND)),
-            (Some(b'<'), Some(b'!')) => ("(?<!", 4, true, Some(LOOKAROUND)),
+        let (text, width, kind, backtrack) = match (a, b) {
+            (Some(b':'), _) => ("(?:", 3, Kind::Plain, None),
+            (Some(b'='), _) => ("(?=", 3, Kind::Ahead, Some(LOOKAROUND)),
+            (Some(b'!'), _) => ("(?!", 3, Kind::Ahead, Some(LOOKAROUND)),
+            (Some(b'>'), _) => ("(?>", 3, Kind::Atomic, Some(ATOMIC)),
+            (Some(b'<'), Some(b'=')) => ("(?<=", 4, Kind::Behind, Some(LOOKAROUND)),
+            (Some(b'<'), Some(b'!')) => ("(?<!", 4, Kind::Behind, Some(LOOKAROUND)),
             (Some(b'#'), _) => return self.comment(),
             (Some(b'<' | b'\''), _) => return self.named(3, a == Some(b'\'')),
             (Some(b'P'), Some(b'<')) => return self.named(4, false),
@@ -565,10 +1125,12 @@ impl<'p> Pcre<'p> {
         if let Some(why) = backtrack {
             self.need_backtracking(why);
         }
+        let tok = self.open_tok(kind);
         self.open.push(Open {
             outer,
-            look,
+            kind,
             number: 0,
+            tok,
         });
         self.push(text, width);
         Ok(Some(false))
@@ -597,10 +1159,12 @@ impl<'p> Pcre<'p> {
         }
         let number = self.capture();
         self.names.push((name, number));
+        let tok = self.open_tok(Kind::Plain);
         self.open.push(Open {
             outer: self.flags,
-            look: false,
+            kind: Kind::Plain,
             number,
+            tok,
         });
         let open = format!("(?<{name}>");
         self.push(&open, skip + width);
@@ -637,7 +1201,10 @@ impl<'p> Pcre<'p> {
                         flags.i = set;
                         into.push('i');
                     }
-                    's' => into.push('s'),
+                    's' => {
+                        flags.s = set;
+                        into.push('s');
+                    }
                     'm' => flags.m = set,
                     'x' if letters.matches('x').count() > 1 => {
                         return Err("PCRE2's (?xx) flag isn't read: use (?x)");
@@ -684,10 +1251,12 @@ impl<'p> Pcre<'p> {
             text = String::from("(?:");
         }
         self.flags = flags;
+        let tok = self.open_tok(Kind::Plain);
         self.open.push(Open {
             outer,
-            look: false,
+            kind: Kind::Plain,
             number: 0,
+            tok,
         });
         self.out.push_str(&text);
         self.at += width;
@@ -703,14 +1272,20 @@ impl<'p> Pcre<'p> {
         if open.number > 0 {
             self.closed[open.number - 1] = true;
         }
+        let close = self.toks.len();
+        self.toks.push(Tok::Close { open: open.tok });
+        if let Some(Tok::Open { close: c, .. }) = self.toks.get_mut(open.tok) {
+            *c = close;
+        }
         self.push(")", 1);
-        Ok(Some(!open.look))
+        Ok(Some(!matches!(open.kind, Kind::Ahead | Kind::Behind)))
     }
 
     /// Read the escape at the reader, returning whether it is an atom a
     /// quantifier may follow, or `None` when it writes nothing.
     fn escape(&mut self) -> Result<Option<bool>, &'static str> {
         if let Some((c, width)) = escaped_char(self.rest())? {
+            self.char_item(c);
             literal(c, &mut self.out);
             self.at += width;
             return Ok(Some(true));
@@ -724,29 +1299,26 @@ impl<'p> Pcre<'p> {
                 self.at += 2;
                 return Ok(None);
             }
-            b'D' | b'W' | b'S' if self.space.repeated() => {
-                return Err(SPACE_THEN_NOT);
-            }
             b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'h' | b'H' | b'v' | b'V' => {
+                self.item(Op::Type(type_index(letter)));
                 let set = space_set(letter);
                 self.push_set(&set);
                 self.at += 2;
-                if matches!(letter, b'h' | b'v') {
-                    self.space = Space::Atom;
-                }
             }
             b'N' if self.byte(2) == Some(b'{') => {
                 return Err("PCRE2's \\N{...} named character isn't read");
             }
             b'N' => {
+                self.item(Op::Type(ANY));
                 self.push(r"[^\n]", 2);
             }
-            b'R' if self.repeated => return Err(LINEBREAK_AFTER_REPEAT),
             b'R' => {
+                self.item(Op::Type(ANY_NEWLINE));
                 self.need_backtracking(LINEBREAK);
                 self.push(r"(?>\r\n|[\n\x0B\f\r\x85\x{2028}\x{2029}])", 2);
             }
             b'p' | b'P' => {
+                self.item(Op::Other);
                 let set = self.property()?;
                 self.push_set(&set);
             }
@@ -761,10 +1333,22 @@ impl<'p> Pcre<'p> {
     /// Read an anchor escape, `\A \z \Z \b \B`, or refuse the escape.
     fn anchor(&mut self, letter: u8) -> Result<(), &'static str> {
         match letter {
-            b'A' => self.push(r"\A", 2),
-            b'z' => self.push(r"\z", 2),
-            b'Z' => self.dollar(true),
-            b'b' | b'B' => self.word_boundary(letter == b'B'),
+            b'A' => {
+                self.item(Op::Other);
+                self.push(r"\A", 2);
+            }
+            b'z' => {
+                self.item(Op::Type(END));
+                self.push(r"\z", 2);
+            }
+            b'Z' => {
+                self.item(Op::Type(END_OR_NEWLINE));
+                self.dollar(true);
+            }
+            b'b' | b'B' => {
+                self.item(Op::Other);
+                self.word_boundary(letter == b'B');
+            }
             b'G' => return Err("PCRE2's \\G, where the last match ended, isn't read"),
             b'K' => return Err("PCRE2's \\K, which resets the match start, isn't read"),
             b'X' => return Err("PCRE2's \\X grapheme cluster isn't read"),
@@ -798,6 +1382,7 @@ impl<'p> Pcre<'p> {
         let end = text.find("\\E").unwrap_or(text.len());
         let quoted = &text[..end];
         for c in quoted.chars() {
+            self.char_item(c);
             literal(c, &mut self.out);
         }
         let wrote = !quoted.is_empty();
@@ -851,6 +1436,7 @@ impl<'p> Pcre<'p> {
             return Err("a backreference to a group that isn't closed before it");
         }
         self.need_backtracking(BACKREFERENCE);
+        self.item(Op::Other);
         let text = format!(r"(?:\{number})");
         self.push(&text, width);
         Ok(())
@@ -873,6 +1459,7 @@ impl<'p> Pcre<'p> {
             return Err("a backreference to a name no closed group has");
         }
         self.need_backtracking(BACKREFERENCE);
+        self.item(Op::Other);
         let text = format!(r"(?:\k<{name}>)");
         self.push(&text, width);
         Ok(Some(true))
@@ -936,6 +1523,7 @@ impl<'p> Pcre<'p> {
             ),
         ] {
             if self.rest().starts_with(text) {
+                self.item(Op::Other);
                 self.need_backtracking(LOOKAROUND);
                 self.push(look, text.len());
                 return Ok(false);
@@ -987,6 +1575,12 @@ impl<'p> Pcre<'p> {
                         write [[:name:]]",
             );
         }
+        let single = match literal_part.ranges() {
+            [only] if only.start() == only.end() && exact.ranges().is_empty() && !negated => {
+                Some(only.start())
+            }
+            _ => None,
+        };
         if self.flags.i {
             literal_part = charset::folded(literal_part);
         }
@@ -996,6 +1590,16 @@ impl<'p> Pcre<'p> {
         } else {
             literal_part
         };
+        match single {
+            Some(c) => self.char_item(c),
+            None if !negated
+                && !set.ranges().is_empty()
+                && type_set(NOT_SPACE).is_some_and(|not_space| !meet(&set, &not_space)) =>
+            {
+                self.item(Op::Spaces);
+            }
+            None => self.item(Op::Other),
+        }
         self.push_set(&set);
         Ok(true)
     }
@@ -1294,4 +1898,37 @@ fn octal_zero(b: &[u8]) -> (char, usize) {
         len += 1;
     }
     (char::from_u32(value).unwrap_or_default(), 2 + len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OVERLAPS;
+
+    /// The AUTOPOSSTAB cells PCRE2 reads as apart whose two types share a
+    /// character: `.` and `\R`, `\R` and `.` or `\s`, `\S` and `\R`, `\h` or
+    /// `\v`, and `\h` or `\v` and `\S`.
+    #[test]
+    fn eight_cells_take_types_as_apart_that_share_a_character() {
+        let mut cells = Vec::new();
+        for (row, columns) in OVERLAPS.iter().enumerate() {
+            for (column, overlap) in columns.iter().enumerate() {
+                if *overlap {
+                    cells.push((row, column));
+                }
+            }
+        }
+        assert_eq!(
+            cells,
+            [
+                (2, 11),
+                (2, 13),
+                (2, 15),
+                (6, 11),
+                (11, 3),
+                (11, 6),
+                (13, 2),
+                (15, 2)
+            ]
+        );
+    }
 }
