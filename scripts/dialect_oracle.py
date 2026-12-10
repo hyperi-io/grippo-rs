@@ -53,6 +53,9 @@ ENGINES = {
     },
     "pcre2": {"fixture": FIXTURES / "pcre2.jsonl"},
     "pcre2-possess": {"fixture": FIXTURES / "pcre2_possess.jsonl"},
+    "pcre2-possessive": {"fixture": FIXTURES / "possessive_pcre2.jsonl"},
+    "java-possessive": {"fixture": FIXTURES / "possessive_java.jsonl"},
+    "python-possessive": {"fixture": FIXTURES / "possessive_python.jsonl"},
     "js": {"fixture": FIXTURES / "js.jsonl"},
     "python": {"fixture": FIXTURES / "python.jsonl"},
     "replace-js": {"fixture": FIXTURES / "replace_js.jsonl"},
@@ -99,6 +102,22 @@ PYTHON_HAYS = [
     "a\u0301b \u00b2\u2460 \x1c\x1f \u0131\u0130Ii \u01c5\u01c6",
     "\u00e9\u00c9 \u03a3\u03c3\u03c2 \u1e9e\u00df \u212a\u017f",
 ]
+
+# Possessive repeats X{2}+, PCRE2's (?>X{2}) but (?>(?>X){2}) in Java and CPython.
+POSSESSIVE_OPERANDS = [
+    "(?:aa|a)", "(?:a|aa)", "(?:a+)", "(?:a{2,})", "(?:ab|a)", "(aa|a)",
+    "(?:b|[^a-z]{2,})",
+]  # fmt: skip
+POSSESSIVE_QUANTIFIERS = ["{2}+", "{3}+", "{2,}+", "{2,3}+", "{1,2}+", "*+", "++", "?+"]
+POSSESSIVE_EXTRA = [
+    "x(?:aa|a){2}+",
+    "(?:(?:aa|a){2}+b){2}+",
+    "\\BK*(?m:[a\\]b]{2,}x|(?s:b|[^a-z]{2,}){2}+\\r?[^\\W\\d])",
+]
+POSSESSIVE_HAYS = [
+    "a", "aa", "aab", "aaab", "aaaab", "aaaaab", "aaaaaab", "ab", "abab", "aabaab",
+    "bab", "xaa xaaa", "AA 12a", " K42Ka\u2000", "!\r\u03b1 A\r\nk\u00b2b\x1f",
+]  # fmt: skip
 
 # Random patterns are built from these. Constructs the dialects read come up
 # most, so most patterns get far enough to be compared, and a few the dialect
@@ -675,6 +694,19 @@ def random_replace(dialect: str, count: int, seed: int) -> list[dict]:
     return rows
 
 
+def possessive_rows() -> list[dict]:
+    """Return a row for each possessive operand, quantifier and tail, and the extras."""
+    patterns = []
+    for operand in POSSESSIVE_OPERANDS:
+        for quantifier in POSSESSIVE_QUANTIFIERS:
+            patterns.extend(operand + quantifier + tail for tail in ("b", "a"))
+    patterns.extend(POSSESSIVE_EXTRA)
+    return [
+        {"source": "generated", "licence": "", "flags": "", "pattern": p}
+        for p in patterns
+    ]
+
+
 def committed_rows(dialect: str) -> tuple[list[dict], list[str]]:
     """Return the committed fixture's rows, without answers, and its haystacks."""
     lines = (
@@ -696,7 +728,14 @@ def corpus(dialect: str, docker: str, check: bool) -> int:
         The exit status: 1 when `check` finds a difference.
     """
     fixture = ENGINES[dialect]["fixture"]
-    if dialect == "java":
+    engine = dialect.removesuffix("-possessive")
+    if engine == "java" and dialect != engine:
+        lines = [encode("P", r["pattern"]) for r in possessive_rows()]
+        lines += [encode("H", h) for h in POSSESSIVE_HAYS]
+        answers = run_java(docker, lines, ["stdin"])
+    elif dialect != engine:
+        answers = run_local(engine, possessive_rows(), POSSESSIVE_HAYS)
+    elif dialect == "java":
         answers = run_java(docker, [], [])
     else:
         rows, hays = committed_rows(dialect)
@@ -735,8 +774,10 @@ def main() -> int:
         return corpus(args.dialect, args.docker, args.check)
     if args.out is None:
         parser.error("random needs --out")
-    if args.dialect == "pcre2-possess":
-        parser.error("pcre2-possess is a corpus only: use pcre2 for random patterns")
+    if args.dialect == "pcre2-possess" or args.dialect.endswith("-possessive"):
+        parser.error(
+            f"{args.dialect} is a corpus only: random patterns need its engine"
+        )
     if args.dialect == "java":
         rng = random.Random(args.seed)  # noqa: S311
         patterns, hays = generate_java(rng, args.count)
@@ -768,7 +809,10 @@ JAVA_REFUSED = [
     "\\p{IsAlpha}", "\\p{InGreek}", "\\G", "\\X", "[\\v-\\r]", "[a--b]", "[^a[b]]",
 ]  # fmt: skip
 JAVA_ANCHORS = ["^", "$", "\\b", "\\B", "\\A", "\\z", "\\Z"]
-JAVA_QUANTIFIERS = ["*", "+", "?", "{2}", "{1,3}", "{2,}", "*?", "+?", "??", "*+", "++"]
+JAVA_QUANTIFIERS = [
+    "*", "+", "?", "{2}", "{1,3}", "{2,}", "*?", "+?", "??", "*+", "++", "{2}+",
+    "{2,}+",
+]  # fmt: skip
 JAVA_OPENS = ["(", "(?:", "(?<g>", "(?=", "(?!", "(?<=", "(?>", "(?s:", "(?-s:", "(?i:"]
 JAVA_PREFIXES = [
     "",
