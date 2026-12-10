@@ -150,13 +150,18 @@ fn is_one_of(value: &str, words: &[&str]) -> bool {
     if value.len() > 24 {
         return false;
     }
-    let plain: String = value
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '_' | '-'))
-        .flat_map(char::to_lowercase)
-        .collect();
-    let word = if plain == "debitcard" { "card" } else { &plain };
-    words.contains(&word)
+    let is = |word: &str| {
+        value
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-'))
+            .flat_map(char::to_lowercase)
+            .eq(word.chars())
+    };
+    if is("debitcard") {
+        words.contains(&"card")
+    } else {
+        words.iter().any(|w| is(w))
+    }
 }
 
 /// A row no [`LogFp`] member exempts.
