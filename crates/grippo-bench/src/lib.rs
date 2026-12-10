@@ -8,7 +8,8 @@
 
 //! A case's setup reads the corpus and builds its plans outside the measured
 //! region, and returns an [`Iteration`] the bench calls N times. Gungraun counts
-//! only the bench call, so setup never reaches the count.
+//! only the bench call, and [`run`] hands the iteration back, so neither building
+//! nor freeing the setup reaches the count.
 
 use std::hint::black_box;
 
@@ -74,11 +75,13 @@ pub fn case(arms: &[Arm], name: &str) -> Iteration {
 }
 
 /// Run `one` for `n` iterations and return the sum, so nothing is optimised away.
-#[must_use]
-pub fn run(mut one: Iteration, n: usize) -> u64 {
+///
+/// `one` comes back with it: Gungraun drops a bench's result after the count
+/// stops, so the setup data `one` holds is freed outside the count.
+pub fn run(mut one: Iteration, n: usize) -> (u64, Iteration) {
     let mut sum = 0_u64;
     for i in 0..n {
         sum = sum.wrapping_add(black_box(one(black_box(i))));
     }
-    sum
+    (sum, one)
 }

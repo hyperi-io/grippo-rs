@@ -57,7 +57,7 @@ fn setup_w7(name: &str) -> Iteration {
 #[bench::nested15_fields("nested15-fields")]
 #[bench::nested15_typed("nested15-typed")]
 #[bench::nested15_store("nested15-store")]
-fn loader(one: Iteration) -> u64 {
+fn loader(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 200_000))
 }
 
@@ -68,7 +68,7 @@ fn loader(one: Iteration) -> u64 {
 #[bench::date("date")]
 #[bench::conditions("conditions")]
 #[bench::all("all")]
-fn transform(one: Iteration) -> u64 {
+fn transform(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 200_000))
 }
 
@@ -78,7 +78,7 @@ fn transform(one: Iteration) -> u64 {
 #[bench::literals("literals")]
 #[bench::has("has")]
 #[bench::scrub("scrub")]
-fn receiver(one: Iteration) -> u64 {
+fn receiver(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 200_000))
 }
 
@@ -89,7 +89,7 @@ fn receiver(one: Iteration) -> u64 {
 #[bench::scrub("scrub")]
 #[bench::scoped("scoped")]
 #[bench::all("all")]
-fn agent(one: Iteration) -> u64 {
+fn agent(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 200_000))
 }
 
@@ -99,7 +99,7 @@ fn agent(one: Iteration) -> u64 {
 #[bench::wide_fields("wide-fields")]
 #[bench::wide_json("wide-json")]
 #[bench::held_store("held-store")]
-fn hostile(one: Iteration) -> u64 {
+fn hostile(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 100_000))
 }
 
@@ -108,7 +108,7 @@ fn hostile(one: Iteration) -> u64 {
 #[bench::msgpack_fields("msgpack-fields")]
 #[bench::otlp_typed("otlp-typed")]
 #[bench::otlp_fields("otlp-fields")]
-fn binary(one: Iteration) -> u64 {
+fn binary(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 20_000))
 }
 
@@ -145,13 +145,13 @@ fn binary(one: Iteration) -> u64 {
 #[bench::gzip_ndjson30("gzip-ndjson30")]
 #[bench::short_count("short-count")]
 #[bench::short_fields("short-fields")]
-fn filters(one: Iteration) -> u64 {
+fn filters(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 200_000))
 }
 
 #[library_benchmark(setup = setup_w7)]
 #[bench::compile_routing("compile-routing")]
-fn compile(one: Iteration) -> u64 {
+fn compile(one: Iteration) -> (u64, Iteration) {
     black_box(run(one, 5))
 }
 

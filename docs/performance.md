@@ -824,7 +824,7 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. The app group in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so the corpus read and the plan builds drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. Benches read the repo's `tests/corpus`, or the copy `GRIPPO_CORPUS` names.
+The benches above time one primitive. The app group in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. Benches read the repo's `tests/corpus`, or the copy `GRIPPO_CORPUS` names.
 
 ```sh
 cargo bench -p grippo-bench --bench app -- --default-tool=perf
@@ -1123,6 +1123,8 @@ Each source runs a `typed` arm, into the loader's typed row from a schema read o
 | gzip-ndjson30 | 98,931 | 46,250 | 6.30% | 53.2 | 0.467 |
 | short-count | 5,356 | 2,225 | 6.19% | 3.5 | 0.415 |
 | short-fields | 7,900 | 3,660 | 2.95% | 4.2 | 0.463 |
+
+`compile-routing` compiles one `ProgramSet` from every `path == "value"` rule of the corpus's JSON records whose value is printable ASCII that needs no escape. That's 632 rules. A set reads at most 64 paths, so the paths with the most distinct values are taken first, up to 60 with prefixes counted. It counts 4.79M instructions a compile (23.94M for 5, 32-core build host, 10 Dec 2026). `run` hands each arm's iteration back, and Gungraun drops a bench's result after the count stops, so the setup is freed outside it. That took 26,502 instructions (0.11%) off `compile-routing`.
 
 The arms that need what the foundation work adds aren't here: the same calls through plain forms, a stage shared by the consumers of one record, and the threads bench's plain arms. They land with their placements, each with its control.
 
