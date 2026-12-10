@@ -56,6 +56,8 @@ ENGINES = {
     "pcre2-possessive": {"fixture": FIXTURES / "possessive_pcre2.jsonl"},
     "java-possessive": {"fixture": FIXTURES / "possessive_java.jsonl"},
     "python-possessive": {"fixture": FIXTURES / "possessive_python.jsonl"},
+    "pcre2-casefold": {"fixture": FIXTURES / "casefold_pcre2.jsonl"},
+    "js-casefold": {"fixture": FIXTURES / "casefold_js.jsonl"},
     "js": {"fixture": FIXTURES / "js.jsonl"},
     "python": {"fixture": FIXTURES / "python.jsonl"},
     "replace-js": {"fixture": FIXTURES / "replace_js.jsonl"},
@@ -114,6 +116,21 @@ POSSESSIVE_EXTRA = [
     "(?:(?:aa|a){2}+b){2}+",
     "\\BK*(?m:[a\\]b]{2,}x|(?s:b|[^a-z]{2,}){2}+\\r?[^\\W\\d])",
 ]
+# Start-anchored class patterns, and lines that open on a character outside
+# ASCII that Unicode folds to an ASCII letter: U+017F to s, U+212A to k.
+CASEFOLD_ROWS = {
+    "pcre2": [
+        ("", "^[a-zA-Z]:"), ("", "^/[a-zA-Z]:/"), ("", "^[a-zA-Z]:/"),
+        ("", "^/[a-zA-Z]:"), ("", "^[A-Z]{2}"), ("i", "^[A-Z]:[/\\\\]"),
+        ("", "^[A-Za-z]:\\\\"), ("", "^\\d"), ("", "^[0-7]"),
+        ("i", "^[A-Z]{2}"), ("i", "^[a-z]:"), ("i", "^sk"),
+    ],
+    "js": [("i", "/^ene/i"), ("i", "/^gru/i"), ("i", "/^[a-z]{2}/i"), ("i", "/^sk/i")],
+}  # fmt: skip
+CASEFOLD_HAYS = [
+    "\u017f:/x", "\u212a:/x", "/\u017f:/x", "/\u212a:", "\u017f\u212a", "\u212aene",
+    "\u017fgru", "s:/x", "K:\\x", "SK", "ENE", "gRU", "\u0660x", "7x",
+]  # fmt: skip
 POSSESSIVE_HAYS = [
     "a", "aa", "aab", "aaab", "aaaab", "aaaaab", "aaaaaab", "ab", "abab", "aabaab",
     "bab", "xaa xaaa", "AA 12a", " K42Ka\u2000", "!\r\u03b1 A\r\nk\u00b2b\x1f",
@@ -707,6 +724,14 @@ def possessive_rows() -> list[dict]:
     ]
 
 
+def casefold_rows(engine: str) -> list[dict]:
+    """Return a row for each of `engine`'s case-fold patterns."""
+    return [
+        {"source": "generated", "licence": "", "flags": f, "pattern": p}
+        for f, p in CASEFOLD_ROWS[engine]
+    ]
+
+
 def committed_rows(dialect: str) -> tuple[list[dict], list[str]]:
     """Return the committed fixture's rows, without answers, and its haystacks."""
     lines = (
@@ -728,8 +753,10 @@ def corpus(dialect: str, docker: str, check: bool) -> int:
         The exit status: 1 when `check` finds a difference.
     """
     fixture = ENGINES[dialect]["fixture"]
-    engine = dialect.removesuffix("-possessive")
-    if engine == "java" and dialect != engine:
+    engine = dialect.removesuffix("-possessive").removesuffix("-casefold")
+    if dialect.endswith("-casefold"):
+        answers = run_local(engine, casefold_rows(engine), CASEFOLD_HAYS)
+    elif engine == "java" and dialect != engine:
         lines = [encode("P", r["pattern"]) for r in possessive_rows()]
         lines += [encode("H", h) for h in POSSESSIVE_HAYS]
         answers = run_java(docker, lines, ["stdin"])
@@ -774,7 +801,7 @@ def main() -> int:
         return corpus(args.dialect, args.docker, args.check)
     if args.out is None:
         parser.error("random needs --out")
-    if args.dialect == "pcre2-possess" or args.dialect.endswith("-possessive"):
+    if args.dialect == "pcre2-possess" or args.dialect.endswith(("-possessive", "-casefold")):
         parser.error(
             f"{args.dialect} is a corpus only: random patterns need its engine"
         )

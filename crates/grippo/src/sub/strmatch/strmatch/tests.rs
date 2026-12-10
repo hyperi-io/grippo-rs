@@ -4725,6 +4725,18 @@ mod pcre2_oracle {
         super::oracle::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
     }
 
+    /// Start-anchored class patterns on lines opening on U+017F and U+212A,
+    /// which PCRE2's UTF mode folds to s and k under the i flag.
+    #[test]
+    fn start_classes_fold_case_as_pcre2test_does() {
+        let out = check_pcre2(include_str!(
+            "../../../../../../tests/fixtures/dialect/casefold_pcre2.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!((out.rows, out.read), (12, 12), "rows read");
+        assert_eq!(out.compared, 12 * 14, "each row ran on every haystack");
+    }
+
     /// Possessive group repeats, which PCRE2 reads as one atomic group.
     #[test]
     fn possessive_group_repeats_read_as_pcre2test_does() {
@@ -4782,6 +4794,18 @@ mod js_oracle {
 
     fn check_js(text: &str) -> Outcome {
         check(text, &build, "node")
+    }
+
+    /// Start-anchored `/i` patterns on lines opening on U+017F and U+212A,
+    /// which `RegExp` without the u flag doesn't fold to s and k.
+    #[test]
+    fn start_classes_fold_case_as_node_does() {
+        let out = check_js(include_str!(
+            "../../../../../../tests/fixtures/dialect/casefold_js.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!((out.rows, out.read), (4, 4), "rows read");
+        assert_eq!(out.compared, 4 * 14, "each row ran on every haystack");
     }
 
     /// Regex literals from public MIT code, each read as `RegExp` reads it on
