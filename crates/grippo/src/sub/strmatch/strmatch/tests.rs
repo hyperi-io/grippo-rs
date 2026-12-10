@@ -4410,7 +4410,7 @@ mod pcre2_oracle {
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     const CORPUS_READ: usize = 399;
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
-    const CORPUS_READ: usize = 304;
+    const CORPUS_READ: usize = 311;
 
     /// What the refusals name and how many rows each refused.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -4427,7 +4427,7 @@ mod pcre2_oracle {
         ("a `$` followed by more pattern", 1),
         ("a backreference under (?i)", 1),
         ("a backreference, \\1 or \\k<name>,", 2),
-        ("a multi-line ^ or $", 9),
+        ("a multi-line ^ that may end a match", 2),
         ("a possessive quantifier", 49),
         ("a recursion or subroutine call", 2),
         ("lookaround, (?=...)", 33),
@@ -4459,10 +4459,10 @@ mod pcre2_oracle {
         assert_eq!(out.skipped, 0, "each read row ran on every haystack");
         #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
         assert_eq!(out.refused, Vec::<String>::new(), "rows refused");
-        // The core tier reads the other 22 rows, and names the tier for these.
+        // The core tier reads the other 23 rows, and names the tier for these.
         #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
         {
-            assert_eq!(out.refused.len(), 95, "rows refused");
+            assert_eq!(out.refused.len(), 94, "rows refused");
             assert!(
                 out.refused.iter().all(|r| r.contains("backtracking")),
                 "{:?}",
@@ -4776,21 +4776,27 @@ mod pcre2_dialect {
             (r"(?i)[\x{80}-\x{ff}]", "\u{e9}\u{c9}", &[(0, 2), (2, 4)]),
             (r"\pL\pN", "a1 b2", &[(0, 2), (3, 5)]),
             ("(?x) a b # c d", "abc", &[(0, 2)]),
+            ("(?m)^b", "a\nb\n", &[(2, 3)]),
+            ("(?m)a$", "a\r\na\n", &[(3, 4)]),
+            ("(?m)$", "a\nb\n", &[(1, 1), (3, 3), (4, 4)]),
         ];
         for (pattern, hay, want) in rows {
             assert_eq!(&spans(pattern, hay), want, "{pattern:?} on {hay:?}");
         }
     }
 
-    /// The constructs only the backtracking tier reads.
+    /// The constructs only the backtracking tier reads, among them a
+    /// multi-line `^` that may end a match, which never holds at the end.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     #[test]
     fn reads_pcre2_syntax_on_the_backtracking_tier() {
         let rows: &[(&str, &str, &[(usize, usize)])] = &[
             (r"\R", "a\r\nb\u{2028}c", &[(1, 3), (4, 7)]),
-            ("(?m)^b", "a\nb\n", &[(2, 3)]),
             ("(?m)^$", "a\n\nb\n", &[(2, 2)]),
-            ("(?m)a$", "a\r\na\n", &[(3, 4)]),
+            ("(?m)^", "a\nb\n", &[(0, 0), (2, 2)]),
+            ("(?m)x\n^", "x\ny", &[(0, 2)]),
+            ("(?m)a\n^", "a\n", &[]),
+            ("(?m)\n^$", "x\n\n", &[(1, 2)]),
             (r"(a)\1", "aa a", &[(0, 2)]),
             (r"(?<=\$)\d+", "$12 34", &[(1, 3)]),
             ("a++b", "aab", &[(0, 3)]),
@@ -4977,7 +4983,7 @@ mod pcre2_dialect {
     #[test]
     fn without_the_backtracking_tier_it_names_the_tier() {
         let build = |p: &str| StrMatcher::builder().dialect(Dialect::Pcre).build(p);
-        for pattern in ["a++", "(?>a)", "(?<=a)b", "(a)\\1", r"\R", "(?m)^a"] {
+        for pattern in ["a++", "(?>a)", "(?<=a)b", "(a)\\1", r"\R", "(?m)a\n^"] {
             assert!(
                 matches!(build(pattern), Err(BuildError::Dialect { hint, .. }) if hint.contains("backtracking")),
                 "{pattern:?}"
