@@ -182,8 +182,8 @@ fn same_fields() {
         kv.parse(line, &mut ours).unwrap();
         split_into(line, &mut theirs);
         // The parser writes bare keys after the values, so order is set aside.
-        ours.0.sort();
-        theirs.0.sort();
+        ours.0.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        theirs.0.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         assert_eq!(ours, theirs, "{}", String::from_utf8_lossy(line));
     }
 }

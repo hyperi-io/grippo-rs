@@ -249,7 +249,7 @@ glob03 = { workspace = true }
 grok_crate = { workspace = true }
 # The reader the CSV lenient tests compare against, in the lockfile through other crates.
 csv-core = { workspace = true }
-# The CSV reader a developer would use, which instr_csv compares against.
+# The CSV reader a developer would use, which instr_csv and instr_w3c compare against.
 csv = { workspace = true }
 # The user agent reader the ua tests and bench compare against.
 ua-parser = { workspace = true }
@@ -335,6 +335,30 @@ required-features = ["format-csv"]
 [[example]]
 name = "instr_logfmt"
 required-features = ["format-kv"]
+
+[[example]]
+name = "instr_w3c"
+required-features = ["format-w3c"]
+
+[[example]]
+name = "instr_http"
+required-features = ["format-http"]
+
+[[example]]
+name = "instr_ini"
+required-features = ["format-ini"]
+
+[[example]]
+name = "instr_toml"
+required-features = ["format-toml"]
+
+[[example]]
+name = "instr_msgpack"
+required-features = ["format-msgpack"]
+
+[[example]]
+name = "instr_protobuf"
+required-features = ["format-otlp"]
 
 [[example]]
 name = "instr_ua"

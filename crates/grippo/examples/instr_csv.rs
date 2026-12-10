@@ -94,7 +94,7 @@ fn same_records() {
             let mut ours = Collect::default();
             reader.parse(&frame.bytes, &mut ours).unwrap();
             assert!(theirs.read_byte_record(&mut record).unwrap());
-            let values: Vec<&[u8]> = ours.0.iter().map(|(_, v)| v.as_slice()).collect();
+            let values: Vec<&[u8]> = ours.0.iter().map(|(_, v, _)| v.as_slice()).collect();
             assert_eq!(values, record.iter().collect::<Vec<_>>());
         }
         assert!(!theirs.read_byte_record(&mut record).unwrap());
