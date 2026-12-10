@@ -188,7 +188,7 @@ flowchart TB
 | Field | `FIELD` | A field name that ends in a credential term, `db_password`, `passcode`, `secretAccessKey` or `x-api-key`, or holds `password`, `passwd`, `passphrase`, `pw` or `authorization` as a whole word, as `password_confirmation` does. The whole value becomes `credential-field` |
 | Secret | `SECRET` | gitleaks' rules. One keyword pass over the lower-cased text picks the rules worth running, and each runs its regex ASCII-only, as RE2 does |
 | Text | `TEXT` | In free text, the value after a credential key (`password=x`, `--password x`, `Authorization: Basic ...`), URL passwords, bearer tokens, signed URL parameters and a header value an HTTP client's error quotes as refused (`Illegal header value b'...'`) |
-| PII | `PII` | Card numbers, IBANs, email addresses, an apostrophe inside the name included as in `o'brien@example.ie` (a systemd unit such as `user@1000.service` is not one), and phone numbers with `scrub-phone`, each confirmed by its check |
+| PII | `PII` | Card numbers, IBANs, email addresses, an apostrophe inside the name included as in `o'brien@example.ie` (a systemd unit such as `user@1000.service` is not one), phone numbers with `scrub-phone`, and a region's ids once it's named (see [Regional ids](#regional-ids)), each confirmed by its check |
 
 - `scrub_field_with(path, value)` runs all four. `scrub_text_with` skips the Field layer, because it has no name to test.
 - `except_fields(["event_data.TokenElevationType", "audit.*"])` leaves a path alone, exact or everything below a `.*`. A key holding a dot is quoted, `labels["app.kind"]`, as [parse.md](parse.md#field-names) writes it. An exception wins over a credential field name, and what it hides is still counted.
@@ -300,6 +300,19 @@ A field name splits into words on separators and case changes. It's a credential
 - A term of six letters or more may end a word part-way or take a plural `s`: `PGPASSWORD`, `passwords`. A shorter term's plural can be a count, so `tokens` masks a string but `max_tokens=4096` keeps its number.
 
 A Luhn-valid number counts as a card when it's grouped as cards are printed (4-4-4-4, 4-6-5 or 4-6-4), or when a card word such as `card`, `cc`, `visa`, `ccnum` or `cardno` sits as a whole word or its plural in the 30 characters before it, or a card word in Chinese, Japanese, Korean or Russian sits anywhere in them. An IBAN needs mod 97 and its country's format. The national check some countries add, such as France's RIB key, isn't run. A phone number is parsed with no default region, and kept when libphonenumber calls it valid.
+
+### Regional ids
+
+A national id is a bare digit run, so most 9-digit numbers in a log pass one country's check or another. They run only for the regions you name: `ScrubRules::builder().regions(["au"])` in Rust, `regions=["au"]` on `Scrubber` and `ScrubRules` in Python. `[pii] regions = ["au"]` in a config does the same. An unknown region fails the build and lists the known ones. Each id needs its check digit and a keyword as a whole word or its plural in the 30 characters before it, as in `TFNs` or `Tax File No`, or a key, a pair's name or a kind member holding one, as `{"type": "Medicare Card", "number": ...}` does. A keyword inside a longer word, as `abn` in `abnormally`, anchors nothing. A Rust test confirms each rate below.
+
+| Region | Rule | Written | Check | Keywords | A random run passes |
+| --- | --- | --- | --- | --- | --- |
+| `au` | `au-abn` | 11 digits, `51 824 753 556` | first digit less 1, weights 10,1,3,5,7,9,11,13,15,17,19, sum mod 89 = 0 ([ABR](https://abr.business.gov.au/Help/AbnFormat)), first two digits 11 to 99 | `abn`, `australian business number` | 1 in 99 |
+| `au` | `au-acn` | 9 digits, `004 085 616` | weights 8 down to 1 on digits 1-8, (10 - sum mod 10) mod 10 = digit 9 | `acn`, `australian company number` | 1 in 10 |
+| `au` | `au-tfn` | 9 digits, `123 456 782`, or 8 for older non-individual ones | weights 1,4,3,7,5,8,6,9,10, sum mod 11 = 0, and for 8 digits any of 1,4,3,7,5,8,6,9 or 4,3,7,5,8,6,9,10 or 10,7,8,4,6,3,5,1 | `tfn`, `tfno`, `tax file number`, `tax file no` | 1 in 11, 1 in 4 at 8 digits |
+| `au` | `au-medicare` | 10 digits, `2123 45670 1`, or 11 with the person on the card | first digit 2 to 6, weights 1,3,7,9,1,3,7,9 on digits 1-8, sum mod 10 = digit 9, issue digit 10 and person digit 11 not 0 | `medicare` | 1 in 22 |
+
+The ATO and Services Australia publish no TFN or Medicare algorithm, so those two follow python-stdnum's. The ATO publishes no 8-digit TFN weights and public sources give three, so an 8-digit TFN passes by any of them. No LogFP member exempts a regional id: every one it confirms had its keyword.
 
 The PII checks' patterns build into one search that reads a text once and says which checks have a candidate in it. Those checks run and the rest don't, so a line with no candidate costs that one pass.
 
