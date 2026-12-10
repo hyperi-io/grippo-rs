@@ -12,7 +12,9 @@
 Local sources land in the cache, $GRIPPO_CORPUS or ~/.cache/grippo-corpus,
 at <cache>/<id>/<path>, with `.lines` added where the row extracts. Each
 download is checked against the row's sha256 and a mismatch stops the run.
-A file already in the cache is skipped.
+Each run rebuilds every file from the upstream copy kept in the cache, which is
+downloaded again when it no longer has the row's sha256, and rewrites only a
+file that differs.
 
     scripts/corpus_fetch.py                 every local source
     scripts/corpus_fetch.py --only loghub-2k
@@ -28,13 +30,16 @@ scripts/windows_lab.py. It has no upstream, so --check only re-hashes its files.
 import argparse
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
 import re
 import shlex
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -42,6 +47,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "corpus"
+ATTEMPTS = 3
+STALL_SECONDS = 60
+RETRY_WAIT_SECONDS = 10
 
 
 def cache_dir() -> Path:
@@ -202,14 +210,36 @@ def url_of(source: dict, row: dict) -> str:
 
 def download(url: str) -> bytes:
     """The body at `url`, an https URL from the manifest. Any other scheme,
-    file:// above all, is refused."""
+    file:// above all, is refused.
+
+    A connect or read that stalls for STALL_SECONDS, a dropped connection and an
+    HTTP 429 or 5xx are tried again, ATTEMPTS times in all with a growing wait.
+    The timeout bounds each socket operation, so a slow download that keeps
+    moving is never cut off.
+    """
     if urllib.parse.urlparse(url).scheme != "https":
         raise SystemExit(f"{url}: only https URLs are fetched")
     req = urllib.request.Request(url, headers={"User-Agent": "grippo-corpus-fetch"})
-    # The scheme check above is what this rule asks for.
-    resp = urllib.request.urlopen(req, timeout=300)  # nosemgrep
-    with resp as r:
-        return r.read()
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            # The scheme check above is what this rule asks for.
+            with urllib.request.urlopen(req, timeout=STALL_SECONDS) as r:  # nosemgrep
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if (e.code != 429 and e.code < 500) or attempt == ATTEMPTS:
+                raise OSError(f"HTTP {e.code} from {url} on attempt {attempt}") from e
+            why = f"HTTP {e.code}"
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == ATTEMPTS:
+                raise OSError(f"{e} on {url}, after {ATTEMPTS} attempts") from e
+            why = str(e) or type(e).__name__
+        wait = RETRY_WAIT_SECONDS * attempt
+        print(
+            f"retry {url}: attempt {attempt} failed ({why}), next in {wait}s",
+            file=sys.stderr,
+        )
+        time.sleep(wait)
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def own_intact(source: dict, row: dict) -> bool:
@@ -221,20 +251,28 @@ def own_intact(source: dict, row: dict) -> bool:
     return hashlib.sha256(data).hexdigest() == row["sha256"]
 
 
-def fetch(source: dict, row: dict, cache: Path) -> bytes:
+def cached(source: dict, row: dict, cache: Path) -> bytes | None:
+    """Return the kept upstream copy, if it still has the row's sha256."""
     raw = cache / source["id"] / "upstream" / row["path"]
-    if raw.is_file():
-        data = raw.read_bytes()
-    else:
-        data = download(url_of(source, row))
+    if not raw.is_file():
+        return None
+    data = raw.read_bytes()
+    return data if hashlib.sha256(data).hexdigest() == row["sha256"] else None
+
+
+def fetch(source: dict, row: dict, cache: Path) -> bytes:
+    data = cached(source, row, cache)
+    if data is not None:
+        return data
+    data = download(url_of(source, row))
     digest = hashlib.sha256(data).hexdigest()
     if digest != row["sha256"]:
         raise SystemExit(
             f"{source['id']}/{row['path']}: sha256 {digest}, manifest {row['sha256']}"
         )
-    if not raw.is_file():
-        raw.parent.mkdir(parents=True, exist_ok=True)
-        raw.write_bytes(data)
+    raw = cache / source["id"] / "upstream" / row["path"]
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_bytes(data)
     return data
 
 
@@ -270,13 +308,14 @@ def main() -> int:
                     failed += 1
                 continue
             dest = (CORPUS if committed else cache) / source["id"] / stored(row)
-            if not committed and dest.is_file():
-                continue
             try:
                 data = kept(fetch(source, row, cache), row)
             except (OSError, SystemExit) as e:
                 print(f"FAIL {source['id']}/{row['path']}: {e}", file=sys.stderr)
                 failed += 1
+                # A cached file the current row could not rebuild may be stale.
+                if not committed:
+                    dest.unlink(missing_ok=True)
                 continue
             if committed:
                 have = dest.read_bytes()
@@ -289,10 +328,14 @@ def main() -> int:
                     )
                     failed += 1
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
             if row.get("gzip"):
                 data = gzip.compress(data, compresslevel=9, mtime=0)
-            dest.write_bytes(data)
+            if dest.is_file() and dest.read_bytes() == data:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            part = dest.with_name(dest.name + ".part")
+            part.write_bytes(data)
+            part.replace(dest)
             print(f"fetched {source['id']}/{stored(row)}")
     return 1 if failed else 0
 
