@@ -2243,16 +2243,14 @@ mod xml_text {
                 doc
             };
             let out = got.unwrap_or_else(|| input.as_bytes().to_vec());
+            let texts = read_back(&out, path == "mounted");
             for needle in needles {
                 if memchr::memmem::find(&out, needle.as_bytes()).is_some() {
                     *kept
                         .entry(format!("{case} {path} kept {needle}"))
                         .or_default() += 1;
                 }
-                if read_back(&out, path == "mounted")
-                    .iter()
-                    .any(|text| text.contains(needle))
-                {
+                if texts.iter().any(|text| text.contains(needle)) {
                     *kept
                         .entry(format!("{case} {path} read back {needle}"))
                         .or_default() += 1;

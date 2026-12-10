@@ -1099,6 +1099,8 @@ const fn want_cel(outcome: Outcome) -> Option<bool> {
 /// than cel takes, a syntax error, unclosed brackets, which 0.4.0's debug
 /// builds overflowed from 6 deep on cel's parser, and malformed operator and
 /// member chains with no brackets, which cel's parser recurses through too.
+/// At the test profile's opt-level 1 this and the chain test below overflow
+/// when `on_stack` stops growing the stack, so neither takes a `by_hand_` name.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn deep_text_compiles_on_a_small_stack() {
@@ -1164,9 +1166,10 @@ fn deep_text_compiles_on_a_small_stack() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Bracket-free chains far past cel's depth compile on a 1 MiB thread: cel's
+/// Bracket-free chains far past cel's depth compile on a 64 KiB thread: cel's
 /// parser caps operand and ternary depth at 96 and runs `!` and `-` flat, and
-/// each `?` sizes the parser's stack as a bracket does.
+/// each `?` sizes the parser's stack as a bracket does. Without `on_stack` the
+/// chains overflow below 128 KiB at opt-level 1.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn long_chains_compile_on_a_small_stack() {
@@ -1187,7 +1190,7 @@ fn long_chains_compile_on_a_small_stack() {
     for (chain, plain, with_tail) in shapes {
         for (text, want) in [(chain.clone(), plain), (format!("{chain} x"), with_tail)] {
             let got = std::thread::Builder::new()
-                .stack_size(1 << 20)
+                .stack_size(64 << 10)
                 .spawn(move || {
                     let cel = Options::default().fallback(Fallback::Cel);
                     [
@@ -1254,7 +1257,8 @@ fn only_open_ternaries_add_levels() {
 
 /// `||`, `&&` and `==` chains of 10,000 terms compile and run on a 1 MiB
 /// thread, with and without the fallback: cel builds `||` and `&&` as a
-/// balanced tree and caps `==` at 96 operands.
+/// balanced tree and caps `==` at 96 operands. The tree stays shallow, so
+/// these compile without `on_stack` too: the guard tests are the two above.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn long_logic_chains_run_on_a_small_stack() {
