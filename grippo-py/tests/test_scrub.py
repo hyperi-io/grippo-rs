@@ -39,6 +39,8 @@ NARROWING = tomllib.loads(
     (FIXTURES / "narrowing_fixtures.toml").read_text(encoding="utf-8")
 )
 PII_EXPECTED = json.loads((FIXTURES / "pii_expected.json").read_text(encoding="utf-8"))
+# The checks a region turns on, in the order they run.
+REGIONAL = ["au-abn", "au-acn", "au-medicare", "au-tfn"]
 MASK = "[REDACTED]"
 FIELD_MASK = "[CREDENTIAL_FIELD_REDACTED]"
 SECRET = "FAKE-" + "credname" + "-" + "X" * 12
@@ -101,7 +103,7 @@ PII_ROWS = [
 def test_pii_samples_match_the_recorded_output(
     section: str, text: str, want: str
 ) -> None:
-    out, _ = grippo.Scrubber(layers=["pii"]).scrub_text(text)
+    out, _ = grippo.Scrubber(layers=["pii"], regions=["au"]).scrub_text(text)
     assert out == want
 
 
@@ -345,7 +347,7 @@ def test_known_rules_list_every_id_a_build_accepts() -> None:
         .splitlines()
     ]
     assert [[rule, layer] for rule, layer in known if rule != "phone"] == wire
-    assert [rule for rule, layer in known if layer == "pii"] == list(grippo.PII_RULES)
+    assert [rule for rule, layer in known if layer == "pii"] == [*grippo.PII_RULES, *REGIONAL]
     assert "phone" in grippo.PII_RULES
     assert {rule for rule, layer in wire if layer in ("field", "text")} == {
         grippo.FIELD_RULE
@@ -366,14 +368,14 @@ def test_a_scrubber_lists_the_rules_it_runs() -> None:
     known = grippo.known_rules()
     assert all(row in known for row in rules)
     assert len([rule for rule, layer in rules if layer == "secret"]) == 217
-    # What it doesn't run is what the build skipped.
+    # What it doesn't run is what the build skipped and the regions it wasn't given.
     not_run = {rule for rule, _ in known} - {rule for rule, _ in rules}
-    assert not_run == {name for name, _, _ in scrubber.skipped()}
+    assert not_run == {name for name, _, _ in scrubber.skipped()} | set(REGIONAL)
     assert {kind for _, kind, _ in scrubber.skipped()} == {"rule"}
     trimmed = grippo.Scrubber(config=EMAIL_RULE, without_rules=["email"])
     assert all(rule != "email" for rule, _ in trimmed.rules())
     pii = grippo.Scrubber(layers=["pii"]).rules()
-    assert pii == [row for row in known if row[1] == "pii"]
+    assert pii == [row for row in known if row[1] == "pii" and row[0] not in REGIONAL]
 
 
 PUBLIC_LINES = [
@@ -435,7 +437,7 @@ def test_rules_are_compiled_once_and_policies_over_them_are_cheap() -> None:
     assert len(rules) == len(rules.rules())
     assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 217
     compiled = dict(rules.rules())
-    assert {name for name, _, _ in rules.skipped()} == {
+    assert {name for name, _, _ in rules.skipped()} | set(REGIONAL) == {
         rule for rule, _ in grippo.known_rules() if rule not in compiled
     }
 

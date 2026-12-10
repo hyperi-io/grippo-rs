@@ -44,7 +44,7 @@ use crate::sub::kernel::kernel::pool::Guard;
 use regex_automata::util::captures::Captures;
 use thiserror::Error;
 
-pub use config::{AllowlistConfig, GITLEAKS, RuleConfig, RuleSpec};
+pub use config::{AllowlistConfig, GITLEAKS, PiiConfig, RuleConfig, RuleSpec};
 pub use logfp::{LogFp, UnknownLogFp};
 pub use policy::PolicyBuilder;
 pub use record::JsonBytes;
@@ -100,6 +100,14 @@ pub enum ScrubError {
         /// Each id and the list it was in, in the order the lists are read.
         unknown: Vec<UnknownRule>,
     },
+    /// A PII region no row names.
+    #[error("scrub: unknown PII region {region:?}, known: {known}")]
+    UnknownRegion {
+        /// The region as given.
+        region: String,
+        /// The regions there are, comma-separated.
+        known: String,
+    },
     /// A credential term with no letter or digit, which no name could spell.
     #[error("scrub: the credential term {term:?} has no letter or digit to match")]
     CredentialTerm {
@@ -117,6 +125,14 @@ pub enum ScrubError {
         asked: Layers,
         /// The layers the rules hold.
         compiled: Layers,
+    },
+    /// More PII checks than a build tells apart, as a region set can add.
+    #[error("scrub: {checks} PII checks, more than the {most} a build runs")]
+    TooManyPiiChecks {
+        /// The checks the build would run.
+        checks: usize,
+        /// The most it runs.
+        most: usize,
     },
     /// A built-in PII pattern didn't compile.
     #[error("scrub: a built-in PII pattern doesn't compile: {source}")]
@@ -313,8 +329,9 @@ pub fn rule_token(id: &str) -> String {
     RuleMeta::new(id, Layer::Secret).token.into()
 }
 
-/// The id of every PII check this build runs, in the order they run. `phone`
-/// is there only with `scrub-phone`.
+/// The id of every default PII check, in the order they run. `phone` is
+/// there only with `scrub-phone`. A region's checks run only once
+/// [`ScrubRulesBuilder::regions`] names it.
 pub const PII_RULES: &[&str] = &[
     "credit-card",
     "iban",
@@ -323,9 +340,13 @@ pub const PII_RULES: &[&str] = &[
     "phone",
 ];
 
+/// Every region [`ScrubRulesBuilder::regions`] and the config's
+/// `pii.regions` take, each adding its own PII checks.
+pub const PII_REGIONS: &[&str] = &["au"];
+
 /// Every rule id a build from `config` accepts, with its layer.
 ///
-/// The config's rules come first, then [`PII_RULES`], then [`FIELD_RULE`]
+/// The config's rules come first, then every PII check, a region's too, then [`FIELD_RULE`]
 /// under the field and text layers. It reads no regex, so a caller checks its
 /// ids against it without a build.
 pub fn known_rules(config: &RuleConfig) -> impl Iterator<Item = RuleId<'_>> {
@@ -333,8 +354,8 @@ pub fn known_rules(config: &RuleConfig) -> impl Iterator<Item = RuleId<'_>> {
         id: &r.id,
         layer: Layer::Secret,
     });
-    let pii = PII_RULES.iter().map(|&id| RuleId {
-        id,
+    let pii = pii::ROWS.iter().map(|row| RuleId {
+        id: row.id,
         layer: Layer::Pii,
     });
     let field = [Layer::Field, Layer::Text].into_iter().map(|layer| RuleId {
@@ -353,8 +374,8 @@ impl Layers {
     pub const SECRET: Self = Self(1);
     /// A credential field name redacts its whole value.
     pub const FIELD: Self = Self(2);
-    /// Card numbers, IBANs, emails and phone numbers, each
-    /// confirmed by its own check.
+    /// Card numbers, IBANs, emails, phone numbers and a region's national
+    /// ids, each confirmed by its own check.
     pub const PII: Self = Self(4);
     /// Credential pairs in free text: the value after `password=`,
     /// `Authorization:` and the like, URL passwords, bearer tokens, signed
@@ -2889,8 +2910,8 @@ pub(super) fn flag_name<'f>(
 /// The name a command-line switch gives the argument after it: `flag` less
 /// its [`FLAG_DASHES`], a letter then name characters only, then an optional
 /// `=` or `:`. A name of 4 letters or more that starts a credential term is
-/// that term, as PowerShell reads `-Passw` as `-Password`, unless it is a PII
-/// anchor word, so `--card` keeps the card checks. `None` for any other
+/// that term, as PowerShell reads `-Passw` as `-Password`, unless it holds a
+/// card word, so `--card` keeps the card checks. `None` for any other
 /// text, as `- reset password`, `-1` and `--` are, and for a switch holding
 /// its value after `=`.
 fn switch_name<'f>(credentials: &CredentialMatcher, flag: &'f str) -> Option<Cow<'f, str>> {
@@ -2905,7 +2926,7 @@ fn switch_name<'f>(credentials: &CredentialMatcher, flag: &'f str) -> Option<Cow
     }
     let term = credentials
         .parameter_term(name)
-        .filter(|_| pii::anchor_bits(name) == 0);
+        .filter(|_| !pii::names_card(name));
     Some(term.map_or(Cow::Borrowed(name), |term| Cow::Owned(term.to_owned())))
 }
 

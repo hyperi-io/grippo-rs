@@ -27,12 +27,33 @@ pub struct RuleConfig {
     pub allowlist: Option<AllowlistConfig>,
     /// The rules, in file order.
     pub rules: Vec<RuleSpec>,
+    /// grippo's `[pii]` table, which gitleaks doesn't read.
+    #[serde(skip_serializing_if = "PiiConfig::is_empty")]
+    pub pii: PiiConfig,
     #[serde(rename = "title", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     pub(crate) _title: IgnoredAny,
     #[serde(rename = "minVersion", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     pub(crate) _min_version: IgnoredAny,
+}
+
+/// The PII checks a config turns on beside the default ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct PiiConfig {
+    /// Regions whose PII checks run, such as `au`, as
+    /// [`super::ScrubRulesBuilder::regions`] takes them. An unknown one fails
+    /// the build.
+    pub regions: Vec<String>,
+}
+
+impl PiiConfig {
+    const fn is_empty(&self) -> bool {
+        self.regions.is_empty()
+    }
 }
 
 /// One rule.

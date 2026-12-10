@@ -223,5 +223,9 @@ zendesk-secret-key secret
 credit-card pii
 iban pii
 email pii
+au-abn pii
+au-acn pii
+au-medicare pii
+au-tfn pii
 credential-field field
 credential-field text
