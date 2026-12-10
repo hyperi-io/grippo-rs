@@ -181,8 +181,8 @@ mod parsers {
     #[test]
     fn kv_reads_real_lines() {
         use crate::format::kv::Kv;
-        check("kv", &Kv::default(), &["kv", "syslog", "mixed"]);
-        check("logfmt", &Kv::logfmt(), &["kv", "mixed"]);
+        check("kv", &Kv::default(), &["kv", "logfmt", "syslog", "mixed"]);
+        check("logfmt", &Kv::logfmt(), &["kv", "logfmt", "mixed"]);
     }
 
     /// A quoted value followed by a comma, not a separator, keeps its quotes

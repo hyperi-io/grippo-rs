@@ -1,0 +1,123 @@
+// Project:   grippo
+// File:      crates/grippo/examples/instr_csv.rs
+// Purpose:   CsvReader against the csv crate over the corpus CSV files
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! One iteration reads every corpus file tagged `csv` as its own stream, the
+//! first row a header, and sums the bytes of every value:
+//!
+//! - `grippo`: a `CsvReader` frames the file and writes each record's named
+//!   fields.
+//! - `csv`: the csv crate's `Reader`, `flexible` for the jagged files, one
+//!   `ByteRecord` reused.
+//!
+//! Before either arm runs, the two are held to the same values, record by
+//! record. Setup prints the records and value bytes each arm reads. Run
+//! `instr_csv grippo 2000` under `perf stat -e instructions:u`, or
+//! `scripts/bench_optimised.py --instructions instr_csv --features format-csv`.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "a workload that fails to build is a bench bug"
+)]
+
+#[path = "common/count.rs"]
+mod count;
+#[path = "common/instr.rs"]
+mod instr;
+
+use std::process::ExitCode;
+
+use count::{Collect, Count};
+use csv::{ByteRecord, ReaderBuilder};
+use grippo::format::csv::{CsvConfig, CsvReader};
+use grippo_testkit::corpus;
+use instr::{Arm, Iteration};
+
+fn bodies() -> Vec<Vec<u8>> {
+    corpus::files("csv").map(|(_, _, bytes)| bytes).collect()
+}
+
+/// A reader taking each stream's first row as its header.
+fn reader() -> CsvReader {
+    let mut config = CsvConfig::default();
+    config.header_row = true;
+    CsvReader::new(config).unwrap()
+}
+
+/// Records and value bytes over every body.
+fn grippo_pass(reader: &mut CsvReader, bodies: &[Vec<u8>]) -> (u64, u64) {
+    let (mut records, mut out) = (0, Count::default());
+    let mut frames = Vec::new();
+    for body in bodies {
+        reader.frame(body, &mut frames).unwrap();
+        reader.finish(&mut frames).unwrap();
+        for frame in &frames {
+            reader.parse(&frame.bytes, &mut out).unwrap();
+        }
+        records += frames.len() as u64;
+        frames.clear();
+    }
+    (records, out.0)
+}
+
+fn csv_pass(record: &mut ByteRecord, bodies: &[Vec<u8>]) -> (u64, u64) {
+    let (mut records, mut bytes) = (0, 0);
+    for body in bodies {
+        let mut reader = ReaderBuilder::new()
+            .flexible(true)
+            .from_reader(body.as_slice());
+        while reader.read_byte_record(record).unwrap() {
+            records += 1;
+            bytes += record.iter().map(|field| field.len() as u64).sum::<u64>();
+        }
+    }
+    (records, bytes)
+}
+
+/// Holds the two readers to the same values, record by record, before
+/// either arm is counted.
+fn same_records() {
+    let mut reader = reader();
+    let mut record = ByteRecord::new();
+    for body in bodies() {
+        let mut frames = Vec::new();
+        reader.frame(&body, &mut frames).unwrap();
+        reader.finish(&mut frames).unwrap();
+        let mut theirs = ReaderBuilder::new()
+            .flexible(true)
+            .from_reader(body.as_slice());
+        for frame in &frames {
+            let mut ours = Collect::default();
+            reader.parse(&frame.bytes, &mut ours).unwrap();
+            assert!(theirs.read_byte_record(&mut record).unwrap());
+            let values: Vec<&[u8]> = ours.0.iter().map(|(_, v)| v.as_slice()).collect();
+            assert_eq!(values, record.iter().collect::<Vec<_>>());
+        }
+        assert!(!theirs.read_byte_record(&mut record).unwrap());
+    }
+}
+
+fn main() -> ExitCode {
+    same_records();
+    let arms = vec![
+        Arm::new("grippo", || {
+            let bodies = bodies();
+            let mut reader = reader();
+            eprintln!("grippo reads {:?}", grippo_pass(&mut reader, &bodies));
+            let iteration: Iteration = Box::new(move |_| grippo_pass(&mut reader, &bodies).1);
+            iteration
+        }),
+        Arm::new("csv", || {
+            let bodies = bodies();
+            let mut record = ByteRecord::new();
+            eprintln!("csv reads {:?}", csv_pass(&mut record, &bodies));
+            let iteration: Iteration = Box::new(move |_| csv_pass(&mut record, &bodies).1);
+            iteration
+        }),
+    ];
+    instr::run("instr_csv", &arms)
+}

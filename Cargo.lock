@@ -827,6 +827,7 @@ dependencies = [
  "chrono-tz",
  "configparser",
  "criterion",
+ "csv",
  "csv-core",
  "encoding_rs",
  "fancy-regex",

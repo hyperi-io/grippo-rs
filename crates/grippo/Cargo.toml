@@ -249,6 +249,8 @@ glob03 = { workspace = true }
 grok_crate = { workspace = true }
 # The reader the CSV lenient tests compare against, in the lockfile through other crates.
 csv-core = { workspace = true }
+# The CSV reader a developer would use, which instr_csv compares against.
+csv = { workspace = true }
 # The user agent reader the ua tests and bench compare against.
 ua-parser = { workspace = true }
 # Reads uap-core's YAML files for the ua tests and bench.
@@ -325,6 +327,14 @@ required-features = ["strmatch"]
 [[example]]
 name = "instr_grok_list"
 required-features = ["grok"]
+
+[[example]]
+name = "instr_csv"
+required-features = ["format-csv"]
+
+[[example]]
+name = "instr_logfmt"
+required-features = ["format-kv"]
 
 [[example]]
 name = "instr_ua"

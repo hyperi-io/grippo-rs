@@ -17691,3 +17691,56 @@ sha256 = "377f8cba5db95a453a3ee8bd19f493efafc23724541482a4da99da28ee4665f9"
 tags = ["json"]
 unit = "line"
 keep = "extract lines grep /user:"
+
+[[source]]
+id = "logalize"
+name = "logalize test logs"
+url = "https://github.com/deponian/logalize"
+ref = "20ad220b38071079ee3de7279f02eb165701fd9f"
+licence = "MIT"
+licence_read = "LICENSE"
+licence_file = "LICENSES/logalize-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The five testlogs/ files written as logfmt, copied unchanged."
+
+[[source.file]]
+path = "testlogs/argocd-server.log"
+sha256 = "af8a875410e7f12500814ee35345ffdd2470142c14175f648bb0baee0cb52b51"
+tags = ["logfmt"]
+format = "kv"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "testlogs/grafana.log"
+sha256 = "3d65ed3c2ef2b0fa1bf352148e8473b18d56aed02588282ea336cf2d5b0f4db5"
+tags = ["logfmt"]
+format = "kv"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "testlogs/loki.log"
+sha256 = "70c880813546d3a01a74b9e4d58e0c02acf9e83468a08e13c71dba0b10f502b8"
+tags = ["logfmt"]
+format = "kv"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "testlogs/prometheus.log"
+sha256 = "8f70a29345d588cccd4c4e5765428e019a66e21d25cbbad77b2be829e129fa8d"
+tags = ["logfmt"]
+format = "kv"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "testlogs/promtail.log"
+sha256 = "0b7eb832eb76b6665992549569b75e1051f015a873411dfcd6540fa55a9dfb72"
+tags = ["logfmt"]
+format = "kv"
+unit = "line"
+keep = "all"
