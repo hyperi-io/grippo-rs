@@ -8171,6 +8171,1435 @@ unit = "file"
 keep = "all"
 
 [[source]]
+id = "otel-log-goldens"
+name = "OpenTelemetry Collector Contrib expected log output"
+url = "https://github.com/open-telemetry/opentelemetry-collector-contrib"
+ref = "950ebae4ef55a5e3606f0218e1656161fda3c485"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/opentelemetry-collector-contrib-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The OTLP log YAML that the components' tests expect, copied unchanged."
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_digest_empty_expected.yaml"
+sha256 = "c416289760fe739e24d0b238b7eeed27b8a610236e11cdd35d173d40cb41247d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_digest_expected.yaml"
+sha256 = "7a1d897055918aef4ee7ca135d1116d06f1deb0893b3d671be1985af968d7785"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_log_cw_expected.yaml"
+sha256 = "491b7ec3d45a0cd629e4b78b346c424eebe844524d4e7415c461be9d1bc02e6e"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_log_cw_reordered_expected.yaml"
+sha256 = "7dc28f4f6bb7a4250763319f1e35649da1fc20d7018fd8a3bde537efa832067a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_log_empty_expected.yaml"
+sha256 = "8be81ddc57b48fc045d4f7865aedb966d5192d70ac54e3b1310c03d94987ae1e"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_log_expected.yaml"
+sha256 = "eeb2421ab38b803807b52b2512529126441d88ad4eb0356ef5a39eee6574ace0"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_log_expected_with_uid_feature.yaml"
+sha256 = "7c6d3c4f5e3d24338e6ffddb6e918f04f1e2ec8b09f0634adae4f964333cbc72"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/cloudtraillog/testdata/cloudtrail_log_null_resource_expected.yaml"
+sha256 = "f65a66a7c2f1b9bd75c69674d94cc1b5b312c107cfd50830775a79f66a2c3130"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/elb-access-log/testdata/alb_al_valid_logs_expected.yaml"
+sha256 = "9e8b77153d8a45171954e040be4dab325b9e34732dbdba894ccc40f2b47c0b74"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/elb-access-log/testdata/clb_al_valid_logs_expected.yaml"
+sha256 = "d77e83299617c84fe03084db6cc320b8e7c8923672bf7ad6cc84c93116470bde"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/elb-access-log/testdata/nlb_al_valid_logs_expected.yaml"
+sha256 = "8febbbce54b96076d621456cc18ef782c8879c43c420a04e8ebbc407bf0dc7e7"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/elb-access-log/testdata/stream/alb_al_valid_logs_expected_1.yaml"
+sha256 = "724cd05b49be0a50d893045f0ff77320e17868611a7be35667dae3c1ccf9cfa4"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/elb-access-log/testdata/stream/alb_al_valid_logs_expected_2.yaml"
+sha256 = "b1b5be73720cc71725be6746d71f444220158c43b30db16a54e91ef3b809172f"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/elb-access-log/testdata/stream/alb_al_valid_logs_expected_3.yaml"
+sha256 = "3014d9d7a8f69d7eb42b31e2405f8d9b35d19ad2cd99386442d639ea2bfcbaf6"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/network-firewall-log/testdata/alert_log_expected.yaml"
+sha256 = "d13deb8a91a199b35497d7503f72f5c2152f6490a0bbcd3e0e3dda280ec5f4dc"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/network-firewall-log/testdata/alert_with_metadata_log_expected.yaml"
+sha256 = "9fc42ca747278211487d6b0b210e867ea8fd0f0f57144bff4f3c74613d416586"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/network-firewall-log/testdata/flow_log_expected.yaml"
+sha256 = "a378da4a4595512306b0faf343799ef1fcbb3519346ad1f03893c60fd778c837"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/network-firewall-log/testdata/http_log_expected.yaml"
+sha256 = "1cc24cf9d7c0e48235ee55af277045213f157337e43122291d7629dd481a9f32"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/network-firewall-log/testdata/tls_log_expected.yaml"
+sha256 = "2c6af86e28b983aaef7124874c5f22e6d77e96cf63c64228960f4b2e3fff6230"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/network-firewall-log/testdata/tls_with_revocation_log_expected.yaml"
+sha256 = "10decca85c34346e6ab8a04d196d57014dc870a7df82e31a2621206a2ad9bf58"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/s3-access-log/testdata/too_many_values_expected.yaml"
+sha256 = "a05a476f79d435679cd9f87e20f07a911269559bcbe2e7258b5e1ca283ad3a09"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/s3-access-log/testdata/unknown_request_uri_expected.yaml"
+sha256 = "c0bb87359c6a5ab5dd2fe7e68caa663b569ee91dedcf5977e46b0794b1a8ac70"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/s3-access-log/testdata/valid_s3_access_log_expected.yaml"
+sha256 = "a05a476f79d435679cd9f87e20f07a911269559bcbe2e7258b5e1ca283ad3a09"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/extracted_fields_account_id_expected.yaml"
+sha256 = "2889b078c1b44ca193ee9f54cbdc1689baed9eaae6f4bbb6501002af03d5848c"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/extracted_fields_both_expected.yaml"
+sha256 = "ab6e1cf01e06b9d9f1b4be667a4468ebeaff1d6d8c540a118e2f54a21e40cece"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/multiple_json_objects_expected.yaml"
+sha256 = "36103b67fb2209b0d1409ca25f17d51aca3310006860a03b0d221d6406b5888b"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/two_records_different_extracted_fields_expected.yaml"
+sha256 = "ac5d90365c4f43e3e2e35fc8dc52b9555ff0058510fe0efb9db6c68489390868"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/two_records_same_extracted_fields_expected.yaml"
+sha256 = "b83cb945a8b3080baff374e0de56b17b8bc437af512bdae9d9105d5f9b01f946"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/valid_cloudwatch_log_control_expected.yaml"
+sha256 = "c4e040ae066b84996df58dcd9874d0c2ed47e2efc7603ac13268e56d5ac19c6f"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/subscription-filter/testdata/valid_cloudwatch_log_expected.yaml"
+sha256 = "d4949e995d8e5645663e5df9b2f6ecb4733853ffebef009cff8e66da42fd48cc"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_flow_log_parquet_expected.yaml"
+sha256 = "0e3856af03f10c56d5c3828ccaf0dd2e7e01b2e085d6ec48212a93d2e2831b29"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_tgw_flow_cw_expected.yaml"
+sha256 = "d759c3e7240f0154d619253812237ffff0ac5e236ea5146cb740446ca43f7d0b"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_tgw_flow_log_expected.yaml"
+sha256 = "31d726690957f60e833b71afb10fd7249b94afdca236e8aa6e97119994b0cc76"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_vpc_flow_cw_custom_expected.yaml"
+sha256 = "e6561d31df9192436a6da2e3b4287d18832051c2bbd6e318033f9df880c106f3"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_vpc_flow_cw_expected.yaml"
+sha256 = "ec46648db3d9f0fc87bb2483ff42bf1e39024bf5309e01ed50964ad54a934c14"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_vpc_flow_log_ecs_expected.yaml"
+sha256 = "af434a249595c5b44cc8abe20fc62896bd80f4bcb083cde3f9c1b8ec5cc191cc"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_vpc_flow_log_expected_multi.yaml"
+sha256 = "20dc6848d3faba3cf4e5d78c3e292f38770d3605fed8750bfb627920a981bb31"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_vpc_flow_log_expected_multi_iso8601.yaml"
+sha256 = "90828c4ca9f8440487cdf2b94f79b6dad079ab006ef02f727a6393303deb9caa"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/vpc-flow-log/testdata/valid_vpc_flow_log_single_expected.yaml"
+sha256 = "f870be366ec1c94d0d19ef95f53b0cdacd209a25e5fdc15d371fd386cd66f3f5"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/awslogsencodingextension/internal/unmarshaler/waf/testdata/valid_log_expected.yaml"
+sha256 = "ef363984fb62ecf0382415204bd4fee432e71108e8074505fb15f25d4abc2411"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/administrative-log_expected.yaml"
+sha256 = "0b1bfe4411c90d0ba3f815c50102312d61f32f6cad610e4f87c0685649a03af7"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/alert-log_expected.yaml"
+sha256 = "d80c71e2bd9e55b35be03a48001fd766d4c473b43d6f9431cf9305b88aa1bd42"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/autoscale-log_expected.yaml"
+sha256 = "800b5d2f5f42f4b2b8046eb7027464915f8c7aec8b69061626558cd090ba13ce"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/pim-log_expected.yaml"
+sha256 = "3d4ebbec72a3484a8c80898140dcc391907efe0f2bc2e79489c7dc0f86ea3522"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/policy-log_expected.yaml"
+sha256 = "56951188dd837f605053e70ab2a4a7ba63e4d8fc44dce1ebc562c354d1f2cfc0"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/recommendation-log_expected.yaml"
+sha256 = "c060d44f831e7edfda7afc2b2b78feaf1be44580905f0a94d72807b046a463b5"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/resourcehealth-log_expected.yaml"
+sha256 = "9795d276ba2c844a20fa8d9ea09433cd8f62daf7bb45833f4fdcc9d8092e1744"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/security-log_expected.yaml"
+sha256 = "b74025648990239c2ad65873804b8955ad06dde45daae20a802169e081d08df0"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/activitylogs/servicehealth-log_expected.yaml"
+sha256 = "93dafdc5d0ddd7c5a8b0060ef42995e4f0d261b2c7d93ba45f90e4efb59c7ca1"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/agw/access-log_expected.yaml"
+sha256 = "adafdfd5f9ff7b48035abfd38da205996d176b7650345ef51ef73c98f8663aca"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/agw/firewall-log_expected.yaml"
+sha256 = "4a5b6f5b47f7cf22a2ed4ae35cdce796a295e248e721660477ecb9648936094a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/agw/performance-log_expected.yaml"
+sha256 = "354f89d4c3ec178241e1ba1edb811df81b4196ad234c09dc0fd21e51e2356939"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/app-log_expected.yaml"
+sha256 = "8ca2fde693cf438e3c20414eaa4045e5f84846c44e60527202d2fc2f3c94c863"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/audit-log_expected.yaml"
+sha256 = "4d4835f3dc7846442e30c9af3da5d6385581dc4f309115c9863ba8d0b685ccb2"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/authentication-log_expected.yaml"
+sha256 = "9977beec978cb879b79342371ea0e6dc6ccd8378eaedd758fe6339a183303546"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/console-log_expected.yaml"
+sha256 = "398665498349de83c27395d880dba216b519edc1a6ae58daa5dd60299f93ab75"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/file-audit-log_expected.yaml"
+sha256 = "ac740f6f403647dbcbf7da5e8cd7b27e7d9809a99454338c7b6a2a91da5fa4e2"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/http-log-string-properties_expected.yaml"
+sha256 = "03d9573dfd7e068f7d8e2ee6384b0531765f8e296626c2c1c2a790fa38e21fc5"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/http-log_expected.yaml"
+sha256 = "f57d8dc6ad5e49c87bd6f5efb8361ad0d66f46fd3ed92fedee49a85360898c70"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/ipsec-audit-log_expected.yaml"
+sha256 = "82c51ba0b930325cd1ed019c33c7d65a132c514e6e58f2cd654cf21bbe1247a6"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/appservice/platform-log_expected.yaml"
+sha256 = "f738a134c51270ff80eea7b7651816604e29997d4f49b848e9c35247bade04a9"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/azurecdn/access-log_expected.yaml"
+sha256 = "ca3b9dbdc01320f1955f6ce3c033eba644d390874af125b825631e0050174d76"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/datafactory/activity-runs-log_expected.yaml"
+sha256 = "22bbc99cb3bd5efd7ffe67ce42095fcfcfc091c1ccc8e2e84e2bf177da4d222d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/datafactory/pipeline-runs-log_expected.yaml"
+sha256 = "30d16f1926492f6e0bc7207c4a05ad0a8c74ded7259c6fb1226fd3a8a78ee794"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/datafactory/trigger-runs-log_expected.yaml"
+sha256 = "dd757bf5f869ad3aa95f853365ba8c09e855495eb53d9b1e6ee90d11c62330a3"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/frontdoor/access-log_expected.yaml"
+sha256 = "39e83ee2a05adca54627e09eba7b5424e58e61fbe750db39b35dd06924bb4749"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/frontdoor/health-probe-log_expected.yaml"
+sha256 = "42de24c9313043b9548d8fb0363552c933ecc1165de428d4bcd593272e9e8750"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/frontdoor/web-application-firewall-log_expected.yaml"
+sha256 = "4ee17ca0e990f9277467d6a56c47d28ed137e8868e18124e5e0d9f5f091b8646"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/functionapp/function-app-log-string-properties_expected.yaml"
+sha256 = "71df23b8b72f2aaefefdb1ccc266d609174d2ffcf24bb15697d9ddacaca2d467"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/functionapp/function-app-log_expected.yaml"
+sha256 = "541e9f29560206fda9a4a14be15ad77b56c277382ac03c06817a18e698015135"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/general/maximum_expected.yaml"
+sha256 = "c0dd997fb2d51ec49cb1b1f3e247d9edfc08f4feaa3d8831f56d2d8ee4cb2d6d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/general/minimum-2_expected.yaml"
+sha256 = "a412ef6a1ff08062aa683314a6b4ef559440cdbdd2613d59f9cc632472b2fe2d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/general/minimum_expected.yaml"
+sha256 = "bba0c5ac6d07f6c300f410a73bff2ec477036d557ff69d404964887428381066"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/messaging/application-metrics-log_expected.yaml"
+sha256 = "40e3367a3cc2502edfb346abbae12a6ed28755dfd4098d344257727959d93e55"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/messaging/diagnostic-error-log_expected.yaml"
+sha256 = "351e2234862c6f9f9a94c75f07eec12feca85ab54714ba1f3942a47ad728f4ff"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/messaging/operation-log_expected.yaml"
+sha256 = "201dd42213f7febb05d3568e141d71b490f771e415a131c23b37f51a8b787820"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/messaging/runtime-audit-log_expected.yaml"
+sha256 = "e3fa475b33bf794b4b65418cee5941537fa42eecf1a77b7ffed2089833ccc109"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/messaging/vnet-filter-log_expected.yaml"
+sha256 = "8b22d4e035ae2797bee28a43170cb1a74da824eeee991bb7c4a787b8505f916f"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/storage/storage-read-log_expected.yaml"
+sha256 = "e96a89d192406155da5d69195d198c1e163b3bf9eb43ebdeaa0296368cceea83"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/apploadbalancer/global_external_application_load_balancer_expected.yaml"
+sha256 = "c07e236a3e060d8b744caa0794e815fa560af56d16db75707bd630684b482150"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/apploadbalancer/regional_external_application_load_balancer_expected.yaml"
+sha256 = "54ac11f7bc5f3637f287628aa23083f6907530aac69c7f762e7a7a7cb2174258"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/armorlog/enforced_edge_security_policy_expected.yaml"
+sha256 = "ab1b85dc5450cd51d532fedf1d8ae6ac10b0df254a5c539126bc1afd159be55e"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/armorlog/enforced_security_policy_expected.yaml"
+sha256 = "2f27e405e28d83bc3f1bdb5466c9782c932c20ac2a4d212aba77be4197257072"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/armorlog/two_security_policies_expected.yaml"
+sha256 = "42c3c0d697adad809ab0f9299bf4641d4e2724096a4c3eaba3c37fbad96622d2"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/auditlog/activity_expected.yaml"
+sha256 = "28584eba514f51c08920689ad2d75ccb6f78fbead514919d7c2cd03c4e40875a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/auditlog/data_access_expected.yaml"
+sha256 = "c8b3a7667a31325ab64bffb4545603df1019894ece5cbe9db0dfccd255e96948"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/auditlog/policy_expected.yaml"
+sha256 = "e8dc724c7b79f8d6da1eac4907437a37263c3141a1af08a06776432f6d6c397d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/auditlog/system_event_expected.yaml"
+sha256 = "0ddeaa413dfbac330a8eef569ee8ddedcee931c712f2828bdaa90a163a629c37"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/auditlog/system_event_no_service_name_expected.yaml"
+sha256 = "418b0a4e0fe30423cfb8d2a9bc412ba04d9336e366f1552697277756e784ed07"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/dnslog/dns_query_no_domain_error_expected.yaml"
+sha256 = "56519150c0bf57860bf95f8fdc9bbc4d5b29dc6219a5d17cf6a78012cc8f60fc"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/dnslog/dns_query_no_error_expected.yaml"
+sha256 = "e6185f8135f525bd49987b0111788b9767cc6fda31f11a85a0516afb249b144a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/log_entry_expected.yaml"
+sha256 = "13dc9664bc72d1f32aaadd25af330b12fefe8ca040dc2b3eba369ef1fcd0fc96"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/passthroughnlb/passthroughnlb-external_expected.yaml"
+sha256 = "c701c6c625c27b6fa7b842e2a705663977b90a520d95a88bd16ad75a755c56d0"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/passthroughnlb/passthroughnlb-internal_expected.yaml"
+sha256 = "3505b5cb4afa3608f43d997c07cacb38295f74ae32d37b5bcaa00e6ebc6a1dfb"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/proto_payload/as_json_expected.yaml"
+sha256 = "c8a3ff163281e2c6fd36a0370c5b795b7f9a7b64d7041dc185e35e0e16290f92"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/proto_payload/as_protofobuf_expected.yaml"
+sha256 = "10b85ef0e002344830089f429cc0e6e3db08dc09e7f8947c498d5f3852fdf9ad"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/proto_payload/as_text_expected.yaml"
+sha256 = "71295b6b04d7432cd34a40a76c5c0c79235717a8db8b67a30fb442047936136f"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/proxynlb/proxynlb-basic_expected.yaml"
+sha256 = "d4d26df806e91b5b22d82971356bdf101a4d57f96de38d09b606d868c1c9945c"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/proxynlb/proxynlb-different-bytes_expected.yaml"
+sha256 = "8d73e8f023ed6a4a3e48a54592e0b4ad58bb360c6c5af0847ed6d608ca4a7be4"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-0-bytes-sent_expected.yaml"
+sha256 = "b181955382efe4d2dcc481b461e1499a80d03ad0ea85dc7a89a7b465f02adb50"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-19kb-sent_expected.yaml"
+sha256 = "1730809bb900ff5f0302fed9a61be148df2eac3aa79fdf6e149c7621acb3c41c"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-800-bytes-sent_expected.yaml"
+sha256 = "c70b073afc84ea5aaa3c42ec93a388b1898787bcb6c61aa8421e0f6d55abc347"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-from-computeengine_expected.yaml"
+sha256 = "acc8a2ae881a2f7c60f4bc7146839d95b1a757210113c4452cbf6b9033c57c53"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-google-service_expected.yaml"
+sha256 = "e27b293434683cc0bf487bc0e3269c0d9f4f8489d13a15bfa7e0e2f2333b5028"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-managed-instance_expected.yaml"
+sha256 = "ab5e6250b248b415e786cf48afadb0fe0cba14104babcd377de80d7fc76d802d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-w-dest-vpc_expected.yaml"
+sha256 = "dc2c5234734a1c2a9b630ec0decad3308f3260cc9745537a3083f2e400ab9f10"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "extension/encoding/googlecloudlogentryencodingextension/testdata/vpc-flow-log/vpc-flow-log-w-internet-routing-details_expected.yaml"
+sha256 = "35094b1458982be44cb9d756de7e3335474a0db6fde74aa14ba5d410d211dbeb"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/golden/testdata/logs-roundtrip/expected.yaml"
+sha256 = "4949c4191ac8de96a491e2cfe6e400276a057b56273be32e8b48311aa60a4c7b"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/equal/expected.yaml"
+sha256 = "8af6d135cc5ba4373d8cbba0f1893389cbdda16d17122e2594219a8855f82763"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/ignore-log-record-attribute-value/expected.yaml"
+sha256 = "44af35d03a4acbb25b69e1672ba0c110cec11c23e607d99e1a65a59cffabad3f"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/ignore-observed-timestamp/expected.yaml"
+sha256 = "de375f20314f00c4a27fc1a58f91690710046019437853debeec2e7ea2c44423"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/ignore-resource-order/expected.yaml"
+sha256 = "2ca9af7dfe209c30ac006dfb6a56cd3557f69b09588015db3fc258123584c4b8"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/ignore-scope-version/expected.yaml"
+sha256 = "de375f20314f00c4a27fc1a58f91690710046019437853debeec2e7ea2c44423"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/ignore-timestamp/expected.yaml"
+sha256 = "f37df7c74c6a36371104864430c3c546995f461cfadb6eb31b300ae05fe5a698"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-attributes-mismatch/expected.yaml"
+sha256 = "0bd343ee89d606ce1c85ffbea8e2cc0f1518cbde363a5dcbd852335bd70f99c0"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-body-mismatch/expected.yaml"
+sha256 = "348ee26cf535aa6b1886eec7e8a69dc45e208e56e8b833039d351c373e4792de"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-droppedattributescount-mismatch/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-flag-mismatch/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-missing/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-observedtimestamp-mismatch/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-severitynumber-mismatch/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-severitytext-mismatch/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-spanid-mismatch/expected.yaml"
+sha256 = "e1db7dcac5a0cb05545da1c7fb9c11edd1ce74b8b37e6569dbf47ab6e282f071"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-timestamp-mismatch/expected.yaml"
+sha256 = "f92b157163715d800c4976a390c4de1753fea1b2a7199f8b9728c901ce98aa99"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/logrecords-traceid-mismatch/expected.yaml"
+sha256 = "1341667411ae76911e54e1c40274632ae67d0db557c3dac9e2acaccd0497d835"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/missing/expected.yaml"
+sha256 = "882d4abc50707cdb3431fd5d2e17d6e6d2cf484c95437cca619fd44d189c802d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/resource-attributes-mismatch/expected.yaml"
+sha256 = "882d4abc50707cdb3431fd5d2e17d6e6d2cf484c95437cca619fd44d189c802d"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/scope-extra/expected.yaml"
+sha256 = "7d8973eccc3c1de761f07d94fac14e156c00223322cd9cab3d5a2a1db3924e77"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/scope-missing/expected.yaml"
+sha256 = "45391f972acaf196bace3917ba64e648f6c3e360999cb580b105acd1e18083aa"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/scope-name-mismatch/expected.yaml"
+sha256 = "7d8973eccc3c1de761f07d94fac14e156c00223322cd9cab3d5a2a1db3924e77"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/scope-version-mismatch/expected.yaml"
+sha256 = "7d8973eccc3c1de761f07d94fac14e156c00223322cd9cab3d5a2a1db3924e77"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/pdatatest/plogtest/testdata/sort-unordered-log-slice/expected.yaml"
+sha256 = "26aad9b5c7850d1dda359773886d506d9706db7ff86652197daffa7f5aa15428"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/administrative/valid_1_expected.yaml"
+sha256 = "c4452fe8902dd9332ea3d2b48f82bdc8f6c8876e781cb82e831ae62df68a9595"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/alert/valid_1_expected.yaml"
+sha256 = "f1629ef9805a2dcfbef8418a87f66dbfa4ec0c5c1711d666fced699db9e46ecf"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/alert/valid_2_expected.yaml"
+sha256 = "3008c004b51ec601de9664f3710c8c530613b0f737c27dabe6d3efeed53e9a60"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_applogs_dup_expected.yaml"
+sha256 = "563467968c4d7183f7ac0e7093a8e638b6052abfd51c8fd4d3d32f346e25e563"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_applogs_expected.yaml"
+sha256 = "44e01e5ebe80f3c575f10ec7b6f04ec4c454b4dc506bd8f3526fa0bfafc3ac40"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_applogs_v0_expected.yaml"
+sha256 = "08ffaa940c60754794de230524173f43be17dd0a500c5e58d90e74f671af6118"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_auditlogs_expected.yaml"
+sha256 = "df4a929d27e86dd3dd6b08c05360cc4fb1a07e462466c06d442c44a488ad398a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_consolelogs_expected.yaml"
+sha256 = "61a9c6b48fe8dffe25dcd3908a6df24b629d3b84935f1eb36bee634032cc1122"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_httplogs_expected.yaml"
+sha256 = "c41184f801a22f3eb9b5b2a63c6386e9637514c57b034661d2f8eaced53ab8c5"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_ipsecauditlogs_expected.yaml"
+sha256 = "cd996ed99d0e871c613751988954e94329bf228db1b15870b825b8f25048850a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/appservicelog/appservice_platformlogs_expected.yaml"
+sha256 = "5046e7113d28e814af9e090cb5a6d59ca9689ef23913ea4c52dcac07b839b536"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/autoscale/valid_1_expected.yaml"
+sha256 = "d7396232ee2d24b1e73110b93444c0594fa243de3a8d2b74416f06b9992dd404"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/azurevnetflowlog/valid_1_expected.yaml"
+sha256 = "78623536c4a6512a9af4421162f1c68804daf63b6b00d72af5356f43709f037e"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cdnaccesslog/valid_1_expected.yaml"
+sha256 = "6d8d316758bb106b2dacc2b2bafb96e20dbbbbd645b90ff83bc58736a33f930b"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cdnaccesslog/valid_2_expected.yaml"
+sha256 = "41591097935f1dc615a9f77a27e2eb472ef34dd29d5f3d1101c7672e5e379738"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cdnaccesslog/valid_3_expected.yaml"
+sha256 = "cc0372db908ee0cd25b736e039fe65caa3e3277935df0d04116fa577b992f802"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/bad_level_expected.yaml"
+sha256 = "43bdc951b99cb06d06b7492baa7be79c3a700c5e83bfcc56a5eb5c9d75ad3db7"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/bad_time_expected.yaml"
+sha256 = "a3e96592041627450aca74c404c7da9e0285bdc8af3532bc3c611af2ea33a8f5"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/identity_as_object_expected.yaml"
+sha256 = "7590bd42e1600c23cf20e7eca2f3079339861589b67404d6aeeeb4c0f11c98f7"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/identity_as_string_expected.yaml"
+sha256 = "da962580dd570b3596c10f1e3147da0bedde7fb0c05f2054f0bb81d3578ed6b8"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/maximum_expected.yaml"
+sha256 = "4ec929b614aa1d69984460f61bbcd4028b2aa807d88e5bbd07c0713f495d18d6"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/minimum-2_expected.yaml"
+sha256 = "ce870f69e8b0328f8cff4ab8a66e6656b4d1d7e40bc830c286142272eaa39b1a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/cornercases/minimum_expected.yaml"
+sha256 = "8c4b606a93ea509aa0856dfaaac1b2c00c1acd5499d5758919baf139459693a8"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/frontdooraccesslog/valid_1_expected.yaml"
+sha256 = "32f7801c7b1ce975fcda016eeb0e11b4e8e67153541c57bafddad904ce6c9381"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/frontdoorhealthprobelog/valid_1_expected.yaml"
+sha256 = "1bb74d12e921d3dc35dd95862a9e7282025ad5704b47aad61cc3a8abdbacbc05"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/frontdoorwebapplicationfirewalllog/valid_1_expected.yaml"
+sha256 = "b40c83bd19babc090dfeaa90d870272ec15c304655a1b4d813f97dbebaf1f02c"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/policy/valid_1_expected.yaml"
+sha256 = "dc4ef00200a33bc99364c1654c1a39892526b462755adca8d3d2de8d3d6c84e2"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/recommendation/valid_1_expected.yaml"
+sha256 = "8c7dbbe744ad941c53cdbb03539336c9376e7efe84e4435ba4f59f48151dd340"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/resourcehealth/valid_1_expected.yaml"
+sha256 = "2b529c554ef5a14e8ad60842f298eb206dda0b4fc507460ef38c282a4faf182a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/security/valid_1_expected.yaml"
+sha256 = "4ba766b5714cd4fc1daf11d3075251f3da0063e78709b681c0f7a2ec7a81ce57"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "pkg/translator/azurelogs/testdata/servicehealth/valid_1_expected.yaml"
+sha256 = "7226a28342d400e46af50d2e4446c032705fdc8dfb12f6afa181dcc37f4b878a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/basicLogs.yaml"
+sha256 = "baa45d5aa26bc39a717dec4ebe69688950cc436dc95ed5a75320a8a76084866c"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/conditionConsumedLogs.yaml"
+sha256 = "deced06d5e5a6feb157c8594db1a84bfba746c0c843c2e32005e563371145428"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/conditionDedupedLogs.yaml"
+sha256 = "7f0ed66293a2feb99b0549a199cdf0b96020c3ec8dc5c811b45ebfe70a0870bf"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/includeFieldsLogs.yaml"
+sha256 = "751f9fec2b90bbc7a83bc1c34cb090f13c58176e07186ae8658b382df9776e90"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/multipleConditionsConsumedLogs.yaml"
+sha256 = "b36ee42b497d9cc3f4dc0a6fe0d4bda573ffa30fea64e68b9c013b35b9abf850"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/multipleConditionsDedupedLogs.yaml"
+sha256 = "ab44f0363441d8dbd3d324f1d59c67865b323a434789e7a2b588599dff81cf33"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/timestampModeAggregatedLogs.yaml"
+sha256 = "9843c533823448b3edb7a7c168da1c6c1dfd434f3e7208235de0682350cbce96"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/logdedupprocessor/testdata/expected/timestampModePreservedLogs.yaml"
+sha256 = "aefdc24f8deb033dd654b480b780c3bd090604fc7b94c55aab90bde602510448"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/transformprocessor/testdata/logs/expected-with-flatten.yaml"
+sha256 = "a4173b5fc6bdf60c3d7203154a8239d8c8828cb61f7c2b4c28e8ce16e5c0e887"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "processor/transformprocessor/testdata/logs/expected-without-flatten.yaml"
+sha256 = "0e9b03efaa50d01836f79d1146706c48a965373d05fc28d65838347abf7bf041"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "receiver/awslambdareceiver/testdata/cloudwatch_log_expected_custom.yaml"
+sha256 = "4bdc4427a979eb64db3f44e6b548ecd7d06b1cac551136cd36034de3be947ef1"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "receiver/awslambdareceiver/testdata/cloudwatch_log_expected_default.yaml"
+sha256 = "2c7fc2215d599b79363cf36b16c8c57dc96e7d7aa16684df33062b980e523f2f"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "receiver/awslambdareceiver/testdata/s3_log_expected_gzip.yaml"
+sha256 = "7793ae5d4f3c98d3b3e681a262b5da9c48d5fa949b38bf15904150c3148abdd9"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "receiver/awslambdareceiver/testdata/s3_log_expected_string.yaml"
+sha256 = "7919b58cac1abc703d56b18ffb549efc23a79b60789b580876b999ce8002453a"
+tags = ["otlp-logs-yaml"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source]]
 id = "quick-xml-documents"
 name = "quick-xml test documents"
 url = "https://github.com/tafia/quick-xml"
