@@ -66,7 +66,7 @@ jobs:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.4"
+          python-version: "3.14.10"
       - name: Committed fixture matches the JDK
         run: python3 scripts/dialect_oracle.py java corpus --check
       - name: JDK answers for random patterns
@@ -105,7 +105,7 @@ jobs:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.4"
+          python-version: "3.14.10"
       - name: Install a C toolchain
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends build-essential
       # The release tarball, checked against its digest, so the engine is the one the fixture names.
@@ -188,7 +188,7 @@ jobs:
           toolchain: stable
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.4"
+          python-version: "3.14.10"
       - name: Character tables match CPython
         run: python3 scripts/python_tables.py --check
       - name: Committed fixture matches CPython
@@ -228,7 +228,7 @@ jobs:
           node-version: "24.22.3"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.4"
+          python-version: "3.14.10"
       - name: Committed fixtures match node, CPython and GNU sed
         run: |
           python3 scripts/dialect_oracle.py replace-js corpus --check
