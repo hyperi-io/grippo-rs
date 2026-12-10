@@ -6,7 +6,7 @@ Scrub finds secrets, credentials and personal data in a record's text and replac
 | --- | --- | --- | --- |
 | `grippo::scrub` | `scrub`, `scrub-json` for a `serde_json::Value`, `record` for raw JSON, parser fields and any record that walks, `xml` with `record` for raw XML, `scrub-phone` for phone numbers | `crates/grippo/src/sub/scrub/scrub/` | `crates/grippo/src/sub/scrub/scrub/gitleaks.toml` |
 
-Build one `Scrubber` and share it across threads. Each thread keeps a `ScrubScratch` and a `Report`, and reuses both from record to record.
+Build one `Scrubber` and share it across threads. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form, as below. `with_buffers` lends the pooled pair to any `_with` call.
 
 ```rust
 let config = RuleConfig::from_toml(
