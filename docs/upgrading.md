@@ -1,4 +1,10 @@
-# Upgrading to 0.4
+# Upgrading
+
+## To 0.5
+
+- `Refusal`'s `span` and `why` are methods: `span()` returns a `Range<usize>` and `why()` a `&str`.
+
+## To 0.4
 
 0.4 changes what some parse calls match and what scrub masks by default. Check each item against your code.
 

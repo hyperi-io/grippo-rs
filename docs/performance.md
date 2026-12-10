@@ -806,11 +806,11 @@ Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --ins
 | INI, 4 corpus files | 1,312,736 (574,176) | configparser 1,318,653 (571,162) | -0.4% |
 | TOML, 266 toml-test valid files | 4,504,330 (2,971,735) | toml 4,163,021 (2,843,310) | +8.2% |
 | MessagePack, 162 maps | 4,612,228 (2,434,037) | rmpv 3,942,291 (1,993,329) | +17.0% |
-| OTLP protobuf, 1 `LogRecord` | 65,444 (29,842) | prost-reflect 55,784 (25,203) | +17.3% |
+| OTLP protobuf, 226 `LogRecord`s from 178 files | 20,514,719 (11,263,158) | prost-reflect 17,443,233 (9,863,356) | +17.6% |
 
-INI costs what configparser costs. The protobuf row is the one `LogRecord` in the OpenTelemetry logs example, and a row on a bigger OTLP corpus follows.
+INI costs what configparser costs. The protobuf row reads the OpenTelemetry logs example and the 177 OTLP log files the OpenTelemetry Collector Contrib tests expect as output.
 
-Five rows are losses on the books. W3C runs 8.4x under the csv crate but 1.7x over the split, because it splits each line twice (once to count its columns) and scans each field name for characters to quote on every line, where the split quotes them once at `#Fields`. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case. TOML, MessagePack and protobuf write through the tree walker, which allocates a string for every key.
+Five rows are losses on the books. W3C runs 8.4x under the csv crate but 1.7x over the split, because it splits each line twice (once to count its columns) and scans each field name for characters to quote on every line, where the split quotes them once at `#Fields`. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case. TOML, MessagePack and protobuf write through the tree walker, which allocates a string for every key. In a run of the `decode` arm beside the other two, prost-reflect's decode alone takes 13,011,251 of prost-reflect's 17,451,053, so grippo's walk costs 7,440,841 to prost-reflect's 4,439,802.
 
 ## Against ripgrep
 

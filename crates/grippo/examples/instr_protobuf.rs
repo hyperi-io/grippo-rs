@@ -1,21 +1,25 @@
 // Project:   grippo
 // File:      crates/grippo/examples/instr_protobuf.rs
-// Purpose:   The OTLP protobuf parser against prost-reflect, the crate it wraps, over the OTLP logs example
+// Purpose:   The OTLP protobuf parser against prost-reflect, the crate it wraps, over the OTLP logs corpus
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! One iteration reads every `LogRecord` in the OpenTelemetry logs example,
-//! encoded as protobuf, and sums the bytes of its fields:
+//! One iteration reads every `LogRecord` in the OTLP logs corpus (the
+//! OpenTelemetry logs example and the collector-contrib tests' expected log
+//! output), encoded as protobuf, and sums the bytes of its fields:
 //!
 //! - `grippo`: `Protobuf::otlp` reading a `LogRecord`.
 //! - `prost-reflect`: the crate's `DynamicMessage` walked into the same sink
 //!   by OTLP/JSON's naming: JSON field names, ids in hex, other bytes in
 //!   base64, enums as numbers, a map's keys in order.
+//! - `decode`: prost-reflect's decode alone, with no walk, to split the
+//!   `prost-reflect` arm's cost. It does less than grippo, so it is no
+//!   comparison.
 //!
-//! The example holds one `LogRecord`. Before either arm runs, the two are
-//! held to the same fields. Run `instr_protobuf grippo 100000` under
+//! Before either arm runs, the two are held to the same fields, record by
+//! record. Run `instr_protobuf grippo 100000` under
 //! `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_protobuf --features format-otlp`.
 
@@ -48,7 +52,6 @@ use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
 use prost_reflect::prost::Message as _;
 use prost_reflect::{DynamicMessage, MapKey, MessageDescriptor, Value};
-use regex::Regex;
 
 const LOG_RECORD: &str = "opentelemetry.proto.logs.v1.LogRecord";
 
@@ -67,28 +70,36 @@ fn list(m: &DynamicMessage, name: &str) -> Vec<DynamicMessage> {
         .collect()
 }
 
-/// Each `LogRecord` of the logs example, encoded. OTLP/JSON writes ids in
-/// hex where protobuf's JSON mapping reads base64, so they are turned first.
+/// OTLP/JSON writes ids in hex where protobuf's JSON mapping reads base64.
+fn ids_to_base64(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, item) in map.iter_mut() {
+                match item {
+                    serde_json::Value::String(hex) if key == "traceId" || key == "spanId" => {
+                        let bytes: Vec<u8> = (0..hex.len())
+                            .step_by(2)
+                            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                            .collect();
+                        *hex = STANDARD.encode(bytes);
+                    }
+                    _ => ids_to_base64(item),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(ids_to_base64),
+        _ => {}
+    }
+}
+
+/// Each `LogRecord` of the OTLP logs corpus, JSON and YAML, encoded.
 fn records() -> Vec<Vec<u8>> {
-    let ids = Regex::new(r#""(traceId|spanId)":\s*"([0-9a-fA-F]*)""#).unwrap();
     let mut records = Vec::new();
-    corpus::for_each_record("otlp-logs", |r| {
-        let json = ids.replace_all(
-            std::str::from_utf8(r.bytes).unwrap(),
-            |c: &regex::Captures<'_>| {
-                let bytes: Vec<u8> = (0..c[2].len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&c[2][i..i + 2], 16).unwrap())
-                    .collect();
-                format!(r#""{}":"{}""#, &c[1], STANDARD.encode(bytes))
-            },
-        );
-        let mut de = serde_json::Deserializer::from_str(&json);
-        let data = DynamicMessage::deserialize(
-            descriptor("opentelemetry.proto.logs.v1.LogsData"),
-            &mut de,
-        )
-        .unwrap();
+    let mut add = |mut json: serde_json::Value| {
+        ids_to_base64(&mut json);
+        let data =
+            DynamicMessage::deserialize(descriptor("opentelemetry.proto.logs.v1.LogsData"), json)
+                .unwrap();
         for resource in list(&data, "resource_logs") {
             for scope in list(&resource, "scope_logs") {
                 for record in list(&scope, "log_records") {
@@ -96,6 +107,12 @@ fn records() -> Vec<Vec<u8>> {
                 }
             }
         }
+    };
+    corpus::for_each_record("otlp-logs", |r| {
+        add(serde_json::from_slice(r.bytes).unwrap());
+    });
+    corpus::for_each_record("otlp-logs-yaml", |r| {
+        add(noyalib::from_str(std::str::from_utf8(r.bytes).unwrap()).unwrap());
     });
     records
 }
@@ -254,6 +271,16 @@ fn main() -> ExitCode {
                     prost_read(&record, bytes, &mut out);
                 }
                 out.0
+            });
+            iteration
+        }),
+        Arm::new("decode", || {
+            let (record, records) = (descriptor(LOG_RECORD), records());
+            let iteration: Iteration = Box::new(move |_| {
+                for bytes in &records {
+                    black_box(DynamicMessage::decode(record.clone(), bytes.as_slice()).unwrap());
+                }
+                records.len() as u64
             });
             iteration
         }),
