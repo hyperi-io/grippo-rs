@@ -5035,7 +5035,18 @@ mod pcre2_dialect {
             (r"(\(?-u:\b)(?=x)", "(-u:x", (0, 4)),
             ("(?x)# [\n(?-u:\\b)(?=x)", " x", (1, 1)),
             ("(?x)( ?-x)#(?-u:\\b)(?=x)", "#x", (0, 1)),
-            ("(?x)(\u{a0}# (\n?-u:\\b)(?=x)", " x", (1, 1)),
+            ("(?x)(\t# (\n?-u:\\b)(?=x)", " x", (1, 1)),
+            // fancy-regex reads x-flag space after `[` and a `#` in a class
+            // as literals.
+            ("(?x)[ ](?-u:\\b)(?=x)", " x", (0, 1)),
+            ("(?x)[#](?-u:\\b)(?=x)", "#x", (0, 1)),
+            // A flag holds from where it sits in its run, and `(?#...)` ends
+            // at its first `)` not escaped, in any mode.
+            ("(?x)(? -x)#(?-u:\\b)(?=x)", "#x", (0, 1)),
+            ("(?x)(? -x)#[\n(?-u:\\b)]x(?=y)", "#\nxy", (0, 3)),
+            ("(?x)(?# a )(?-u:\\b)(?=x)", " x", (1, 1)),
+            (r"(?#(?-u:\b)x(?=y)", "xy", (0, 1)),
+            (r"(?#\))(?-u:\b)(?=x)", " x", (1, 1)),
         ] {
             let m = StrMatcher::builder()
                 .backtracking(true)

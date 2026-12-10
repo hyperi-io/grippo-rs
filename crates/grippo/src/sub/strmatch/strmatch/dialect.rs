@@ -121,7 +121,7 @@ const DOT_TERMINATORS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
 pub(super) fn ascii_classes(pattern: &str) -> Result<Cow<'_, str>, &'static str> {
     rewrite_text(pattern, |spot| match spot {
         Spot::Escape(c, in_class) => Ok(ascii_set(c, in_class)),
-        Spot::Flags(on) if on.contains(&b'x') => Err(VERBOSE_REFUSED),
+        Spot::Flags(on) if on.verbose => Err(VERBOSE_REFUSED),
         _ => Ok(None),
     })
 }
@@ -142,8 +142,8 @@ pub(super) fn java_line_ends_text(
             Terminators::Java => JAVA_END_LOOKAHEAD,
             Terminators::Lf => LF_END_LOOKAHEAD,
         })),
-        Spot::Flags(on) if on.contains(&b'x') => Err(VERBOSE_END_REFUSED),
-        Spot::Flags(on) if on.contains(&b'm') && terminators == Terminators::Java => {
+        Spot::Flags(on) if on.verbose => Err(VERBOSE_END_REFUSED),
+        Spot::Flags(on) if on.multi_line && terminators == Terminators::Java => {
             Err(MULTILINE_END_REFUSED)
         }
         _ => Ok(None),
@@ -157,13 +157,13 @@ pub(super) fn java_line_ends_text(
 pub(super) fn java_dots_text(pattern: &str) -> Result<Cow<'_, str>, &'static str> {
     rewrite_text(pattern, |spot| match spot {
         Spot::Dot { dot_all: false } => Ok(Some(JAVA_DOT_CLASS)),
-        Spot::Flags(on) if on.contains(&b'x') => Err(VERBOSE_DOT_REFUSED),
+        Spot::Flags(on) if on.verbose => Err(VERBOSE_DOT_REFUSED),
         _ => Ok(None),
     })
 }
 
 /// A place in a pattern's text that a rewrite may replace or refuse.
-enum Spot<'p> {
+enum Spot {
     /// A backslash and the byte after it, and whether it sits in a class.
     Escape(u8, bool),
     /// A `$` outside a class, and whether the m flag is on there.
@@ -182,8 +182,8 @@ enum Spot<'p> {
         )]
         dot_all: bool,
     },
-    /// The flags a `(?` turns on: those before any `-`.
-    Flags(&'p [u8]),
+    /// The s, m and x flags a `(?` turns on.
+    Flags(Modes),
     /// An ASCII word boundary group, `(?-u:\b)`, or `(?-u:\B)` when `not`.
     Boundary {
         #[cfg_attr(
@@ -208,30 +208,50 @@ pub(super) fn ascii_boundaries_text(pattern: &str) -> Cow<'_, str> {
     read.unwrap_or(Cow::Borrowed(pattern))
 }
 
+/// The s, m and x flags.
+#[derive(Clone, Copy, Default)]
+struct Modes {
+    dot_all: bool,
+    multi_line: bool,
+    verbose: bool,
+}
+
+impl Modes {
+    /// Sets the flag `letter` names, when it is s, m or x.
+    const fn set(&mut self, letter: u8, on: bool) {
+        match letter {
+            b's' => self.dot_all = on,
+            b'm' => self.multi_line = on,
+            b'x' => self.verbose = on,
+            _ => {}
+        }
+    }
+}
+
 /// `pattern` with each spot `edit` returns text for replaced by that text.
-fn rewrite_text<'p>(
-    pattern: &'p str,
-    mut edit: impl FnMut(Spot<'p>) -> Result<Option<&'static str>, &'static str>,
-) -> Result<Cow<'p, str>, &'static str> {
+/// Classes, groups, flag runs and comments read as fancy-regex 0.20 parses
+/// them, as the backtracking tier is the one that sees x-flag text.
+fn rewrite_text(
+    pattern: &str,
+    mut edit: impl FnMut(Spot) -> Result<Option<&'static str>, &'static str>,
+) -> Result<Cow<'_, str>, &'static str> {
     let b = pattern.as_bytes();
     let mut out = String::new();
     let mut copied = 0;
     let mut depth = 0_usize;
-    // The s, m and x flags, and their values outside each open group: a flag
-    // group such as `(?s)` holds to the end of the group it sits in.
-    let (mut dot_all, mut multi_line, mut verbose) = (false, false, false);
-    let mut outer: Vec<(bool, bool, bool)> = Vec::new();
+    // The flags, and their values outside each open group: a flag group such
+    // as `(?s)` holds to the end of the group it sits in.
+    let mut modes = Modes::default();
+    let mut outer: Vec<Modes> = Vec::new();
     let mut i = 0;
     while i < b.len() {
+        let skip = if depth == 0 {
+            past_space(pattern, i, modes.verbose) - i
+        } else {
+            0
+        };
         let (spot, width) = match b[i] {
-            // Under x a `#` opens a comment to the line's end, in a class too.
-            b'#' if verbose => (
-                None,
-                b[i..]
-                    .iter()
-                    .position(|&c| c == b'\n')
-                    .map_or(b.len() - i, |n| n + 1),
-            ),
+            _ if skip > 0 => (None, skip),
             b'\\' => {
                 let Some(&c) = b.get(i + 1) else { break };
                 (Some(Spot::Escape(c, depth > 0)), 2)
@@ -254,8 +274,7 @@ fn rewrite_text<'p>(
             }
             b'(' if depth == 0 => {
                 // Under x, space and comments may sit between `(` and `?`.
-                let space = verbose.then(|| space_len(&pattern[i + 1..]));
-                let at = i + 1 + space.unwrap_or(0);
+                let at = past_space(pattern, i + 1, modes.verbose);
                 let after = &b[at..];
                 if let Some(not) = [br"?-u:\b)", br"?-u:\B)"]
                     .iter()
@@ -263,34 +282,42 @@ fn rewrite_text<'p>(
                 {
                     (Some(Spot::Boundary { not: not == 1 }), at - i + 7)
                 } else {
-                    outer.push((dot_all, multi_line, verbose));
+                    outer.push(modes);
                     if after.first() != Some(&b'?') {
                         i += 1;
                         continue;
                     }
-                    let (on, off, rest) = flag_runs(&after[1..]);
+                    let (on, then, end) = flag_run(pattern, at + 1, modes);
                     edit(Spot::Flags(on))?;
-                    dot_all = (dot_all || on.contains(&b's')) && !off.contains(&b's');
-                    multi_line = (multi_line || on.contains(&b'm')) && !off.contains(&b'm');
-                    verbose = (verbose || on.contains(&b'x')) && !off.contains(&b'x');
+                    modes = then;
                     // A flag group such as `(?s)` opens no group, so its `)` is
                     // read here and never closes the group it sits in.
-                    if rest.first() == Some(&b')') {
+                    if b.get(end) == Some(&b')') {
                         outer.pop();
-                        (None, b.len() - i - rest.len() + 1)
+                        (None, end + 1 - i)
                     } else {
-                        (None, at + 1 - i)
+                        (None, end - i)
                     }
                 }
             }
             b')' if depth == 0 => {
                 if let Some(was) = outer.pop() {
-                    (dot_all, multi_line, verbose) = was;
+                    modes = was;
                 }
                 (None, 1)
             }
-            b'$' if depth == 0 => (Some(Spot::Dollar { multi_line }), 1),
-            b'.' if depth == 0 => (Some(Spot::Dot { dot_all }), 1),
+            b'$' if depth == 0 => (
+                Some(Spot::Dollar {
+                    multi_line: modes.multi_line,
+                }),
+                1,
+            ),
+            b'.' if depth == 0 => (
+                Some(Spot::Dot {
+                    dot_all: modes.dot_all,
+                }),
+                1,
+            ),
             _ => (None, 1),
         };
         if let Some(spot) = spot
@@ -309,16 +336,50 @@ fn rewrite_text<'p>(
     Ok(Cow::Owned(out))
 }
 
-/// Bytes of Unicode whitespace and `#` comments that open `text`, which the x
-/// flag skips.
-fn space_len(text: &str) -> usize {
-    let mut rest = text;
+/// The offset in `pattern` past what fancy-regex skips at `at`: `(?#...)`
+/// comments, and under x space, tab, line ends and `#` comments.
+fn past_space(pattern: &str, mut at: usize, verbose: bool) -> usize {
+    let b = pattern.as_bytes();
     loop {
-        let trimmed = rest.trim_start();
-        rest = match trimmed.strip_prefix('#') {
-            Some(comment) => comment.find('\n').map_or("", |n| &comment[n + 1..]),
-            None => return text.len() - trimmed.len(),
+        at = match b.get(at) {
+            Some(b' ' | b'\t' | b'\n' | b'\r') if verbose => at + 1,
+            Some(b'#') if verbose => b[at..]
+                .iter()
+                .position(|&c| c == b'\n')
+                .map_or(b.len(), |n| at + n + 1),
+            Some(b'(') if b[at..].starts_with(b"(?#") => {
+                // The comment ends at its first `)` not escaped.
+                let mut end = at + 3;
+                while end < b.len() && b[end] != b')' {
+                    end += if b[end] == b'\\' { 2 } else { 1 };
+                }
+                (end + 1).min(b.len())
+            }
+            _ => return at,
         };
+    }
+}
+
+/// The flag run after a `(?`, read from `at` as fancy-regex reads it: each
+/// flag holds from where it sits, so under x space and comments may follow
+/// it. Returns the flags the run turns on, the modes after it and the offset
+/// of the byte that ends it.
+fn flag_run(pattern: &str, mut at: usize, mut modes: Modes) -> (Modes, Modes, usize) {
+    let mut on = Modes::default();
+    let mut negate = false;
+    loop {
+        at = past_space(pattern, at, modes.verbose);
+        match pattern.as_bytes().get(at) {
+            Some(b'-') => negate = true,
+            Some(&flag) if flag.is_ascii_alphabetic() => {
+                modes.set(flag, !negate);
+                if !negate {
+                    on.set(flag, true);
+                }
+            }
+            _ => return (on, modes, at),
+        }
+        at += 1;
     }
 }
 
