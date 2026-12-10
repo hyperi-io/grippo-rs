@@ -440,7 +440,8 @@ pub(super) struct JavaEnds {
 /// before it. Anything after it that matches text or tests a position would
 /// see the terminator consumed, so that form is refused. A multi-line `$` is
 /// refused under Java's terminators and left as it is under
-/// [`Terminators::Lf`], as the regex crate's is PCRE2's.
+/// [`Terminators::Lf`], as the regex crate's is PCRE2's, or with `crlf` the
+/// reading that option names.
 pub(super) fn java_line_ends(
     pattern: &str,
     reading: Reading,
@@ -448,7 +449,7 @@ pub(super) fn java_line_ends(
     let mut hir = read(pattern, reading, true).map_err(EndRefusal::Syntax)?;
     if reading.terminators == Terminators::Lf {
         hir = rebuild(&hir, &|c, sub| {
-            if c.index == MARK && matches!(sub.kind(), HirKind::Look(Look::EndLF)) {
+            if c.index == MARK && matches!(sub.kind(), HirKind::Look(Look::EndLF | Look::EndCRLF)) {
                 return sub;
             }
             Hir::capture(Capture {

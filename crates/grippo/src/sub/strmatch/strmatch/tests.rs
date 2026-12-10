@@ -4797,6 +4797,8 @@ mod pcre2_dialect {
             ("(?m)x\n^", "x\ny", &[(0, 2)]),
             ("(?m)a\n^", "a\n", &[]),
             ("(?m)\n^$", "x\n\n", &[(1, 2)]),
+            ("a\\b$\n", "a\n", &[(0, 2)]),
+            ("(?m)^a\\b(?-m:$)\n", "a\n", &[(0, 2)]),
             (r"(a)\1", "aa a", &[(0, 2)]),
             (r"(?<=\$)\d+", "$12 34", &[(1, 3)]),
             ("a++b", "aab", &[(0, 3)]),
@@ -4977,6 +4979,29 @@ mod pcre2_dialect {
                 let found = m.find_iter(hay.as_bytes()).next().is_some();
                 assert_eq!(found, matched, "{pattern:.12} {n}");
             }
+        }
+    }
+
+    /// With `crlf` on, a multi-line `^` and `$` read each terminator, as the
+    /// option says.
+    #[test]
+    fn crlf_reads_multi_line_anchors_at_each_terminator() {
+        let build = |p: &str| {
+            StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .crlf(true)
+                .build(p)
+        };
+        for (pattern, hay, want) in [
+            ("(?m)^b$", "a\r\nb\r\nc", vec![(3, 4)]),
+            ("(?m)a$", "a\r\nb", vec![(0, 1)]),
+        ] {
+            let m = build(pattern).unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+            let got: Vec<(usize, usize)> = m
+                .find_iter(hay.as_bytes())
+                .map(|g| (g.start, g.end))
+                .collect();
+            assert_eq!(got, want, "{pattern:?} on {hay:?}");
         }
     }
 
