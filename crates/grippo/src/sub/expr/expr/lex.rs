@@ -63,28 +63,35 @@ pub(super) struct LexError {
     pub(super) why: &'static str,
 }
 
-/// How [`tokens_with`] treats text cel's lexer rejects.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    /// Return the first error, as cel does.
-    Strict,
-    /// Read the rejected span as one [`Tok::Other`] and go on, so no name
-    /// inside a broken literal is read. A one-line literal ends at its line
-    /// break and a lone backtick is one byte. The fallback's text checks read
-    /// this way.
-    #[cfg(feature = "expr-cel")]
-    Lenient,
+/// `text` lexed once. `tokens` reads each span cel's lexer rejects as one
+/// [`Tok::Other`] and goes on, so no name inside a broken literal is read: a
+/// one-line literal ends at its line break and a lone backtick is one byte.
+/// `error` is the first of those spans, where cel's lexer stops.
+pub(super) struct Lexed<'a> {
+    pub(super) text: &'a str,
+    pub(super) tokens: Vec<Token<'a>>,
+    pub(super) error: Option<LexError>,
+}
+
+impl<'a> Lexed<'a> {
+    /// The tokens cel's lexer reads, or the error it stops at.
+    pub(super) fn strict(&self) -> Result<&[Token<'a>], &LexError> {
+        self.error.as_ref().map_or(Ok(&self.tokens), Err)
+    }
 }
 
 /// Every token of `text`, or the first error.
 pub(super) fn tokens(text: &str) -> Result<Vec<Token<'_>>, LexError> {
-    tokens_with(text, Mode::Strict)
+    let lexed = lex(text);
+    lexed.error.map_or(Ok(lexed.tokens), Err)
 }
 
-/// Every token of `text` under `mode`. `Mode::Lenient` never errors.
-pub(super) fn tokens_with(text: &str, mode: Mode) -> Result<Vec<Token<'_>>, LexError> {
+/// `text` lexed once.
+pub(super) fn lex(text: &str) -> Lexed<'_> {
     let bytes = text.as_bytes();
-    let mut out = Vec::new();
+    // Most texts have under one token per two bytes, so one allocation holds them.
+    let mut out = Vec::with_capacity((text.len() / 2 + 1).min(256));
+    let mut error = None;
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes[i];
@@ -98,7 +105,7 @@ pub(super) fn tokens_with(text: &str, mode: Mode) -> Result<Vec<Token<'_>>, LexE
             continue;
         }
         let step = if is_quote(b) {
-            string(text, i, Quoting::Escaped, Kind::Text, mode)
+            string(text, i, Quoting::Escaped, Kind::Text, &mut error)
         } else if b.is_ascii_digit()
             || (b == b'.' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
         {
@@ -122,7 +129,7 @@ pub(super) fn tokens_with(text: &str, mode: Mode) -> Result<Vec<Token<'_>>, LexE
                         Quoting::Escaped
                     };
                     let kind = if has(b'b') { Kind::Bytes } else { Kind::Text };
-                    string(text, end, quoting, kind, mode)
+                    string(text, end, quoting, kind, &mut error)
                 }
                 _ => Ok((Tok::Ident(word), end)),
             }
@@ -151,19 +158,22 @@ pub(super) fn tokens_with(text: &str, mode: Mode) -> Result<Vec<Token<'_>>, LexE
                 |(tok, n)| Ok((tok, i + n)),
             )
         };
-        let (tok, end) = match (step, mode) {
-            (Ok(step), _) => step,
-            (Err(e), Mode::Strict) => return Err(e),
-            #[cfg(feature = "expr-cel")]
-            (Err(e), Mode::Lenient) => (Tok::Other, e.span.end.max(start + 1)),
-        };
+        let (tok, end) = step.unwrap_or_else(|e| {
+            let end = e.span.end.max(start + 1);
+            error.get_or_insert(e);
+            (Tok::Other, end)
+        });
         i = end;
         out.push(Token {
             tok,
             span: start..i,
         });
     }
-    Ok(out)
+    Lexed {
+        text,
+        tokens: out,
+        error,
+    }
 }
 
 /// The operator or punctuation `rest` starts with, and its length. `None`
@@ -212,14 +222,15 @@ enum Kind {
     Bytes,
 }
 
-/// The literal whose opening quote is at `at`, and the index after it.
-fn string(
-    text: &str,
+/// The literal whose opening quote is at `at`, and the index after it. A bad
+/// escape goes to `error` and the literal reads as one [`Tok::Other`].
+fn string<'a>(
+    text: &'a str,
     at: usize,
     quoting: Quoting,
     kind: Kind,
-    mode: Mode,
-) -> Result<(Tok<'_>, usize), LexError> {
+    error: &mut Option<LexError>,
+) -> Result<(Tok<'a>, usize), LexError> {
     let bytes = text.as_bytes();
     let quote = bytes[at];
     let triple = bytes[at..].starts_with(&[quote; 3]);
@@ -273,11 +284,12 @@ fn string(
         };
         return Ok((Tok::Str(value), end));
     }
-    match (unescape(body, body_start), mode) {
-        (Ok(s), _) => Ok((Tok::Str(Cow::Owned(s)), end)),
-        (Err(e), Mode::Strict) => Err(e),
-        #[cfg(feature = "expr-cel")]
-        (Err(_), Mode::Lenient) => Ok((Tok::Other, end)),
+    match unescape(body, body_start) {
+        Ok(s) => Ok((Tok::Str(Cow::Owned(s)), end)),
+        Err(e) => {
+            error.get_or_insert(e);
+            Ok((Tok::Other, end))
+        }
     }
 }
 

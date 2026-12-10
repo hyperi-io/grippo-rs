@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use super::lex::{self, Tok, Token};
+use super::lex::{self, Lexed, Tok, Token};
 
 /// A field path, one segment a name: `a.b["c-d"]` is `["a", "b", "c-d"]`,
 /// and the count of leading segments written as names and dots, 2 there,
@@ -283,24 +283,30 @@ pub(super) fn is_name(tok: &Tok<'_>) -> bool {
     }
 }
 
-/// Parses `text`, the whole of it, as the subset.
-pub(super) fn parse(text: &str) -> Result<Ast, Refusal> {
-    let tokens =
-        lex::tokens(text).map_err(|e| Refusal::new(e.span, e.why.into(), ErrorClass::Malformed))?;
-    let mut p = Parser {
-        tokens: &tokens,
+/// A parser over `lexed`'s tokens, or cel's lex error.
+fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, Refusal> {
+    let tokens = lexed
+        .strict()
+        .map_err(|e| Refusal::new(e.span.clone(), e.why.into(), ErrorClass::Malformed))?;
+    Ok(Parser {
+        tokens,
         at: 0,
-        len: text.len(),
+        len: lexed.text.len(),
         depth: 0,
         in_then: false,
-    };
+    })
+}
+
+/// Parses the whole of `lexed` as the subset.
+pub(super) fn parse(lexed: &Lexed<'_>) -> Result<Ast, Refusal> {
+    let mut p = parser(lexed)?;
     let ast = p.or()?;
     if let Some(t) = p.peek() {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
     if ast_depth(&ast) > MAX_OPERAND_DEPTH {
         return Err(limit(
-            0..text.len(),
+            0..lexed.text.len(),
             "operators nested deeper than cel compiles",
         ));
     }
@@ -317,24 +323,16 @@ pub(super) enum Value {
     Field(Path),
 }
 
-/// Parses `text`, the whole of it, as a value expression.
-pub(super) fn parse_value(text: &str) -> Result<Value, Refusal> {
-    let tokens =
-        lex::tokens(text).map_err(|e| Refusal::new(e.span, e.why.into(), ErrorClass::Malformed))?;
-    let mut p = Parser {
-        tokens: &tokens,
-        at: 0,
-        len: text.len(),
-        depth: 0,
-        in_then: false,
-    };
+/// Parses the whole of `lexed` as a value expression.
+pub(super) fn parse_value(lexed: &Lexed<'_>) -> Result<Value, Refusal> {
+    let mut p = parser(lexed)?;
     let v = p.value()?;
     if let Some(t) = p.peek() {
         return Err(refuse(t.span.clone(), "a form outside the lowered subset"));
     }
     if operand_depth(&v) > MAX_OPERAND_DEPTH {
         return Err(limit(
-            0..text.len(),
+            0..lexed.text.len(),
             "operators nested deeper than cel compiles",
         ));
     }
@@ -345,10 +343,11 @@ pub(super) fn parse_value(text: &str) -> Result<Value, Refusal> {
 /// value, repeats included. Empty when neither parses it.
 pub(super) fn paths(text: &str) -> Vec<Path> {
     let mut out = Vec::new();
-    if let Ok(ast) = parse(text) {
+    let lexed = lex::lex(text);
+    if let Ok(ast) = parse(&lexed) {
         ast_paths(&ast, &mut out);
     }
-    if let Ok(v) = parse_value(text) {
+    if let Ok(v) = parse_value(&lexed) {
         value_paths(&v, &mut out);
     }
     out

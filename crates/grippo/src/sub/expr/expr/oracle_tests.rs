@@ -1215,6 +1215,7 @@ fn long_chains_compile_on_a_small_stack() {
 #[test]
 fn only_open_ternaries_add_levels() {
     use super::fallback::{Nesting, nesting};
+    use super::lex;
 
     let siblings = format!("[{}]", vec!["a ? b : c"; 200].join(", "));
     let nested = format!("{}b", "a ? b : ".repeat(200));
@@ -1249,7 +1250,7 @@ fn only_open_ternaries_add_levels() {
             },
         ),
     ] {
-        assert_eq!(nesting(text), want, "{text:?}");
+        assert_eq!(nesting(&lex::lex(text)), want, "{text:?}");
     }
 }
 
@@ -3721,7 +3722,7 @@ mod fallback_props {
     use proptest::prelude::*;
 
     use super::super::fallback;
-    use super::super::lex::{self, Mode};
+    use super::super::lex;
     use super::{Options, Outcome, Program};
 
     /// Chains of types, fields and backticked segments, compared with `type()`.
@@ -3781,7 +3782,7 @@ mod fallback_props {
             gaps in prop::collection::vec((any::<prop::sample::Index>(), 0..GAPS.len()), 1..5),
         ) {
             let text = CHAINS[pick];
-            let tokens = lex::tokens_with(text, Mode::Lenient).expect("the chains lex");
+            let tokens = lex::lex(text).tokens;
             let mut at: Vec<(usize, &str)> = gaps
                 .iter()
                 .map(|(i, g)| (tokens[i.index(tokens.len())].span.start, GAPS[*g]))

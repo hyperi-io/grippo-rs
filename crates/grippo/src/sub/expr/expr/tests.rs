@@ -131,7 +131,7 @@ fn the_subset_parses_to_its_tree() {
         ),
     ];
     for (text, want) in cases {
-        assert_eq!(parse(text).as_ref(), Ok(&want), "{text}");
+        assert_eq!(parse(&lex::lex(text)).as_ref(), Ok(&want), "{text}");
     }
 }
 
@@ -160,7 +160,7 @@ fn forms_outside_the_subset_are_refused_where_they_start() {
         ("has(a[\"b\"])", "has"),
     ];
     for &(text, at) in cases {
-        let refusal = parse(text).expect_err(text);
+        let refusal = parse(&lex::lex(text)).expect_err(text);
         assert_eq!(&text[refusal.span()], at, "{text}: {refusal}");
     }
 }
@@ -183,12 +183,12 @@ fn text_cel_rejects_is_a_lexing_refusal() {
         "h\u{e9} == 1",
     ] {
         assert!(lex::tokens(text).is_err(), "{text:?}");
-        let refusal = parse(text).expect_err(text);
+        let refusal = parse(&lex::lex(text)).expect_err(text);
         assert_eq!(refusal.class(), ErrorClass::Malformed, "{text:?}");
     }
     // A bad escape's span ends after the escaped character, whatever its width.
     for (text, escape) in [(r"a == '\q'", r"\q"), ("a == 'x\\\u{e9}'", "\\\u{e9}")] {
-        let refusal = parse(text).expect_err(text);
+        let refusal = parse(&lex::lex(text)).expect_err(text);
         assert_eq!(text.get(refusal.span()), Some(escape), "{text}: {refusal}");
     }
     // cel's own reading: a form feed is whitespace, `rb` is a name and not a

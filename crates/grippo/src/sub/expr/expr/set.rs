@@ -19,6 +19,7 @@ use crate::sub::expr::record::{Json, ReadsBuilder, Record, Stage};
 
 #[cfg(feature = "expr-cel")]
 use super::fallback::CelProgram;
+use super::lex;
 use super::parse::{self, Cmp, Lit, Refusal};
 #[cfg(not(feature = "expr-cel"))]
 use super::program::no_cel;
@@ -90,7 +91,9 @@ enum Source {
 /// but the set's field paths.
 fn refused_alone(text: &str, options: &Options) -> Option<Refusal> {
     let mut lower = Lower::new(options, text.len(), MAX_SET_FIELDS);
-    let refusal = parse::parse(text).and_then(|ast| lower.node(ast)).err()?;
+    let refusal = parse::parse(&lex::lex(text))
+        .and_then(|ast| lower.node(ast))
+        .err()?;
     (!lower.full).then_some(refusal)
 }
 
@@ -117,7 +120,8 @@ impl ProgramSet {
             let reads_before = lower.read.len();
             let probes_before = lower.probes.len();
             let unprobed_before = lower.unprobed.len();
-            let lowered = match parse::parse(text).and_then(|ast| lower.node(ast)) {
+            let lexed = lex::lex(text);
+            let lowered = match parse::parse(&lexed).and_then(|ast| lower.node(ast)) {
                 Err(refusal) if lower.full => {
                     lower.full = false;
                     match refused_alone(text, options) {
@@ -137,7 +141,8 @@ impl ProgramSet {
                     roots.push(None);
                     #[cfg(feature = "expr-cel")]
                     let r = match options.fallback {
-                        Fallback::Cel if r.cel_runs() => match CelProgram::compile(text, options) {
+                        Fallback::Cel if r.cel_runs() => match CelProgram::compile(&lexed, options)
+                        {
                             Ok(program) => {
                                 cel.push((i, program));
                                 continue;
