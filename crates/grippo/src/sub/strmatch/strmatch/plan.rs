@@ -37,6 +37,21 @@ pub(super) enum Anchor {
     Exact,
 }
 
+/// The literals of a pattern anchored at the end, its case flag, and whether
+/// it's anchored at the start too.
+pub(super) type EndLiterals = (Box<[Box<[u8]>]>, bool, bool);
+
+/// Where a literal set's match may start. A set anchored at the end runs on
+/// the regex engine, whose search back from the end beats a scan of the
+/// literals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SetStart {
+    /// Anywhere in the haystack.
+    Anywhere,
+    /// At byte 0.
+    AtStart,
+}
+
 /// Up-to-3-byte set, for `[xy]` and `[xyz]` on the shape tier. `n` is the
 /// live count, and bytes past it are zero.
 #[derive(Debug, Clone, Copy)]
@@ -109,7 +124,7 @@ pub(super) enum ShapeOp {
 /// Boxing them keeps `Plan` itself one cache line -- the Shape variant
 /// stays inline because it's used directly on the hottest path.
 pub(super) enum Plan {
-    /// AC over a finite literal set with optional uniform anchor.
+    /// AC over a finite literal set, optionally anchored at the start.
     /// Regex engine never runs at match time.
     ///
     /// `literals` + `case_insensitive` are kept so `StrMatcherSet`
@@ -117,7 +132,7 @@ pub(super) enum Plan {
     /// re-parsing.
     LiteralOnly {
         ac: Box<AhoCorasick>,
-        anchor: Anchor,
+        start: SetStart,
         literals: Box<[Box<[u8]>]>,
         case_insensitive: bool,
     },
@@ -204,12 +219,7 @@ impl Plan {
     #[inline]
     fn is_match_other(&self, hay: &[u8]) -> bool {
         match self {
-            Self::LiteralOnly {
-                ac,
-                anchor,
-                literals,
-                case_insensitive,
-            } => match_set_is(ac, *anchor, literals, *case_insensitive, hay),
+            Self::LiteralOnly { ac, start, .. } => match_set_is(ac, *start, hay),
             Self::Shape(op) => match_shape_is(op, hay),
             Self::Meta(r) => r.is_match(hay),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -274,12 +284,7 @@ impl Plan {
     #[inline(never)]
     fn find_other(&self, hay: &[u8]) -> Option<Match> {
         match self {
-            Self::LiteralOnly {
-                ac,
-                anchor,
-                literals,
-                case_insensitive,
-            } => match_set_find(ac, *anchor, literals, *case_insensitive, hay),
+            Self::LiteralOnly { ac, start, .. } => match_set_find(ac, *start, hay),
             Self::Shape(op) => match_shape_find(op, hay),
             Self::Meta(r) => r.find(hay).map(|m| Match {
                 start: m.start(),
@@ -305,24 +310,14 @@ impl Plan {
             return Ok(None);
         }
         let found = match self {
-            Self::LiteralOnly {
-                ac,
-                anchor,
-                literals,
-                case_insensitive,
-            } => match anchor {
-                Anchor::Anywhere => ac
+            Self::LiteralOnly { ac, start, .. } => match start {
+                SetStart::Anywhere => ac
                     .find(aho_corasick::Input::new(hay).span(from..hay.len()))
                     .map(|m| Match {
                         start: m.start(),
                         end: m.end(),
                     }),
-                Anchor::AtStart => (from == 0)
-                    .then(|| match_set_find(ac, *anchor, literals, *case_insensitive, hay))
-                    .flatten(),
-                Anchor::AtEnd | Anchor::Exact => {
-                    match_set_end(literals, *case_insensitive, *anchor, hay, from)
-                }
+                SetStart::AtStart => (from == 0).then(|| match_set_start(ac, hay)).flatten(),
             },
             Self::Shape(op) => match op {
                 ShapeOp::StartsWith(_) | ShapeOp::ExactMatch(_) if from > 0 => None,
@@ -363,12 +358,12 @@ impl Plan {
     pub(super) fn match_overhead(&self) -> Option<usize> {
         match self {
             Self::LiteralOnly {
-                anchor, literals, ..
+                start, literals, ..
             } => {
                 let longest = literals.iter().map(|l| l.len()).max().unwrap_or(0);
-                Some(match anchor {
-                    Anchor::Anywhere => longest.saturating_sub(1),
-                    _ => literals.len().saturating_mul(longest),
+                Some(match start {
+                    SetStart::Anywhere => longest.saturating_sub(1),
+                    SetStart::AtStart => literals.len().saturating_mul(longest),
                 })
             }
             Self::Shape(ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_)) => Some(0),
@@ -391,7 +386,7 @@ impl Plan {
         match self {
             Self::LiteralOnly {
                 ac,
-                anchor: Anchor::Anywhere,
+                start: SetStart::Anywhere,
                 ..
             } => ac
                 .find(aho_corasick::Input::new(hay).span(from..to))
@@ -416,7 +411,7 @@ impl Plan {
                 .flatten(),
             Self::LiteralOnly {
                 ac,
-                anchor: Anchor::AtStart,
+                start: SetStart::AtStart,
                 ..
             } => (from == 0)
                 .then(|| match_set_start(ac, &hay[..to]))
@@ -424,11 +419,7 @@ impl Plan {
             Self::Shape(op @ ShapeOp::ExactMatch(_)) => (from == 0 && to == hay.len())
                 .then(|| match_shape_find(op, hay))
                 .flatten(),
-            Self::Shape(ShapeOp::EndsWith(_))
-            | Self::LiteralOnly {
-                anchor: Anchor::AtEnd | Anchor::Exact,
-                ..
-            } => (to == hay.len())
+            Self::Shape(ShapeOp::EndsWith(_)) => (to == hay.len())
                 .then(|| self.find_from(hay, from).ok().flatten())
                 .flatten(),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -470,20 +461,14 @@ impl Plan {
     /// the backtracking tier does.
     pub(super) fn for_each_match(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
         match self {
-            Self::LiteralOnly {
-                ac,
-                anchor,
-                literals,
-                case_insensitive,
-            } => {
-                if *anchor == Anchor::Anywhere {
-                    each_set(ac, hay, &mut f);
-                } else if let Some(m) =
-                    match_set_find(ac, *anchor, literals, *case_insensitive, hay)
-                {
-                    f(m);
+            Self::LiteralOnly { ac, start, .. } => match start {
+                SetStart::Anywhere => each_set(ac, hay, &mut f),
+                SetStart::AtStart => {
+                    if let Some(m) = match_set_start(ac, hay) {
+                        f(m);
+                    }
                 }
-            }
+            },
             Self::Shape(op) => each_shape(op, hay, &mut f),
             Self::Meta(r) => {
                 let mut lease = r.lease();
@@ -627,7 +612,7 @@ impl Plan {
         let kind = match self {
             Self::LiteralOnly {
                 ac,
-                anchor: Anchor::Anywhere,
+                start: SetStart::Anywhere,
                 ..
             } => Kind::Set(ac.find_iter(hay)),
             Self::LiteralOnly { .. } => Kind::Once(self.find(hay)),
@@ -673,7 +658,7 @@ impl Plan {
     pub(super) fn merge_literals(&self) -> Option<(Vec<Vec<u8>>, bool)> {
         match self {
             Self::LiteralOnly {
-                anchor: Anchor::Anywhere,
+                start: SetStart::Anywhere,
                 literals,
                 case_insensitive,
                 ..
@@ -693,23 +678,23 @@ impl Plan {
         }
     }
 
-    /// The literals of a plan anchored at the end, with its case flag and
-    /// whether it's anchored at the start too. `None` for any other plan.
-    pub(super) fn end_literals(&self) -> Option<(Box<[Box<[u8]>]>, bool, bool)> {
+    /// The literal of a shape anchored at the end. `None` for any other plan.
+    pub(super) fn end_literals(&self) -> Option<EndLiterals> {
         match self {
             Self::Shape(ShapeOp::EndsWith(lit)) => Some((Box::new([lit.clone()]), false, false)),
             Self::Shape(ShapeOp::ExactMatch(lit)) => Some((Box::new([lit.clone()]), false, true)),
-            Self::LiteralOnly {
-                anchor: anchor @ (Anchor::AtEnd | Anchor::Exact),
-                literals,
-                case_insensitive,
-                ..
-            } => Some((
-                literals.clone(),
-                *case_insensitive,
-                *anchor == Anchor::Exact,
-            )),
             _ => None,
+        }
+    }
+
+    /// Whether a regex engine runs the search.
+    pub(super) fn runs_regex(&self) -> bool {
+        match self {
+            Self::LiteralOnly { .. } | Self::Shape(_) => false,
+            Self::LineEnd(le) => le.inner.runs_regex(),
+            Self::Meta(_) => true,
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            Self::Backtrack(_) => true,
         }
     }
 
@@ -1354,37 +1339,21 @@ fn end_literal(
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn match_set_is(
-    ac: &AhoCorasick,
-    anchor: Anchor,
-    literals: &[Box<[u8]>],
-    case_insensitive: bool,
-    hay: &[u8],
-) -> bool {
-    match anchor {
-        Anchor::Anywhere => ac.find(hay).is_some(),
-        Anchor::AtStart => match_set_start(ac, hay).is_some(),
-        Anchor::AtEnd | Anchor::Exact => {
-            match_set_end(literals, case_insensitive, anchor, hay, 0).is_some()
-        }
+fn match_set_is(ac: &AhoCorasick, start: SetStart, hay: &[u8]) -> bool {
+    match start {
+        SetStart::Anywhere => ac.find(hay).is_some(),
+        SetStart::AtStart => match_set_start(ac, hay).is_some(),
     }
 }
 
 #[inline]
-fn match_set_find(
-    ac: &AhoCorasick,
-    anchor: Anchor,
-    literals: &[Box<[u8]>],
-    case_insensitive: bool,
-    hay: &[u8],
-) -> Option<Match> {
-    match anchor {
-        Anchor::Anywhere => ac.find(hay).map(|m| Match {
+fn match_set_find(ac: &AhoCorasick, start: SetStart, hay: &[u8]) -> Option<Match> {
+    match start {
+        SetStart::Anywhere => ac.find(hay).map(|m| Match {
             start: m.start(),
             end: m.end(),
         }),
-        Anchor::AtStart => match_set_start(ac, hay),
-        Anchor::AtEnd | Anchor::Exact => match_set_end(literals, case_insensitive, anchor, hay, 0),
+        SetStart::AtStart => match_set_start(ac, hay),
     }
 }
 
@@ -1396,43 +1365,6 @@ fn match_set_start(ac: &AhoCorasick, hay: &[u8]) -> Option<Match> {
     ac.find(input).map(|m| Match {
         start: 0,
         end: m.end(),
-    })
-}
-
-/// A set anchored at the end matches the longest literal `hay` ends with that
-/// starts at `from` or later, as leftmost-first search does. A scan of
-/// non-overlapping hits steps over it when one literal is a prefix of another,
-/// `(?:a|ab)$` on `ab`.
-fn match_set_end(
-    literals: &[Box<[u8]>],
-    case_insensitive: bool,
-    anchor: Anchor,
-    hay: &[u8],
-    from: usize,
-) -> Option<Match> {
-    let room = hay.len().checked_sub(from)?;
-    let longest = literals
-        .iter()
-        .filter(|l| {
-            if anchor == Anchor::Exact {
-                l.len() == hay.len() && from == 0
-            } else {
-                l.len() <= room
-            }
-        })
-        .filter(|l| {
-            let tail = &hay[hay.len() - l.len()..];
-            if case_insensitive {
-                tail.eq_ignore_ascii_case(l)
-            } else {
-                tail == l.as_ref()
-            }
-        })
-        .map(|l| l.len())
-        .max()?;
-    Some(Match {
-        start: hay.len() - longest,
-        end: hay.len(),
     })
 }
 
