@@ -4589,34 +4589,31 @@ fn deeply_nested_groups_fail_the_build_and_not_the_stack() {
     assert_eq!(grok(&[&nested]).blocked(), [None]);
 }
 
-/// `strict` is a property of the parser that results: every pattern of an
-/// unanchored list lowers, and the list still runs on the regex.
+/// An unanchored list runs on the steps, strict or not: the match that starts
+/// earliest wins, and a tie goes to the pattern listed first, as on the regex.
 #[test]
-fn strict_refuses_a_list_that_runs_on_the_regex() {
-    let list = |strict| {
-        Grok::builder("grok:strict")
-            .pattern("foo")
-            .pattern("bar")
+fn an_unanchored_list_runs_on_the_steps_in_its_order() {
+    for strict in [false, true] {
+        let g = Grok::builder("grok:list")
+            .pattern("b=%{INT:b}")
+            .pattern("a=%{INT:a}")
+            .pattern("a=%{WORD:w}")
             .strict(strict)
             .build()
-    };
-    let g = list(false).unwrap();
-    assert_eq!(g.blocked(), [None, None]);
-    assert_eq!(g.tier(), crate::sub::grok::tier::Tier::Regex);
-    let refused = list(true).unwrap_err();
-    assert!(
-        matches!(refused, GrokBuildError::NotNative { index: 0, reason, .. }
-            if reason == "a list that can't keep its order"),
-        "{refused:?}"
-    );
-    // Anchored, the list keeps its order and runs on the steps.
-    let anchored = Grok::builder("grok:strict")
-        .pattern("^foo")
-        .pattern("^bar")
-        .strict(true)
-        .build()
-        .unwrap();
-    assert_eq!(anchored.tier(), crate::sub::grok::tier::Tier::Field);
+            .unwrap();
+        assert_eq!(g.blocked(), [None, None, None]);
+        assert_eq!(g.tier(), crate::sub::grok::tier::Tier::Field);
+        for (line, want) in [
+            ("x a=1 b=2", Some((1, "a", "1"))),
+            ("x b=2 a=1", Some((0, "b", "2"))),
+            ("x a=z b=2", Some((2, "w", "z"))),
+            ("x c=3", None),
+        ] {
+            let want = want.map(|(i, k, v)| (i, vec![(k.to_owned(), v.to_owned())]));
+            assert_eq!(won(&g, line), want, "{line}");
+            assert_eq!(parse(&g, line), parse_by_regex(&g, line), "{line}");
+        }
+    }
 }
 
 /// An `=` inside a suffix's parentheses belongs to the suffix. The first one

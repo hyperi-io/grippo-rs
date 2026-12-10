@@ -718,15 +718,18 @@ fn strict_refuses_a_pattern_on_the_regex_and_explain_says_why() {
     );
     let g = Grok::builder("grok:e")
         .pattern("%{IPV4:ip}")
-        .pattern("x %{INT:n}")
+        .pattern("(?x)%{INT:n}")
         .build()
         .unwrap();
     let text = g.explain();
     assert!(
-        text.starts_with("0: lowers, but the list runs on the regex"),
+        text.starts_with("0: lowers, but the list runs on the regex: another of its patterns does"),
         "{text}"
     );
-    assert!(text.contains("1: lowers"), "{text}");
+    assert!(
+        text.contains("1: regex: regex syntax outside a reference"),
+        "{text}"
+    );
     let g = grok("(?x)%{INT:n}");
     assert!(
         g.explain()
