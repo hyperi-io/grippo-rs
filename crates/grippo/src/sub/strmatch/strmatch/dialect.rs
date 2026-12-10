@@ -217,13 +217,21 @@ fn rewrite_text<'p>(
     let mut out = String::new();
     let mut copied = 0;
     let mut depth = 0_usize;
-    // The s and m flags, and their values outside each open group: a flag
+    // The s, m and x flags, and their values outside each open group: a flag
     // group such as `(?s)` holds to the end of the group it sits in.
-    let (mut dot_all, mut multi_line) = (false, false);
-    let mut outer: Vec<(bool, bool)> = Vec::new();
+    let (mut dot_all, mut multi_line, mut verbose) = (false, false, false);
+    let mut outer: Vec<(bool, bool, bool)> = Vec::new();
     let mut i = 0;
     while i < b.len() {
         let (spot, width) = match b[i] {
+            // Under x a `#` opens a comment to the line's end, in a class too.
+            b'#' if verbose => (
+                None,
+                b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len() - i, |n| n + 1),
+            ),
             b'\\' => {
                 let Some(&c) = b.get(i + 1) else { break };
                 (Some(Spot::Escape(c, depth > 0)), 2)
@@ -251,7 +259,7 @@ fn rewrite_text<'p>(
                 (Some(Spot::Boundary { not: true }), 8)
             }
             b'(' if depth == 0 => {
-                outer.push((dot_all, multi_line));
+                outer.push((dot_all, multi_line, verbose));
                 if b.get(i + 1) != Some(&b'?') {
                     i += 1;
                     continue;
@@ -260,6 +268,7 @@ fn rewrite_text<'p>(
                 edit(Spot::Flags(on))?;
                 dot_all = (dot_all || on.contains(&b's')) && !off.contains(&b's');
                 multi_line = (multi_line || on.contains(&b'm')) && !off.contains(&b'm');
+                verbose = (verbose || on.contains(&b'x')) && !off.contains(&b'x');
                 // A flag group such as `(?s)` opens no group, so its `)` is
                 // read here and never closes the group it sits in.
                 if rest.first() == Some(&b')') {
@@ -271,7 +280,7 @@ fn rewrite_text<'p>(
             }
             b')' if depth == 0 => {
                 if let Some(was) = outer.pop() {
-                    (dot_all, multi_line) = was;
+                    (dot_all, multi_line, verbose) = was;
                 }
                 (None, 1)
             }

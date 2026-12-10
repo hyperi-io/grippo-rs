@@ -5025,17 +5025,26 @@ mod pcre2_dialect {
         }
     }
 
-    /// The fallback swaps only a real `(?-u:\b)` group, never the same bytes
-    /// spelled across an escaped `(`.
+    /// The fallback swaps only a real `(?-u:\b)` group: never the same bytes
+    /// spelled across an escaped `(`, and still one after a `[` in an x-flag
+    /// comment.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     #[test]
     fn the_fallback_swaps_only_boundary_groups() {
-        let m = StrMatcher::builder()
-            .backtracking(true)
-            .build(r"(\(?-u:\b)(?=x)")
-            .unwrap_or_else(|e| panic!("{e}"));
-        let got: Vec<(usize, usize)> = m.find_iter(b"(-u:x").map(|g| (g.start, g.end)).collect();
-        assert_eq!(got, [(0, 4)]);
+        for (pattern, hay, want) in [
+            (r"(\(?-u:\b)(?=x)", "(-u:x", (0, 4)),
+            ("(?x)# [\n(?-u:\\b)(?=x)", " x", (1, 1)),
+        ] {
+            let m = StrMatcher::builder()
+                .backtracking(true)
+                .build(pattern)
+                .unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+            let got: Vec<(usize, usize)> = m
+                .find_iter(hay.as_bytes())
+                .map(|g| (g.start, g.end))
+                .collect();
+            assert_eq!(got, [want], "{pattern:?} on {hay:?}");
+        }
     }
 
     #[test]
