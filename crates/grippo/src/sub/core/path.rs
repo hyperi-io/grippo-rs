@@ -230,12 +230,12 @@ impl Path {
     /// Each step list this path is read as, in the order tried, and the one
     /// whose miss is reported when none finds a value.
     #[doc(hidden)]
-    pub fn readings(&self) -> (Vec<Vec<Step>>, usize) {
+    pub fn readings(&self) -> (Vec<Cow<'_, [Step]>>, usize) {
         match &self.reading {
-            Reading::Steps(steps) => (vec![steps.clone()], 0),
+            Reading::Steps(steps) => (vec![Cow::Borrowed(steps)], 0),
             Reading::WholeKeyFirst(text) => {
                 let parts: Vec<&str> = text.split('.').collect();
-                let readings: Vec<Vec<Step>> = groupings(&parts)
+                let readings: Vec<Cow<'_, [Step]>> = groupings(&parts)
                     .into_iter()
                     .map(|keys| keys.into_iter().map(Step::Key).collect())
                     .collect();

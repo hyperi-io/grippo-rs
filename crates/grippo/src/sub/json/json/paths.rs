@@ -38,7 +38,6 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sub::core::lease::{Lease, Scratch};
@@ -297,7 +296,7 @@ impl Paths {
             .map(|path| {
                 let (readings, plain) = path.readings();
                 Plan {
-                    readings: readings.into_iter().map(|keys| tree.insert(keys)).collect(),
+                    readings: readings.iter().map(|steps| tree.insert(steps)).collect(),
                     plain,
                 }
             })
@@ -396,17 +395,12 @@ impl Paths {
 
 /// The key tree as it's built.
 struct Tree {
-    children: Vec<Vec<(String, usize)>>,
+    /// Each node's children by key, kept in [`by_length`] order.
+    children: Vec<Vec<(Box<str>, usize)>>,
     items: Vec<Vec<(usize, usize)>>,
     wanted: Vec<bool>,
-    index: HashMap<(usize, Child), usize>,
-}
-
-/// How a node is reached from its parent.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Child {
-    Key(String),
-    Index(usize),
+    /// Whether each node is reached by index alone, not by key.
+    element: Vec<bool>,
 }
 
 impl Default for Tree {
@@ -415,7 +409,7 @@ impl Default for Tree {
             children: vec![Vec::new()],
             items: vec![Vec::new()],
             wanted: vec![false],
-            index: HashMap::new(),
+            element: vec![false],
         }
     }
 }
@@ -423,43 +417,58 @@ impl Default for Tree {
 impl Tree {
     /// The chain of nodes `steps` goes through, adding the ones that are new.
     /// An `Either` step's node is its key's, and is the child at its index too.
-    fn insert(&mut self, steps: Vec<Step>) -> Box<[(usize, Holder)]> {
+    fn insert(&mut self, steps: &[Step]) -> Box<[(usize, Holder)]> {
         let mut at = 0;
         let mut chain = Vec::with_capacity(steps.len());
         for step in steps {
-            let holder = Holder::of(&step);
-            let (child, index) = match step {
-                Step::Key(key) => (Child::Key(key), None),
-                Step::Index(i) => (Child::Index(i), None),
-                Step::Either(key, i) => (Child::Key(key), Some(i)),
+            let node = match step {
+                Step::Key(key) => self.key(at, key),
+                Step::Index(i) => self.index(at, *i),
+                Step::Either(key, i) => {
+                    let node = self.key(at, key);
+                    if !self.items[at].contains(&(*i, node)) {
+                        self.items[at].push((*i, node));
+                    }
+                    node
+                }
             };
-            let node = self.node(at, child);
-            if let Some(i) = index
-                && !self.items[at].contains(&(i, node))
-            {
-                self.items[at].push((i, node));
-            }
-            chain.push((node, holder));
+            chain.push((node, Holder::of(step)));
             at = node;
         }
         self.wanted[at] = true;
         chain.into_boxed_slice()
     }
 
-    /// The child of `at` that `child` names, added when it's new.
-    fn node(&mut self, at: usize, child: Child) -> usize {
-        let next = self.children.len();
-        let node = *self.index.entry((at, child.clone())).or_insert(next);
-        if node == next {
-            self.children.push(Vec::new());
-            self.items.push(Vec::new());
-            self.wanted.push(false);
-            match child {
-                Child::Key(key) => self.children[at].push((key, node)),
-                Child::Index(i) => self.items[at].push((i, node)),
+    /// The child of `at` at `key`, added when it's new.
+    fn key(&mut self, at: usize, key: &str) -> usize {
+        let children = &self.children[at];
+        match children.binary_search_by(|(k, _)| by_length(k.as_bytes(), key.as_bytes())) {
+            Ok(found) => children[found].1,
+            Err(place) => {
+                let node = self.push(false);
+                self.children[at].insert(place, (key.into(), node));
+                node
             }
         }
+    }
+
+    /// The child of `at` at index `i`, added when it's new.
+    fn index(&mut self, at: usize, i: usize) -> usize {
+        let element = &self.element;
+        if let Some(&(_, node)) = self.items[at].iter().find(|&&(j, n)| j == i && element[n]) {
+            return node;
+        }
+        let node = self.push(true);
+        self.items[at].push((i, node));
         node
+    }
+
+    fn push(&mut self, element: bool) -> usize {
+        self.children.push(Vec::new());
+        self.items.push(Vec::new());
+        self.wanted.push(false);
+        self.element.push(element);
+        self.children.len() - 1
     }
 
     fn finish(self, slots: Vec<Plan>) -> Paths {
@@ -467,10 +476,9 @@ impl Tree {
         let mut edges = Vec::new();
         let mut all_items = Vec::new();
         let mut longest = 0;
-        for ((mut children, mut items), wanted) in
+        for ((children, mut items), wanted) in
             self.children.into_iter().zip(self.items).zip(self.wanted)
         {
-            children.sort_unstable_by(|(a, _), (b, _)| by_length(a.as_bytes(), b.as_bytes()));
             items.sort_unstable();
             nodes.push(Node {
                 first: edges.len(),
@@ -484,7 +492,7 @@ impl Tree {
                 longest = longest.max(key.len());
                 edges.push(Edge {
                     control: key.bytes().any(|b| b < 0x20),
-                    key: key.into_boxed_str(),
+                    key,
                     node,
                 });
             }
