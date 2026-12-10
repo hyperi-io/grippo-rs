@@ -25,6 +25,10 @@
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
       },
+      "azure-sentinel/Sample Data/ASIM/TrendMicroVisionOne_ASimProcessEvent_RawLogs.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
       "cloudevents-audit/examples/binary/audit/LogEntryData-bigqueryjobcompleted.json": {
         "records": 1,
         "sha256": "b7bb8dcdf68ca287268a00738fc405491d143e088567b1520f63aea79987c12f"
@@ -82,6 +86,10 @@
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
       },
       "jc/tests/fixtures/generic/authorized_keys--key-type-names.json": {
+        "records": 1,
+        "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "jc/tests/fixtures/generic/debconf-show.json": {
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
       },
@@ -359,6 +367,10 @@
         "records": 3996,
         "sha256": "5b703a5372962228197d738e8fe57079fcf7ced722352853abfdfc8e5d60cd18"
       },
+      "attack-data/datasets/attack_techniques/T1190/confluence/nginx_kv_confluence_CVE-2024-21683.log": {
+        "records": 9,
+        "sha256": "0d3007c8fd42b5606a69978e41d1b74fc6c308b2416cfcd432038e8e68437efa"
+      },
       "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
         "records": 6,
         "sha256": "6e36cf4e50fe65fcf71d96d8d9eb4df7bccb2a8b48d2c353689b4cd35772be23"
@@ -370,6 +382,10 @@
       "azure-sentinel/Sample Data/CEF/barracudaWAFCEF.txt": {
         "records": 60,
         "sha256": "a4404f51b4c216d7444de6c138c1c2491270ce630e50339e858ab4d5619af63c"
+      },
+      "curl-docs/docs/cmdline-opts/user.md": {
+        "records": 1,
+        "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
       },
       "jc/tests/fixtures/generic/cef-custom-labels.out": {
         "records": 2,
@@ -438,6 +454,10 @@
       "jc/tests/fixtures/generic/syslog-5424.out": {
         "records": 9,
         "sha256": "a2fcd2a6885318b18ae7a1e813714d160fbb5134fe4c30189caeb8dcfdd20897"
+      },
+      "kubernetes-website/content/en/docs/tasks/run-application/run-single-instance-stateful-application.md": {
+        "records": 1,
+        "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
       },
       "logtriage/samples/apache-error/benign/apache_error_normal.log": {
         "records": 10,
@@ -679,6 +699,14 @@
         "records": 14,
         "sha256": "c757484bb7df32bce37a5b183dd3e7adef7501f2a11a855eaa5aed0d6f7bb387"
       },
+      "sql-docs/docs/linux/configure/mssql-conf.md": {
+        "records": 1,
+        "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
+      },
+      "sql-docs/docs/tools/sqlcmd/sqlcmd-utility.md": {
+        "records": 2,
+        "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8"
+      },
       "windows-lab/windows-11/encoded_command.txt": {
         "records": 1,
         "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
@@ -717,6 +745,10 @@
         "records": 3996,
         "sha256": "8551c9ccb5216a5c31a09645398dd523bfbc095fc12f447d1e98732a3e91eeec"
       },
+      "attack-data/datasets/attack_techniques/T1190/confluence/nginx_kv_confluence_CVE-2024-21683.log": {
+        "records": 9,
+        "sha256": "865e2b299a33126be27febc0946279567bf69dfade2e3976a9194149225123f7"
+      },
       "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
         "records": 6,
         "sha256": "6cac4e739293f26b42c690f12846cefdb08d3a7bab92462e833ada1267ccf2eb"
@@ -728,6 +760,10 @@
       "azure-sentinel/Sample Data/CEF/barracudaWAFCEF.txt": {
         "records": 60,
         "sha256": "e4a4c26869483577dcabcc873fc2df7acbdc3489823ded8df9f50f354cb36089"
+      },
+      "curl-docs/docs/cmdline-opts/user.md": {
+        "records": 1,
+        "sha256": "7f87a636536168c351600ac8dfe87e04eaf8604b744620612e9fb02aab762ab9"
       },
       "jc/tests/fixtures/generic/cef-custom-labels.out": {
         "records": 2,
@@ -796,6 +832,10 @@
       "jc/tests/fixtures/generic/syslog-5424.out": {
         "records": 9,
         "sha256": "7fe69749c5c8911238077dc8bb5c6f88e63055a4df5121317ffca49bd6329dac"
+      },
+      "kubernetes-website/content/en/docs/tasks/run-application/run-single-instance-stateful-application.md": {
+        "records": 1,
+        "sha256": "c8fd971397684b2c90d219e93b0b06877e0c66dbe58f2911ea1f6a3dfc95be93"
       },
       "logtriage/samples/apache-error/benign/apache_error_normal.log": {
         "records": 10,
@@ -1037,6 +1077,14 @@
         "records": 14,
         "sha256": "46664dd5bda3da31dd822c7177a1c5acced4e4f8504fdc843ac5a5d90edb0de3"
       },
+      "sql-docs/docs/linux/configure/mssql-conf.md": {
+        "records": 1,
+        "sha256": "740fa2eb830239e516a3a5113989b5319602e6a4a717bb1872094094b3079fc4"
+      },
+      "sql-docs/docs/tools/sqlcmd/sqlcmd-utility.md": {
+        "records": 2,
+        "sha256": "d894b5d291e20223748bec84d64307b0f304b0f12b9aedeb4ca52d0100def686"
+      },
       "windows-lab/windows-11/encoded_command.txt": {
         "records": 1,
         "sha256": "55951f667e87795ec847b6969bd538e0e48b734b9c6bd34a0f588edd0e719be5"
@@ -1075,6 +1123,10 @@
         "records": 3996,
         "sha256": "a4c97a621021ed229ccf3a7e745c0c42f717304c3b6f6292a0b7ef0b644bfb4c"
       },
+      "attack-data/datasets/attack_techniques/T1190/confluence/nginx_kv_confluence_CVE-2024-21683.log": {
+        "records": 9,
+        "sha256": "149a51dca4e74fc4c1f37836b8252a835be3542849a73fb9b56fbf8efa4595a8"
+      },
       "azure-sentinel/Sample Data/CEF/CitrixADC.txt": {
         "records": 6,
         "sha256": "33a57ab5cdca28ce637d0cad19e4c61d7c9bdd0e07eeee1488666176740c0b18"
@@ -1086,6 +1138,10 @@
       "azure-sentinel/Sample Data/CEF/barracudaWAFCEF.txt": {
         "records": 60,
         "sha256": "0448c4e6a1c1963b72676a3d7f2e86dfe139f1663e4e24956c983760b7397956"
+      },
+      "curl-docs/docs/cmdline-opts/user.md": {
+        "records": 1,
+        "sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
       },
       "jc/tests/fixtures/generic/cef-custom-labels.out": {
         "records": 2,
@@ -1154,6 +1210,10 @@
       "jc/tests/fixtures/generic/syslog-5424.out": {
         "records": 9,
         "sha256": "eb60b1235aae8015e9d6cfb6dfc34cc78166ddc0a941acc84a43958667c72406"
+      },
+      "kubernetes-website/content/en/docs/tasks/run-application/run-single-instance-stateful-application.md": {
+        "records": 1,
+        "sha256": "250575d2c5aa729f3a7a67696e93cfecbb0c74f610f7df30483fa77d6156ebbb"
       },
       "logtriage/samples/apache-error/benign/apache_error_normal.log": {
         "records": 10,
@@ -1394,6 +1454,14 @@
       "own-syslog/5424/vsftpd.log": {
         "records": 14,
         "sha256": "bddca5da27b8b27d301f34d0009fa868ecddeaf100b62f79e92f78e1a111b67b"
+      },
+      "sql-docs/docs/linux/configure/mssql-conf.md": {
+        "records": 1,
+        "sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b"
+      },
+      "sql-docs/docs/tools/sqlcmd/sqlcmd-utility.md": {
+        "records": 2,
+        "sha256": "7cf13abb77ac35e1861f24dae3c98261ce8dbfb3eec5cdd1c4e053aae7a3d5c4"
       },
       "windows-lab/windows-11/encoded_command.txt": {
         "records": 1,

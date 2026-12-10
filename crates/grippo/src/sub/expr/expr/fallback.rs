@@ -176,7 +176,7 @@ pub(super) struct CelProgram {
     /// cel's tree, each field path and `has()` it reads written as a variable.
     expr: IdedExpr,
     /// The lowering's reads of those paths and `has()` tests.
-    reads: Program,
+    pub(super) reads: Program,
     /// Each variable, and the read that gives its value.
     vars: Vec<(String, Read)>,
     /// The frame `reads` fills for one record.

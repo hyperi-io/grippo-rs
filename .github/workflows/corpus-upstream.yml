@@ -1,0 +1,66 @@
+# Project:   grippo
+# File:      .github/workflows/corpus-upstream.yml
+# Purpose:   Re-check every corpus source against its upstream each week
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+name: corpus-upstream
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus-upstream
+  cancel-in-progress: false
+
+jobs:
+  upstream:
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.10"
+      # An empty cache, so every file comes from upstream.
+      - name: Every source still builds what the manifest pins
+        run: python3 scripts/corpus_fetch.py --check
+        env:
+          GRIPPO_CORPUS: ${{ runner.temp }}/corpus
+      # One open issue tracks the failures, and each later one comments on it.
+      - name: Open or update the tracking issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="corpus: an upstream source no longer matches the manifest"
+          open="$(gh issue list --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')"
+          if [[ -n "${open}" ]]; then
+            gh issue comment "${open}" --body "Failed again: ${RUN_URL}"
+          else
+            gh issue create --title "${title}" --body "The weekly re-check of tests/corpus/manifest.toml against upstream failed: ${RUN_URL}. Pull requests are not blocked, because they check the cached copies by sha256."
+          fi

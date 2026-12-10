@@ -254,10 +254,21 @@ pub(super) struct UnitNames {
     ends: Vec<(usize, bool)>,
 }
 
-impl UnitNames {
-    pub(super) fn clear(&mut self) {
+impl crate::sub::core::lease::Scratch for UnitNames {
+    fn clear(&mut self) {
         self.bytes.clear();
         self.ends.clear();
+    }
+
+    fn room(&self) -> usize {
+        crate::sub::core::lease::Scratch::room(&self.bytes)
+            + crate::sub::core::lease::Scratch::room(&self.ends)
+    }
+}
+
+impl UnitNames {
+    pub(super) fn clear(&mut self) {
+        crate::sub::core::lease::Scratch::clear(self);
     }
 
     /// Adds `name`, a field's name when `path`.
