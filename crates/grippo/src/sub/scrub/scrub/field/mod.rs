@@ -1917,21 +1917,55 @@ fn find_bearer(text: &str, from: usize) -> Option<usize> {
 }
 
 /// Where the name of the next command-line flag at or after `from` starts:
-/// one or two `-` at the start of the text or after white space, a quote,
-/// `(` or `[`, then a letter.
+/// one or two `-`, or one of PowerShell's dashes U+2013, U+2014 and U+2015,
+/// at the start of the text or after white space, a quote, `(` or `[`, then
+/// a letter.
 fn next_flag(bytes: &[u8], from: usize) -> Option<usize> {
-    memchr::memchr_iter(b'-', bytes.get(from..)?)
+    memchr::memchr2_iter(b'-', 0xE2, bytes.get(from..)?)
         .map(|found| from + found)
         .find_map(|dash| {
+            // The byte test runs first, so a curly quote's 0xE2 costs no decode.
+            let name = flag_name_start(bytes, dash)?;
             let opens = dash.checked_sub(1).is_none_or(|i| {
                 matches!(bytes[i], b' ' | b'\t' | b'\n' | b'"' | b'\'' | b'(' | b'[')
+                    || (bytes[i] >= 0x80 && wide_blank_before(bytes, dash))
             });
-            let name = dash + 1 + usize::from(bytes.get(dash + 1) == Some(&b'-'));
-            let letter = bytes
-                .get(name)
-                .is_some_and(|&b| b.is_ascii_alphabetic() || b >= 0x80);
-            (opens && letter).then_some(name)
+            opens.then_some(name)
         })
+}
+
+/// Whether the character ending at `at` is a blank past ASCII, as a no-break
+/// space is, which the value guard in [`mask_flags`] steps over too.
+fn wide_blank_before(bytes: &[u8], at: usize) -> bool {
+    (at.saturating_sub(4)..at)
+        .find(|&i| bytes[i] & 0xC0 != 0x80)
+        .and_then(|i| std::str::from_utf8(&bytes[i..at]).ok())
+        .and_then(|s| s.chars().next_back())
+        .is_some_and(is_blank)
+}
+
+/// Where the name of a flag whose dash starts at `dash` starts: past one or
+/// two `-` or one PowerShell dash, at a letter. `None` when no flag starts
+/// there, as at `-123`.
+fn flag_name_start(bytes: &[u8], dash: usize) -> Option<usize> {
+    let name = match bytes.get(dash)? {
+        b'-' => dash + 1 + usize::from(bytes.get(dash + 1) == Some(&b'-')),
+        _ if is_flag_dash(bytes, dash) => dash + 3,
+        _ => return None,
+    };
+    let letter = bytes
+        .get(name)
+        .is_some_and(|&b| b.is_ascii_alphabetic() || b >= 0x80);
+    letter.then_some(name)
+}
+
+/// Whether a flag dash starts at `at`: `-`, or U+2013, U+2014 or U+2015,
+/// which PowerShell reads as `-`.
+fn is_flag_dash(bytes: &[u8], at: usize) -> bool {
+    matches!(
+        bytes.get(at..),
+        Some([b'-', ..] | [0xE2, 0x80, 0x93..=0x95, ..])
+    )
 }
 
 /// The quoted strings of one text, read forward, to say where the string
@@ -2142,7 +2176,8 @@ fn mask_flags<'a>(
         let name_end = scan_until(text, name_start, |c| !is_key_char(c));
         let value_start = scan_until(text, name_end, |c| !is_blank(c));
         if value_start == name_end
-            || matches!(bytes.get(value_start), None | Some(b'-' | b'\n' | b'\r'))
+            || matches!(bytes.get(value_start), None | Some(b'\n' | b'\r'))
+            || flag_name_start(bytes, value_start).is_some()
         {
             continue;
         }
@@ -2189,7 +2224,7 @@ fn mask_flags<'a>(
         {
             let next = scan_until(text, value_end, |c| !is_blank(c));
             let end = shell_word_end(next);
-            if next > value_end && end > next && bytes[next] != b'-' {
+            if next > value_end && end > next && flag_name_start(bytes, next).is_none() {
                 value_end = end;
             }
         }
@@ -4406,7 +4441,7 @@ impl TinyBytes {
     /// A byte past ASCII.
     pub(crate) const WIDE: u8 = 32;
     const DIGIT: u8 = 64;
-    /// `-`, which may open a command-line flag.
+    /// `-`, or `0xE2`, the lead byte of a PowerShell dash, either of which may open a command-line flag.
     const DASH: u8 = 128;
 
     const TABLE: [u8; 256] = {
@@ -4419,6 +4454,7 @@ impl TinyBytes {
                 b'%' => Self::PAIR | Self::MAIL,
                 b'@' => Self::MAIL,
                 0xEF => Self::FULL_WIDTH | Self::WIDE,
+                0xE2 => Self::DASH | Self::WIDE,
                 b'b' | b'B' => Self::B,
                 b'v' | b'V' => Self::V,
                 b'0'..=b'9' => Self::DIGIT,

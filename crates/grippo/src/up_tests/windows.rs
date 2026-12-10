@@ -396,6 +396,74 @@ mod scrubbed {
         }
     }
 
+    /// PowerShell reads an en dash, em dash or horizontal bar before a
+    /// parameter as `-`, so the text and record paths mask after one, and a
+    /// dash in prose opens no flag.
+    #[test]
+    fn a_powershell_dash_opens_a_flag_on_the_text_and_record_paths() {
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut text = |line: &str| {
+            let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);
+            out.map_or_else(
+                || line.to_owned(),
+                |o| String::from_utf8_lossy(&o).into_owned(),
+            )
+        };
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut record = |line: &str| {
+            let json = format!(
+                "{{\"CommandLine\":{}}}",
+                serde_json::to_string(line).unwrap()
+            );
+            let out = scrubber.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+            let out = out.map_or(json, |o| String::from_utf8_lossy(&o).into_owned());
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            v["CommandLine"].as_str().unwrap().to_owned()
+        };
+        for dash in ["\u{2013}", "\u{2014}", "\u{2015}"] {
+            let line = format!("tool.exe {dash}Password hunter2 -x");
+            let want = format!("tool.exe {dash}Password [CREDENTIAL_FIELD_REDACTED] -x");
+            assert_eq!(text(&line), want);
+            assert_eq!(record(&line), want);
+        }
+        // A PowerShell dash after a flag opens the next flag, not the value.
+        for line in [
+            "tool.exe --password \u{2013}Password hunter2",
+            "tool.exe \u{2013}Token \u{2014}Password hunter2",
+            "tool.exe --token\u{a0}\u{2013}Password hunter2",
+            "tool.exe --token\u{a0}-Password hunter2",
+        ] {
+            for got in [text(line), record(line)] {
+                assert!(!got.contains("hunter2"), "{line:?} gave {got:?}");
+            }
+        }
+        // A dash before a digit opens no flag, so it is the value.
+        for line in [
+            "tool.exe --password \u{2013}4821 -x",
+            "tool.exe --password -4821 -x",
+        ] {
+            for got in [text(line), record(line)] {
+                assert!(!got.contains("4821"), "{line:?} gave {got:?}");
+            }
+        }
+        // A lone `-`, as in reading the password from stdin, masks: an
+        // accepted over-mask.
+        let stdin = "tool.exe --password - -x";
+        let masked = "tool.exe --password [CREDENTIAL_FIELD_REDACTED] -x";
+        assert_eq!(text(stdin), masked);
+        assert_eq!(record(stdin), masked);
+        for prose in [
+            "costs rose \u{2013} password resets doubled",
+            "2010\u{2013}2015 password policy",
+            "the \u{2014}Name field hunter2",
+            "tool.exe \u{2012}Password hunter2",
+        ] {
+            assert_eq!(text(prose), prose);
+            assert_eq!(record(prose), prose);
+        }
+    }
+
     #[test]
     fn the_raw_line_alone_is_dodged() {
         let scrubber = Scrubber::gitleaks().unwrap();
