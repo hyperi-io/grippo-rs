@@ -4,7 +4,7 @@ cef	alb	7	0	0
 cef	cef	46	41	41
 cef	cri	107	0	0
 cef	csv	570	0	0
-cef	kv	78	0	0
+cef	kv	103	0	0
 cef	ndjson	105	0	0
 cef	prometheus	2076	0	0
 cef	s3	6	0	0
@@ -19,7 +19,7 @@ cri	alb	7	0	0
 cri	cef	46	0	0
 cri	cri	107	37	17
 cri	csv	570	0	0
-cri	kv	78	0	0
+cri	kv	103	0	0
 cri	ndjson	105	0	0
 cri	prometheus	2076	0	0
 cri	s3	6	0	0
@@ -34,7 +34,7 @@ gelf	alb	7	0	0
 gelf	cef	46	0	0
 gelf	cri	107	0	0
 gelf	csv	570	0	0
-gelf	kv	78	0	0
+gelf	kv	103	0	0
 gelf	ndjson	105	0	0
 gelf	prometheus	2076	0	0
 gelf	s3	6	0	0
@@ -49,7 +49,7 @@ kv	alb	7	7	7
 kv	cef	46	46	44
 kv	cri	107	107	2
 kv	csv	570	570	12
-kv	kv	78	78	78
+kv	kv	103	103	103
 kv	ndjson	105	105	11
 kv	prometheus	2076	2076	1648
 kv	s3	6	6	0
@@ -64,7 +64,7 @@ leef	alb	7	0	0
 leef	cef	46	0	0
 leef	cri	107	0	0
 leef	csv	570	0	0
-leef	kv	78	0	0
+leef	kv	103	0	0
 leef	ndjson	105	0	0
 leef	prometheus	2076	0	0
 leef	s3	6	0	0
@@ -79,7 +79,7 @@ ndjson	alb	7	0	0
 ndjson	cef	46	0	0
 ndjson	cri	107	0	0
 ndjson	csv	570	0	0
-ndjson	kv	78	0	0
+ndjson	kv	103	0	0
 ndjson	ndjson	105	105	104
 ndjson	prometheus	2076	0	0
 ndjson	s3	6	0	0
@@ -94,7 +94,7 @@ syslog	alb	7	0	0
 syslog	cef	46	2	2
 syslog	cri	107	0	0
 syslog	csv	570	0	0
-syslog	kv	78	0	0
+syslog	kv	103	0	0
 syslog	ndjson	105	0	0
 syslog	prometheus	2076	0	0
 syslog	s3	6	0	0
@@ -109,7 +109,7 @@ syslog_nopri	alb	7	7	0
 syslog_nopri	cef	46	46	4
 syslog_nopri	cri	107	107	23
 syslog_nopri	csv	570	570	8
-syslog_nopri	kv	78	78	0
+syslog_nopri	kv	103	103	0
 syslog_nopri	ndjson	105	105	0
 syslog_nopri	prometheus	2076	2076	0
 syslog_nopri	s3	6	6	0
@@ -124,7 +124,7 @@ xml	alb	7	0	0
 xml	cef	46	0	0
 xml	cri	107	0	0
 xml	csv	570	0	0
-xml	kv	78	0	0
+xml	kv	103	0	0
 xml	ndjson	105	0	0
 xml	prometheus	2076	0	0
 xml	s3	6	0	0

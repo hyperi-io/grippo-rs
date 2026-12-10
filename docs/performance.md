@@ -771,6 +771,25 @@ A JSON split runs at a fifth of the floor. The byte scan ran near 1 GB/s, unpinn
 
 Checking each byte for a multi-byte delimiter made the parser 1.3 to 1.7 times slower. A 256-entry table of the bytes a delimiter can start with means most bytes cost one lookup. One-byte delimiters, which nearly every source uses, get a scan of their own on the same tables. Misses ended up 28-31% faster than before, and hits within 7%.
 
+## CSV and logfmt against what a developer would write
+
+`instr_csv` reads the 16 corpus CSV files, each as its own stream with a header row. `instr_logfmt` reads the 25 corpus logfmt lines, one a call. Every arm sums the bytes of the values it reads.
+
+Before any arm is counted, the examples hold grippo and the csv crate to the same values record by record. They hold grippo and the split that names fields to the same names and values on every line, and on five written lines with both quotes, quoted keys and tabs.
+
+That split trims ASCII whitespace where the parser trims Unicode whitespace, and doesn't repair broken UTF-8. It writes every bare key in line order, where the parser writes one last and only when the line gives it no value. No corpus line needs any of these, and the check sets field order aside. The plain split keeps escapes and the regex skips bare keys (11 Dec 2026, build host, 3 repeats, 0.00% spread):
+
+| Arm | Instructions | Cycles |
+| --- | --- | --- |
+| grippo `CsvReader`, a pass of 557 records | 2,619,604 | 1,352,252 |
+| csv crate `read_byte_record`, the same pass | 6,066,047 | 1,990,726 |
+| grippo `Kv::logfmt`, a line | 3,977 | 2,173 |
+| a hand-written split, a line | 2,051 | 1,056 |
+| the same split naming each field to a sink, escapes undone | 3,007 | 1,505 |
+| the regex crate's `captures_iter`, a line | 35,236 | 14,786 |
+
+CSV runs 2.3x under the csv crate. logfmt runs 8.9x under a regex, and 1.3x over the split doing the same work on the corpus in instructions (1.4x in cycles). That is a loss on the books. logfmt reads a whole line on the general reading, with a substring search for each delimiter, where the pair reading above has its own scan for one-byte delimiters.
+
 ## Against ripgrep
 
 ripgrep is the fastest line search we know of, so it sets the floor for rejecting lines. The same 207 MB file of 332,500 reference lines, warm in the page cache, with the regex each grok pattern expands to given to `rg -c` (27 Nov 2026):
@@ -915,6 +934,8 @@ Sysmon events from the attack-data source, each a Windows event as one line of X
 | all | 596,946 | 0.06% | 45,561.5 ns | 0.66% |
 
 A one-rule scrubber costs 97% of the default one's instructions on XML and 99% of its time, so the walk of the record is the cost and the rules are not.
+
+The opt-in regional PII checks left `mask` 383 instructions an event (0.096%) over the build before them, with none enabled (10 Dec 2026, build host). Under Callgrind every per-record scrub function ran the same exclusive count in both builds (`Gate::may_find` 8,829,865 over 2,000 events), and the whole run differed by 0.08%, in `memcpy`, `free` and `malloc`. So the gap is code layout from fat LTO, not work.
 
 ## W5, hostile records
 

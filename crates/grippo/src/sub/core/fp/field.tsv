@@ -1,41 +1,41 @@
 check	value	method	basis	wrong	counted	corpus	date	definition	note
-field.GREEDYDATA	100	judged	-	0	0	-	2026-12-09	c3afef125d73e8fe	names a character class, so a match says nothing of what the value is
-field.NOTSPACE	100	judged	-	0	0	-	2026-12-09	181c2f0a1329bee5	names a character class, so a match says nothing of what the value is
-field.SPACE	100	judged	-	0	0	-	2026-12-09	864860ea86ea335a	names a character class, so a match says nothing of what the value is
-field.WORD	100	judged	-	0	0	-	2026-12-09	c2200c468dc87e24	names a character class, so a match says nothing of what the value is
-field.INT	12	labelled	format	18	59068	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	cf60eafa2f29e80b	point 1, most wrong on `string` values
-field.NUMBER	12	labelled	format	31	59129	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	ae095c53e98dd19d	point 2, most wrong on `string` values
-field.POSINT	12	labelled	format	14	57625	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	487d44154bb250d2	point 1, most wrong on `string` values
-field.NONNEGINT	12	labelled	format	18	59068	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	cb2ac0d5ca650d17	point 1, most wrong on `string` values
-field.PORT	74	labelled	format	58724	59068	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	377087bba9954dc3	point 69, most wrong on `status` values
-field.USERNAME	90	judged	format	0	0	-	2026-12-09	154effdd2ad639ce	a run of letters, digits, `.`, `_` and `-`
-field.IPV4	30	labelled	format	2	2931	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	3a5ae584ee3129d2	point 0, most wrong on `string` values
-field.IPV6	26	labelled	format	0	42	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	dc72168fd6447806	point 0
-field.IP	14	labelled	format	2	2973	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	b0b038466ea76626	point 0, most wrong on `string` values
-field.HOSTNAME	96	labelled	format	86857	104586	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	2fda7ef28baaac3a	point 95, most wrong on `addr4` values
-field.IPORHOST	79	labelled	format	83928	104628	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	1b40452dfac06bdb	point 78, most wrong on `bool` values
-field.URIPROTO	90	judged	format	0	0	-	2026-12-09	bb548bed2a8f3469	a letter, then one or more letters, digits, `+`, `-` or `.`
-field.MAC	1	judged	format	0	0	-	2026-12-09	d97ba95ccc130074	six hex pairs joined by `:` or `-`, or three hex quads joined by dots, a form little else takes
-field.UUID	1	judged	format	0	0	-	2026-12-09	9561c2c525e37579	five hex groups of 8, 4, 4, 4 and 12, a form little else takes
-field.QUOTEDSTRING	100	judged	-	0	0	-	2026-12-09	3dcd76a0f3c06e72	names a character class, so a match says nothing of what the value is
-field.LOGLEVEL	20	judged	format	0	0	-	2026-12-09	04cad71f4c20bb3f	a word starting with a level name in any case, as `ERROR`, `Warn` or `errorless`
-field.MONTH	10	judged	format	0	0	-	2026-12-09	94dd7120447e673b	a capitalised month name or its first 3 letters, so `Mar` in `Mark`
-field.MONTHDAY	95	judged	format	0	0	-	2026-12-09	1cd438e564fc21c9	any 1 or 2 digits
-field.YEAR	90	judged	format	0	0	-	2026-12-09	f64ce5876d512326	any 4 digits, else any 2
-field.HOUR	95	judged	format	0	0	-	2026-12-09	cab89fc2256bb824	1 or 2 digits up to 23 at the front of any number, so `2` from `24` and `12` from `123`
-field.MINUTE	90	judged	format	0	0	-	2026-12-09	4a4fcd8b354ca523	2 digits from 00 to 59
-field.SECOND	90	judged	format	0	0	-	2026-12-09	0eea73cd8b0b25ef	1 or 2 digits up to 59 and an optional fraction after `:`, `.` or `,`, so `6` from `60`
-field.TIME	10	judged	format	0	0	-	2026-12-09	9ccf3f47b09c49a5	1 or 2 digits, a colon and 2 digits, then optional seconds and a fraction, with no range check
-field.ISO8601_TIMEZONE	30	judged	format	0	0	-	2026-12-09	2ffd843d5bd569b2	`Z`, or a sign, an hour of 1 or 2 digits up to 23, an optional colon and minutes from 00 to 59
-field.TIMESTAMP_ISO8601	1	judged	format	0	0	-	2026-12-09	8322109c52e49935	a date, `T` or a space, and a clock
-field.SYSLOGTIMESTAMP	1	judged	format	0	0	-	2026-12-09	0779bf51568c675c	a month name, a day and a clock
-field.HTTPDATE	45	labelled	format	0	20327	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	e08c65b5526c0ddf	point 0
-field.BASE10NUM	12	labelled	format	31	59129	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	4f7113c3712dbd15	point 2, most wrong on `string` values
-field.BASE16NUM	90	judged	format	0	0	-	2026-12-09	0a1f899333f74ffa	a run of hex digits, so every decimal integer, words such as `face`, and `3` from `3.14`, after an optional sign, and an optional `0x`
-field.URIPATH	30	labelled	format	0	20260	t1@c415e384dc9adee8c1d4062281a0c3d42f92c646e5d8236f8a949e085eaa2186	2026-12-09	ae3a4ca6797d5d82	point 0
-field.URIPARAM	10	judged	format	0	0	-	2026-12-09	d4bbe63d61a55a94	a `?` then URI characters
-field.UNIXPATH	30	judged	format	0	0	-	2026-12-09	db2ea32fc885aec3	slash-led segments of letters, digits and `_%!$@:.,+~-`, ending at `?`, `#`, `=` or a space, and left to the regex at a byte past ASCII
-field.WINPATH	20	judged	format	0	0	-	2026-12-09	4bc43a18a34c93c0	letters and a colon, or a backslash, then segments, each a backslash and any characters but `\`, `?` and `*`
-field.JAVACLASS	95	judged	format	0	0	-	2026-12-09	e5e990ee685b6461	dotted identifiers of ASCII letters, digits, `$` and `_`, not led by a digit
-field.EMAILLOCALPART	95	judged	format	0	0	-	2026-12-09	ec5d04caa2ebf890	a letter, then one or more letters, digits or `_+,-./:;<=`
-field.EMAILADDRESS	5	judged	format	0	0	-	2026-12-09	e80df842d8a6cf88	an EMAILLOCALPART, an at sign and a HOSTNAME
+field.GREEDYDATA	100	judged	-	0	0	-	2026-12-10	c3afef125d73e8fe	names a character class, so a match says nothing of what the value is
+field.NOTSPACE	100	judged	-	0	0	-	2026-12-10	181c2f0a1329bee5	names a character class, so a match says nothing of what the value is
+field.SPACE	100	judged	-	0	0	-	2026-12-10	864860ea86ea335a	names a character class, so a match says nothing of what the value is
+field.WORD	100	judged	-	0	0	-	2026-12-10	c2200c468dc87e24	names a character class, so a match says nothing of what the value is
+field.INT	12	labelled	format	18	59068	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	cf60eafa2f29e80b	point 1, most wrong on `string` values
+field.NUMBER	12	labelled	format	31	59129	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	ae095c53e98dd19d	point 2, most wrong on `string` values
+field.POSINT	12	labelled	format	14	57625	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	487d44154bb250d2	point 1, most wrong on `string` values
+field.NONNEGINT	12	labelled	format	18	59068	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	cb2ac0d5ca650d17	point 1, most wrong on `string` values
+field.PORT	74	labelled	format	58724	59068	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	377087bba9954dc3	point 69, most wrong on `status` values
+field.USERNAME	90	judged	format	0	0	-	2026-12-10	154effdd2ad639ce	a run of letters, digits, `.`, `_` and `-`
+field.IPV4	30	labelled	format	2	2931	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	3a5ae584ee3129d2	point 0, most wrong on `string` values
+field.IPV6	26	labelled	format	0	42	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	dc72168fd6447806	point 0
+field.IP	14	labelled	format	2	2973	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	b0b038466ea76626	point 0, most wrong on `string` values
+field.HOSTNAME	96	labelled	format	86857	104586	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	2fda7ef28baaac3a	point 95, most wrong on `addr4` values
+field.IPORHOST	79	labelled	format	83928	104628	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	1b40452dfac06bdb	point 78, most wrong on `bool` values
+field.URIPROTO	90	judged	format	0	0	-	2026-12-10	bb548bed2a8f3469	a letter, then one or more letters, digits, `+`, `-` or `.`
+field.MAC	1	judged	format	0	0	-	2026-12-10	d97ba95ccc130074	six hex pairs joined by `:` or `-`, or three hex quads joined by dots, a form little else takes
+field.UUID	1	judged	format	0	0	-	2026-12-10	9561c2c525e37579	five hex groups of 8, 4, 4, 4 and 12, a form little else takes
+field.QUOTEDSTRING	100	judged	-	0	0	-	2026-12-10	3dcd76a0f3c06e72	names a character class, so a match says nothing of what the value is
+field.LOGLEVEL	20	judged	format	0	0	-	2026-12-10	04cad71f4c20bb3f	a word starting with a level name in any case, as `ERROR`, `Warn` or `errorless`
+field.MONTH	10	judged	format	0	0	-	2026-12-10	94dd7120447e673b	a capitalised month name or its first 3 letters, so `Mar` in `Mark`
+field.MONTHDAY	95	judged	format	0	0	-	2026-12-10	1cd438e564fc21c9	any 1 or 2 digits
+field.YEAR	90	judged	format	0	0	-	2026-12-10	f64ce5876d512326	any 4 digits, else any 2
+field.HOUR	95	judged	format	0	0	-	2026-12-10	cab89fc2256bb824	1 or 2 digits up to 23 at the front of any number, so `2` from `24` and `12` from `123`
+field.MINUTE	90	judged	format	0	0	-	2026-12-10	4a4fcd8b354ca523	2 digits from 00 to 59
+field.SECOND	90	judged	format	0	0	-	2026-12-10	0eea73cd8b0b25ef	1 or 2 digits up to 59 and an optional fraction after `:`, `.` or `,`, so `6` from `60`
+field.TIME	10	judged	format	0	0	-	2026-12-10	9ccf3f47b09c49a5	1 or 2 digits, a colon and 2 digits, then optional seconds and a fraction, with no range check
+field.ISO8601_TIMEZONE	30	judged	format	0	0	-	2026-12-10	2ffd843d5bd569b2	`Z`, or a sign, an hour of 1 or 2 digits up to 23, an optional colon and minutes from 00 to 59
+field.TIMESTAMP_ISO8601	1	judged	format	0	0	-	2026-12-10	8322109c52e49935	a date, `T` or a space, and a clock
+field.SYSLOGTIMESTAMP	1	judged	format	0	0	-	2026-12-10	0779bf51568c675c	a month name, a day and a clock
+field.HTTPDATE	45	labelled	format	0	20327	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	e08c65b5526c0ddf	point 0
+field.BASE10NUM	12	labelled	format	31	59129	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	4f7113c3712dbd15	point 2, most wrong on `string` values
+field.BASE16NUM	90	judged	format	0	0	-	2026-12-10	0a1f899333f74ffa	a run of hex digits, so every decimal integer, words such as `face`, and `3` from `3.14`, after an optional sign, and an optional `0x`
+field.URIPATH	30	labelled	format	0	20260	t1@65c55311e85f988bc9c1de2d8a116cc9bddc1ea694e5b543c2791d95fbb5edcf	2026-12-10	ae3a4ca6797d5d82	point 0
+field.URIPARAM	10	judged	format	0	0	-	2026-12-10	d4bbe63d61a55a94	a `?` then URI characters
+field.UNIXPATH	30	judged	format	0	0	-	2026-12-10	db2ea32fc885aec3	slash-led segments of letters, digits and `_%!$@:.,+~-`, ending at `?`, `#`, `=` or a space, and left to the regex at a byte past ASCII
+field.WINPATH	20	judged	format	0	0	-	2026-12-10	4bc43a18a34c93c0	letters and a colon, or a backslash, then segments, each a backslash and any characters but `\`, `?` and `*`
+field.JAVACLASS	95	judged	format	0	0	-	2026-12-10	e5e990ee685b6461	dotted identifiers of ASCII letters, digits, `$` and `_`, not led by a digit
+field.EMAILLOCALPART	95	judged	format	0	0	-	2026-12-10	ec5d04caa2ebf890	a letter, then one or more letters, digits or `_+,-./:;<=`
+field.EMAILADDRESS	5	judged	format	0	0	-	2026-12-10	e80df842d8a6cf88	an EMAILLOCALPART, an at sign and a HOSTNAME

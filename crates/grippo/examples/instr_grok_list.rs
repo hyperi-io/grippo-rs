@@ -30,16 +30,18 @@
 
 use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, expand};
-use grippo::parse::{FieldSink, FieldValue, SinkMark};
 use grippo_testkit::corpus;
 use regex_automata::Input;
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
+#[path = "common/count.rs"]
+mod count;
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::process::ExitCode;
 
+use count::Count;
 use instr::{Arm, Iteration};
 
 const PATTERNS: [&str; 3] = [
@@ -47,22 +49,6 @@ const PATTERNS: [&str; 3] = [
     "Invalid user %{USER:user} from %{IP:src}",
     "Failed password for (?:invalid user )?%{USER:user} from %{IP:src} port %{INT:port}",
 ];
-
-/// Sums the bytes of the fields, so neither side pays to store them.
-#[derive(Default)]
-struct Count(u64);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len() as u64;
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
-}
 
 fn grok() -> Grok {
     PATTERNS
