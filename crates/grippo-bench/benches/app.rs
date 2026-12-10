@@ -149,8 +149,16 @@ fn filters(one: Iteration) -> u64 {
     black_box(run(one, 200_000))
 }
 
+#[library_benchmark(setup = setup_w7)]
+#[bench::compile_routing("compile-routing")]
+fn compile(one: Iteration) -> u64 {
+    black_box(run(one, 5))
+}
+
 library_benchmark_group!(
     name = app,
-    benchmarks = [loader, transform, receiver, agent, hostile, binary, filters]
+    benchmarks = [
+        loader, transform, receiver, agent, hostile, binary, filters, compile
+    ]
 );
 main!(config = config(), library_benchmark_groups = app);

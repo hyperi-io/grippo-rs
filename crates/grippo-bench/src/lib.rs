@@ -63,7 +63,10 @@ pub fn config() -> LibraryBenchmarkConfig {
 #[allow(clippy::panic, reason = "a bench id with no arm is a bench bug")]
 pub fn case(arms: &[Arm], name: &str) -> Iteration {
     let tunables = std::env::var("GLIBC_TUNABLES").unwrap_or_default();
-    assert!(tunables.contains(TCACHE), "GLIBC_TUNABLES lacks {TCACHE}: {tunables:?}");
+    assert!(
+        tunables.contains(TCACHE),
+        "GLIBC_TUNABLES lacks {TCACHE}: {tunables:?}"
+    );
     let Some(arm) = arms.iter().find(|arm| arm.name == name) else {
         panic!("no arm {name}");
     };
