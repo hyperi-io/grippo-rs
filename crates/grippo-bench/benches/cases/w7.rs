@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w7.rs
+// File:      crates/grippo-bench/benches/cases/w7.rs
 // Purpose:   W7, the arms the foundation bench matrix adds: first-match, numeric filters, consumers, size
 // Language:  Rust
 //
@@ -28,24 +28,11 @@
 //! - `short-count` and `short-fields`: the 64 shortest flat JSON lines of the
 //!   corpus, which stand in for a 64 B line because none runs that short.
 //!
-//! Run `instr_w7 first-json 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w7`.
+//! `compile-routing` compiles a routing set of `==` rules on the field paths and
+//! values of the corpus's JSON records.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-#[path = "../benches/common/sinks.rs"]
-mod sinks;
-
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::process::ExitCode;
 
 use grippo::convert;
 use grippo::expr::{Options, Outcome, Program, ProgramSet};
@@ -54,8 +41,10 @@ use grippo::json::Compare;
 use grippo::parse::{Fields, ParsePlan, ParseStatus, Parser};
 use grippo::path::Path;
 use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
-use instr::{Arm, Iteration};
-use sinks::{Count, Kind, Schema};
+use grippo_testkit::corpus;
+
+use crate::sinks::{Count, Kind, Schema};
+use grippo_bench::{Arm, Iteration};
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.
@@ -501,7 +490,80 @@ fn size_arm(name: &'static str) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
+/// Every `path == "value"` rule of the corpus's JSON records whose value is
+/// printable ASCII that needs no escape. Like a routing set, the paths with the
+/// most distinct values come first, taken while the paths read, prefixes
+/// included, stay at 60 or fewer, under `MAX_SET_FIELDS`.
+fn corpus_rules() -> Vec<String> {
+    let ndjson = Ndjson::new();
+    let plain = |v: &str| {
+        (1..=64).contains(&v.len())
+            && v.bytes()
+                .all(|b| (b' '..=b'~').contains(&b) && b != b'"' && b != b'\\')
+    };
+    let mut values: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        let mut fields = Fields::new();
+        if ndjson.parse(r.bytes, &mut fields).is_err() {
+            return;
+        }
+        for (name, value) in fields.iter() {
+            match std::str::from_utf8(&value.bytes) {
+                Ok(value) if name.split('.').all(is_ident) && plain(value) => {
+                    values
+                        .entry(name.to_owned())
+                        .or_default()
+                        .insert(value.to_owned());
+                }
+                _ => {}
+            }
+        }
+    });
+    let mut by_count: Vec<(String, BTreeSet<String>)> = values.into_iter().collect();
+    by_count.sort_by_key(|(_, values)| std::cmp::Reverse(values.len()));
+    let mut fields_read: BTreeSet<&str> = BTreeSet::new();
+    let mut rules: Vec<String> = Vec::new();
+    for (name, values) in &by_count {
+        let prefixes: Vec<&str> = name
+            .match_indices('.')
+            .map(|(at, _)| &name[..at])
+            .chain([name.as_str()])
+            .collect();
+        let new = prefixes
+            .iter()
+            .filter(|p| !fields_read.contains(**p))
+            .count();
+        if fields_read.len() + new > 60 {
+            continue;
+        }
+        fields_read.extend(prefixes);
+        rules.extend(
+            values
+                .iter()
+                .map(|value| format!(r#"{name} == "{value}""#))
+                .filter(|text| Program::compile(text).is_ok()),
+        );
+    }
+    assert!(
+        rules.len() >= 500,
+        "the corpus has {} rules, under 500",
+        rules.len()
+    );
+    rules
+}
+
+/// `compile-routing`: the rules of [`corpus_rules`] compiled as one set.
+fn compile_arm() -> Arm {
+    Arm::new("compile-routing", || {
+        let texts = corpus_rules();
+        assert!(ProgramSet::compile(&texts, &Options::default()).is_ok());
+        Box::new(move |_| u64::from(ProgramSet::compile(&texts, &Options::default()).is_ok()))
+    })
+}
+
+/// The filter families on each record kind, then the size arms and the set compile.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
     let mut arms: Vec<Arm> = Vec::new();
     for family in [
         "firstset",
@@ -519,5 +581,6 @@ fn main() -> ExitCode {
         arms.extend([Kindof::Json, Kindof::Fields].map(|kind| rows_first_arm(family, kind)));
     }
     arms.extend(["big-syslog", "gzip-ndjson30", "short-count", "short-fields"].map(size_arm));
-    instr::run("instr_w7", &arms)
+    arms.push(compile_arm());
+    arms
 }
