@@ -262,6 +262,8 @@ impl Walker<'_> {
         }
         *self.steps -= 1;
         let (mut entered, mut overlap) = (false, false);
+        // Each copied group's `(` the walk went back to, and the steps left then.
+        let mut passes: Vec<(usize, u32)> = Vec::new();
         loop {
             let Some(tok) = self.toks.get(at) else {
                 return if self.lazy {
@@ -283,20 +285,43 @@ impl Walker<'_> {
                     else {
                         return Walk::Unread;
                     };
-                    // A copy's `)` leads into the next copy, and PCRE2 reads the
-                    // repeat in each copy apart.
-                    if *copied && (*open..at).contains(&self.from) {
-                        if self.base.is_some() {
-                            return Walk::Unread;
-                        }
-                        at = *open;
-                        continue;
-                    }
-                    let stop =
-                        matches!(rep, Rep::Many) || self.lazy || (entered && *kind != Kind::Plain);
+                    // The `)` of a group around the repeat that PCRE2 copies for its count.
+                    let copy = *copied && (*open..at).contains(&self.from);
+                    let stop = self.lazy || (entered && *kind != Kind::Plain);
                     match (rep, kind) {
                         (Rep::Unread, _) => return Walk::Unread,
                         _ if stop => return Walk::No,
+                        // A plain copy's `)` leads into the next copy, and PCRE2
+                        // reads the repeat in each copy apart.
+                        (_, Kind::Plain) if copy => {
+                            if self.base.is_some() {
+                                return Walk::Unread;
+                            }
+                            // A pass through a copy that took no steps takes none
+                            // in every later copy, so the walk leaves after the last.
+                            let left = *self.steps;
+                            match passes.iter_mut().find(|(o, _)| o == open) {
+                                Some((_, was)) if *was == left => {
+                                    if matches!(rep, Rep::Many) {
+                                        return Walk::No;
+                                    }
+                                    at += 1;
+                                }
+                                Some((_, was)) => {
+                                    *was = left;
+                                    at = *open;
+                                }
+                                None => {
+                                    passes.push((*open, left));
+                                    at = *open;
+                                }
+                            }
+                        }
+                        // The copies of `(?>...){2,}` end at an atomic `)` and the
+                        // last at a repeating one, which PCRE2 reads differently.
+                        (Rep::Many, Kind::Atomic | Kind::Ahead) if copy => return Walk::Unread,
+                        // PCRE2 doesn't walk past a repeating `)`.
+                        (Rep::Many, _) => return Walk::No,
                         (_, Kind::Plain) => at += 1,
                         (_, Kind::Atomic | Kind::Ahead) => return Walk::Yes(overlap),
                         (_, Kind::Behind) => return Walk::Unread,
@@ -658,10 +683,9 @@ impl<'p> Pcre<'p> {
                     (min, Some(max)) => (min == 0, Rep::Once, max > 1),
                     (min, None) => (min == 0, Rep::Many, min > 1),
                 };
-                // `{n,}` is written as at most n + 1 copies, `+` and `*` as one.
-                let most = count
-                    .max
-                    .unwrap_or_else(|| count.min + u32::from(count.min > 1));
+                // `{n,}` is written as n copies, the last repeating, and `+` and
+                // `*` as one.
+                let most = count.max.unwrap_or(count.min);
                 if let Some(Tok::Open {
                     zero: z,
                     rep: r,

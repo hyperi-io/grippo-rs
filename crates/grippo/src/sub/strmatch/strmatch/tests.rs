@@ -4450,7 +4450,7 @@ mod pcre2_oracle {
         ));
         eprintln!("refused:\n{}", out.refused.join("\n"));
         assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
-        assert_eq!(out.rows, 115, "rows pcre2test reads");
+        assert_eq!(out.rows, 117, "rows pcre2test reads");
         assert_eq!(
             out.read + out.refused.len(),
             out.rows,
@@ -4462,7 +4462,7 @@ mod pcre2_oracle {
         // The core tier reads the other 22 rows, and names the tier for these.
         #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
         {
-            assert_eq!(out.refused.len(), 93, "rows refused");
+            assert_eq!(out.refused.len(), 95, "rows refused");
             assert!(
                 out.refused.iter().all(|r| r.contains("backtracking")),
                 "{:?}",
@@ -4903,10 +4903,12 @@ mod pcre2_dialect {
     fn a_repeat_past_the_walk_limit_stays_plain() {
         for (repeat, unit) in [(r"\h+a", "\ta"), (r"\d+a", "1a"), ("a+b", "ab")] {
             for (n, matched) in [(998, false), (999, true), (1001, true)] {
-                // Written out, and as a group PCRE2 copies for its count.
+                // Written out, and as a group PCRE2 copies for its count, the
+                // last copy of `{n,}` ending in a repeating `)`.
                 for pattern in [
                     format!(r"{}\R?\s+$", repeat.repeat(n)),
                     format!(r"(?:{repeat}){{{n}}}\R?\s+$"),
+                    format!(r"(?:{repeat}){{{n},}}\R?\s+$"),
                 ] {
                     let hay = format!("{}\r\n", unit.repeat(n));
                     let m = pcre2(&pattern).unwrap_or_else(|e| panic!("{pattern:.12} {n}: {e}"));
