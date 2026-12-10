@@ -15,9 +15,9 @@
 //!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`.
 //! - **Literal** (<= 200 ns) -- single multi-byte literal:
 //!   `memmem::Finder` / multi-byte `starts_with` / `ends_with` / `==`.
-//! - **`LiteralSet`** (<= 500 ns) -- `aho-corasick` over >= 2 literals
-//!   (optional uniform anchor checked after the AC scan). Regex engine
-//!   is never invoked.
+//! - **`LiteralSet`** (<= 500 ns) -- `aho-corasick` over >= 2 literals,
+//!   optionally anchored at the start. A set anchored at the end searches
+//!   on the regex engine, which beat a reverse literal scan there.
 //! - **Regex** (engine-bounded) -- fall through to
 //!   `regex-automata::meta::Regex`. Has its own internal prefilter
 //!   pipeline. Cost depends on pattern and haystack. A matcher keeps at most
@@ -410,7 +410,8 @@ impl StrMatcher {
     /// The most bytes a literal search that finds a match may read besides
     /// those up to the match's end: the reach past it that rules out a
     /// longer literal, and an anchored set's compares of each literal.
-    /// `None` on the regex tiers, where a search may read its whole span.
+    /// `None` where a regex engine runs the search, which may read its whole
+    /// span.
     #[must_use]
     pub fn match_overhead(&self) -> Option<usize> {
         self.plan.match_overhead()
@@ -637,12 +638,13 @@ impl StrMatcher {
     }
 
     /// What a match costs on the reference host: the measured row of the
-    /// engine its tier runs. `None` for a tier with no row.
+    /// engine that runs the search. `None` for a tier with no row.
     #[must_use]
     pub fn cost(&self) -> Option<crate::sub::strmatch::cost::Cost> {
         let engine = match self.tier {
             Tier::Byte => "memchr",
             Tier::Literal => "memmem",
+            Tier::LiteralSet if self.plan.runs_regex() => "lazy_dfa_find",
             Tier::LiteralSet => "aho_corasick",
             Tier::Regex => "lazy_dfa_find",
             _ => return None,

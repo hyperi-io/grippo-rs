@@ -19,7 +19,8 @@ use std::sync::OnceLock;
 
 use super::charset::{self, Set};
 use super::dialect::{
-    self, ATOMIC, BACKREFERENCE, LOOKAROUND, NEST_LIMIT, POSSESSIVE, Read, TOO_DEEP, literal,
+    self, ATOMIC, BACKREFERENCE, LOOKAROUND, NEST_LIMIT, POSSESSIVE, Read, TOO_DEEP,
+    atomic_iterations, literal,
 };
 use super::pcre::{check_empty_retry, proxy_of};
 use super::python_tables as tables;
@@ -60,6 +61,8 @@ struct Open {
     behind: bool,
     /// Where the group's body starts in the output.
     start: usize,
+    /// Where the group's opening starts in the output.
+    at: usize,
     /// The capture group's number, `0` for a group that isn't one.
     number: usize,
 }
@@ -99,6 +102,7 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
         closed: Vec::new(),
         names: Vec::new(),
         backtrack: None,
+        last_group: None,
     };
     p.sequence()?;
     if !p.open.is_empty() {
@@ -128,6 +132,9 @@ struct Py<'p> {
     /// A name and its group's number, for each named group opened.
     names: Vec<(&'p str, usize)>,
     backtrack: Option<&'static str>,
+    /// Where the group just closed opens in the output, when it is the last
+    /// thing written.
+    last_group: Option<usize>,
 }
 
 impl<'p> Py<'p> {
@@ -266,9 +273,10 @@ impl<'p> Py<'p> {
                 }
                 b'*' | b'+' | b'?' if !atom => return Err(NOTHING_TO_REPEAT),
                 b'*' | b'+' | b'?' => {
+                    let quantifier = self.out.len();
                     let q = &self.rest()[..1];
                     self.push(q, 1);
-                    self.suffix();
+                    self.suffix(quantifier, u32::from(b == b'+'));
                     Some(false)
                 }
                 b'{' => match self.interval()? {
@@ -288,6 +296,9 @@ impl<'p> Py<'p> {
             };
             if let Some(now) = now {
                 atom = now;
+                if b != b')' {
+                    self.last_group = None;
+                }
             }
         }
         Ok(())
@@ -313,12 +324,18 @@ impl<'p> Py<'p> {
         }
     }
 
-    /// Read the `?` or `+` after a quantifier.
-    fn suffix(&mut self) {
+    /// Read the `?` or `+` after the quantifier written at `quantifier`,
+    /// whose least count is `min`.
+    fn suffix(&mut self, quantifier: usize, min: u32) {
         match self.byte(0) {
             Some(b'?') => self.push("?", 1),
             Some(b'+') => {
                 self.need_backtracking(POSSESSIVE);
+                if min >= 2
+                    && let Some(group) = self.last_group
+                {
+                    atomic_iterations(&mut self.out, group, quantifier);
+                }
                 self.push("+", 1);
             }
             _ => {}
@@ -371,9 +388,10 @@ impl<'p> Py<'p> {
         } else {
             self.rest()[..=end].to_owned()
         };
+        let quantifier = self.out.len();
         self.out.push_str(&text);
         self.at += end + 1;
-        self.suffix();
+        self.suffix(quantifier, n);
         Ok(Some(()))
     }
 
@@ -423,6 +441,7 @@ impl<'p> Py<'p> {
             look,
             behind,
             start: self.out.len() + 1,
+            at: self.out.len(),
             number,
         });
     }
@@ -598,6 +617,7 @@ impl<'p> Py<'p> {
             self.closed[open.number - 1] = true;
         }
         self.push(")", 1);
+        self.last_group = Some(open.at);
         Ok(Some(!open.look))
     }
 

@@ -2193,9 +2193,41 @@ fn long_lines(k: usize) -> Vec<String> {
     ]
 }
 
+/// The user-space instructions `scan` runs on `line`.
+fn instructions(scan: fn(&str), line: &str) -> u64 {
+    grippo_testkit::instructions::user_instructions(|| scan(std::hint::black_box(line)))
+        .expect("counted once already")
+}
+
+/// `Err` naming the first row where `scan` on four times the line runs more
+/// than five times the instructions it runs on the line, each net of the
+/// row's empty form: linear work takes four times, quadratic sixteen.
+fn scales_linearly(scan: fn(&str), rows: &[(String, String, String)]) -> Result<(), String> {
+    for (empty, once, four) in rows {
+        // The first call builds the lazy statics, which no count should hold.
+        scan(empty);
+        let base = instructions(scan, empty);
+        let once_net = instructions(scan, once).saturating_sub(base);
+        let four_net = instructions(scan, four).saturating_sub(base);
+        if four_net > 5 * once_net + 10_000 {
+            let head = &once[..once.len().min(20)];
+            return Err(format!("{head}: {once_net} instructions, 4x {four_net}"));
+        }
+    }
+    Ok(())
+}
+
+/// Reads the rest of the line from every 64th byte: quadratic work.
+fn rescans(line: &str) {
+    let bytes = line.as_bytes();
+    for from in (0..bytes.len()).step_by(64) {
+        std::hint::black_box(memchr::memchr(0xFF, &bytes[from..]));
+    }
+}
+
 #[test]
 fn a_long_line_is_masked_in_linear_time() {
-    // Each scan timed on its own, so a linear one can't hide a quadratic one.
+    // Each scan counted on its own, so a linear one can't hide a quadratic one.
     let scans: [fn(&str); 3] = [
         |line| {
             let _ = mask_url_userinfo(line, MASK, true);
@@ -2207,48 +2239,32 @@ fn a_long_line_is_masked_in_linear_time() {
             let _ = masked(line);
         },
     ];
-    let time = |scan: fn(&str), line: &str| {
-        let started = Instant::now();
-        scan(line);
-        started.elapsed()
-    };
-    let ceiling = Duration::from_secs(60);
-    for (line, doubled) in long_lines(1).iter().zip(&long_lines(2)) {
-        for (i, &scan) in scans.iter().enumerate() {
-            // Best of 3 with the two lengths in turn, retried: a load that lands on the
-            // full-length runs alone can fail a linear scan once, but a quadratic scan fails
-            // every attempt.
-            let (mut once, mut twice) = (Duration::MAX, Duration::MAX);
-            let mut scaled = false;
-            for _ in 0..5 {
-                (once, twice) = (Duration::MAX, Duration::MAX);
-                for _ in 0..3 {
-                    once = once.min(time(scan, line));
-                    let took = time(scan, doubled);
-                    twice = twice.min(took);
-                    // One run past the ceiling is enough to fail on.
-                    if took >= ceiling {
-                        twice = took;
-                        break;
-                    }
-                }
-                // Doubling a line doubles a linear scan and quadruples a quadratic one. Under
-                // 2ms the ratio is timer noise.
-                scaled = twice < Duration::from_millis(2) || twice < once * 3;
-                if scaled || twice >= ceiling {
-                    break;
+    let rows: Vec<(String, String, String)> = long_lines(0)
+        .into_iter()
+        .zip(long_lines(1))
+        .zip(long_lines(4))
+        .map(|((empty, once), four)| (empty, once, four))
+        .collect();
+    match grippo_testkit::instructions::user_instructions(|| {}) {
+        Ok(_) => {
+            assert!(scales_linearly(rescans, &rows[..1]).is_err());
+            for (i, &scan) in scans.iter().enumerate() {
+                if let Err(row) = scales_linearly(scan, &rows) {
+                    panic!("scan {i} isn't linear on {row}");
                 }
             }
-            assert!(
-                scaled,
-                "scan {i} of {} took {once:?}, doubled {twice:?}",
-                &line[..20],
-            );
-            assert!(
-                twice < ceiling,
-                "scan {i} of {} doubled took {twice:?}",
-                &line[..20],
-            );
+            eprintln!("checked linearity by user-space instruction count");
+        }
+        // A quadratic scan still passes the ceiling below on these lengths.
+        Err(why) => eprintln!("skipped the linearity check: {why}"),
+    }
+    let ceiling = Duration::from_secs(60);
+    for (_, _, four) in &rows {
+        for (i, &scan) in scans.iter().enumerate() {
+            let started = Instant::now();
+            scan(four);
+            let took = started.elapsed();
+            assert!(took < ceiling, "scan {i} of {} took {took:?}", &four[..20]);
         }
     }
 }

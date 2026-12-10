@@ -187,14 +187,9 @@ fn literal_set_tier_alternation_anchored() {
     assert!(!m.is_match(b"123foo"));
 }
 
-/// `match_set_is` / `match_set_find` can't settle `AtEnd` and `Exact` anchors
-/// with `ac.find()`, which returns the LEFTMOST AC match. If that match
-/// doesn't satisfy the anchor but a later one does, a leftmost-only search
-/// reports a false negative.
-///
-/// `AtEnd` requires walking `find_iter` to discover any match whose end ==
-/// `hay.len()`. `Exact` requires walking to find a match with both
-/// `start == 0` and `end == hay.len()`.
+/// A set anchored at the end matches only at the end, where an unanchored
+/// search would stop at an earlier literal. It keeps the longest literal
+/// there, which starts leftmost.
 #[test]
 fn literal_set_at_end_finds_later_match() {
     // Anchored-end alternation: `(?:foo|bar|baz)$`
@@ -208,6 +203,28 @@ fn literal_set_at_end_finds_later_match() {
     assert!(!m.is_match(b"foo_bar_baz_x"));
     // Single hit, at end -> match
     assert!(m.is_match(b"x_baz"));
+
+    let long = "y".repeat(70);
+    // Inline `(?i)` turns each letter into a class, which no literal set holds 70 of.
+    let pattern = format!("(?:a|ab|{long})$");
+    let m = StrMatcher::builder()
+        .ascii_case_insensitive(true)
+        .build(&pattern)
+        .unwrap();
+    assert_eq!(m.tier(), Tier::LiteralSet);
+    let span = |hay: &str, from: usize| {
+        m.try_find_from(hay.as_bytes(), from)
+            .unwrap()
+            .map(|f| (f.start, f.end))
+    };
+    assert_eq!(span("xab", 0), Some((1, 3)));
+    assert_eq!(span("xAB", 1), Some((1, 3)));
+    assert_eq!(span("xab", 2), None);
+    assert_eq!(span("xab", 4), None);
+    assert_eq!(span("xa", 0), Some((1, 2)));
+    assert_eq!(span("abc", 0), None);
+    assert_eq!(span(&format!("x{}", long.to_uppercase()), 0), Some((1, 71)));
+    assert_eq!(span("", 0), None);
 }
 
 #[test]
@@ -223,6 +240,169 @@ fn literal_set_exact_finds_full_haystack_match() {
     assert!(!m.is_match(b"foobar"));
     assert!(!m.is_match(b"x_foo"));
     assert!(!m.is_match(b"foo_x"));
+
+    // A literal that prefixes another still matches the whole haystack.
+    let m = StrMatcher::new(r"(?i)^(?:a|ab)$").unwrap();
+    assert_eq!(m.tier(), Tier::LiteralSet);
+    for (hay, want) in [
+        ("ab", Some((0, 2))),
+        ("A", Some((0, 1))),
+        ("abc", None),
+        ("", None),
+    ] {
+        assert_eq!(
+            m.find(hay.as_bytes()).map(|f| (f.start, f.end)),
+            want,
+            "{hay}"
+        );
+    }
+    assert_eq!(m.try_find_from(b"ab", 1).unwrap(), None);
+}
+
+/// The scan an end-anchored literal set ran on before the regex engine took
+/// its search: the longest literal `hay` ends with, starting at `from` or
+/// later, and for `exact` the literal that is all of `hay`.
+fn literal_set_end_scan(
+    literals: &[&str],
+    case_insensitive: bool,
+    exact: bool,
+    hay: &[u8],
+    from: usize,
+) -> Option<(usize, usize)> {
+    let room = hay.len().checked_sub(from)?;
+    let longest = literals
+        .iter()
+        .map(|l| l.as_bytes())
+        .filter(|l| {
+            if exact {
+                l.len() == hay.len() && from == 0
+            } else {
+                l.len() <= room
+            }
+        })
+        .filter(|l| {
+            let tail = &hay[hay.len() - l.len()..];
+            if case_insensitive {
+                tail.eq_ignore_ascii_case(l)
+            } else {
+                tail == *l
+            }
+        })
+        .map(<[u8]>::len)
+        .max()?;
+    Some((hay.len() - longest, hay.len()))
+}
+
+/// Where `dialect`'s `$` also holds: before the line terminator `hay` ends
+/// with, any of Java's, or Python's and PCRE's `\n`.
+fn final_terminator_start(dialect: Dialect, hay: &[u8]) -> Option<usize> {
+    let terminators: &[&[u8]] = match dialect {
+        Dialect::Java => &[b"\r\n", b"\xC2\x85", b"\n", b"\r"],
+        Dialect::Python | Dialect::Pcre => &[b"\n"],
+        _ => &[],
+    };
+    terminators
+        .iter()
+        .find(|t| hay.ends_with(t))
+        .map(|t| hay.len() - t.len())
+}
+
+/// A literal set anchored at the end finds what the old scan found, in every
+/// dialect strmatch reads, at every start and with every line terminator a
+/// haystack can end in. Java's, Python's and PCRE's `$` also hold before a final
+/// terminator, and the leftmost of the two places wins.
+#[test]
+fn literal_set_at_end_matches_the_scan_in_every_dialect() {
+    let sets: [(&str, &[&str], bool, bool); 8] = [
+        (r"(?:foo|bar|baz)$", &["foo", "bar", "baz"], false, false),
+        (r"(?:a|ab|abc)$", &["a", "ab", "abc"], false, false),
+        (r"(?:\.gz|log|=)$", &[".gz", "log", "="], true, false),
+        (
+            r"\.(jpg|jpeg|png)$",
+            &[".jpg", ".jpeg", ".png"],
+            false,
+            false,
+        ),
+        (r"(?:0|10|100)$", &["0", "10", "100"], false, false),
+        (r"^(?:foo|bar)$", &["foo", "bar"], false, true),
+        (r"^(GET|POST|HEAD)$", &["GET", "POST", "HEAD"], false, true),
+        (r"^(?:a|ab)$", &["a", "ab"], true, true),
+    ];
+    let bases = [
+        "",
+        "foo",
+        "x_foo",
+        "foo_bar",
+        "a",
+        "ab",
+        "xab",
+        "AB",
+        "abc",
+        "img.jpeg",
+        "a.jpg.png",
+        "100",
+        "1100",
+        "GET",
+        "GETS",
+        "x=",
+        "a.LOG",
+        "f.GZ",
+        "bar",
+    ];
+    let ends = ["", "\n", "\r\n", "\r", "\u{85}"];
+    let dialects = [
+        Dialect::Rust,
+        Dialect::Java,
+        Dialect::JavaScript,
+        Dialect::Python,
+        Dialect::Pcre,
+    ];
+    let mut checked = 0_usize;
+    for dialect in dialects {
+        for (pattern, literals, case_insensitive, exact) in sets {
+            let m = StrMatcher::builder()
+                .dialect(dialect)
+                .ascii_case_insensitive(case_insensitive)
+                .build(pattern)
+                .unwrap();
+            if m.tier() != Tier::LiteralSet {
+                assert_ne!(dialect, Dialect::Rust, "{pattern} is a literal set");
+                continue;
+            }
+            for base in bases {
+                for end in ends {
+                    let hay = format!("{base}{end}");
+                    let hay = hay.as_bytes();
+                    for from in 0..=hay.len() + 1 {
+                        let scan = |h: &[u8]| {
+                            literal_set_end_scan(literals, case_insensitive, exact, h, from)
+                        };
+                        let at_end = scan(hay);
+                        let want =
+                            final_terminator_start(dialect, hay).map_or(at_end, |t| {
+                                match (scan(&hay[..t]), at_end) {
+                                    (Some(a), Some(b)) => Some(if b.0 < a.0 { b } else { a }),
+                                    (a, b) => a.or(b),
+                                }
+                            });
+                        let got = m
+                            .try_find_from(hay, from)
+                            .unwrap()
+                            .map(|f| (f.start, f.end));
+                        assert_eq!(got, want, "{dialect:?} {pattern} {hay:?} from {from}");
+                        if from == 0 {
+                            assert_eq!(m.is_match(hay), want.is_some(), "{dialect:?} {pattern}");
+                            let all: Vec<(usize, usize)> =
+                                m.find_iter(hay).map(|f| (f.start, f.end)).collect();
+                            assert_eq!(all, want.into_iter().collect::<Vec<_>>(), "{pattern}");
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 10_000, "{checked}");
 }
 
 #[test]
@@ -1893,6 +2073,11 @@ mod ops {
             "^[0-7]",
             r"(?-u)^\d{4}-\d\d-",
             "^[A-Z]{2,2}[a-z ]",
+            r"^(\d)\.(\d)$",
+            "^(GET|POST|HEAD)$",
+            r"\.(jpg|jpeg|png|gif|ico)$",
+            r"(?i)(?:\.gz|log|=)$",
+            "(?:0|10|100)$",
             r"\d+",
             r"\s+",
             "a*",
@@ -3983,6 +4168,11 @@ mod java_dialect {
             ("(?:(?s).)(?=x)x", "\nx", &[(0, 2)]),
             ("(?:(?s).).(?=x)", "\n\nx", &[]),
             (r"(?!a)\w", "ab", &[(1, 2)]),
+            // Each iteration of a possessive repeat is atomic in Java.
+            ("(?:aa|a){2}+b", "aab", &[]),
+            ("(?>(?:aa|a){2})b", "aab", &[(0, 3)]),
+            ("(?:aa|a){1,2}+b", "aab", &[(0, 3)]),
+            ("(?:x)a{2}+a", "xaaa", &[(0, 4)]),
         ];
         for (pattern, hay, want) in rows {
             let m = java(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
@@ -4131,6 +4321,36 @@ mod oracle {
         assert_eq!(got, want, "refusals by name");
     }
 
+    /// The rows of a possessive fixture: `scripts/dialect_oracle.py`'s operands
+    /// times quantifiers times two tails, and three more.
+    const POSSESSIVE_ROWS: usize = 7 * 8 * 2 + 3;
+
+    /// Assert an engine's possessive fixture reads as the engine does on the
+    /// backtracking tier, refusing only the rows `refused` names, and is
+    /// refused without that tier.
+    pub(super) fn check_possessive(
+        text: &str,
+        build: &dyn Fn(&str, &str) -> Result<StrMatcher, BuildError>,
+        engine: &str,
+        refused: &[(&str, usize)],
+    ) {
+        let out = check(text, build, engine);
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!(out.rows, POSSESSIVE_ROWS, "rows {engine} reads");
+        assert_eq!(out.skipped, 0, "each read row ran on every haystack");
+        #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+        assert_hints(&out, refused);
+        #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
+        assert!(
+            out.refused.len() == POSSESSIVE_ROWS
+                && out.refused.iter().all(|r| {
+                    r.contains("backtracking") || refused.iter().any(|(n, _)| r.contains(n))
+                }),
+            "{:?}",
+            out.refused
+        );
+    }
+
     /// The last path segment of a row's source, enough to name it.
     fn short(source: &str) -> &str {
         source.rsplit('/').next().unwrap()
@@ -4264,6 +4484,18 @@ mod java_oracle {
 
     fn check_java(text: &str) -> Outcome {
         check(text, &|pattern, _| build(pattern), "Java")
+    }
+
+    /// Possessive group repeats, whose iterations Java makes atomic. The
+    /// dialect-run pattern holds `(?m:`, which the Java reader refuses.
+    #[test]
+    fn possessive_repeats_read_as_the_jdk_does() {
+        super::oracle::check_possessive(
+            include_str!("../../../../../../tests/fixtures/dialect/possessive_java.jsonl"),
+            &|pattern, _| build(pattern),
+            "Java",
+            &[("drop the m flag", 1)],
+        );
     }
 
     /// Java regexes from Apache-2.0 projects and our flag-scope rows, each
@@ -4453,16 +4685,16 @@ mod pcre2_oracle {
     }
 
     /// The corpus rows.
-    const CORPUS_ROWS: usize = 404;
+    const CORPUS_ROWS: usize = 407;
 
     /// The haystacks each row runs on.
     const CORPUS_HAYS: usize = 27;
 
     /// The rows read, which depend on whether the backtracking tier is built.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-    const CORPUS_READ: usize = 399;
+    const CORPUS_READ: usize = 402;
     #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
-    const CORPUS_READ: usize = 311;
+    const CORPUS_READ: usize = 314;
 
     /// What the refusals name and how many rows each refused.
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -4491,6 +4723,29 @@ mod pcre2_oracle {
     #[test]
     fn random_patterns_read_as_pcre2test_does() {
         super::oracle::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
+    }
+
+    /// Start-anchored class patterns on lines opening on U+017F and U+212A,
+    /// which PCRE2's UTF mode folds to s and k under the i flag.
+    #[test]
+    fn start_classes_fold_case_as_pcre2test_does() {
+        let out = check_pcre2(include_str!(
+            "../../../../../../tests/fixtures/dialect/casefold_pcre2.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!((out.rows, out.read), (12, 12), "rows read");
+        assert_eq!(out.compared, 12 * 14, "each row ran on every haystack");
+    }
+
+    /// Possessive group repeats, which PCRE2 reads as one atomic group.
+    #[test]
+    fn possessive_group_repeats_read_as_pcre2test_does() {
+        super::oracle::check_possessive(
+            include_str!("../../../../../../tests/fixtures/dialect/possessive_pcre2.jsonl"),
+            &build,
+            "pcre2test",
+            &[],
+        );
     }
 
     /// Repeats PCRE2 makes possessive before what shares a character with
@@ -4539,6 +4794,18 @@ mod js_oracle {
 
     fn check_js(text: &str) -> Outcome {
         check(text, &build, "node")
+    }
+
+    /// Start-anchored `/i` patterns on lines opening on U+017F and U+212A,
+    /// which `RegExp` without the u flag doesn't fold to s and k.
+    #[test]
+    fn start_classes_fold_case_as_node_does() {
+        let out = check_js(include_str!(
+            "../../../../../../tests/fixtures/dialect/casefold_js.jsonl"
+        ));
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!((out.rows, out.read), (4, 4), "rows read");
+        assert_eq!(out.compared, 4 * 14, "each row ran on every haystack");
     }
 
     /// Regex literals from public MIT code, each read as `RegExp` reads it on
@@ -5378,6 +5645,18 @@ mod python_oracle {
         check(text, &build, "CPython")
     }
 
+    /// Possessive group repeats, whose iterations `CPython` makes atomic, with
+    /// the patterns scheduled dialect run 48464610648 found.
+    #[test]
+    fn possessive_repeats_read_as_cpython_does() {
+        super::oracle::check_possessive(
+            include_str!("../../../../../../tests/fixtures/dialect/possessive_python.jsonl"),
+            &build,
+            "CPython",
+            &[],
+        );
+    }
+
     /// Patterns from public MIT and BSD code, each read as `CPython` reads it
     /// on every haystack or refused by name.
     #[test]
@@ -5548,6 +5827,13 @@ mod python_dialect {
             ("a(?=b)", "ab a", &[(0, 1)]),
             ("a++b", "aab", &[(0, 3)]),
             ("(?>a+)b", "aaab", &[(0, 4)]),
+            // Each iteration of a possessive repeat is atomic in CPython.
+            ("(?:aa|a){2}+b", "aab", &[]),
+            ("(?>(?:aa|a){2})b", "aab", &[(0, 3)]),
+            ("(?:aa|a){1,2}+b", "aab", &[(0, 3)]),
+            ("(?:aa|a)(?#c){2}+b", "aab", &[]),
+            ("(?x)(?:aa|a) {2}+b", "aab", &[]),
+            ("(?:x)a{2}+a", "xaaa", &[(0, 4)]),
         ];
         for (pattern, hay, want) in rows {
             assert_eq!(&spans(pattern, hay), want, "{pattern:?} on {hay:?}");

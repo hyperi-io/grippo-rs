@@ -47,6 +47,8 @@
 //!   short line, one byte compared.
 //! - `x-start-digits-find`, `x-start-run-find`: an ASCII `^\d\d` and
 //!   `^[A-Z]{2}-`, one class test a byte.
+//! - `x-floor`: an iteration that runs no search, the harness's cost a call.
+//!   Read every arm net of it.
 //!
 //! An arm ending `-regex` is the regex crate's. It builds against any tree with
 //! `StrMatcher`, so one file measures a branch against its base. Run
@@ -478,5 +480,9 @@ fn main() -> ExitCode {
         LAST_FIELD_REWRITTEN,
         long_line_nl,
     ));
+    arms.push(Arm::new("x-floor", || -> Iteration {
+        let hay = short();
+        Box::new(move |_| hay.len() as u64)
+    }));
     instr::run("instr_strmatch", &arms)
 }
