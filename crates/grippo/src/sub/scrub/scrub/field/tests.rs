@@ -2253,6 +2253,7 @@ fn a_long_line_is_masked_in_linear_time() {
                     panic!("scan {i} isn't linear on {row}");
                 }
             }
+            eprintln!("checked linearity by user-space instruction count");
         }
         // A quadratic scan still passes the ceiling below on these lengths.
         Err(why) => eprintln!("skipped the linearity check: {why}"),

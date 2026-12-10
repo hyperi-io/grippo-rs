@@ -4120,6 +4120,11 @@ mod java_dialect {
             ("(?:(?s).)(?=x)x", "\nx", &[(0, 2)]),
             ("(?:(?s).).(?=x)", "\n\nx", &[]),
             (r"(?!a)\w", "ab", &[(1, 2)]),
+            // Each iteration of a possessive repeat is atomic in Java.
+            ("(?:aa|a){2}+b", "aab", &[]),
+            ("(?>(?:aa|a){2})b", "aab", &[(0, 3)]),
+            ("(?:aa|a){1,2}+b", "aab", &[(0, 3)]),
+            ("(?:x)a{2}+a", "xaaa", &[(0, 4)]),
         ];
         for (pattern, hay, want) in rows {
             let m = java(pattern).unwrap_or_else(|e| panic!("{pattern}: {e}"));
@@ -4268,6 +4273,36 @@ mod oracle {
         assert_eq!(got, want, "refusals by name");
     }
 
+    /// The rows of a possessive fixture: `scripts/dialect_oracle.py`'s operands
+    /// times quantifiers times two tails, and three more.
+    const POSSESSIVE_ROWS: usize = 7 * 8 * 2 + 3;
+
+    /// Assert an engine's possessive fixture reads as the engine does on the
+    /// backtracking tier, refusing only the rows `refused` names, and is
+    /// refused without that tier.
+    pub(super) fn check_possessive(
+        text: &str,
+        build: &dyn Fn(&str, &str) -> Result<StrMatcher, BuildError>,
+        engine: &str,
+        refused: &[(&str, usize)],
+    ) {
+        let out = check(text, build, engine);
+        assert!(out.wrong.is_empty(), "{}", out.wrong.join("\n"));
+        assert_eq!(out.rows, POSSESSIVE_ROWS, "rows {engine} reads");
+        assert_eq!(out.skipped, 0, "each read row ran on every haystack");
+        #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+        assert_hints(&out, refused);
+        #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
+        assert!(
+            out.refused.len() == POSSESSIVE_ROWS
+                && out.refused.iter().all(|r| {
+                    r.contains("backtracking") || refused.iter().any(|(n, _)| r.contains(n))
+                }),
+            "{:?}",
+            out.refused
+        );
+    }
+
     /// The last path segment of a row's source, enough to name it.
     fn short(source: &str) -> &str {
         source.rsplit('/').next().unwrap()
@@ -4401,6 +4436,18 @@ mod java_oracle {
 
     fn check_java(text: &str) -> Outcome {
         check(text, &|pattern, _| build(pattern), "Java")
+    }
+
+    /// Possessive group repeats, whose iterations Java makes atomic. The
+    /// dialect-run pattern holds `(?m:`, which the Java reader refuses.
+    #[test]
+    fn possessive_repeats_read_as_the_jdk_does() {
+        super::oracle::check_possessive(
+            include_str!("../../../../../../tests/fixtures/dialect/possessive_java.jsonl"),
+            &|pattern, _| build(pattern),
+            "Java",
+            &[("drop the m flag", 1)],
+        );
     }
 
     /// Java regexes from Apache-2.0 projects and our flag-scope rows, each
@@ -4628,6 +4675,17 @@ mod pcre2_oracle {
     #[test]
     fn random_patterns_read_as_pcre2test_does() {
         super::oracle::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
+    }
+
+    /// Possessive group repeats, which PCRE2 reads as one atomic group.
+    #[test]
+    fn possessive_group_repeats_read_as_pcre2test_does() {
+        super::oracle::check_possessive(
+            include_str!("../../../../../../tests/fixtures/dialect/possessive_pcre2.jsonl"),
+            &build,
+            "pcre2test",
+            &[],
+        );
     }
 
     /// Repeats PCRE2 makes possessive before what shares a character with
@@ -5515,6 +5573,18 @@ mod python_oracle {
         check(text, &build, "CPython")
     }
 
+    /// Possessive group repeats, whose iterations `CPython` makes atomic, with
+    /// the patterns scheduled dialect run 48464610648 found.
+    #[test]
+    fn possessive_repeats_read_as_cpython_does() {
+        super::oracle::check_possessive(
+            include_str!("../../../../../../tests/fixtures/dialect/possessive_python.jsonl"),
+            &build,
+            "CPython",
+            &[],
+        );
+    }
+
     /// Patterns from public MIT and BSD code, each read as `CPython` reads it
     /// on every haystack or refused by name.
     #[test]
@@ -5685,6 +5755,13 @@ mod python_dialect {
             ("a(?=b)", "ab a", &[(0, 1)]),
             ("a++b", "aab", &[(0, 3)]),
             ("(?>a+)b", "aaab", &[(0, 4)]),
+            // Each iteration of a possessive repeat is atomic in CPython.
+            ("(?:aa|a){2}+b", "aab", &[]),
+            ("(?>(?:aa|a){2})b", "aab", &[(0, 3)]),
+            ("(?:aa|a){1,2}+b", "aab", &[(0, 3)]),
+            ("(?:aa|a)(?#c){2}+b", "aab", &[]),
+            ("(?x)(?:aa|a) {2}+b", "aab", &[]),
+            ("(?:x)a{2}+a", "xaaa", &[(0, 4)]),
         ];
         for (pattern, hay, want) in rows {
             assert_eq!(&spans(pattern, hay), want, "{pattern:?} on {hay:?}");
