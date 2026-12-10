@@ -732,7 +732,8 @@ impl StrMatcher {
 
     /// The groups of every non-overlapping match, in order. On the Regex tier
     /// each match is searched for as the iterator is advanced, on a cache the
-    /// iterator holds until its last match or its drop. The other tiers find
+    /// iterator holds from when it is made until its first `None` or its drop.
+    /// Under Java's rule for empty matches, and on the other tiers, it finds
     /// every match up front.
     pub fn captures_iter(&self, hay: &[u8]) -> impl Iterator<Item = Captures> {
         let kind = match &self.plan {

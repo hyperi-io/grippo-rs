@@ -604,7 +604,7 @@ impl Plan {
                     end: usize::MAX,
                 };
             }
-            Self::Meta(regex) => Kind::RegexAt { regex, hay },
+            Self::Meta(regex) => return Matches::regex(regex, hay, non_empty),
             Self::Shape(ShapeOp::ContainsByte(b)) => Kind::Byte(memchr::memchr_iter(*b, hay)),
             Self::Shape(ShapeOp::Contains(finder)) => Kind::Literal { finder, hay, at: 0 },
             _ => return plan.matches_other(hay, non_empty),
@@ -634,7 +634,7 @@ impl Plan {
             Self::Shape(ShapeOp::Contains(finder)) => Kind::Literal { finder, hay, at: 0 },
             Self::Shape(op) => Kind::Once(match_shape_find(op, hay)),
             Self::Meta(regex) if regex.is_once() => Kind::Once(self.find(hay)),
-            Self::Meta(regex) => Kind::RegexAt { regex, hay },
+            Self::Meta(regex) => return Matches::regex(regex, hay, non_empty),
             Self::LineEnd(le) => match le.plain(hay) {
                 Ok(hay) => return le.inner.matches_other(hay, non_empty),
                 Err(_) => Kind::Search {
@@ -722,8 +722,9 @@ impl Plan {
 
 /// The matches [`Plan::matches`] and [`Plan::java_matches`] find, each search
 /// run as the next one is asked for. On the Regex tier an iterator takes a
-/// cache from the regex's pool at its first `next` and gives it back at its
-/// first `None`, so iterators part way through at once each hold one. A
+/// cache from the regex's pool when it is made, or at its first `next` under
+/// Java's rule, and gives it back at its first `None` or its drop, so
+/// iterators alive at once each hold one. A
 /// pattern anchored at the start or the end, under the regex crate's rule,
 /// is searched when the iterator is built and holds none.
 pub(super) struct Matches<'m, 'h> {
@@ -748,11 +749,6 @@ enum Kind<'m, 'h> {
         at: usize,
     },
     Set(aho_corasick::FindIter<'m, 'h>),
-    /// The Regex tier before its first search.
-    RegexAt {
-        regex: &'m CachedRegex,
-        hay: &'h [u8],
-    },
     /// The Regex tier on a leased cache, with the regex crate's rule for
     /// empty matches.
     Regex {
@@ -913,22 +909,27 @@ pub(super) fn count_run(mut lease: Lease<'_>, mut input: Input<'_>) -> usize {
 }
 
 impl<'m, 'h> Matches<'m, 'h> {
-    /// The first search on the Regex tier, which takes the cache, out of line
-    /// so `next` stays small enough to inline on the other tiers.
-    #[cold]
+    /// The Regex tier on `hay`, its cache taken here so its first `next` runs
+    /// inline as the others do. Out of line, as inlined it cost a once-only
+    /// plan's caller 22 instructions a search.
     #[inline(never)]
-    fn start_regex(&mut self, regex: &'m CachedRegex, hay: &'h [u8]) -> Option<Match> {
-        let mut lease = regex.lease();
-        if self.end != usize::MAX {
-            let mut input = Input::new(hay);
-            let first = next_run(&mut lease, &mut input);
-            self.kind = Kind::RegexRun { lease, input };
-            return first;
+    fn regex(regex: &'m CachedRegex, hay: &'h [u8], non_empty: bool) -> Self {
+        let (lease, input) = (regex.lease(), Input::new(hay));
+        if non_empty {
+            Self {
+                kind: Kind::RegexRun { lease, input },
+                end: hay.len(),
+            }
+        } else {
+            Self {
+                kind: Kind::Regex {
+                    lease,
+                    input,
+                    last: None,
+                },
+                end: usize::MAX,
+            }
         }
-        let (mut input, mut last) = (Input::new(hay), None);
-        let first = next_regex(&mut lease, &mut input, &mut last);
-        self.kind = Kind::Regex { lease, input, last };
-        first
     }
 
     /// The first search on the Regex tier by Java's rule, which takes the
@@ -963,10 +964,6 @@ impl<'m, 'h> Matches<'m, 'h> {
     #[inline(never)]
     fn next_other(&mut self) -> Option<Match> {
         let found = match &mut self.kind {
-            Kind::RegexAt { regex, hay } => {
-                let (regex, hay) = (*regex, *hay);
-                self.start_regex(regex, hay)
-            }
             Kind::JavaAt { regex, hay } => {
                 let (regex, hay) = (*regex, *hay);
                 self.start_java(regex, hay)
@@ -1093,15 +1090,6 @@ impl Iterator for Matches<'_, '_> {
     /// On the Regex tier with no empty match, one loop on the cache, read once.
     #[inline]
     fn fold<B, F: FnMut(B, Match) -> B>(mut self, init: B, mut f: F) -> B {
-        if self.end != usize::MAX
-            && let Kind::RegexAt { regex, hay } = &self.kind
-        {
-            let (regex, hay) = (*regex, *hay);
-            self.kind = Kind::RegexRun {
-                lease: regex.lease(),
-                input: Input::new(hay),
-            };
-        }
         let mut acc = init;
         if let Kind::RegexRun { lease, input } = &mut self.kind {
             let len = input.haystack().len();
@@ -1150,10 +1138,6 @@ impl Iterator for Matches<'_, '_> {
                 }
                 n
             }
-            Kind::RegexAt { regex, hay } => match end {
-                usize::MAX => count_stepped(regex.lease(), Input::new(hay), None),
-                _ => count_run(regex.lease(), Input::new(hay)),
-            },
             Kind::Regex { lease, input, last } => count_stepped(lease, input, last),
             Kind::RegexRun { lease, input } => count_run(lease, input),
             kind => {

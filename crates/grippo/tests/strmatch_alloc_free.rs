@@ -8,7 +8,7 @@
 
 //! `find_iter` and `split` find each match as the iterator is advanced. They
 //! allocate nothing on any tier but backtracking, except a regex search cache
-//! for each Regex-tier iterator part way through beside another, and the first
+//! for each Regex-tier iterator alive beside another, and the first
 //! span read on a thread whose searches only counted.
 
 #![allow(unsafe_code, reason = "a counting global allocator over System")]
@@ -172,37 +172,26 @@ fn finished_and_searchless_splits_hold_no_regex_cache() {
     assert_eq!(used, 0);
 }
 
-/// A Regex-tier iterator takes a cache from the matcher's pool at its first
-/// `next`, never when made, and gives it back when it drops, so a second
-/// round of iterators part way through at once takes the first round's. This
-/// thread searched first, so one takes its owner cache and the other a slot,
-/// which a 1-core host has too.
+/// A Regex-tier iterator holds one cache from the matcher's pool from when it
+/// is made until it drops, so a second round of iterators alive at once takes
+/// the first round's. This thread searched first, so one takes its owner cache
+/// and the other a slot, which a 1-core host has too.
 #[test]
-fn regex_iterators_take_a_cache_only_once_advanced() {
+fn regex_iterators_hold_a_cache_from_when_made() {
     let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
     let (_, line) = corpus::lines(&log).next().unwrap();
     let m = StrMatcher::new(r"\d+").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     let _ = m.find_iter(line).count();
-    let idle = allocated(|| {
-        let finds = [m.find_iter(line), m.find_iter(line), m.find_iter(line)];
-        let splits = [m.split(line), m.split(line), m.split(line)];
-        drop((finds, splits));
-    });
-    assert_eq!(idle, 0, "iterators never advanced");
-    let part_way = || {
-        let mut find = m.find_iter(line);
-        let mut split = m.split(line);
-        assert!(find.next().is_some());
-        assert!(split.next().is_some());
+    let made = || {
+        let find = m.find_iter(line);
+        let split = m.split(line);
+        drop((find, split));
     };
-    let first = allocated(part_way);
-    assert!(
-        first > 0,
-        "two iterators part way through at once hold two caches"
-    );
+    let first = allocated(made);
+    assert!(first > 0, "two iterators alive at once hold two caches");
     assert_eq!(
-        allocated(part_way),
+        allocated(made),
         0,
         "the second round takes the first's caches"
     );

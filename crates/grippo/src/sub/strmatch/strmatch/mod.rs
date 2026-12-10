@@ -425,9 +425,10 @@ impl StrMatcher {
     }
 
     /// Every non-overlapping match in order, each found as the iterator is
-    /// advanced. On the Regex tier an iterator holds a search cache from its
-    /// first `next` to its first `None`, so iterators part way through at once
-    /// each take one from the regex's pool. A count reads only match ends, so
+    /// advanced. On the Regex tier an iterator holds a search cache from when
+    /// it is made to its first `None` or its drop, so iterators alive at once
+    /// each take one from the regex's pool. Under Java's rule for empty matches
+    /// it takes the cache at its first `next`. A count reads only match ends, so
     /// the first span read after count-only searches may grow that cache once.
     /// A pattern anchored at the start or the end matches once at most, and
     /// on the Regex tier, under the regex crate's rule for empty matches, it is
