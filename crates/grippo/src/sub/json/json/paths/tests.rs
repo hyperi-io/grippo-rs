@@ -618,7 +618,8 @@ fn paths_parse_from_text() {
 
 #[test]
 fn whole_key_first_tries_the_whole_key_then_each_dot_from_the_left() {
-    let (readings, plain) = Path::whole_key_first("a.b.c").unwrap().readings();
+    let path = Path::whole_key_first("a.b.c").unwrap();
+    let (readings, plain) = path.readings();
     let want: Vec<Vec<Step>> = [
         &["a.b.c"][..],
         &["a", "b.c"],
@@ -628,7 +629,8 @@ fn whole_key_first_tries_the_whole_key_then_each_dot_from_the_left() {
     .iter()
     .map(|keys| keys.iter().map(|k| Step::Key((*k).to_owned())).collect())
     .collect();
-    assert_eq!((readings, plain), (want, 2));
+    assert_eq!(readings, want);
+    assert_eq!(plain, 2);
     let cases: &[(&str, Slot<'static>)] = &[
         (r#"{"a":{"b.c":1},"a.b":{"c":2}}"#, found("1", N)),
         (r#"{"a.b.c":0,"a":{"b.c":1}}"#, found("0", N)),

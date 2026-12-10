@@ -127,11 +127,11 @@ impl KeyTree {
     /// key as the plan numbers them. `None` where it needs more than [`MAX`]
     /// paths or nodes or [`MAX_DEPTH`] keys, two paths are equal, or a key
     /// holds a byte no record can spell without an escape.
-    pub(super) fn new(paths: &[&[String]], root_of: &[usize]) -> Option<Self> {
+    pub(super) fn new(paths: &[Box<[String]>], root_of: &[usize]) -> Option<Self> {
         let items: Vec<(usize, &[String])> = paths
             .iter()
             .enumerate()
-            .map(|(i, p)| (i, *p))
+            .map(|(i, p)| (i, &**p))
             .filter(|(_, keys)| !keys.is_empty())
             .collect();
         let spelt = |key: &String| !key.bytes().any(|b| b < 0x20 || matches!(b, b'"' | b'\\'));
@@ -730,7 +730,7 @@ fn add(nodes: &mut Vec<KeyNode>, key: &str, items: &[(usize, &[String])]) {
         .find(|(_, rest)| rest.is_empty())
         .and_then(|&(i, _)| u8::try_from(i).ok());
     nodes.push(KeyNode {
-        quoted: format!("\"{key}\"").into_bytes().into(),
+        quoted: super::quote(key),
         path,
         size: 0,
         under: path.map_or(0, |p| 1 << p),

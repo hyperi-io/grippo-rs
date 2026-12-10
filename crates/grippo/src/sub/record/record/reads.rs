@@ -37,13 +37,12 @@
 //! # Ok::<(), grippo::record::Miss>(())
 //! ```
 
-use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::sub::core::Value;
 
-use super::{Miss, ReadPlan, Record, Wanted};
+use super::{Miss, ReadPlan, Record, Wanted, find_or_add};
 
 /// The id the next set takes. It only tells two sets apart, so a slot of one
 /// isn't read as a slot of another.
@@ -72,7 +71,8 @@ pub type Found<At> = Option<Result<At, Miss>>;
 pub struct ReadsBuilder {
     set: u64,
     paths: Vec<Box<[String]>>,
-    slots: HashMap<Box<[String]>, Slot>,
+    /// The positions in `paths`, in key order.
+    sorted: Vec<usize>,
 }
 
 impl Default for ReadsBuilder {
@@ -80,7 +80,7 @@ impl Default for ReadsBuilder {
         Self {
             set: NEXT_SET.fetch_add(1, Ordering::Relaxed),
             paths: Vec::new(),
-            slots: HashMap::new(),
+            sorted: Vec::new(),
         }
     }
 }
@@ -89,28 +89,28 @@ impl ReadsBuilder {
     /// The slot of `path`, a list of keys from the record's root, adding it
     /// when it is new. The same path gives the same slot.
     pub fn path<K: AsRef<str>>(&mut self, path: &[K]) -> Slot {
-        let keys: Box<[String]> = path.iter().map(|k| k.as_ref().to_owned()).collect();
-        if let Some(&slot) = self.slots.get(&keys) {
-            return slot;
-        }
-        let slot = Slot {
-            index: self.paths.len(),
+        let index = find_or_add(
+            &mut self.paths,
+            &mut self.sorted,
+            |keys| {
+                keys.iter()
+                    .map(String::as_str)
+                    .cmp(path.iter().map(AsRef::as_ref))
+            },
+            || path.iter().map(|k| k.as_ref().to_owned()).collect(),
+        );
+        Slot {
+            index,
             set: self.set,
-        };
-        self.slots.insert(keys.clone(), slot);
-        self.paths.push(keys);
-        slot
+        }
     }
 
     /// The set of the paths added.
     #[must_use]
     pub fn build(self) -> Reads {
-        let slices: Vec<&[String]> = self.paths.iter().map(|p| &**p).collect();
-        let plan = ReadPlan::new(&slices);
         Reads {
             set: self.set,
-            paths: self.paths.into_boxed_slice(),
-            plan,
+            plan: ReadPlan::owning(self.paths.into()),
         }
     }
 }
@@ -120,7 +120,6 @@ impl ReadsBuilder {
 #[derive(Debug)]
 pub struct Reads {
     set: u64,
-    paths: Box<[Box<[String]>]>,
     plan: ReadPlan,
 }
 
@@ -134,23 +133,23 @@ impl Reads {
     /// The number of paths.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.paths.len()
+        self.plan.paths_keys().len()
     }
 
     /// Whether the set has no paths.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.plan.paths_keys().is_empty()
     }
 
     /// The paths, in slot order.
     pub fn paths(&self) -> impl ExactSizeIterator<Item = &[String]> {
-        self.paths.iter().map(|p| &**p)
+        self.plan.paths_keys().iter().map(|p| &**p)
     }
 
     /// The path at position `i`, `None` past the end.
     pub(super) fn path_at(&self, i: usize) -> Option<&[String]> {
-        self.paths.get(i).map(|p| &**p)
+        self.plan.paths_keys().get(i).map(|p| &**p)
     }
 
     /// The path at `slot`, `None` for a slot of another set.
@@ -159,7 +158,7 @@ impl Reads {
         if slot.set != self.set {
             return None;
         }
-        self.paths.get(slot.index).map(|p| &**p)
+        self.path_at(slot.index)
     }
 
     /// A stage over `record`, with `frame` for what it finds. The frame is

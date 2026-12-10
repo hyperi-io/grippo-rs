@@ -17,13 +17,14 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sub::core::Value;
 use crate::sub::core::lease::{Lease, Scratch};
 
-use super::{Kind, Miss, Node, PlainLiteral, Reads as PathSet, Record, Walk, Wanted, number};
+use super::{
+    Kind, Miss, Node, PlainLiteral, Reads as PathSet, Record, Walk, Wanted, find_or_add, number,
+};
 use crate::sub::record::json::{
     Path as JsonPath, Paths, Slot, Slots, Values, in_range, string_pieces,
 };
@@ -585,7 +586,7 @@ impl<'a> Json<'a> {
         if !Active::STRICT || tree.one_left(absent.low) {
             return None;
         }
-        let n = read.keys.len();
+        let n = read.paths_keys.len();
         let want = if wanted.is_all() {
             u64::MAX >> (64 - n)
         } else {
@@ -624,7 +625,7 @@ impl<'a> Json<'a> {
     fn batch_pays<B: Reads>(self, read: &ReadPlan, absent: &Absent, wanted: &Wanted) -> bool {
         !B::STRICT
             || (BATCH_BYTES.contains(&self.bytes.len())
-                && (0..read.keys.len())
+                && (0..read.paths_keys.len())
                     .filter(|&i| wanted.has(i) && !read.is_absent(i, absent))
                     .count()
                     >= BATCH_PATHS)
@@ -640,7 +641,7 @@ impl<'a> Json<'a> {
         wanted: &Wanted,
         mut out: impl FnMut(usize, Result<&'a str, Miss>),
     ) {
-        for i in (0..read.keys.len()).filter(|&i| wanted.has(i)) {
+        for i in (0..read.paths_keys.len()).filter(|&i| wanted.has(i)) {
             out(
                 i,
                 if read.is_absent(i, absent) {
@@ -662,7 +663,7 @@ impl<'a> Json<'a> {
         wanted: &Wanted,
         out: &mut impl FnMut(usize, Result<&'a str, Miss>),
     ) -> Option<Absent> {
-        let n = read.keys.len();
+        let n = read.paths_keys.len();
         if read.single {
             if wanted.has(0) {
                 out(0, self.find_planned_on::<B>(read, 0));
@@ -712,7 +713,7 @@ impl<'a> Json<'a> {
         wanted: &Wanted,
         mut out: impl FnMut(usize, Result<&'a str, Miss>),
     ) {
-        let n = read.keys.len();
+        let n = read.paths_keys.len();
         let paths = || (0..n).filter(|&i| wanted.has(i));
         let is_absent = |i: usize| read.is_absent(i, absent);
         let read_slot = |i: usize| read.slot_of[i].and_then(|at| values.get(at));
@@ -735,7 +736,7 @@ impl<'a> Json<'a> {
                 if end_of(Some(slot)) > valid {
                     Err(Miss::Malformed)
                 } else {
-                    match from_slot(slot, read.keys[i]) {
+                    match from_slot(slot, read.paths_keys[i].len()) {
                         Err(Miss::WrongParentType) if !Json::is_closed(self.bytes) => {
                             Err(Miss::Malformed)
                         }
@@ -912,15 +913,13 @@ const BATCH_BYTES: std::ops::Range<usize> = 1024..4096;
 #[derive(Debug, Default)]
 pub struct ReadPlan {
     paths: Paths,
-    /// Each path's key count.
-    keys: Box<[usize]>,
     /// Each path's slot in `paths`, `None` for a path with no keys, which
     /// [`Record::find`] reads as `MissingRoot`.
     slot_of: Box<[Option<usize>]>,
     /// Each path's root key, by position in `roots`, `usize::MAX` for none.
     root_of: Box<[usize]>,
     roots: Box<[RootKey]>,
-    /// Each path's keys, for the lookup of a path on its own.
+    /// Each path's keys.
     paths_keys: Box<[Box<[String]>]>,
     /// The one-path set of each path, built when a lookup of it first fails.
     named: Box<[NamedPaths]>,
@@ -943,7 +942,7 @@ impl ReadPlan {
     /// read: a path with no keys has none, so each later path's slot is one
     /// lower.
     fn slots_of<'w>(&self, wanted: &'w Wanted) -> Cow<'w, Wanted> {
-        if wanted.is_all() || self.paths.len() == self.keys.len() {
+        if wanted.is_all() || self.paths.len() == self.paths_keys.len() {
             return Cow::Borrowed(wanted);
         }
         let mut slots = Wanted::default();
@@ -959,25 +958,27 @@ impl ReadPlan {
 
     /// The plan for `paths`, each a list of keys, in order.
     pub fn new(paths: &[&[String]]) -> Self {
+        Self::owning(paths.iter().map(|&keys| Box::from(keys)).collect())
+    }
+
+    /// The plan for `paths`, each a list of keys, in order, kept by the plan.
+    pub(super) fn owning(paths: Box<[Box<[String]>]>) -> Self {
         if paths.is_empty() {
             return Self::default();
         }
         let mut names: Vec<&str> = Vec::new();
-        let mut name_at: HashMap<&str, usize> = HashMap::new();
+        let mut sorted = Vec::new();
         let mut root_of = Vec::with_capacity(paths.len());
         let mut slot_of = Vec::with_capacity(paths.len());
         let mut compiled = Vec::with_capacity(paths.len());
-        for keys in paths {
+        for keys in &paths {
             let Ok(path) = JsonPath::from_keys(keys.iter().cloned()) else {
                 root_of.push(usize::MAX);
                 slot_of.push(None);
                 continue;
             };
             let first = keys.first().map_or("", String::as_str);
-            let at = *name_at.entry(first).or_insert_with(|| {
-                names.push(first);
-                names.len() - 1
-            });
+            let at = find_or_add(&mut names, &mut sorted, |name| name.cmp(&first), || first);
             root_of.push(at);
             slot_of.push(Some(compiled.len()));
             compiled.push(path);
@@ -994,21 +995,27 @@ impl ReadPlan {
             })
             .collect();
         Self {
-            keyed: keyed::KeyTree::new(paths, &root_of),
+            keyed: keyed::KeyTree::new(&paths, &root_of),
             paths: Paths::new(compiled),
-            keys: paths.iter().map(|k| k.len()).collect(),
             slot_of: slot_of.into_boxed_slice(),
             root_of: root_of.into_boxed_slice(),
             roots,
             lone,
-            paths_keys: paths
-                .iter()
-                .map(|keys| keys.to_vec().into_boxed_slice())
-                .collect(),
             named: paths.iter().map(|_| NamedPaths::new()).collect(),
             single: paths.len() == 1,
+            paths_keys: paths,
         }
     }
+
+    /// Each path's keys, in order.
+    pub(super) fn paths_keys(&self) -> &[Box<[String]>] {
+        &self.paths_keys
+    }
+}
+
+/// `key` between double quotes, as a record spells a key with no escape.
+fn quote(key: &str) -> Box<[u8]> {
+    [b"\"", key.as_bytes(), b"\""].concat().into()
 }
 
 /// Whether a key may be ruled out by its spelling: it isn't empty and holds
@@ -1152,9 +1159,8 @@ struct RootKey {
 
 impl RootKey {
     fn new(key: &str) -> Self {
-        let quoted = format!("\"{key}\"");
         Self {
-            quoted: memchr::memmem::Finder::new(quoted.as_bytes()).into_owned(),
+            quoted: memchr::memmem::Finder::new(&quote(key)).into_owned(),
             plain: plain(key.as_bytes()),
         }
     }

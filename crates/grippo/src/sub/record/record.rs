@@ -79,6 +79,25 @@ pub use xml::{Xml, XmlAt};
 
 pub use crate::sub::core::{Kind, Miss};
 
+/// The position in `items` of the item `order` ranks equal, with `new()` pushed
+/// when there is none. `sorted` holds the positions in the order `order` ranks
+/// their items, for a binary search with no hashing and no allocation on a hit.
+fn find_or_add<T>(
+    items: &mut Vec<T>,
+    sorted: &mut Vec<usize>,
+    order: impl Fn(&T) -> std::cmp::Ordering,
+    new: impl FnOnce() -> T,
+) -> usize {
+    match sorted.binary_search_by(|&i| order(&items[i])) {
+        Ok(at) => sorted[at],
+        Err(at) => {
+            sorted.insert(at, items.len());
+            items.push(new());
+            items.len() - 1
+        }
+    }
+}
+
 /// A string literal holding no `"` or `\`, so a JSON string spelling it byte
 /// for byte between its quotes is its text with no decode.
 #[doc(hidden)]
