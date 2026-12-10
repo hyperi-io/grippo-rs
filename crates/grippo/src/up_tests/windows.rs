@@ -125,6 +125,115 @@ mod scrubbed {
         assert_eq!(scrub_powershell(&scrubber, kept), kept);
     }
 
+    /// Each Sysmon `CommandLine` of an `attack_data` file, unescaped.
+    fn command_lines(path: &str) -> Vec<String> {
+        const OPEN: &str = "<Data Name='CommandLine'>";
+        let bytes = crate::shared_tests::corpus::file_bytes("attack-data", path);
+        let text = String::from_utf8_lossy(&bytes);
+        text.split(OPEN)
+            .skip(1)
+            .filter_map(|rest| rest.split_once("</Data>"))
+            .map(|(line, _)| {
+                line.replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&")
+            })
+            .collect()
+    }
+
+    /// A credential flag's value is masked, and the argument after a pair
+    /// holding its own value, as `/password:x` does, is kept: Atomic Red Team
+    /// runs from `attack_data`.
+    #[test]
+    fn a_pair_holding_its_value_names_nothing_after_it() {
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let wmic = "datasets/attack_techniques/T1057/process_commandline_discovery/wmic-cmdline-sysmon.log";
+        let soaphound = "datasets/attack_techniques/T1059.001/soaphound/sysmon_soaphound.log";
+        let mut seen = 0;
+        for (path, secret, kept, email) in [
+            // The file holds the no-break space as UTF-8 read as code page 437.
+            (
+                wmic,
+                "administrator\u{252c}\u{e1}process",
+                " list brief",
+                None,
+            ),
+            (
+                soaphound,
+                "P@ssword1",
+                " --domain ATTACKRANGE.LOCAL --dc",
+                Some("administrator@attackrange.local"),
+            ),
+        ] {
+            for line in command_lines(path).iter().filter(|l| l.contains(secret)) {
+                // The whole line is compared, so a mask that stops inside the secret fails.
+                let mut want = line.replace(secret, "[CREDENTIAL_FIELD_REDACTED]");
+                if let Some(email) = email {
+                    want = want.replace(email, "[EMAIL_REDACTED]");
+                }
+                assert!(want.contains(kept), "{line:?}");
+                assert_eq!(scrub_line(&scrubber, line), want, "{line:?}");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 2, "each attack_data file holds one credential line");
+        assert_eq!(
+            scrub_line(
+                &scrubber,
+                "wmic /password:hunter2 /node:\"10.0.0.1\" os get"
+            ),
+            "wmic /password:[CREDENTIAL_FIELD_REDACTED] /node:\"10.0.0.1\" os get"
+        );
+    }
+
+    /// sc.exe sets a service's password as `password= <value>`, a blank after
+    /// the `=`. No public corpus we searched holds one (OTRF Security-Datasets,
+    /// EVTX-ATTACK-SAMPLES, hayabusa-sample-evtx), so these rows are
+    /// hand-written to the syntax `sc.exe config /?` prints.
+    #[test]
+    fn a_credential_name_ending_in_a_separator_names_the_next_argument() {
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let mask = "[CREDENTIAL_FIELD_REDACTED]";
+        for (line, want) in [
+            (
+                "sc.exe config svc obj= .\\bob password= Tr0ub4dor3",
+                format!("sc.exe config svc obj= .\\bob password= {mask}"),
+            ),
+            (
+                "sc config svc obj= .\\bob PASSWORD= \"Hunter 2\" start= auto",
+                format!("sc config svc obj= .\\bob PASSWORD= {mask} start= auto"),
+            ),
+            (
+                "sc.exe create svc binPath= C:\\svc.exe password: Tr0ub4dor3",
+                format!("sc.exe create svc binPath= C:\\svc.exe password: {mask}"),
+            ),
+            (
+                "tool.exe /password: Tr0ub4dor3 /quiet",
+                format!("tool.exe /password: {mask} /quiet"),
+            ),
+        ] {
+            assert_eq!(scrub_line(&scrubber, line), want, "{line:?}");
+        }
+        for kept in [
+            "sc.exe config svc obj= .\\bob password=",
+            "sc.exe config svc type= own start= auto",
+            "sc.exe config svc obj= LocalSystem",
+        ] {
+            assert_eq!(scrub_line(&scrubber, kept), kept);
+        }
+        // A token spelled as a switch ending in a separator still masks.
+        let token = format!("ghp_{}", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY2zA4");
+        for line in [
+            format!("tool.exe --{token}= x"),
+            format!("tool.exe {token}_password= x"),
+        ] {
+            let got = scrub_line(&scrubber, &line);
+            assert!(!got.contains(&token), "{line:?} gave {got:?}");
+        }
+    }
+
     #[test]
     fn the_raw_line_alone_is_dodged() {
         let scrubber = Scrubber::gitleaks().unwrap();

@@ -4058,6 +4058,8 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
         ("/tmp", false),
         ("--card", false),
         ("bad password for bob", false),
+        ("password=", true),
+        ("/password:x", false),
     ] {
         let argument = s
             .scrub_argument_with(Some(flag), b"hello", &mut scratch, &mut report)
@@ -4070,6 +4072,23 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A credential pair holding its value reads a list as a command line, and a
+/// bare `password=` names the item after it with no other flag in the list.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_list_with_only_a_pair_or_a_bare_separator_masks_the_password() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for argv in [
+        serde_json::json!(["tool", "/password:x", "password", "hunter2"]),
+        serde_json::json!(["sc.exe", "config", "svc", "password=", "hunter2"]),
+    ] {
+        let mut record = serde_json::json!({ "argv": argv });
+        s.scrub_value_with(&mut record, &mut scratch, &mut report);
+        assert!(!record.to_string().contains("hunter2"), "{record}");
+    }
 }
 
 /// Any flag names its argument, so a number after `--card`, `--pan` or
