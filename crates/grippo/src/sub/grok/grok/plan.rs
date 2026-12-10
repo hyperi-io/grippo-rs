@@ -248,7 +248,9 @@ pub(super) struct Plan {
 pub(super) enum First {
     /// The regex's answer, as [`Outcome::Matched`].
     Matched,
-    /// The steps say no from the start or can't say: the regex decides.
+    /// No match starts at the input's start, as [`Outcome::NoMatch`].
+    Missed,
+    /// The steps can't say: the regex decides.
     Open,
     /// The budget ran out.
     Spent,
@@ -520,7 +522,8 @@ impl Plan {
         match self.run_within(h, 0, caps, self.first(h)) {
             (Outcome::Matched, ..) => First::Matched,
             (_, _, true) => First::Spent,
-            _ => First::Open,
+            (Outcome::NoMatch, ..) => First::Missed,
+            (Outcome::Unsure, ..) => First::Open,
         }
     }
 

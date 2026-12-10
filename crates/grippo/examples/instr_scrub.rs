@@ -12,6 +12,7 @@
 //!   nothing in it to mask, scrubbed in place in a reused buffer.
 //! - `json200-secret`: a 200 B line whose message holds a token.
 //! - `text-plain`: `scrub_text_with` on a plain log line of about 256 B.
+//! - `text-pooled`: `scrub_text` on the same lines, its buffers from the rules' pool.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -176,6 +177,14 @@ fn arms() -> Vec<Arm> {
                 scrubber
                     .scrub_text_with(text, &mut scratch, &mut report)
                     .map_or(0, |v| v.len() as u64)
+            })
+        }),
+        Arm::new("text-pooled", || {
+            let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
+            let scrubber = Scrubber::gitleaks().unwrap();
+            Box::new(move |i: usize| {
+                let text = lines[i % lines.len()].as_bytes();
+                scrubber.scrub_text(text).map_or(0, |v| v.len() as u64)
             })
         }),
         Arm::new("fields-clean", || {

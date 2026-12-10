@@ -27,6 +27,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::sub::core::TierCounts;
+use crate::sub::core::lease;
 use crate::sub::kernel::kernel::pool::Pool;
 use serde::Deserialize;
 use thiserror::Error;
@@ -39,9 +40,6 @@ use literals::Required;
 
 /// The id the next parser takes, so a scratch can tell which parser built it.
 static NEXT_PARSER: AtomicU64 = AtomicU64::new(0);
-
-/// The largest template buffer a pooled scratch keeps, in bytes.
-const SCRATCH_BUF_MAX: usize = 64 << 10;
 
 /// A rule table laid out as `regexes.yaml` is. Keys the reader doesn't know are
 /// ignored, and a missing list is empty.
@@ -606,15 +604,6 @@ struct TableScratch {
     caps: Vec<Captures>,
 }
 
-impl UaScratch {
-    /// Drop a template buffer a string grew past [`SCRATCH_BUF_MAX`].
-    fn trim(&mut self) {
-        if self.buf.capacity() > SCRATCH_BUF_MAX {
-            self.buf = Vec::new();
-        }
-    }
-}
-
 /// Per-thread buffers, reused across strings so a lookup allocates only for
 /// a template's text. One from another parser is rebuilt on first use.
 #[derive(Debug, Clone)]
@@ -744,12 +733,12 @@ impl UaParser {
     }
 
     /// `f` on a scratch from the parser's pool, built when the pool has none.
-    /// A template buffer grown past [`SCRATCH_BUF_MAX`] is dropped before the
-    /// scratch goes back.
+    /// A template buffer grown past [`lease::KEEP_BYTES`] is dropped before
+    /// the scratch goes back.
     fn pooled<R>(&self, f: impl FnOnce(&mut UaScratch) -> R) -> R {
         let mut scratch = self.pool.get(|| self.scratch());
         let out = f(&mut scratch);
-        scratch.trim();
+        lease::trim(&mut scratch.buf);
         out
     }
 
