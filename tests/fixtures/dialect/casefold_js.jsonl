@@ -1,0 +1,5 @@
+{"source": "generated", "licence": "", "flags": "i", "pattern": "/^ene/i", "matches": [[], [], [], [], [], [], [], [], [], [], [[0, 3]], [], [], []]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "/^gru/i", "matches": [[], [], [], [], [], [], [], [], [], [], [], [[0, 3]], [], []]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "/^[a-z]{2}/i", "matches": [[], [], [], [], [], [], [], [], [], [[0, 2]], [[0, 2]], [[0, 2]], [], []]}
+{"source": "generated", "licence": "", "flags": "i", "pattern": "/^sk/i", "matches": [[], [], [], [], [], [], [], [], [], [[0, 2]], [], [], [], []]}
+{"engine": "node v24.22.3, V8 13.6.233.17-node.63", "hays": ["\u017f:/x", "\u212a:/x", "/\u017f:/x", "/\u212a:", "\u017f\u212a", "\u212aene", "\u017fgru", "s:/x", "K:\\x", "SK", "ENE", "gRU", "\u0660x", "7x"]}

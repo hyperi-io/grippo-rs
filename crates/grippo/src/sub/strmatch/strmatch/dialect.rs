@@ -1285,11 +1285,21 @@ fn read_java(body: &str, lookaround_boundary: bool) -> Result<Java<'_>, &'static
         names: Vec::new(),
         depth: 0,
         linebreaks: Vec::new(),
+        opened: Vec::new(),
+        last_group: None,
         lookaround_boundary,
         boundary: false,
     };
     java.sequence()?;
     Ok(java)
+}
+
+/// Make each iteration of the possessive repeat atomic, as Java and `CPython`
+/// read `X{2}+`: `(?:aa|a){2}+b` finds no match in "aab", where PCRE2 finds one.
+/// `group` and `quantifier` are where the group and its quantifier start in `out`.
+pub(super) fn atomic_iterations(out: &mut String, group: usize, quantifier: usize) {
+    out.insert(quantifier, ')');
+    out.insert_str(group, "(?>");
 }
 
 /// The reader's place in a Java pattern and the text written so far.
@@ -1308,6 +1318,11 @@ struct Java<'p> {
     depth: usize,
     /// For each group open around the reader, whether it holds a `\R`.
     linebreaks: Vec<bool>,
+    /// For each group open around the reader, where it opens in the output.
+    opened: Vec<usize>,
+    /// Where the group just closed opens in the output, when it is the last
+    /// thing written.
+    last_group: Option<usize>,
     /// Write `\b` and `\B` as lookaround.
     lookaround_boundary: bool,
     /// A `\b` or `\B` was read.
@@ -1386,6 +1401,9 @@ impl<'p> Java<'p> {
             };
             if let Some(now) = now {
                 atom = now;
+                if b != b')' {
+                    self.last_group = None;
+                }
             }
         }
         Ok(())
@@ -1393,6 +1411,8 @@ impl<'p> Java<'p> {
 
     /// Read `* + ? {n} {n,} {n,m}` and a lazy `?` or possessive `+` after it.
     fn quantifier(&mut self) -> Result<(), &'static str> {
+        let quantifier = self.out.len();
+        let mut min = u32::from(self.byte(0) == Some(b'+'));
         if self.byte(0) == Some(b'{') {
             let rest = self.rest().as_bytes();
             let digits = |from: usize| {
@@ -1413,6 +1433,7 @@ impl<'p> Java<'p> {
                 );
             }
             let interval = &self.rest()[..=end];
+            min = interval[1..=low].parse().unwrap_or(u32::MAX);
             self.push(interval, end + 1);
         } else {
             let q = &self.rest()[..1];
@@ -1422,6 +1443,11 @@ impl<'p> Java<'p> {
             Some(b'?') => self.push("?", 1),
             Some(b'+') => {
                 self.backtrack = Some(POSSESSIVE);
+                if min >= 2
+                    && let Some(group) = self.last_group
+                {
+                    atomic_iterations(&mut self.out, group, quantifier);
+                }
                 self.push("+", 1);
             }
             _ => {}
@@ -1434,6 +1460,7 @@ impl<'p> Java<'p> {
     fn group(&mut self) -> Result<(), &'static str> {
         self.enter()?;
         self.linebreaks.push(false);
+        self.opened.push(self.out.len());
         if self.byte(1) != Some(b'?') {
             self.groups += 1;
             self.push("(", 1);
@@ -1484,6 +1511,7 @@ impl<'p> Java<'p> {
         if close == b')' {
             self.depth -= 1;
             self.linebreaks.pop();
+            self.opened.pop();
         }
         let text = format!(
             "(?{}{}{}{}",
@@ -1714,6 +1742,7 @@ impl<'p> Java<'p> {
             *outer = true;
         }
         self.push(")", 1);
+        self.last_group = self.opened.pop();
         Ok(())
     }
 

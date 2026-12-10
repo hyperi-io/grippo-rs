@@ -1,0 +1,11 @@
+# Project:   grippo
+# File:      .config/nextest.toml
+# Purpose:   Show the output of the tests whose log says what they checked
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+# The linearity test counts instructions or skips the count, and only its output says which.
+[[profile.default.overrides]]
+filter = "test(a_long_line_is_masked_in_linear_time)"
+success-output = "immediate"
