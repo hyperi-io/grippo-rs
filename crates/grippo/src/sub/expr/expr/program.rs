@@ -229,6 +229,8 @@ pub struct Program {
     /// The frame places a record's reads use: the slots, then the probes
     /// from `reads.probe_base` when there are any.
     frame_len: usize,
+    /// Each field path the text reads, as [`Program::reads`] lists them.
+    inputs: Box<[Box<[String]>]>,
     /// The interpreter that runs the text in place of `root`.
     #[cfg(feature = "expr-cel")]
     cel: Option<Box<CelProgram>>,
@@ -733,6 +735,7 @@ impl Program {
             read,
             probes,
             unprobed,
+            inputs,
             max_fields,
             options,
             ..
@@ -748,6 +751,7 @@ impl Program {
             whole_record: options.whole_record,
             one_leaf: false,
             slots,
+            inputs: inputs.into(),
             root: Node::Const(true),
             #[cfg(feature = "expr-cel")]
             cel: None,
@@ -777,6 +781,24 @@ impl Program {
             return Engine::Cel;
         }
         Engine::Lowered
+    }
+
+    /// Each field path the expression reads, as its keys from the record's
+    /// root, once each, in the order the text first reads it, whichever
+    /// engine runs it. A `has()` reads its whole path, so `has(a.b)` lists
+    /// `["a", "b"]`. A computed index ends the path before it: `a[x]` lists
+    /// `["a"]` and `["x"]`, and `a[0]` lists `["a"]`. A name a comprehension
+    /// binds is no field. With [`Options::dotted_root_keys`], `a.b` lists the
+    /// root key `["a.b"]` before `["a", "b"]`, as it is tried first.
+    pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
+        #[cfg(feature = "expr-cel")]
+        let inputs = self
+            .cel
+            .as_ref()
+            .map_or(&self.inputs, |cel| &cel.reads.inputs);
+        #[cfg(not(feature = "expr-cel"))]
+        let inputs = &self.inputs;
+        inputs.iter().map(|p| &**p)
     }
 
     /// The expression's result on the JSON record `json`, every field it
@@ -1395,6 +1417,8 @@ pub(super) struct Lower {
     pub(super) probes: Vec<Vec<String>>,
     /// The root keys read with no probe left for them, each once.
     pub(super) unprobed: Vec<String>,
+    /// Each field path the text reads, once, in the order first read.
+    pub(super) inputs: Vec<Box<[String]>>,
     pub(super) len: usize,
     options: Options,
     /// The most slots this lowering may add.
@@ -1433,6 +1457,7 @@ impl Lower {
             max_fields,
             probes: Vec::new(),
             unprobed: Vec::new(),
+            inputs: Vec::new(),
             full: false,
         }
     }
@@ -1462,6 +1487,7 @@ impl Lower {
                         ));
                     }
                     let probe = self.probe(key);
+                    self.input(&path.0);
                     return Ok(Node::Leaf(Leaf::HasRoot {
                         key: key.clone(),
                         probe,
@@ -1475,7 +1501,9 @@ impl Lower {
                         missing_parent_false: self.options.missing_parent_false,
                     }));
                 }
-                let parent = self.read(&path.prefix(parent.len()))?;
+                let parent = self.slot(&path.prefix(parent.len()))?;
+                self.read.push(parent);
+                self.inputs_at(parent, &path.0);
                 Node::Leaf(Leaf::Has {
                     parent,
                     key: key.clone(),
@@ -1637,7 +1665,28 @@ impl Lower {
     pub(super) fn read(&mut self, path: &Path) -> Result<usize, Refusal> {
         let i = self.slot(path)?;
         self.read.push(i);
+        self.inputs_at(i, &path.0);
         Ok(i)
+    }
+
+    /// Records the root key each dotted path at `slot` and above tries
+    /// first, then `keys`.
+    fn inputs_at(&mut self, slot: usize, keys: &[String]) {
+        let mut at = Some(slot);
+        while let Some(i) = at {
+            if let Some(key) = self.slots[i].joined.as_ref().map(|j| j.key.clone()) {
+                self.input(&[key]);
+            }
+            at = self.slots[i].parent;
+        }
+        self.input(keys);
+    }
+
+    /// Records `keys` as a path the text reads, unless it already is one.
+    fn input(&mut self, keys: &[String]) {
+        if !self.inputs.iter().any(|p| **p == *keys) {
+            self.inputs.push(keys.into());
+        }
     }
 
     pub(super) const fn refuse(&self, why: &'static str) -> Refusal {

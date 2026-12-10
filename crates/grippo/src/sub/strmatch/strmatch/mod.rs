@@ -103,10 +103,6 @@ use classify::{Classified, Groups, Options};
 #[doc(hidden)]
 pub use dialect::ascii_set;
 use plan::{Matches, Plan};
-/// The pool of scratch an engine holds for buffers sized to it, so a crate that
-/// doesn't depend on regex-automata takes the same one.
-#[doc(hidden)]
-pub use regex_automata::util::pool::Pool;
 
 pub use crate::sub::core::Dialect;
 pub use crate::sub::core::Tier;
@@ -906,7 +902,7 @@ impl StrMatcherBuilder {
                 (java.text.as_str(), java.fold, java.backtrack)
             }
             Dialect::Pcre => {
-                read = pcre::syntax(pattern).map_err(refuse)?;
+                read = pcre::syntax(pattern, self.crlf).map_err(refuse)?;
                 (read.text.as_str(), false, read.backtrack)
             }
             Dialect::JavaScript => {

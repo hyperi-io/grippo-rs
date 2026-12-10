@@ -72,6 +72,27 @@ assert!(!private.contains("::ffff:172.31.0.9".parse()?));
 
 The tests hold every `cidr` row of the CEL conformance suite, and every address in the corpus against each IANA special-purpose row, read bit by bit.
 
+### Sets of networks
+
+`ip::IpSet` compiles a list of networks, addresses and range names once, and `contains(addr)` is one binary search. It reads the list as Elasticsearch's `network_direction` reads `internal_networks`.
+
+```rust
+use grippo::ip::IpSet;
+
+let internal = IpSet::new(["private", "loopback", "192.0.2.0/24"])?;
+assert!(internal.contains("10.1.2.3".parse()?));
+assert!(internal.contains("::ffff:192.0.2.7".parse()?));
+assert!(!internal.contains("8.8.8.8".parse()?));
+```
+
+- An IPv4 address and its IPv4-mapped IPv6 form are one address, unlike in `IpNetwork::contains`.
+- The rustdoc lists each range name's blocks. IPv6 `private` is `fd00::/8`, so add `fc00::/7` for all of RFC 4193.
+- A bad entry fails the build with its place in the list, a prefix on an IPv4-mapped address included.
+
+- Elasticsearch drops a `%zone` suffix and `IpAddr` refuses one, so strip it before the lookup.
+
+The tests check each corpus address `IpAddr` reads against every name using answers from Elasticsearch's own code, plus the 49 directions in Elastic's integration tests.
+
 ## Timestamps to instants
 
 With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timestamp into a `Stamp`, whose `timestamp` is the `jiff::Timestamp`.
