@@ -45,6 +45,7 @@ use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
 use super::plan::Backtrack;
 use super::plan::{Anchor, JavaEnd, LineEnd, Plan, ShapeOp, SmallByteSet};
 use super::{BuildError, Tier};
+use crate::sub::kernel::kernel::ByteClass;
 
 /// Soft-cap on the size of a character class we'll attempt to reduce to
 /// a small byte set. An ASCII `\w` is 63 bytes, and a Unicode `\w` or
@@ -52,6 +53,9 @@ use super::{BuildError, Tier};
 /// Meta rather than produce a giant byte set that scans no faster than a
 /// regex.
 const CLASS_BYTE_CAP: usize = 16;
+
+/// Most bytes a start-anchored class run checks, each with a 272-byte table.
+const START_CLASS_CAP: usize = 16;
 
 /// Soft-cap on the number of literals we'll lift into an Aho-Corasick
 /// automaton. Beyond this the AC build cost dominates and the meta
@@ -302,6 +306,17 @@ fn choose(
     case_insensitive: bool,
     chars: bool,
 ) -> Result<(Plan, Descriptor), BuildError> {
+    // 0. A start-anchored run of ASCII classes, before the class cap below
+    //    sends `[A-Z]` to the regex engine.
+    if !case_insensitive && let Some(shape) = start_class_run(hir) {
+        let descriptor = Descriptor {
+            tier: tier_for_shape(&shape),
+            reason: shape_reason(&shape),
+            hint: "",
+        };
+        return Ok((Plan::Shape(shape), descriptor));
+    }
+
     // 1. Hard rejection: any feature we can't safely reduce.
     if let Some((reason, hint)) = hard_reject(hir) {
         return meta_plan(pattern, engine, chars, reason, hint);
@@ -711,6 +726,65 @@ fn anchored_literal(parts: &[Hir]) -> Option<ShapeOp> {
     }
 }
 
+/// `^` then a fixed-length run of ASCII literals and classes, one class at
+/// least, as one [`ByteClass`] per byte. A capture, `$` or a non-ASCII
+/// member leaves it to the tiers below.
+fn start_class_run(hir: &Hir) -> Option<ShapeOp> {
+    let HirKind::Concat(parts) = hir.kind() else {
+        return None;
+    };
+    let (true, body, false) = strip_anchors(parts)? else {
+        return None;
+    };
+    let mut masks: Vec<u128> = Vec::new();
+    let mut has_class = false;
+    for part in body {
+        push_masks(part, &mut masks, &mut has_class)?;
+    }
+    has_class.then(|| ShapeOp::StartClasses(masks.into_iter().map(ByteClass::new).collect()))
+}
+
+/// Append one member mask per byte `hir` matches, or `None` past
+/// [`START_CLASS_CAP`] bytes or at anything but an ASCII literal, class or
+/// fixed repeat.
+fn push_masks(hir: &Hir, masks: &mut Vec<u128>, has_class: &mut bool) -> Option<()> {
+    match hir.kind() {
+        HirKind::Literal(Literal(bytes)) => {
+            for &b in bytes {
+                masks.push(ascii_mask(b.into(), b.into())?);
+            }
+        }
+        HirKind::Class(cls) => {
+            *has_class = true;
+            masks.push(class_mask(cls)?);
+        }
+        HirKind::Repetition(r) if r.max == Some(r.min) => {
+            for _ in 0..r.min {
+                push_masks(&r.sub, masks, has_class)?;
+            }
+        }
+        _ => return None,
+    }
+    (masks.len() <= START_CLASS_CAP).then_some(())
+}
+
+/// The ASCII members of `cls` as bits, `None` when one is past ASCII.
+fn class_mask(cls: &Class) -> Option<u128> {
+    match cls {
+        Class::Bytes(b) => b.iter().try_fold(0, |mask, r| {
+            Some(mask | ascii_mask(r.start().into(), r.end().into())?)
+        }),
+        Class::Unicode(u) => u.iter().try_fold(0, |mask, r| {
+            Some(mask | ascii_mask(r.start().into(), r.end().into())?)
+        }),
+    }
+}
+
+/// Bits `lo..=hi`, `None` when `hi` is past ASCII.
+fn ascii_mask(lo: u32, hi: u32) -> Option<u128> {
+    (hi < 128 && lo <= hi).then(|| (u128::MAX >> (127 - hi)) & (u128::MAX << lo))
+}
+
 /// Split a `Concat` into `(has_start_anchor, body, has_end_anchor)`.
 ///
 /// Returns `None` if the parts aren't "optional ^ + body + optional $",
@@ -1019,18 +1093,19 @@ const fn shape_reason(shape: &ShapeOp) -> &'static str {
         ShapeOp::ByteSet(_) => "shape:byte-set",
         ShapeOp::Contains(_) => "shape:contains-literal",
         ShapeOp::StartsWith(_) => "shape:starts-with",
+        ShapeOp::StartClasses(_) => "shape:start-classes",
         ShapeOp::EndsWith(_) => "shape:ends-with",
         ShapeOp::ExactMatch(_) => "shape:exact-match",
     }
 }
 
 /// Map a `ShapeOp` to the public [`Tier`]. Single-byte
-/// dispatch (memchr, hay.first/last, `hay == [b]`) lands in
-/// [`Tier::Byte`]. Multi-byte literals (memmem, multi-byte
+/// dispatch (memchr, hay.first/last, `hay == [b]`) and per-byte class
+/// tests land in [`Tier::Byte`]. Multi-byte literals (memmem, multi-byte
 /// `starts_with`/`ends_with`/eq) land in [`Tier::Literal`].
 fn tier_for_shape(shape: &ShapeOp) -> Tier {
     match shape {
-        ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) => Tier::Byte,
+        ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::StartClasses(_) => Tier::Byte,
         ShapeOp::StartsWith(b) | ShapeOp::EndsWith(b) | ShapeOp::ExactMatch(b) if b.len() == 1 => {
             Tier::Byte
         }

@@ -27,7 +27,8 @@
 pub enum Tier {
     /// Fixed offsets or a length-prefixed frame.
     Fixed,
-    /// `memchr` / `memchr2/3` / single-byte `starts_with` / `ends_with` / `==`.
+    /// `memchr` / `memchr2/3` / single-byte `starts_with` / `ends_with` / `==`,
+    /// or one ASCII class test per byte from the start.
     Byte,
     /// One multi-byte literal through `memmem::Finder` / `starts_with` /
     /// `ends_with` / `==`.
