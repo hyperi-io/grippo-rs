@@ -203,6 +203,8 @@ jobs:
         run: python3 scripts/dialect_oracle.py python corpus --check
       - name: Possessive repeats match CPython
         run: python3 scripts/dialect_oracle.py python-possessive corpus --check
+      - name: Multi-line fixture matches CPython
+        run: python3 scripts/dialect_oracle.py python-multiline corpus --check
       - name: CPython answers for random patterns
         run: >-
           python3 scripts/dialect_oracle.py python random --count 2000
