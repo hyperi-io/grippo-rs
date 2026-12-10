@@ -18,6 +18,8 @@
 
 use std::sync::LazyLock;
 
+use regex_syntax::hir::{Hir, HirKind, Look};
+
 use super::charset::{self, Set};
 use super::dialect::{
     self, ATOMIC, BACKREFERENCE, JAVA_CATEGORIES, JAVA_SCRIPTS, LOOKAROUND, NEST_LIMIT, POSSESSIVE,
@@ -27,10 +29,10 @@ use super::dialect::{
 /// The most a PCRE2 interval's count may be.
 const INTERVAL_MAX: u32 = 65535;
 
-/// Why a multi-line `^` or `$` needs the backtracking tier.
-const MULTILINE: &str = "a multi-line ^ or $ runs only on the backtracking tier, since PCRE2's ^ \
-     skips the end after a final newline: turn on StrMatcherBuilder::backtracking (the \
-     strmatch-backtracking feature)";
+/// Why a multi-line `^` that may end a match needs the backtracking tier.
+const MULTILINE: &str = "a multi-line ^ that may end a match runs only on the backtracking tier, \
+     since PCRE2's ^ skips the end after a final newline: turn on \
+     StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
 
 /// Why `\R` needs the backtracking tier.
 const LINEBREAK: &str = "\\R is atomic in PCRE2, which gives back nothing of a \\r\\n it took, \
@@ -417,13 +419,20 @@ enum Member {
     None,
 }
 
-/// `pattern` in PCRE2's syntax rewritten to the regex crate's.
-pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
-    let first = read(pattern, false)?;
-    let read = if first.0.backtrack.is_some() && first.1 {
-        read(pattern, true)?.0
+/// `pattern` in PCRE2's syntax rewritten to the regex crate's, a lookaround
+/// `^` taking a lone `\r` as a line end too when `crlf`.
+pub(super) fn syntax(pattern: &str, crlf: bool) -> Result<Read, &'static str> {
+    let (first, seen) = read(pattern, Asserts::default(), crlf)?;
+    let fancy = first.backtrack.is_some();
+    let caret = seen.caret && (fancy || caret_ends(&first.text));
+    let looks = Asserts {
+        boundary: seen.boundary && (fancy || caret),
+        caret,
+    };
+    let read = if looks.boundary || looks.caret {
+        read(pattern, looks, crlf)?.0
     } else {
-        first.0
+        first
     };
     check_empty_retry(&read.text)?;
     Ok(read)
@@ -546,15 +555,48 @@ pub(super) fn proxy_of(text: &str) -> String {
     out
 }
 
-/// `pattern` read once. `lookaround_boundary` writes `\b` and `\B` as
-/// lookaround, which fancy-regex reads where it refuses `(?-u:\b)`. The
-/// boolean says whether the pattern has either.
-fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'static str> {
+/// The assertions the regex crate reads differently from fancy-regex or
+/// PCRE2, which a second read may write as lookaround.
+#[derive(Clone, Copy, Default)]
+struct Asserts {
+    /// `\b` or `\B`: fancy-regex refuses `(?-u:\b)`.
+    boundary: bool,
+    /// A multi-line `^`: the regex crate's takes the end after a final newline.
+    caret: bool,
+}
+
+/// Whether `text`, in the regex crate's syntax, can match to a multi-line `^`
+/// with nothing after it, where that `^` may stand at the end.
+fn caret_ends(text: &str) -> bool {
+    fn ends(hir: &Hir) -> bool {
+        let empty = |h: &Hir| h.properties().minimum_len() == Some(0);
+        match hir.kind() {
+            HirKind::Look(look) => *look == Look::StartLF,
+            HirKind::Concat(parts) => {
+                (0..parts.len()).any(|i| ends(&parts[i]) && parts[i + 1..].iter().all(empty))
+            }
+            HirKind::Alternation(branches) => branches.iter().any(ends),
+            HirKind::Repetition(r) => r.max != Some(0) && ends(&r.sub),
+            HirKind::Capture(c) => ends(&c.sub),
+            HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) => false,
+        }
+    }
+    regex_syntax::ParserBuilder::new()
+        .utf8(false)
+        .build()
+        .parse(text)
+        .map_or(true, |hir| ends(&hir))
+}
+
+/// `pattern` read once, writing `looks` as lookaround, and the assertions it
+/// has.
+fn read(pattern: &str, looks: Asserts, crlf: bool) -> Result<(Read, Asserts), &'static str> {
     let mut p = Pcre {
         toks: Vec::new(),
         repeats: Vec::new(),
-        lookaround_boundary,
-        boundary: false,
+        looks,
+        crlf,
+        seen: Asserts::default(),
         src: pattern,
         at: 0,
         out: String::with_capacity(pattern.len() + 16),
@@ -574,7 +616,7 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
             text: p.out,
             backtrack: p.backtrack,
         },
-        p.boundary,
+        p.seen,
     ))
 }
 
@@ -583,10 +625,12 @@ struct Pcre<'p> {
     toks: Vec<Tok>,
     /// The repeats the check may make possessive.
     repeats: Vec<Repeat>,
-    /// Write `\b` and `\B` as lookaround.
-    lookaround_boundary: bool,
-    /// A `\b` or `\B` was read.
-    boundary: bool,
+    /// The assertions to write as lookaround.
+    looks: Asserts,
+    /// The assertions read.
+    seen: Asserts,
+    /// A lone `\r` also ends a line.
+    crlf: bool,
     src: &'p str,
     at: usize,
     out: String,
@@ -954,24 +998,32 @@ impl<'p> Pcre<'p> {
     /// `^`, read as PCRE2's: the start, or after each newline but the final
     /// one when the m flag is on.
     fn caret(&mut self) {
-        if self.flags.m {
-            self.need_backtracking(MULTILINE);
-            self.push(r"(?:\A|(?<=\n)(?!\z))", 1);
-        } else {
+        if !self.flags.m {
             self.push(r"\A", 1);
+        } else if self.looks.caret {
+            self.need_backtracking(MULTILINE);
+            let text = if self.crlf {
+                r"(?:\A|(?:(?<=\n)|(?<=\r)(?!\n))(?!\z))"
+            } else {
+                r"(?:\A|(?<=\n)(?!\z))"
+            };
+            self.push(text, 1);
+        } else {
+            self.seen.caret = true;
+            self.push("(?m:^)", 1);
         }
     }
 
     /// `$`, or `\Z` (`z_upper`, which the m flag leaves at the end or before
-    /// a final newline).
+    /// a final newline). PCRE2's multi-line `$` is the regex crate's.
     fn dollar(&mut self, z_upper: bool) {
         let width = if z_upper { 2 } else { 1 };
-        if self.flags.m && !z_upper {
-            self.need_backtracking(MULTILINE);
-            self.push(r"(?=\n|\z)", width);
+        let text = if self.flags.m && !z_upper {
+            "(?m:$)"
         } else {
-            self.push("(?-m:$)", width);
-        }
+            "(?-m:$)"
+        };
+        self.push(text, width);
     }
 
     /// Read `* + ?` and a lazy `?` or possessive `+` after it.
@@ -1365,8 +1417,8 @@ impl<'p> Pcre<'p> {
 
     /// Write `\b`, or `\B` when `not`, as an ASCII word boundary.
     fn word_boundary(&mut self, not: bool) {
-        self.boundary = true;
-        let text = match (self.lookaround_boundary, not) {
+        self.seen.boundary = true;
+        let text = match (self.looks.boundary, not) {
             (false, false) => r"(?-u:\b)",
             (false, true) => r"(?-u:\B)",
             (true, false) => dialect::WORD_BOUNDARY_LOOKAROUND,
