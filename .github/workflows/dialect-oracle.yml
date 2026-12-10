@@ -44,7 +44,18 @@ concurrency:
 jobs:
   java:
     # Namespace runners have docker. The runner image's tools are not assumed.
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,7 +80,18 @@ jobs:
           GRIPPO_DIALECT_JAVA_FIXTURE: ${{ runner.temp }}/java-random.jsonl
 
   pcre2:
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 30
     env:
       PCRE2_VERSION: "10.49"
@@ -109,7 +131,18 @@ jobs:
           GRIPPO_DIALECT_PCRE2_FIXTURE: ${{ runner.temp }}/pcre2-random.jsonl
 
   javascript:
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -133,7 +166,18 @@ jobs:
           GRIPPO_DIALECT_JS_FIXTURE: ${{ runner.temp }}/js-random.jsonl
 
   python:
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -159,7 +203,18 @@ jobs:
           GRIPPO_DIALECT_PYTHON_FIXTURE: ${{ runner.temp }}/python-random.jsonl
 
   replace:
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
