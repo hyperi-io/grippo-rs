@@ -17,6 +17,10 @@
 //!   with a field before it, as `json_pointer` frames it.
 //! - `file`: each record as the `log` string of a json-file line, as the
 //!   `json_file` container frames it.
+//! - `file-many`: the same line read by hand, `log` raw and `stream` in one
+//!   sonic-rs `get_many` pass, with the checks the container makes.
+//! - `file-struct`: the same line deserialised by sonic-rs into a struct
+//!   holding `log` and `stream`, the escapes in `log` decoded.
 //!
 //! Run `instr_json_frame concat 200000` under `perf stat -e instructions:u`,
 //! or `scripts/bench_optimised.py --instructions instr_json_frame`.
@@ -30,6 +34,8 @@ use grippo_testkit::corpus;
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::borrow::Cow;
+use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -40,6 +46,8 @@ use grippo::framing::{
 };
 use grippo::parse::{Fields, Parser};
 use instr::{Arm, Iteration};
+use serde::Deserialize;
+use sonic_rs::JsonValueTrait;
 
 /// Each JSON object of the corpus.
 fn records() -> &'static [Vec<u8>] {
@@ -107,6 +115,56 @@ fn arm(name: &'static str, config: fn() -> FramingConfig, wrap: fn(&[u8]) -> Vec
     })
 }
 
+/// Each record as a json-file line.
+fn json_file_lines() -> &'static [Vec<u8>] {
+    Vec::leak(records().iter().map(|r| json_file_line(r)).collect())
+}
+
+/// Whether a json-file line's `stream` names one the container joins on.
+fn known_stream(stream: Option<&str>) -> bool {
+    matches!(stream, Some("stdout" | "stderr"))
+}
+
+fn file_many() -> Arm {
+    Arm::new("file-many", || -> Iteration {
+        let lines = json_file_lines();
+        let mut tree = sonic_rs::PointerTree::new();
+        tree.add_path(["log"]);
+        tree.add_path(["stream"]);
+        Box::new(move |i: usize| {
+            let line = black_box(lines[i % lines.len()].as_slice());
+            let Ok(got) = sonic_rs::get_many(line, &tree) else {
+                return 0;
+            };
+            let last = got[0]
+                .as_ref()
+                .is_some_and(|log| log.as_raw_str().ends_with("\\n\""));
+            u64::from(last && known_stream(got[1].as_ref().and_then(|s| s.as_str())))
+        })
+    })
+}
+
+#[derive(Deserialize)]
+struct Line<'a> {
+    #[serde(borrow)]
+    log: Cow<'a, str>,
+    #[serde(borrow)]
+    stream: Cow<'a, str>,
+}
+
+fn file_struct() -> Arm {
+    Arm::new("file-struct", || -> Iteration {
+        let lines = json_file_lines();
+        Box::new(move |i: usize| {
+            let line = black_box(lines[i % lines.len()].as_slice());
+            let Ok(read) = sonic_rs::from_slice::<Line<'_>>(line) else {
+                return 0;
+            };
+            u64::from(read.log.ends_with('\n') && known_stream(Some(&read.stream)))
+        })
+    })
+}
+
 fn main() -> ExitCode {
     let arms = vec![
         arm("concat", || stream(StreamSplit::JsonConcat), <[u8]>::to_vec),
@@ -124,6 +182,8 @@ fn main() -> ExitCode {
             [&b"{\"count\":1,\"records\":["[..], r, b"]}"].concat()
         }),
         arm("file", json_file, json_file_line),
+        file_many(),
+        file_struct(),
     ];
     instr::run("instr_json_frame", &arms)
 }
