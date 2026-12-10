@@ -909,7 +909,7 @@ const BATCH_BYTES: std::ops::Range<usize> = 1024..4096;
 
 /// A compiled set of paths for [`Json::find_all_with`], with each root key's
 /// prefilter.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ReadPlan {
     paths: Paths,
     /// Each path's key count.
@@ -959,6 +959,9 @@ impl ReadPlan {
 
     /// The plan for `paths`, each a list of keys, in order.
     pub fn new(paths: &[&[String]]) -> Self {
+        if paths.is_empty() {
+            return Self::default();
+        }
         let mut names: Vec<&str> = Vec::new();
         let mut name_at: HashMap<&str, usize> = HashMap::new();
         let mut root_of = Vec::with_capacity(paths.len());

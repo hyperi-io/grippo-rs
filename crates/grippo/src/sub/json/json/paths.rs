@@ -171,7 +171,7 @@ impl<'a> Slot<'a> {
 
 /// A compiled set of paths, read together from each record. `Send + Sync`,
 /// so one set serves every worker.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Paths {
     /// Node 0 is the record, and an empty set has none. Every other node is
     /// a key or an index below its parent.
@@ -290,15 +290,7 @@ impl Paths {
         let mut paths = paths.into_iter().peekable();
         if paths.peek().is_none() {
             // No walk runs without a slot, so an empty set needs no key tree.
-            return Self {
-                nodes: Vec::new(),
-                edges: Vec::new(),
-                items: Vec::new(),
-                slots: Vec::new(),
-                longest: 0,
-                under: Vec::new(),
-                ends: Vec::new(),
-            };
+            return Self::default();
         }
         let mut tree = Tree::default();
         let slots = paths
