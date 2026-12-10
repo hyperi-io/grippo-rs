@@ -11,6 +11,9 @@ classification: oss
 language: rust
 quality:
   enabled: true
+  # Third-party sample data, held byte for byte by sha256 in tests/corpus/manifest.toml.
+  exclude_paths:
+    - tests/corpus
   # A consumer enables a narrow feature set, so a lint or a test target that breaks under
   # one feature alone fails the stage.
   rust:
