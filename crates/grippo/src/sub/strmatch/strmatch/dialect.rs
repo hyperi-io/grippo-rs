@@ -281,6 +281,9 @@ fn rewrite_text(
                     .position(|group| after.starts_with(*group))
                 {
                     (Some(Spot::Boundary { not: not == 1 }), at - i + 7)
+                } else if let Some(len) = name_len(after) {
+                    outer.push(modes);
+                    (None, at + len - i)
                 } else {
                     outer.push(modes);
                     if after.first() != Some(&b'?') {
@@ -358,6 +361,19 @@ fn past_space(pattern: &str, mut at: usize, verbose: bool) -> usize {
             _ => return at,
         };
     }
+}
+
+/// The length of the group name that opens `text`, the part after a `(`,
+/// through its closing byte. fancy-regex reads any byte but that one as part
+/// of the name.
+fn name_len(text: &[u8]) -> Option<usize> {
+    if text.starts_with(b"?<=") || text.starts_with(b"?<!") {
+        return None;
+    }
+    let forms: [(&[u8], u8); 3] = [(b"?<", b'>'), (b"?'", b'\''), (b"?P<", b'>')];
+    let (open, close) = forms.into_iter().find(|(open, _)| text.starts_with(open))?;
+    let name = text[open.len()..].iter().position(|&c| c == close)?;
+    Some(open.len() + name + 1)
 }
 
 /// The flag run after a `(?`, read from `at` as fancy-regex reads it: each

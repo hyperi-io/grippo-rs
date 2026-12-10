@@ -5060,6 +5060,33 @@ mod pcre2_dialect {
         }
     }
 
+    /// fancy-regex reads a group's name to its closing byte, so the fallback
+    /// swaps nothing inside it.
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn the_fallback_swap_leaves_group_names_as_written() {
+        let name = r"a(?-u:\b)b";
+        for (pattern, hay, want) in [
+            (r"(?<a(?-u:\b)b>x)(?=y)", "xy", (0, 1)),
+            (r"(?'a(?-u:\b)b'x)(?=y)", "xy", (0, 1)),
+            (r"(?P<a(?-u:\b)b>x)(?=y)", "xy", (0, 1)),
+        ] {
+            let m = StrMatcher::builder()
+                .backtracking(true)
+                .build(pattern)
+                .unwrap_or_else(|e| panic!("{pattern:?}: {e}"));
+            assert!(
+                m.group_names().any(|n| n == Some(name)),
+                "{pattern:?} lost its group name"
+            );
+            let got: Vec<(usize, usize)> = m
+                .find_iter(hay.as_bytes())
+                .map(|g| (g.start, g.end))
+                .collect();
+            assert_eq!(got, [want], "{pattern:?} on {hay:?}");
+        }
+    }
+
     #[test]
     fn without_the_backtracking_tier_it_names_the_tier() {
         let build = |p: &str| StrMatcher::builder().dialect(Dialect::Pcre).build(p);
