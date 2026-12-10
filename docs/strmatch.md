@@ -370,10 +370,12 @@ The `dialect-oracle` workflow runs both on every push to main, and on a pull req
 | `\p{Lu}`, `\pL`, `\p{L&}`, `\p{Any}`, `\p{Greek}` | general categories and 35 scripts. A bare script name is PCRE2's script extension, as in version 10.40 and later |
 | `\a \e \f \n \r \t`, `\0nn`, `\xhh`, `\x{h...h}`, `\o{...}`, `\cX`, `\Q...\E`, `\N` | the character or characters each names |
 | `$`, `\Z` | the end, or before a final `\n`. `\z` is the end, `\A` the start |
+| `^` and `$` under `(?m)` | the start and after each `\n` but a final one, and the end and before each `\n` |
 | `.` | any character but `\n` |
 | `(?i)`, `(?s)`, `(?m)`, `(?x)`, `(?i:...)`, `(?-i)` | flags, scoped to the group. The x flag skips white space and `#` comments here |
 | `{` that opens no interval | the brace |
-| `^` and `$` under `(?m)`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` | the backtracking tier with `backtracking(true)` |
+| a `^` under `(?m)` that may end a match, as in `\n^`, `\R`, possessive repeats, atomic groups, lookaround, `\1`, `\k<name>`, `\g{n}` | the backtracking tier with `backtracking(true)` |
+| a repeat of `.`, `\R`, `\S`, `\h` or `\v` before what PCRE2 takes as sharing no character with it, when they do share one: `.+\R`, `\R?\s`, `\S+\h`, `\h?\S` | possessive on the backtracking tier, as PCRE2 makes it, so `\h?\S` skips U+00A0 as PCRE2's does |
 
 A class is built as a set of characters and written out whole, so `(?i)` folds its literals and ranges and leaves `\w` and `\p{Lu}` alone, as PCRE2 does. A `\p{Lu}`, `\p{Ll}` or `\p{Lt}` under `(?i)` is `\p{L&}`.
 
@@ -384,8 +386,7 @@ It refuses, by name:
 - a class range whose end is `\d` or `[:alpha:]`, a `-` after a class, a range backwards, and `[[.a.]]`.
 - `\1` to `\9` before their group closes, and two or more digits, which PCRE2 reads as a backreference or an octal character by how many groups follow.
 - a backreference under `(?i)`, which the backtracking tier compares as written.
-- `.+\R` and any `\R` after a repeat: PCRE2's automatic possessive repeat keeps the `.+` from giving back U+2028, so `.+\R` misses an `ab` followed by U+2028.
-- a repeat of `\h` or `\v` before `\S`, `\W` or `\D`: PCRE2's automatic possessive repeat takes `\h` and `\v` as inside white space, which U+0085 and U+00A0 aren't, so `\h?\S` skips U+00A0.
+- one of those repeats before a lookbehind's end or a possessive group, or ending a group PCRE2 copies for a count such as `{2}` or `{1,3}`, where PCRE2 reads each copy apart. A repeat before such a group reads as PCRE2's does.
 - a pattern that can match empty, with a lazy repeat or an empty branch before another branch. PCRE2 retries at the same place for a longer match after an empty one, and the search here moves on a character.
 
 An empty match may follow a match and the search after an empty match resumes one character on, as `Dialect::Java` iterates. `(?m)^` skips the end of a haystack that ends in a newline, as PCRE2's does.

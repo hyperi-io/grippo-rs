@@ -52,6 +52,7 @@ ENGINES = {
         'exec java -Xss8m /tmp/JavaOracle.java "$@"',
     },
     "pcre2": {"fixture": FIXTURES / "pcre2.jsonl"},
+    "pcre2-possess": {"fixture": FIXTURES / "pcre2_possess.jsonl"},
     "js": {"fixture": FIXTURES / "js.jsonl"},
     "python": {"fixture": FIXTURES / "python.jsonl"},
     "replace-js": {"fixture": FIXTURES / "replace_js.jsonl"},
@@ -502,7 +503,7 @@ def python_match(row: dict, hays: list[str]) -> dict:
 
 def run_local(dialect: str, rows: list[dict], hays: list[str]) -> str:
     """Return the fixture text for `rows` from a dialect's local engine."""
-    if dialect == "pcre2":
+    if dialect in ("pcre2", "pcre2-possess"):
         return run_pcre2(rows, hays)
     if dialect == "js":
         return run_node("match", rows, hays)
@@ -734,6 +735,8 @@ def main() -> int:
         return corpus(args.dialect, args.docker, args.check)
     if args.out is None:
         parser.error("random needs --out")
+    if args.dialect == "pcre2-possess":
+        parser.error("pcre2-possess is a corpus only: use pcre2 for random patterns")
     if args.dialect == "java":
         rng = random.Random(args.seed)  # noqa: S311
         patterns, hays = generate_java(rng, args.count)

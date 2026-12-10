@@ -23,8 +23,9 @@ use std::time::{Duration, Instant};
 
 /// Licences a committed source may carry. The last is a source whose page
 /// names no licence but says it may be freely redistributed.
-const COMMITTABLE: [&str; 8] = [
+const COMMITTABLE: [&str; 9] = [
     "MIT",
+    "curl",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "Apache-2.0",

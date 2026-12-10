@@ -460,6 +460,20 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 - `Scrubber::rules()` lists the rules a built scrubber runs, and `ScrubRules::rules()` the rules compiled. A rule left out by id, by a skip or by the layers isn't in either. `FIELD_RULE` shows under both `field` and `text`.
 - `Scrubber::skipped()` gives each `Skipped` a `target`, `SkipTarget::Rule(id)` or `SkipTarget::FieldPath(path)`. `ScrubRules::skipped()` lists the rules alone.
 
+## Opt-in rules
+
+These rules aren't in the bundled set. Append one to your config's `[[rules]]`, `GITLEAKS` or your own, and it runs under its id as any rule does.
+
+`windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A digit or an escaped `\n`, `\r` or `\t` before `net` doesn't hide it, as in the `00035net use` a script cuts its command from or a JSON string's `\r\nnet use`. The share may be quoted. A bare password may start with `\` and stops at `&`, `|`, `<` or `>`. A switch, `*`, `&&`, a redirect such as `2>nul`, an empty `""` or the next line is no password.
+
+```toml
+[[rules]]
+id = "windows-net-use-password"
+description = "The password net use takes after its share or /user: switch"
+regex = '''(?i)(?:\b|\d|\\[nrt])net(?:\.exe)?\\?"?[ \t]+use\b[^\r\n]*?[ \t](?:\\\\[^\s"]+|\\?"\\\\[^"\r\n]*"|/u(?:ser)?:\S+)[ \t]+(?:(\\?"[^"\r\n]+"|(?:\\[^\s"]|[0-9]*[^\s"/*\\&|<>0-9])[^\s"&|<>]*)|([0-9]+)(?:[\s"&|<]|$))'''
+keywords = ["net"]
+```
+
 ## Where a text value ends
 
 - A value ends where its pair does: at a `,` or `;` before the next key, so `Server=db;Password=x;Database=app` keeps `;Database=app`, at a `)` or `]` closing what the pair sits in, and at the `"` closing a string the pair sits in, so `{"env":"PGPASSWORD=x","n":1}` stays JSON. A `,` or `;` with no key after it carries the value on.

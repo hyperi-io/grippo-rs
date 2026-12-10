@@ -32,7 +32,7 @@
 
 use std::borrow::Cow;
 
-use aho_corasick::{AhoCorasick, MatchKind};
+use aho_corasick::{AhoCorasick, MatchKind, StartKind};
 use regex_automata::meta;
 use regex_automata::util::captures::GroupInfo;
 use regex_automata::util::primitives::PatternID;
@@ -477,7 +477,9 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
     if opts.case_insensitive && opts.ascii_fold_only {
         return Err(dialect_error(pattern, FOLD_BACKTRACK_REFUSED));
     }
-    let mut text: Cow<'_, str> = Cow::Borrowed(text);
+    // A dialect writes `(?-u:\b)` for the linear tiers before a later
+    // fallback lands here.
+    let mut text: Cow<'_, str> = dialect::ascii_boundaries_text(text);
     if opts.java_dot {
         let read = dialect::java_dots_text(&text).map_err(|hint| dialect_error(pattern, hint))?;
         text = Cow::Owned(read.into_owned());
@@ -847,13 +849,28 @@ fn try_literal_alternation(
         return None;
     }
 
-    let ac = AhoCorasick::builder()
+    let ac = set_automaton(&literals, case_insensitive, outer_anchor)?;
+    Some((ac, outer_anchor, literals))
+}
+
+/// A set anchored at the start only ever runs anchored searches, so its
+/// automaton is built for those alone.
+fn set_automaton(
+    literals: &[Vec<u8>],
+    case_insensitive: bool,
+    anchor: Anchor,
+) -> Option<AhoCorasick> {
+    let start = if anchor == Anchor::AtStart {
+        StartKind::Anchored
+    } else {
+        StartKind::Unanchored
+    };
+    AhoCorasick::builder()
         .match_kind(MatchKind::LeftmostFirst)
         .ascii_case_insensitive(case_insensitive)
-        .build(&literals)
-        .ok()?;
-
-    Some((ac, outer_anchor, literals))
+        .start_kind(start)
+        .build(literals)
+        .ok()
 }
 
 /// Strip optional `^` start and `$` end anchors from a top-level
@@ -892,12 +909,9 @@ fn try_single_literal_for_case_insensitive(
     if body_bytes.is_empty() {
         return None;
     }
-    let ac = AhoCorasick::builder()
-        .match_kind(MatchKind::LeftmostFirst)
-        .ascii_case_insensitive(true)
-        .build([&body_bytes])
-        .ok()?;
-    Some((ac, anchor, vec![body_bytes]))
+    let literals = vec![body_bytes];
+    let ac = set_automaton(&literals, true, anchor)?;
+    Some((ac, anchor, literals))
 }
 
 // ---------------------------------------------------------------------------
@@ -937,12 +951,7 @@ fn try_extractor_fallback(
         return None;
     }
     let owned: Vec<Vec<u8>> = literals.iter().map(|l| l.as_bytes().to_vec()).collect();
-    let bytes: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
-    let ac = AhoCorasick::builder()
-        .match_kind(MatchKind::LeftmostFirst)
-        .ascii_case_insensitive(case_insensitive)
-        .build(&bytes)
-        .ok()?;
+    let ac = set_automaton(&owned, case_insensitive, anchor)?;
     Some((ac, anchor, owned))
 }
 

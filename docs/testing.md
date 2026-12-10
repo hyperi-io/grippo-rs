@@ -47,7 +47,7 @@ Find it first. Other parser projects' test fixtures and published sample sets ar
 
 Then read the licence. Read the file in the repo itself, not the badge on the GitHub page, which says `NOASSERTION` for half of them. The rule is short:
 
-- MIT, BSD, Apache-2.0, CC0 and CC-BY can be committed. CC-BY needs a line saying what we changed, and the row's `changes` field is that line.
+- MIT and its curl variant, BSD, Apache-2.0, CC0 and CC-BY can be committed. CC-BY needs a line saying what we changed, and the row's `changes` field is that line.
 - A page that names no licence but says the data 'may be freely redistributed' can be committed too, as `LicenseRef-freely-redistributed` with the sentence quoted in `licence_read`. NASA's 1995 web log is the one case, its client hosts swapped for stand-ins first.
 - GPL, research-only, a product's own licence terms and anything unclear stay local. They never go in git, trimmed or not.
 - Nothing under a source-available licence that limits competing use, either tier.
@@ -56,7 +56,7 @@ Every committed source's licence text goes under `LICENSES/<project>-<licence>.t
 
 Gzip a sample over about 100 KB: `gzip = true` on the row, and the fetch script packs it.
 
-Add the row. Pin `ref` to a commit, never a branch. Tag each file with the format names the tests iterate by (`syslog`, `cef`, `access`, `json` and so on, the full set is in the manifest). Say what `keep` takes: `all`, `all drop 10-20` to leave out lines 10 to 20, `head 400` for the first 400 lines, or `extract NAME` for an extract rule in the fetch script, which turns something like a Go test file into one record a line. Leave `sha256` as 64 zeros, run `python3 scripts/corpus_fetch.py --only <id> --check`, and copy the real hash out of the error. A committed file is written by the same rule, so `--check` keeps telling you if upstream moved or the copy drifted.
+Add the row. Pin `ref` to a commit, never a branch. Tag each file with the format names the tests iterate by (`syslog`, `cef`, `access`, `json` and so on, the full set is in the manifest). Say what `keep` takes: `all`, `all drop 10-20` to leave out lines 10 to 20, `head 400` for the first 400 lines, or `extract NAME` for an extract rule in the fetch script, which turns something like a Go test file into one record a line. `extract lines grep TEXT` keeps the lines holding TEXT. Leave `sha256` as 64 zeros, run `python3 scripts/corpus_fetch.py --only <id> --check`, and copy the real hash out of the error. A committed file is written by the same rule, so `--check` keeps telling you if upstream moved or the copy drifted.
 
 ## A test over the corpus
 

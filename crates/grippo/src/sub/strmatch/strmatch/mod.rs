@@ -902,7 +902,7 @@ impl StrMatcherBuilder {
                 (java.text.as_str(), java.fold, java.backtrack)
             }
             Dialect::Pcre => {
-                read = pcre::syntax(pattern).map_err(refuse)?;
+                read = pcre::syntax(pattern, self.crlf).map_err(refuse)?;
                 (read.text.as_str(), false, read.backtrack)
             }
             Dialect::JavaScript => {
