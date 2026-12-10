@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo-bench/src/lib.rs
-// Purpose:   grippo's bench cases, each an iteration a group bench runs N times
+// Purpose:   What every group bench shares: arms, their iterations and the run loop
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -9,16 +9,12 @@
 //! A case's setup reads the corpus and builds its plans outside the measured
 //! region, and returns an [`Iteration`] the bench calls N times. Gungraun counts
 //! only the bench call, and [`run`] hands the iteration back, so neither building
-//! nor freeing the setup reaches the count.
+//! nor freeing the setup reaches the count. Each group's cases live beside its
+//! bench, so the corpus reader is a dev-dependency packaging drops.
 
 use std::hint::black_box;
 
 use gungraun::LibraryBenchmarkConfig;
-
-pub mod cases;
-
-#[path = "../../grippo/benches/common/sinks.rs"]
-mod sinks;
 
 /// glibc's malloc cache raised to 4,096 entries, as every published A/B ran with it.
 pub const TCACHE: &str = "glibc.malloc.tcache_count=4096";

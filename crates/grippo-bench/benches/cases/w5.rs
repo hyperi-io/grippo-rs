@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w5.rs
+// File:      crates/grippo-bench/benches/cases/w5.rs
 // Purpose:   W5, hostile records: the numbers-densest and widest corpus records, and 10,000 held
 // Language:  Rust
 //
@@ -21,7 +21,7 @@ use grippo::record::{Json, Record};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 /// A corpus JSON record, with what makes it hostile.
 struct Rec {

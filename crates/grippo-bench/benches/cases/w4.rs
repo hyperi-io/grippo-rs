@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w4.rs
+// File:      crates/grippo-bench/benches/cases/w4.rs
 // Purpose:   W4, an agent: a Sysmon event, 12 `when` filters, a mask, scrub defaults
 // Language:  Rust
 //
@@ -21,7 +21,7 @@ use grippo::record::Xml;
 use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
 use grippo_testkit::corpus;
 
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,

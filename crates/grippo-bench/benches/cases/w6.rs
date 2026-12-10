@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w6.rs
+// File:      crates/grippo-bench/benches/cases/w6.rs
 // Purpose:   W6, a binary source: msgpack and OTLP protobuf records into typed rows and into Fields
 // Language:  Rust
 //
@@ -37,7 +37,7 @@ use prost::Message;
 use prost_reflect::DynamicMessage;
 
 use crate::sinks::{Kind, RowSink, Schema};
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {

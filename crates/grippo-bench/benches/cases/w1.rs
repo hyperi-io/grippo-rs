@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w1.rs
+// File:      crates/grippo-bench/benches/cases/w1.rs
 // Purpose:   W1, the loader: JSON records flattened to typed rows, in instructions a record
 // Language:  Rust
 //
@@ -21,7 +21,7 @@ use grippo::parse::{Fields, Parser};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]

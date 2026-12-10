@@ -9,16 +9,37 @@
 //! `cargo bench -p grippo-bench --bench app -- --default-tool=perf` counts each
 //! arm's N records. Ids are written by name, so a new arm never moves another's
 //! baseline.
+//!
+//! W1 a loader, W2 a transform, W3 a receiver, W4 an agent, W5 hostile records,
+//! W6 binary sources, W7 the filter and size arms the others lack.
 
 #![allow(missing_docs, reason = "the bench macros generate the items")]
 #![allow(
     clippy::significant_drop_tightening,
     reason = "Gungraun's library_benchmark macro holds a lock to its end"
 )]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    reason = "a case that fails to build is a bench bug"
+)]
+
+#[path = "../../grippo/benches/common/sinks.rs"]
+mod sinks;
+mod cases {
+    pub mod w1;
+    pub mod w2;
+    pub mod w3;
+    pub mod w4;
+    pub mod w5;
+    pub mod w6;
+    pub mod w7;
+}
 
 use std::hint::black_box;
 
-use grippo_bench::cases::app::{w1, w2, w3, w4, w5, w6, w7};
+use cases::{w1, w2, w3, w4, w5, w6, w7};
 use grippo_bench::{Iteration, case, config, run};
 use gungraun::{library_benchmark, library_benchmark_group, main};
 

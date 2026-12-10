@@ -8,13 +8,20 @@ repository.workspace = true
 license = "Apache-2.0"
 publish = false
 
+# The shared sinks gate their typed rows on these, and grippo's dev-dependency turns both on.
 [features]
 default = ["convert", "time"]
-convert = ["grippo/convert"]
-time = ["grippo/time"]
+convert = []
+time = []
 
 [dependencies]
+# gungraun-runner on each bench host must be this same version.
+gungraun = "=0.20.1"
+
+# The cases live beside each bench, so all they read is a dev-dependency.
+[dev-dependencies]
 grippo = { workspace = true, features = [
+    "convert",
     "decode-gzip",
     "expr",
     "format-msgpack",
@@ -25,11 +32,11 @@ grippo = { workspace = true, features = [
     "grok",
     "record",
     "scrub",
+    "time",
     "xml",
 ] }
+# Path only, so packaging drops it: it never publishes.
 grippo-testkit = { workspace = true }
-# gungraun-runner on each bench host must be this same version.
-gungraun = "=0.20.1"
 base64 = { workspace = true }
 flate2 = { workspace = true, features = ["rust_backend"] }
 jiff = { workspace = true, features = ["std"] }

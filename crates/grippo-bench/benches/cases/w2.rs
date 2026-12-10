@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w2.rs
+// File:      crates/grippo-bench/benches/cases/w2.rs
 // Purpose:   W2, a transform: grok, two gsubs, three converts, a date read and written, two conditions
 // Language:  Rust
 //
@@ -35,7 +35,7 @@ use grippo::time::{
 use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
 
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 

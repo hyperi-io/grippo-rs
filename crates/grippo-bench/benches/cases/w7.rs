@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w7.rs
+// File:      crates/grippo-bench/benches/cases/w7.rs
 // Purpose:   W7, the arms the foundation bench matrix adds: first-match, numeric filters, consumers, size
 // Language:  Rust
 //
@@ -44,7 +44,7 @@ use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, Kind, Schema};
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.

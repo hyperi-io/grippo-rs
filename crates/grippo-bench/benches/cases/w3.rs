@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/src/cases/app/w3.rs
+// File:      crates/grippo-bench/benches/cases/w3.rs
 // Purpose:   W3, a receiver: frame, syslog, a 1,008-row literal set, five has() rules, scrub defaults
 // Language:  Rust
 //
@@ -28,7 +28,7 @@ use grippo::scrub::Scrubber;
 use grippo::strmatch::StrMatcherSet;
 use grippo_testkit::corpus;
 
-use crate::{Arm, Iteration};
+use grippo_bench::{Arm, Iteration};
 
 const LITERALS: usize = 1008;
 
