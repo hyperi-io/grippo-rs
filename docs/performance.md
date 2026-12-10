@@ -732,15 +732,19 @@ The JSON splits find where a value closes by its brackets and quotes. They read 
 
 The Lf and NUL splits don't use it.
 
-`json_pointer` and the json-file container reach the same scan through each value's end. `pointer` is each record as the one element of `/records` in a document with a field before it, and `file` each record as the `log` string of a json-file line (8 Dec 2026, build host, 3 repeats, spread 0.00%):
+`json_pointer` and the json-file container reach the same scan through each value's end, and a string that isn't inside a container reads 64 bytes a step too. `pointer` is each record as the one element of `/records` in a document with a field before it, and `file` each record as the `log` string of a json-file line. `file-many` and `file-struct` read the same line by hand with sonic-rs: `get_many` over `log` and `stream` with `log` left raw, and `from_slice` into a struct of the two with `log` decoded (11 Dec 2026, build host, 3 repeats, spread 0.00%):
 
 | Split | Instructions a record |
 | --- | --- |
-| `json_concat` | 3,014.5 |
-| `json_seq` | 3,300.1 |
-| `json_array` | 3,103.4 |
-| `json_pointer` | 3,851.2 |
-| json-file | 13,231.0 |
+| `json_concat` | 3,589.2 |
+| `json_seq` | 3,921.3 |
+| `json_array` | 3,682.1 |
+| `json_pointer` | 4,406.2 |
+| json-file | 3,547.5 |
+| json-file by hand, sonic-rs `get_many` | 16,270.7 |
+| json-file by hand, sonic-rs struct | 25,870.8 |
+
+Before the string scan a json-file line cost 14,413.9 instructions, because the `log` string was read a stop at a time and an embedded record stops at every `\"`. It's now 4.6 times under `get_many` and 7.3 times under the struct.
 
 `benches/framing.rs` frames 2,000 records of about 200 bytes whole, beside a memchr split of the same records one a line. The memchr arm finds the delimiters and does nothing else, so it is the floor, not a rival. Built with PGO and BOLT (`scripts/bench_optimised.py framing --features framing,format-cri --bolt`) and run on the quiet desktop pinned to a fast core after a warm-up, 8 Dec 2026:
 
@@ -752,7 +756,7 @@ The Lf and NUL splits don't use it.
 | `json_pointer` | 5.5 GiB/s | 22.2 GiB/s |
 | json-file | 1.8 GiB/s | 22.7 GiB/s |
 
-A JSON split runs at a fifth of the floor. The byte scan ran near 1 GB/s, unpinned. The json-file container reads each line's members to find `log` and `stream`, so it costs 4.4 times `json_concat`'s instructions.
+A JSON split runs at a fifth of the floor. The byte scan ran near 1 GB/s, unpinned. The json-file row predates the string scan above, which cut its instructions by 75%.
 
 ## key=value delimiters of several bytes
 
