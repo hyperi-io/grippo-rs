@@ -638,6 +638,18 @@ impl Spellings {
         self.plain = plain;
     }
 
+    /// Drops each spelling's room past [`crate::sub::core::lease::KEEP_BYTES`].
+    pub(crate) fn trim(&mut self) {
+        crate::sub::core::lease::trim(&mut self.joined);
+        crate::sub::core::lease::trim(&mut self.qualified);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reserve(&mut self, bytes: usize) {
+        self.joined.reserve(bytes);
+        self.qualified.reserve(bytes);
+    }
+
     /// `name` as its words joined by `_`: `secretAccessKey`, `x-api-key` and
     /// `ssl.key.pem` read as `secret_access_key`, `x_api_key` and `ssl_key_pem`.
     fn spell(&mut self, name: &str) {
@@ -647,6 +659,18 @@ impl Spellings {
     /// The words of the name a match last found a term in, joined by `_`.
     fn spelled(&self) -> &str {
         &self.joined
+    }
+}
+
+impl crate::sub::core::lease::Scratch for Spellings {
+    /// Empties both spellings and keeps whether the scrub reads plain text.
+    fn clear(&mut self) {
+        self.joined.clear();
+        self.qualified.clear();
+    }
+
+    fn room(&self) -> usize {
+        self.joined.capacity() + self.qualified.capacity()
     }
 }
 

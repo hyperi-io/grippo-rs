@@ -19,7 +19,6 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use regex_automata::util::pool::{Pool, PoolGuard};
 use thiserror::Error;
 
 use super::capture::{Budget, Capture, Captured, Glob, Promote, Want};
@@ -28,6 +27,7 @@ use super::config::{FallbackConfig, FormatChoice, HopConfig, ParseConfig, Settin
 use super::trace::{Trace, TraceEvent, TraceFailure, TraceInput, TraceStep};
 use crate::sub::core::path::canonical;
 use crate::sub::framing::frame::{Frame, FrameError, FrameState, FramingConfigError, FramingPlan};
+use crate::sub::kernel::kernel::pool::{Guard, Pool};
 use crate::sub::parser::parse::{
     Counter, FieldSink, ParseError, Parsed, Parser, ParserCounts, Resolve, ResolveError, SinkMark,
     counter, detects, valid_parser_name,
@@ -398,7 +398,7 @@ impl ScanScratch {
 
 /// A scan scratch on loan from the plan's pool. It is trimmed as it goes back,
 /// when the parse unwinds as well.
-struct Borrowed<'p>(PoolGuard<'p, ScanScratch, fn() -> ScanScratch>);
+struct Borrowed<'p>(Guard<'p, ScanScratch>);
 
 impl std::ops::Deref for Borrowed<'_> {
     type Target = ScanScratch;
@@ -440,7 +440,7 @@ pub struct ParsePlan {
     max_invocations: usize,
     framing: FramingPlan,
     /// The scan buffers [`ParsePlan::parse`] borrows, one a thread that runs it.
-    pool: Pool<ScanScratch, fn() -> ScanScratch>,
+    pool: Pool<ScanScratch>,
 }
 
 impl std::fmt::Debug for ParsePlan {
@@ -1087,7 +1087,7 @@ impl ParsePlan {
             max_depth: config.max_depth,
             max_invocations: config.max_invocations,
             framing,
-            pool: Pool::new(ScanScratch::empty),
+            pool: Pool::new(),
         })
     }
 
@@ -1233,14 +1233,14 @@ impl ParsePlan {
 
     /// A scan scratch from the pool.
     fn borrow(&self) -> Borrowed<'_> {
-        Borrowed(self.pool.get())
+        Borrowed(self.pool.get(ScanScratch::empty))
     }
 
     /// The entries the pool's scratch on this thread has room for that grow
     /// with the input.
     #[cfg(test)]
     pub(super) fn retained(&self) -> usize {
-        self.pool.get().retained()
+        self.pool.get(ScanScratch::empty).retained()
     }
 
     /// Parse one record into `out`, for a caller with no one place to keep a

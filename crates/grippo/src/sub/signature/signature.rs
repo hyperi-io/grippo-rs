@@ -82,6 +82,13 @@ fn automaton_error(e: aho_corasick::BuildError) -> SignatureError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The span this thread's literal searches have covered: to the hit's
+    /// end, or the whole haystack on a miss.
+    static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One searched literal. memmem can't fold case, so a folded literal with a
 /// letter in it, held in lower case, is found by its first byte in either
 /// case and a folded compare there.
@@ -101,6 +108,15 @@ impl Needle {
     }
 
     fn find(&self, hay: &[u8]) -> Option<usize> {
+        let found = self.search(hay);
+        #[cfg(test)]
+        SEARCHED.with(|span| {
+            span.set(span.get() + found.map_or(hay.len(), |at| at + self.bytes().len()));
+        });
+        found
+    }
+
+    fn search(&self, hay: &[u8]) -> Option<usize> {
         match self {
             Self::Exact(f) => f.find(hay),
             Self::Folded(literal) => {
