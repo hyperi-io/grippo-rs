@@ -123,7 +123,134 @@ pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
 /// `text` parsed as the fallback runs it: cel's standard macros, and
 /// backtick-quoted field names, as the lowering reads them.
 pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
-    on_stack(nesting(&lex::lex(text)).levels, || parser().parse(text))
+    let lexed = lex::lex(text);
+    on_stack(nesting(&lexed).levels, || {
+        routed(&lexed, text, false).map(|(expr, _)| expr)
+    })
+}
+
+/// Text whose nesting and operators add up past this goes to ANTLR, which
+/// counts each operator of a chain against its recursion limit where the Pratt
+/// parser doesn't.
+const PRATT_LEVELS: usize = 32;
+
+/// `lexed`'s nesting, and each operator, selection and index it holds.
+fn pratt_depth(lexed: &Lexed<'_>) -> usize {
+    let operators = lexed
+        .tokens
+        .iter()
+        .filter(|t| {
+            !matches!(
+                t.tok,
+                Tok::Ident(_)
+                    | Tok::Quoted(_)
+                    | Tok::Str(_)
+                    | Tok::Bytes
+                    | Tok::Int(_)
+                    | Tok::Uint(_)
+                    | Tok::Double(_)
+                    | Tok::Comma
+                    | Tok::LParen
+                    | Tok::RParen
+                    | Tok::RBracket
+                    | Tok::Colon
+            )
+        })
+        .count();
+    nesting(lexed).levels + operators
+}
+
+/// Whether `tokens` call a macro the fallback's environment adds to cel's
+/// standard six: `optMap`, `optFlatMap`, `existsOne`, a `transform` macro, or
+/// `all`, `exists` or `exists_one` with three arguments.
+#[cfg(not(feature = "expr-cel-pratt"))]
+fn extension_macro(tokens: &[Token<'_>]) -> bool {
+    tokens.windows(3).enumerate().any(|(i, w)| {
+        let (Tok::Dot, Tok::Ident(name), Tok::LParen) = (&w[0].tok, &w[1].tok, &w[2].tok) else {
+            return false;
+        };
+        match *name {
+            "optMap" | "optFlatMap" | "existsOne" | "transformList" | "transformMap"
+            | "transformMapEntry" => true,
+            "all" | "exists" | "exists_one" => {
+                let mut depth = 0_usize;
+                let mut commas = 0;
+                for t in &tokens[i + 3..] {
+                    match t.tok {
+                        Tok::LParen | Tok::LBracket => depth += 1,
+                        Tok::RParen | Tok::RBracket if depth == 0 => break,
+                        Tok::RParen | Tok::RBracket => depth -= 1,
+                        Tok::Comma if depth == 0 => commas += 1,
+                        _ => {}
+                    }
+                }
+                commas >= 2
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether `source` holds text the Pratt parser reads and ANTLR refuses: a
+/// `0X` hex prefix, a raw bytes literal written `rb`, or a NUL byte.
+fn pratt_only(source: &str) -> bool {
+    let b = source.as_bytes();
+    b.contains(&0)
+        || b.windows(2).any(|w| w == b"0X")
+        || b.windows(3).any(|w| {
+            w[0].eq_ignore_ascii_case(&b'r')
+                && w[1].eq_ignore_ascii_case(&b'b')
+                && matches!(w[2], b'\'' | b'"')
+        })
+}
+
+/// cel's tree of `source` and its source info. The Pratt parser reads what it
+/// reads as ANTLR does, and ANTLR the rest, so every error comes from ANTLR
+/// and a refusal keeps its spans. `needs_info` is set where the caller reads
+/// node offsets.
+fn routed(
+    lexed: &Lexed<'_>,
+    source: &str,
+    needs_info: bool,
+) -> Result<(IdedExpr, SourceInfo), cel::ParseErrors> {
+    if lexed.error.is_none()
+        && pratt_depth(lexed) <= PRATT_LEVELS
+        && !pratt_only(source)
+        && let Some(parsed) = pratt(lexed, source, needs_info)
+    {
+        return Ok(parsed);
+    }
+    parser().parse_with_source_info(source)
+}
+
+/// The Pratt parser with the environment's macros and its source info.
+#[cfg(feature = "expr-cel-pratt")]
+fn pratt(_: &Lexed<'_>, source: &str, _: bool) -> Option<(IdedExpr, SourceInfo)> {
+    env()
+        .pratt_parser()
+        .enable_optional_syntax(false)
+        .enable_ident_escape_syntax(true)
+        .parse_with_source_info(source)
+        .ok()
+}
+
+/// cel's Pratt parser, which expands only the standard macros and keeps no
+/// source info: text that calls another macro, quotes a field name in
+/// backticks, or needs offsets goes to ANTLR.
+#[cfg(not(feature = "expr-cel-pratt"))]
+fn pratt(lexed: &Lexed<'_>, source: &str, needs_info: bool) -> Option<(IdedExpr, SourceInfo)> {
+    let tokens = &lexed.tokens;
+    if needs_info
+        || tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_)))
+        || extension_macro(tokens)
+    {
+        return None;
+    }
+    cel::parser::PrattParser::new()
+        .enable_ident_escape_syntax(true)
+        .parse(source)
+        .ok()
+        .map(|expr| (expr, SourceInfo::default()))
 }
 
 /// The parser the fallback reads text with, expanding the environment's
@@ -221,11 +348,11 @@ impl CelProgram {
     fn parsed(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
         let text = lexed.text;
         let (source, written) = rewrite(lexed, options.root_presence);
-        let (mut expr, info) = parser()
-            .parse_with_source_info(&source)
-            .map_err(|e| parse_refusal(text, &source, &e))?;
         let relexed = (!written.is_empty()).then(|| lex::lex(&source));
-        let tokens = relexed.as_ref().map_or(&lexed.tokens, |l| &l.tokens);
+        let read = relexed.as_ref().unwrap_or(lexed);
+        let (mut expr, info) =
+            routed(read, &source, false).map_err(|e| parse_refusal(text, &source, &e))?;
+        let tokens = &read.tokens;
         let mut walk = Walk {
             wants: Vec::new(),
             bound: Vec::new(),
@@ -449,8 +576,10 @@ pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
     if nested.brackets > MAX_BRACKETS {
         return Some(too_deep(text));
     }
-    let (source, _) = rewrite(&lexed, root_presence);
-    on_stack(nested.levels, || parser().parse(&source).err())
+    let (source, written) = rewrite(&lexed, root_presence);
+    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+    let read = relexed.as_ref().unwrap_or(&lexed);
+    on_stack(nested.levels, || routed(read, &source, false).err())
         .map(|errors| parse_refusal(text, &source, &errors))
 }
 
@@ -820,6 +949,9 @@ impl Walk<'_> {
     /// keeps its offset, is a quoted name. A selection with no `.` token
     /// there counts as quoted, so it stays a field.
     fn quoted_below(&self, e: &IdedExpr) -> bool {
+        if !self.tokens.iter().any(|t| matches!(t.tok, Tok::Quoted(_))) {
+            return false;
+        }
         let mut at = e;
         while let Expr::Select(s) = &at.expr {
             let field = self
@@ -1102,11 +1234,12 @@ pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
 /// [`reads`] of text no deeper than cel parses.
 fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
     let (source, written) = rewrite(lexed, root_presence);
-    let (mut expr, info) = parser().parse_with_source_info(&source).ok()?;
+    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+    let read = relexed.as_ref().unwrap_or(lexed);
+    let (mut expr, info) = routed(read, &source, true).ok()?;
     let mut out = Reads::default();
     calls(&expr, &info, &mut out);
-    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
-    let tokens = relexed.as_ref().map_or(&lexed.tokens, |l| &l.tokens);
+    let tokens = &read.tokens;
     let mut walk = Walk {
         wants: Vec::new(),
         bound: Vec::new(),
@@ -1216,5 +1349,104 @@ fn entry_calls(entry: &IdedEntryExpr, info: &SourceInfo, out: &mut Reads) {
             calls(&pair.key, info, out);
             calls(&pair.value, info, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod pratt_route_tests {
+    use super::*;
+    use crate::sub::expr::shared_tests::corpus::for_each_record;
+
+    /// The ids of the selections and calls in `e`, whose starts the lowering
+    /// reads.
+    fn read_ids(e: &IdedExpr, out: &mut Vec<u64>) {
+        match &e.expr {
+            Expr::Select(s) => {
+                out.push(e.id);
+                read_ids(&s.operand, out);
+            }
+            Expr::Call(c) => {
+                out.push(e.id);
+                if let Some(target) = &c.target {
+                    read_ids(target, out);
+                }
+                c.args.iter().for_each(|a| read_ids(a, out));
+            }
+            Expr::List(l) => l.elements.iter().for_each(|x| read_ids(x, out)),
+            Expr::Map(m) => {
+                for entry in &m.entries {
+                    if let EntryExpr::MapEntry(me) = &entry.expr {
+                        read_ids(&me.key, out);
+                        read_ids(&me.value, out);
+                    }
+                }
+            }
+            Expr::Struct(s) => {
+                for entry in &s.entries {
+                    if let EntryExpr::StructField(f) = &entry.expr {
+                        read_ids(&f.value, out);
+                    }
+                }
+            }
+            Expr::Comprehension(c) => {
+                for x in [
+                    &c.iter_range,
+                    &c.accu_init,
+                    &c.loop_cond,
+                    &c.loop_step,
+                    &c.result,
+                ] {
+                    read_ids(x, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_pratt_route_reads_the_conformance_lines_as_antlr_does() {
+        let mut lines = 0;
+        for_each_record("cel", |r| {
+            let Ok(text) = std::str::from_utf8(r.bytes) else {
+                return;
+            };
+            let lexed = lex::lex(text);
+            let nested = nesting(&lexed);
+            if nested.brackets > MAX_BRACKETS {
+                return;
+            }
+            lines += 1;
+            let (source, written) = rewrite(&lexed, true);
+            let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+            let read = relexed.as_ref().unwrap_or(&lexed);
+            on_stack(nested.levels, || {
+                let antlr = parser().parse_with_source_info(&source);
+                for needs_info in [false, true] {
+                    match (routed(read, &source, needs_info), &antlr) {
+                        (Ok((tree, info)), Ok((want, want_info))) => {
+                            assert_eq!(&tree, want, "{text}");
+                            let mut ids = Vec::new();
+                            if needs_info {
+                                read_ids(want, &mut ids);
+                            }
+                            for id in ids {
+                                assert_eq!(
+                                    info.offset_for(id).map(|(start, _)| start),
+                                    want_info.offset_for(id).map(|(start, _)| start),
+                                    "{text}: node {id}"
+                                );
+                            }
+                        }
+                        (Err(_), Err(_)) => {}
+                        (got, _) => panic!(
+                            "{text}: routed ok {}, ANTLR ok {}",
+                            got.is_ok(),
+                            antlr.is_ok()
+                        ),
+                    }
+                }
+            });
+        });
+        assert!(lines > 2_000, "{lines} cel conformance lines");
     }
 }

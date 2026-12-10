@@ -274,10 +274,11 @@ dependencies = [
 [[package]]
 name = "cel"
 version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d7008e7aec1c7ea461e0c670b9d2aaf8fc8049ab10de26647a2065c7c9c5446"
+source = "git+https://github.com/cel-rust/cel-rust?rev=0a64e8e33005a12674039a154d73db1a005f7eab#0a64e8e33005a12674039a154d73db1a005f7eab"
 dependencies = [
  "antlr4rust",
+ "chrono",
+ "chrono-tz",
  "lazy_static",
  "nom",
  "pastey",
@@ -289,11 +290,9 @@ dependencies = [
 [[package]]
 name = "cel"
 version = "0.16.1"
-source = "git+https://github.com/cel-rust/cel-rust?rev=0a64e8e33005a12674039a154d73db1a005f7eab#0a64e8e33005a12674039a154d73db1a005f7eab"
+source = "git+https://github.com/hyperi-io/cel-rust?rev=a1e929f46abbe43baae90c5a01267fcf48042d35#a1e929f46abbe43baae90c5a01267fcf48042d35"
 dependencies = [
  "antlr4rust",
- "chrono",
- "chrono-tz",
  "lazy_static",
  "nom",
  "pastey",
@@ -821,8 +820,8 @@ dependencies = [
  "aho-corasick",
  "base64 0.23.1",
  "bytes",
- "cel 0.16.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "cel 0.16.1 (git+https://github.com/cel-rust/cel-rust?rev=0a64e8e33005a12674039a154d73db1a005f7eab)",
+ "cel 0.16.1 (git+https://github.com/hyperi-io/cel-rust?rev=a1e929f46abbe43baae90c5a01267fcf48042d35)",
  "chrono",
  "chrono-tz",
  "configparser",

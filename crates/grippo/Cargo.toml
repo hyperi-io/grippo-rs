@@ -137,6 +137,10 @@ record = ["dep:ahash", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json
 expr = ["strmatch", "record", "json"]
 # CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
 expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
+# The fallback reads all its CEL through cel's Pratt parser with the environment's macros.
+# Needs a cel with Env::pratt_parser: the workspace's [patch.crates-io] line, or the same
+# line in the consumer's. Not on docs.rs, which builds against crates.io cel.
+expr-cel-pratt = ["expr-cel"]
 domain = ["dep:psl"]
 # Field text to a typed integer, float, boolean or IP address.
 convert = []
@@ -166,7 +170,7 @@ aho-corasick = { workspace = true, optional = true }
 ahash = { version = "0.8", optional = true }
 base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
-cel = { workspace = true, features = ["regex"], optional = true }
+cel = { workspace = true, features = ["regex", "parser_pratt"], optional = true }
 configparser = { workspace = true, features = ["indexmap"], optional = true }
 encoding_rs = { workspace = true, optional = true }
 fancy-regex = { workspace = true, features = ["std", "unicode", "perf"], optional = true }
@@ -236,7 +240,7 @@ criterion = { workspace = true, features = ["html_reports"] }
 proptest = { workspace = true }
 regex = { workspace = true }
 # The CEL interpreter, the reference the expr tests compare against.
-cel = { workspace = true, features = ["regex"] }
+cel = { workspace = true, features = ["regex", "parser_pratt"] }
 # cel 0.16.1 with its chrono feature, the reference the expr timestamp and duration tests
 # compare against. From git it builds apart from `cel`, whose features it would
 # otherwise join. cargo publish drops it.

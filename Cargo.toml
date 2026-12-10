@@ -73,7 +73,8 @@ base64 = { version = ">=0.23.1, <0.24" }
 criterion = { version = ">=0.8.2, <0.9" }
 proptest = { version = ">=1.12.0, <2" }
 regex = { version = ">=1.13.2, <2" }
-cel = { version = ">=0.16.1, <0.17", default-features = false }
+# Exact: the fallback calls cel's Pratt parser, a doc(hidden) API with no semver promise.
+cel = { version = "=0.16.1", default-features = false }
 stacker = { version = ">=0.1.25, <0.2" }
 glob03 = { version = ">=0.3.4, <0.4", package = "glob" }
 grok_crate = { version = ">=2.4.1, <3", package = "grok" }
@@ -131,3 +132,8 @@ opt-level = 1
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# cel 0.16.1 plus Env::pratt_parser and PrattParser::parse_with_source_info, for grippo's
+# expr-cel-pratt feature. Remove once a cel release has them.
+[patch.crates-io]
+cel = { git = "https://github.com/hyperi-io/cel-rust", rev = "a1e929f46abbe43baae90c5a01267fcf48042d35" }
