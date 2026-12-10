@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w7.rs
+// File:      crates/grippo-bench/src/cases/app/w7.rs
 // Purpose:   W7, the arms the foundation bench matrix adds: first-match, numeric filters, consumers, size
 // Language:  Rust
 //
@@ -27,25 +27,9 @@
 //! - `gzip-ndjson30`: a gzipped JSON record of 30 fields, through `gzip > ndjson`.
 //! - `short-count` and `short-fields`: the 64 shortest flat JSON lines of the
 //!   corpus, which stand in for a 64 B line because none runs that short.
-//!
-//! Run `instr_w7 first-json 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w7`.
-
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-#[path = "../benches/common/sinks.rs"]
-mod sinks;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::process::ExitCode;
 
 use grippo::convert;
 use grippo::expr::{Options, Outcome, Program, ProgramSet};
@@ -54,8 +38,10 @@ use grippo::json::Compare;
 use grippo::parse::{Fields, ParsePlan, ParseStatus, Parser};
 use grippo::path::Path;
 use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
-use instr::{Arm, Iteration};
-use sinks::{Count, Kind, Schema};
+use grippo_testkit::corpus;
+
+use crate::sinks::{Count, Kind, Schema};
+use crate::{Arm, Iteration};
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.
@@ -501,7 +487,9 @@ fn size_arm(name: &'static str) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
+/// The filter families on each record kind, then the size arms.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
     let mut arms: Vec<Arm> = Vec::new();
     for family in [
         "firstset",
@@ -519,5 +507,5 @@ fn main() -> ExitCode {
         arms.extend([Kindof::Json, Kindof::Fields].map(|kind| rows_first_arm(family, kind)));
     }
     arms.extend(["big-syslog", "gzip-ndjson30", "short-count", "short-fields"].map(size_arm));
-    instr::run("instr_w7", &arms)
+    arms
 }

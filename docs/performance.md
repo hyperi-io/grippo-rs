@@ -824,14 +824,13 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. Five examples, `crates/grippo/examples/instr_w1.rs` to `instr_w5.rs`, count the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each takes `MODE N` and runs one iteration of an arm `N` times. `scripts/bench_optimised.py --instructions` runs it under `perf stat -e instructions:u` at `N` and at 0, and reports (the count at `N` less the count at 0) / `N`. The corpus read and the plan builds drop out. The script sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096` on every measured run, because glibc's per-thread malloc cache state moves a run's counts by about 3%.
+The benches above time one primitive. The app group in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so the corpus read and the plan builds drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. Benches read the repo's `tests/corpus`, or the copy `GRIPPO_CORPUS` names.
 
 ```sh
-python3 scripts/bench_optimised.py instr_w1 --instructions --control \
-    --n 20000 --features format-ndjson,convert,time
+cargo bench -p grippo-bench --bench app -- --default-tool=perf
 ```
 
-The tables are from a 32-core x86_64 build host, on 2 Dec 2026. The build is the release profile, so the CPU flags and fat LTO, with no PGO or BOLT. Each count ran three times, and the spread is the widest repeat's distance from the others as a percent of their mean.
+A record costs the count over `N`. W1's `flat15-count` reads 13,319.9 where the example it replaced read 13,319.4. The table below is from those examples on a 32-core x86_64 build host, on 2 Dec 2026: the release profile with CPU flags and fat LTO, no PGO or BOLT. Each count ran three times, and the spread is the widest repeat's distance from the others as a percent of their mean.
 
 `--control` builds the tree a second time and reads it against the first. They must agree within the spread, or 0.01% where the repeats agree exactly, or the run is void.
 

@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w3.rs
+// File:      crates/grippo-bench/src/cases/app/w3.rs
 // Purpose:   W3, a receiver: frame, syslog, a 1,008-row literal set, five has() rules, scrub defaults
 // Language:  Rust
 //
@@ -15,23 +15,9 @@
 //!   other corpus sources, so a hit is the exception.
 //! - `has`: then five `has()` rules over the fields.
 //! - `scrub`: then `Scrubber::gitleaks()` over the fields, in place.
-//!
-//! Run `instr_w3 scrub 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w3`.
-
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::process::ExitCode;
 use std::time::Instant;
 
 use grippo::expr::{Options, ProgramSet};
@@ -40,7 +26,9 @@ use grippo::framing::{FrameState, FramingConfig, StreamConfig};
 use grippo::parse::{FieldBuffers, Fields, ParseConfig, ParsePlan, ParseStatus};
 use grippo::scrub::Scrubber;
 use grippo::strmatch::StrMatcherSet;
-use instr::{Arm, Iteration};
+use grippo_testkit::corpus;
+
+use crate::{Arm, Iteration};
 
 const LITERALS: usize = 1008;
 
@@ -164,7 +152,8 @@ fn arm(level: usize) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
-    let arms: Vec<Arm> = (0..ARMS.len()).map(arm).collect();
-    instr::run("instr_w3", &arms)
+/// Each step added to the last.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
+    (0..ARMS.len()).map(arm).collect()
 }

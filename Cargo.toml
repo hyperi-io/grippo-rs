@@ -7,7 +7,7 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
 [workspace]
-members = ["crates/grippo", "crates/grippo-macros", "crates/grippo-testkit"]
+members = ["crates/grippo", "crates/grippo-bench", "crates/grippo-macros", "crates/grippo-testkit"]
 # Built by maturin with its own lockfile, so a cargo build of grippo never links libpython.
 exclude = ["grippo-py", "fuzz", "tests/cel-chrono"]
 resolver = "3"

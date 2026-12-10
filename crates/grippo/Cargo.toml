@@ -291,40 +291,12 @@ required-features = ["grok"]
 
 # Instruction-count workloads: docs/performance.md, scripts/bench_optimised.py --instructions.
 [[example]]
-name = "instr_w1"
-required-features = ["format-ndjson", "convert", "time"]
-
-[[example]]
-name = "instr_w2"
-required-features = ["grok", "convert", "time", "expr"]
-
-[[example]]
-name = "instr_w3"
-required-features = ["format-syslog", "framing", "expr", "scrub"]
-
-[[example]]
 name = "instr_json_frame"
 required-features = ["framing", "format-ndjson"]
 
 [[example]]
 name = "instr_detect"
 required-features = ["format-syslog"]
-
-[[example]]
-name = "instr_w4"
-required-features = ["xml", "expr", "scrub"]
-
-[[example]]
-name = "instr_w5"
-required-features = ["format-ndjson", "convert", "time", "record"]
-
-[[example]]
-name = "instr_w6"
-required-features = ["format-ndjson", "format-msgpack", "format-otlp", "framing", "convert", "time", "expr"]
-
-[[example]]
-name = "instr_w7"
-required-features = ["format-ndjson", "format-syslog", "decode-gzip", "xml", "expr", "convert", "time"]
 
 [[example]]
 name = "instr_lines"

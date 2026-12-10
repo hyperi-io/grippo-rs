@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w5.rs
+// File:      crates/grippo-bench/src/cases/app/w5.rs
 // Purpose:   W5, hostile records: the numbers-densest and widest corpus records, and 10,000 held
 // Language:  Rust
 //
@@ -14,29 +14,14 @@
 //!   one value read. `wide-json` reads the same value from the raw JSON, which
 //!   parses nothing.
 //! - `held-store`: the wide records into a store of the last 10,000.
-//!
-//! Run `instr_w5 wide-fields 100000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w5`.
-
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-#[path = "../benches/common/sinks.rs"]
-mod sinks;
-
-use std::process::ExitCode;
 
 use grippo::format::ndjson::Ndjson;
 use grippo::parse::{Fields, Hint, Parser};
 use grippo::record::{Json, Record};
-use instr::{Arm, Iteration};
-use sinks::{Count, HELD, RowSink, Schema, Store};
+use grippo_testkit::corpus;
+
+use crate::sinks::{Count, HELD, RowSink, Schema, Store};
+use crate::{Arm, Iteration};
 
 /// A corpus JSON record, with what makes it hostile.
 struct Rec {
@@ -97,7 +82,9 @@ fn wide() -> Vec<(Vec<u8>, String)> {
     worst(|r| r.fields, |r| r.fields >= 100)
 }
 
-fn arms() -> Vec<Arm> {
+/// The numbers-densest and widest records, through each sink.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
     vec![
         Arm::new("numbers-count", || {
             let recs = numbers();
@@ -165,8 +152,4 @@ fn arms() -> Vec<Arm> {
             })
         }),
     ]
-}
-
-fn main() -> ExitCode {
-    instr::run("instr_w5", &arms())
 }
