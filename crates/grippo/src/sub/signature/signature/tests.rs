@@ -165,9 +165,8 @@ fn never(_: &[u8], _: usize) -> bool {
 }
 
 /// A frequent literal beside an absent one, with every verification refused
-/// and no cap, reads each literal's hits once: four times the span takes
-/// about four times as long, where a search repeated at every hit takes
-/// sixteen.
+/// and no cap, searches the span once a literal: twice its length in all,
+/// where a search repeated at every hit covers the span again each time.
 #[test]
 fn verifying_every_hit_of_a_frequent_literal_beside_an_absent_one_is_linear() {
     let sig = Signature::builder()
@@ -176,21 +175,14 @@ fn verifying_every_hit_of_a_frequent_literal_beside_an_absent_one_is_linear() {
         .verify_cap(None)
         .build()
         .unwrap();
-    let time = |n: usize| {
-        let span = "a".repeat(n);
-        (0..5)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                assert!(!std::hint::black_box(&sig).may_match(span.as_bytes()));
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
-    };
-    let (small, large) = (time(50_000), time(200_000));
+    let span = "a".repeat(100_000);
+    SEARCHED.set(0);
+    assert!(!sig.may_match(span.as_bytes()));
+    let searched = SEARCHED.get();
     assert!(
-        large < small * 8,
-        "50,000 bytes took {small:?} and 200,000 took {large:?}"
+        searched <= 2 * span.len(),
+        "{searched} bytes searched for a {} byte span",
+        span.len()
     );
 }
 
