@@ -859,12 +859,14 @@ fn mark_flags<'a, P: Copy>(
             };
             if open
                 && events[j].kind == ValueKind::Str
-                && let Some(name) = values
+                && let Some(flag) = values
                     .bytes(events[j].pos)
                     .and_then(|flag| flag_name(flag, credentials, words))
             {
                 command = true;
-                if next < end {
+                if next < end
+                    && let Flag::Names(name) = flag
+                {
                     events[next].also = Some(Also::Under(name));
                 }
             }
@@ -876,6 +878,15 @@ fn mark_flags<'a, P: Copy>(
     }
 }
 
+/// What a flag in a command-line list says of the item after it.
+enum Flag<'a> {
+    /// It names the item, as `--password` does.
+    Names(Cow<'a, str>),
+    /// It holds its own value, as `/password:x` does, so the list is a
+    /// command line and the item is named by nothing.
+    Holds,
+}
+
 /// The name an item such as `--password`, `-Passw`, `/password=` or, with
 /// `words`, a bare `password` gives the next item, as [`super::flag_name`]
 /// reads it for [`Scrubber::scrub_argument_with`].
@@ -883,19 +894,23 @@ fn flag_name<'a>(
     flag: Cow<'a, [u8]>,
     credentials: &CredentialMatcher,
     words: bool,
-) -> Option<Cow<'a, str>> {
+) -> Option<Flag<'a>> {
     // A dash past ASCII is 3 bytes, led by 0xE2 or 0xEF.
+    let word = words || flag.last().is_some_and(|&b| b == b'=' || b == b':');
     let opens = |b: u8| {
-        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (words && (b.is_ascii_alphabetic() || b >= 0x80))
+        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (word && (b.is_ascii_alphabetic() || b >= 0x80))
     };
     if !flag.first().is_some_and(|&b| opens(b)) {
         return None;
     }
+    let holds = |s: &str| super::holds_credential(credentials, s).then_some(Flag::Holds);
     match utf8(flag)? {
-        Cow::Borrowed(s) => super::flag_name(credentials, s, words),
-        Cow::Owned(s) => {
-            super::flag_name(credentials, &s, words).map(|n| Cow::Owned(n.into_owned()))
-        }
+        Cow::Borrowed(s) => super::flag_name(credentials, s, words)
+            .map(Flag::Names)
+            .or_else(|| holds(s)),
+        Cow::Owned(s) => super::flag_name(credentials, &s, words)
+            .map(|n| Flag::Names(Cow::Owned(n.into_owned())))
+            .or_else(|| holds(&s)),
     }
 }
 

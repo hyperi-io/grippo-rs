@@ -93,8 +93,8 @@ for i in (1..args.len()).rev() {
 - `-Pass"word" hunter2` becomes `-Pass"word" [CREDENTIAL_FIELD_REDACTED]`. Splicing from the last argument back keeps the earlier spans valid.
 - A flag is one with `-`, `/`, a PowerShell dash, or the full-width `－` and `／` Windows maps to ASCII for an ANSI program, so `－－ｐａｓｓｗｏｒｄ hunter2` masks.
 - A flag of 4 letters or more that starts a credential term counts, as PowerShell takes `-Passw` for `-Password`. `-PassThru` starts none.
-- A credential name with a dash before it, or as one word, counts too, so the argument after `--db password` or `password` masks.
-- `--pass"word"=hunter2` and `"--password=hunter 2"` are read as one pair, their whole value one value.
+- A credential name with a dash before it, or as one word, counts too, so the argument after `--db password` or `password` masks. So does one ending in `=` or `:`, so sc.exe's `password= hunter2` masks `hunter2` and leaves `password=` as it is.
+- `--pass"word"=hunter2` and `"--password=hunter 2"` are read as one pair, their whole value one value. A pair holds its own value, so it names nothing: in `/password:hunter2 /node:"10.0.0.1"` the `/node` argument is kept.
 - Any other argument goes to the text layer, which masks the plain text given to `ConvertTo-SecureString`: the value of `-String`, every argument bound by position after any switches, and the value of a parameter it can't bind to one name. Only a plain variable such as `$pw` or `$env:PW` is left, and an expression such as `$("a"+"b")` is masked whole. A backtick escapes a bare argument's next character and continues the command past a line break.
 
 For PowerShell, run the same over `powershell::normalized` words, then the whole text through `scrub_text_with` for an assignment such as `$env:PGPASSWORD = 'x'` or `$cred.Password = 'x'`.
