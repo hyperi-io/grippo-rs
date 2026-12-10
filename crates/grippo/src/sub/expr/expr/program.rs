@@ -378,7 +378,12 @@ impl Plan {
         let mut builder = Reads::builder();
         let mut places: Vec<usize> = Vec::new();
         let mut copies = Vec::new();
-        let mut path_of = vec![None; probe_base + probes.len()];
+        let frame = if probes.is_empty() {
+            slots.len()
+        } else {
+            probe_base + probes.len()
+        };
+        let mut path_of = vec![None; frame];
         for &(at, path) in &chosen {
             let p = builder.path(path).index();
             if places.len() <= p {
@@ -741,13 +746,10 @@ impl Program {
             ..
         } = lower;
         mark_shared(&mut slots, &read);
+        let plan = Plan::new(&slots, &read, &probes, &unprobed, max_fields);
         Self {
-            frame_len: if probes.is_empty() {
-                slots.len()
-            } else {
-                max_fields + probes.len()
-            },
-            plan: Plan::new(&slots, &read, &probes, &unprobed, max_fields),
+            frame_len: plan.path_of.len(),
+            plan,
             whole_record: options.whole_record,
             one_leaf: false,
             slots,

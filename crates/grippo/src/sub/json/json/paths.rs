@@ -173,8 +173,8 @@ impl<'a> Slot<'a> {
 /// so one set serves every worker.
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// Node 0 is the record. Every other node is a key or an index below
-    /// its parent.
+    /// Node 0 is the record, and an empty set has none. Every other node is
+    /// a key or an index below its parent.
     nodes: Vec<Node>,
     /// Each node's children by key, sorted by key length and then bytes.
     edges: Vec<Edge>,
@@ -287,9 +287,21 @@ impl Paths {
     /// is cut short.
     #[must_use]
     pub fn new<I: IntoIterator<Item = Path>>(paths: I) -> Self {
+        let mut paths = paths.into_iter().peekable();
+        if paths.peek().is_none() {
+            // No walk runs without a slot, so an empty set needs no key tree.
+            return Self {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                items: Vec::new(),
+                slots: Vec::new(),
+                longest: 0,
+                under: Vec::new(),
+                ends: Vec::new(),
+            };
+        }
         let mut tree = Tree::default();
         let slots = paths
-            .into_iter()
             .map(|path| {
                 let (readings, plain) = path.readings();
                 Plan {
