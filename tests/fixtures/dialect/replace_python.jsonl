@@ -48,4 +48,4 @@
 {"source": "regression:python-template", "licence": "", "flags": "g", "pattern": "b+", "template": "\\g<q>", "hays": ["xabcx abc", "2026-12 1999-01", "bbxb"], "error": "IndexError: unknown group name 'q'"}
 {"source": "regression:python-template", "licence": "", "flags": "g", "pattern": "b+", "template": "\\g<", "hays": ["xabcx abc", "2026-12 1999-01", "bbxb"], "error": "PatternError: missing group name"}
 {"source": "regression:python-template", "licence": "", "flags": "g", "pattern": "b+", "template": "\\g<>", "hays": ["xabcx abc", "2026-12 1999-01", "bbxb"], "error": "PatternError: missing group name"}
-{"engine": "CPython 3.14.4 re.sub"}
+{"engine": "CPython 3.14.10 re.sub"}

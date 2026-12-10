@@ -26,7 +26,18 @@ concurrency:
 
 jobs:
   local-tier:
-    runs-on: namespace-profile-hyperi-amd64-8x16
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || vars.GH_RUNNER_MODE == 'free' || !vars.GH_RUNNER_MODE && github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
     timeout-minutes: 90
     env:
       GRIPPO_CORPUS: ${{ github.workspace }}/../grippo-corpus
@@ -41,7 +52,7 @@ jobs:
           restore-keys: grippo-corpus-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14.4"
+          python-version: "3.14.10"
       - name: Fetch the local tier, and re-check the committed one against upstream
         run: python3 scripts/corpus_fetch.py --check
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
