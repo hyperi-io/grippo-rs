@@ -5034,6 +5034,8 @@ mod pcre2_dialect {
         for (pattern, hay, want) in [
             (r"(\(?-u:\b)(?=x)", "(-u:x", (0, 4)),
             ("(?x)# [\n(?-u:\\b)(?=x)", " x", (1, 1)),
+            ("(?x)( ?-x)#(?-u:\\b)(?=x)", "#x", (0, 1)),
+            ("(?x)(\u{a0}# (\n?-u:\\b)(?=x)", " x", (1, 1)),
         ] {
             let m = StrMatcher::builder()
                 .backtracking(true)

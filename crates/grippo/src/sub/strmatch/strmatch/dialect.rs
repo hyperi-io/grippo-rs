@@ -252,30 +252,35 @@ fn rewrite_text<'p>(
                 depth -= 1;
                 (None, 1)
             }
-            b'(' if depth == 0 && b[i..].starts_with(br"(?-u:\b)") => {
-                (Some(Spot::Boundary { not: false }), 8)
-            }
-            b'(' if depth == 0 && b[i..].starts_with(br"(?-u:\B)") => {
-                (Some(Spot::Boundary { not: true }), 8)
-            }
             b'(' if depth == 0 => {
-                outer.push((dot_all, multi_line, verbose));
-                if b.get(i + 1) != Some(&b'?') {
-                    i += 1;
-                    continue;
-                }
-                let (on, off, rest) = flag_runs(&b[i + 2..]);
-                edit(Spot::Flags(on))?;
-                dot_all = (dot_all || on.contains(&b's')) && !off.contains(&b's');
-                multi_line = (multi_line || on.contains(&b'm')) && !off.contains(&b'm');
-                verbose = (verbose || on.contains(&b'x')) && !off.contains(&b'x');
-                // A flag group such as `(?s)` opens no group, so its `)` is
-                // read here and never closes the group it sits in.
-                if rest.first() == Some(&b')') {
-                    outer.pop();
-                    (None, b.len() - i - rest.len() + 1)
+                // Under x, space and comments may sit between `(` and `?`.
+                let space = verbose.then(|| space_len(&pattern[i + 1..]));
+                let at = i + 1 + space.unwrap_or(0);
+                let after = &b[at..];
+                if let Some(not) = [br"?-u:\b)", br"?-u:\B)"]
+                    .iter()
+                    .position(|group| after.starts_with(*group))
+                {
+                    (Some(Spot::Boundary { not: not == 1 }), at - i + 7)
                 } else {
-                    (None, 2)
+                    outer.push((dot_all, multi_line, verbose));
+                    if after.first() != Some(&b'?') {
+                        i += 1;
+                        continue;
+                    }
+                    let (on, off, rest) = flag_runs(&after[1..]);
+                    edit(Spot::Flags(on))?;
+                    dot_all = (dot_all || on.contains(&b's')) && !off.contains(&b's');
+                    multi_line = (multi_line || on.contains(&b'm')) && !off.contains(&b'm');
+                    verbose = (verbose || on.contains(&b'x')) && !off.contains(&b'x');
+                    // A flag group such as `(?s)` opens no group, so its `)` is
+                    // read here and never closes the group it sits in.
+                    if rest.first() == Some(&b')') {
+                        outer.pop();
+                        (None, b.len() - i - rest.len() + 1)
+                    } else {
+                        (None, at + 1 - i)
+                    }
                 }
             }
             b')' if depth == 0 => {
@@ -302,6 +307,19 @@ fn rewrite_text<'p>(
     }
     out.push_str(&pattern[copied..]);
     Ok(Cow::Owned(out))
+}
+
+/// Bytes of Unicode whitespace and `#` comments that open `text`, which the x
+/// flag skips.
+fn space_len(text: &str) -> usize {
+    let mut rest = text;
+    loop {
+        let trimmed = rest.trim_start();
+        rest = match trimmed.strip_prefix('#') {
+            Some(comment) => comment.find('\n').map_or("", |n| &comment[n + 1..]),
+            None => return text.len() - trimmed.len(),
+        };
+    }
 }
 
 /// The flags after a `(?`, split into those turned on, those turned off after
