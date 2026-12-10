@@ -1,42 +1,27 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w1.rs
+// File:      crates/grippo-bench/benches/cases/w1.rs
 // Purpose:   W1, the loader: JSON records flattened to typed rows, in instructions a record
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! A record of the corpus's JSON through the NDJSON parser and into the sink a
-//! loader writes, by shape: `flat15` and `flat30` are flat records of about 15 and
-//! 30 fields, `nested15` a nested record of about 15. Each arm is a shape and a
-//! sink:
+//! A record of the corpus's JSON through the NDJSON parser and into a loader's sink.
+//!
+//! `flat15` and `flat30` are flat records of about 15 and 30 fields, `nested15` a
+//! nested record of about 15. Each arm is a shape and a sink:
 //!
 //! - `count`: the parser alone, into a byte count.
 //! - `fields`: a fresh `Fields` a record.
 //! - `typed`: a typed row a record, a `serde_json` map flushed every 10,000.
 //! - `store`: a `Fields`, then an owned copy in a store of the last 10,000.
 //!
-//! Run `instr_w1 flat15-typed 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w1`.
-
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-#[path = "../benches/common/sinks.rs"]
-mod sinks;
-
-use std::process::ExitCode;
-
 use grippo::format::ndjson::Ndjson;
 use grippo::parse::{Fields, Parser};
-use instr::{Arm, Iteration};
-use sinks::{Count, HELD, RowSink, Schema, Store};
+use grippo_testkit::corpus;
+
+use crate::sinks::{Count, HELD, RowSink, Schema, Store};
+use grippo_bench::{Arm, Iteration};
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]
@@ -135,14 +120,15 @@ fn arm(shape: Shape, sink: &'static str) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
-    let arms: Vec<Arm> = SHAPES
+/// Every shape with every sink.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
+    SHAPES
         .iter()
         .flat_map(|shape| {
             ["count", "fields", "typed", "store"]
                 .into_iter()
                 .map(move |sink| arm(shape.clone(), sink))
         })
-        .collect();
-    instr::run("instr_w1", &arms)
+        .collect()
 }
