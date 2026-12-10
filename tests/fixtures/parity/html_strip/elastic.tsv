@@ -96,3 +96,6 @@ a <b	a <b	edge	same
 a < b > c	a  c	edge	same	
 </>x	</>x	edge	same	
 <>x	<>x	edge	same	
+<i>&#x10FFFF;</i>	􏿿	edge	gap	&#x10FFFF;
+<i>&#xD86C;&#xDC01;</i>	��	edge	gap	𫀁
+<i>x</i>&amp	x&amp	edge	gap	x&

@@ -12,8 +12,9 @@
 //! once the tags are gone.
 
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 
-/// The longest reference body [`entity`] resolves: `#x10FFFF` and `#1114111`.
+/// The longest reference body [`entity`] resolves: `#1114111` and `thetasym`.
 const MAX_ENTITY_BODY: usize = 8;
 
 /// `text` with its markup removed.
@@ -30,10 +31,14 @@ const MAX_ENTITY_BODY: usize = 8;
 ///   CDATA section keeps its body.
 /// - A `<` that starts no element name stays text, so `1 < 2 > 0` keeps both.
 ///
-/// Then one pass decodes character references: the 253 HTML 4 names with
+/// Then one pass decodes character references, so a reference split by a
+/// removed tag still decodes: the 253 HTML 4 names with
 /// `&apos;`, `&QUOT;`, `&COPY;`, `&GT;`, `&LT;`, `&REG;` and `&AMP;`, and
-/// decimal or hex code points, a surrogate as U+FFFD. `&nbsp;` is a space.
-/// Decoded text never opens a tag, and `&amp;lt;` gives `&lt;`.
+/// code points of up to 7 decimal or 5 hex digits. A surrogate pair written as
+/// two references of 5 decimal or 4 hex digits is its character, and any
+/// other surrogate is U+FFFD. A reference that ends the text needs no `;`.
+/// `&nbsp;` is a space. Decoded text never opens a tag, and `&amp;lt;` gives
+/// `&lt;`.
 ///
 /// Where the text ends first: an unclosed comment or `script` drops the
 /// rest, unclosed CDATA keeps its body, and any other unclosed tag stays
@@ -53,8 +58,9 @@ pub fn strip_html(text: &str) -> Cow<'_, str> {
         out.push_str(&text[cursor..open]);
         cursor = construct(text, open, &mut out);
     }
+    let tail = out.len();
     out.push_str(&text[cursor..]);
-    decode_in_place(&mut out);
+    decode_in_place(&mut out, tail);
     Cow::Owned(out)
 }
 
@@ -213,8 +219,10 @@ fn raw_text_end(text: &str, name: &str, name_end: usize) -> Option<usize> {
 }
 
 /// Decodes each character reference in `text` once, left to right, in place:
-/// a decoded character is never longer than the reference it replaces.
-fn decode_in_place(text: &mut String) {
+/// a decoded character is never longer than the reference it replaces. A
+/// reference with no `;` decodes only when it ends the text at or after
+/// `tail`, where the text after the last tag starts.
+fn decode_in_place(text: &mut String, tail: usize) {
     if !text.contains('&') {
         return;
     }
@@ -226,13 +234,20 @@ fn decode_in_place(text: &mut String) {
         write += amp - read;
         let body = amp + 1;
         let window = &bytes[body..bytes.len().min(body + MAX_ENTITY_BODY + 1)];
-        let found = window.iter().position(|&b| b == b';').and_then(|len| {
+        // A window shorter than the longest body runs to the end of the text.
+        let at_end = amp >= tail && window.len() <= MAX_ENTITY_BODY;
+        let found = pair(&bytes[amp..]).or_else(|| {
+            let (len, used) = match window.iter().position(|&b| b == b';') {
+                Some(len) => (len, len + 1),
+                None if at_end => (window.len(), window.len()),
+                None => return None,
+            };
             let name = std::str::from_utf8(&bytes[body..body + len]).ok()?;
-            Some((entity(name)?, len))
+            Some((entity(name)?, 1 + used))
         });
-        if let Some((ch, len)) = found {
+        if let Some((ch, used)) = found {
             write += ch.encode_utf8(&mut bytes[write..]).len();
-            read = body + len + 1;
+            read = amp + used;
         } else {
             bytes[write] = b'&';
             write += 1;
@@ -251,8 +266,9 @@ fn entity(body: &str) -> Option<char> {
     let Some(number) = body.strip_prefix('#') else {
         return named(body);
     };
+    // Lucene's hex limit counts the `x`, so 5 digits, not the 6 U+10FFFF needs.
     let point = match number.strip_prefix(['x', 'X']) {
-        Some(hex) if digits(hex, 6, u8::is_ascii_hexdigit) => u32::from_str_radix(hex, 16).ok()?,
+        Some(hex) if digits(hex, 5, u8::is_ascii_hexdigit) => u32::from_str_radix(hex, 16).ok()?,
         None if digits(number, 7, u8::is_ascii_digit) => number.parse().ok()?,
         _ => return None,
     };
@@ -260,6 +276,29 @@ fn entity(body: &str) -> Option<char> {
         return Some(char::REPLACEMENT_CHARACTER);
     }
     char::from_u32(point)
+}
+
+/// The character of a UTF-16 surrogate pair written as `&#..;&#..;` at the
+/// start of `at`, and the bytes the pair takes. Each half is 4 hex or 5
+/// decimal digits, the only forms Lucene pairs.
+fn pair(at: &[u8]) -> Option<(char, usize)> {
+    let half = |at: &[u8], range: RangeInclusive<u32>| {
+        let rest = at.strip_prefix(b"&#")?;
+        let len = rest.iter().take(6).position(|&b| b == b';')?;
+        let body = std::str::from_utf8(&rest[..len]).ok()?;
+        let unit = match body.strip_prefix(['x', 'X']) {
+            Some(hex) if hex.len() == 4 && digits(hex, 4, u8::is_ascii_hexdigit) => {
+                u32::from_str_radix(hex, 16).ok()?
+            }
+            None if body.len() == 5 && digits(body, 5, u8::is_ascii_digit) => body.parse().ok()?,
+            _ => return None,
+        };
+        range.contains(&unit).then_some((unit, 2 + len + 1))
+    };
+    let (high, first) = half(at, 0xD800..=0xDBFF)?;
+    let (low, second) = half(&at[first..], 0xDC00..=0xDFFF)?;
+    let point = 0x1_0000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+    Some((char::from_u32(point)?, first + second))
 }
 
 /// Whether `text` is one to `max` bytes that all pass `class`.
