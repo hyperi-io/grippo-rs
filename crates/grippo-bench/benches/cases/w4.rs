@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/examples/instr_w4.rs
+// File:      crates/grippo-bench/benches/cases/w4.rs
 // Purpose:   W4, an agent: a Sysmon event, 12 `when` filters, a mask, scrub defaults
 // Language:  Rust
 //
@@ -15,26 +15,13 @@
 //! - `scrub`: `Scrubber::gitleaks()`, every default rule and layer, in place.
 //! - `scoped`: the defaults scoped to `Event.EventData`, in place.
 //! - `all`: filters, then the mask, then the defaults.
-//!
-//! Run `instr_w4 all 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_w4`.
-
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "a workload that fails to build is a bench bug"
-)]
-
-use grippo_testkit::corpus;
-#[path = "common/instr.rs"]
-mod instr;
-
-use std::process::ExitCode;
 
 use grippo::expr::{Options, ProgramSet};
 use grippo::record::Xml;
 use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
-use instr::{Arm, Iteration};
+use grippo_testkit::corpus;
+
+use grippo_bench::{Arm, Iteration};
 
 const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,
@@ -113,10 +100,11 @@ fn arm(name: &'static str) -> Arm {
     })
 }
 
-fn main() -> ExitCode {
-    let arms: Vec<Arm> = ["copy", "filters", "mask", "scrub", "scoped", "all"]
+/// The copy every arm pays, each step on its own, and all of them.
+#[must_use]
+pub fn arms() -> Vec<Arm> {
+    ["copy", "filters", "mask", "scrub", "scoped", "all"]
         .into_iter()
         .map(arm)
-        .collect();
-    instr::run("instr_w4", &arms)
+        .collect()
 }

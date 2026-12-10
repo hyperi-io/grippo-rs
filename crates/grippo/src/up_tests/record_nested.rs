@@ -1951,7 +1951,13 @@ fn a_find_a_decoded_layer_cant_write_back_counts_only_the_masks() {
     );
 }
 
-#[cfg(all(feature = "xml", feature = "scrub"))]
+#[cfg(all(
+    feature = "xml",
+    feature = "scrub",
+    feature = "format-ndjson",
+    feature = "format-cef",
+    feature = "decode-base64"
+))]
 mod mount_names {
     use super::stock;
     use crate::record::{LayerCache, LayerError, LayerPlan, Xml};
@@ -2074,7 +2080,7 @@ mod mount_names {
     }
 }
 
-#[cfg(all(feature = "xml", feature = "scrub"))]
+#[cfg(all(feature = "xml", feature = "scrub", feature = "decode-base64"))]
 mod mount_attributes {
     use std::collections::BTreeMap;
 
