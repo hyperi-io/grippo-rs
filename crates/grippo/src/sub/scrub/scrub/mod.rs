@@ -2449,9 +2449,11 @@ impl Scrubber {
     /// RFC 5424 name such as `structured_data.origin@32473.ip` holds no
     /// address. Each name, and each key of a field's, is read only where its
     /// value at `at` is, and a field's name whole only where every key is.
-    pub(super) fn keep_fixed(&self, names: &mut Names, name: Name<'_>, at: NameKeys<'_>) {
+    /// `memo` holds each name's answer, so a name every record repeats is
+    /// read once.
+    fn keep_fixed(&self, names: &mut Names, name: Name<'_>, at: NameKeys<'_>, memo: &mut KeyMemo) {
         if self.names_scoped() {
-            return self.keep_scoped(names, name, at);
+            return self.keep_scoped(names, name, at, memo);
         }
         // Other text the record holds, such as a namespace URI, can't be
         // rewritten either, so it is read as a literal name is.
@@ -2463,7 +2465,7 @@ impl Scrubber {
         let text = match std::str::from_utf8(name) {
             Ok(text) if path => text,
             _ => {
-                if self.name_may_mask(name) {
+                if self.key_may_mask(name, memo) {
                     names.fixed.push(name);
                 }
                 return;
@@ -2473,7 +2475,7 @@ impl Scrubber {
             if key.len() != name.len() {
                 names.push(key.as_bytes());
             }
-            if self.name_may_mask(key.as_bytes()) {
+            if self.key_may_mask(key.as_bytes(), memo) {
                 names.fixed.push(key.as_bytes());
             }
         }
@@ -2483,7 +2485,7 @@ impl Scrubber {
     /// is its own, as sharing one grew `keep_fixed` and cost the unscoped walk.
     #[cold]
     #[inline(never)]
-    fn keep_scoped(&self, names: &mut Names, name: Name<'_>, at: NameKeys<'_>) {
+    fn keep_scoped(&self, names: &mut Names, name: Name<'_>, at: NameKeys<'_>, memo: &mut KeyMemo) {
         let (path, name) = match name {
             Name::Literal(name) | Name::Context(name) => (false, name),
             Name::Path(name) => (true, name),
@@ -2495,7 +2497,7 @@ impl Scrubber {
         let Some(text) = text else {
             if read_at(0) {
                 names.push(name);
-                if self.name_may_mask(name) {
+                if self.key_may_mask(name, memo) {
                     names.fixed.push(name);
                 }
             }
@@ -2512,7 +2514,7 @@ impl Scrubber {
             if key.len() != name.len() || !whole {
                 names.push(key.as_bytes());
             }
-            if self.name_may_mask(key.as_bytes()) {
+            if self.key_may_mask(key.as_bytes(), memo) {
                 names.fixed.push(key.as_bytes());
             }
         }
@@ -2651,8 +2653,8 @@ impl Scrubber {
         })
     }
 
-    /// [`Scrubber::name_may_mask`], each layer's answer for `name` read once
-    /// while `memo` holds it.
+    /// `false` only when neither the text layer nor a PII check can change
+    /// `name`, each layer's answer read once while `memo` holds it.
     fn key_may_mask(&self, name: &[u8], memo: &mut KeyMemo) -> bool {
         let c = self.compiled();
         let text = self.layers.runs(Layer::Text);
@@ -2665,14 +2667,6 @@ impl Scrubber {
                 | (u8::from(c.pii_gate.may_find(name)) * KeyMemo::PII_MAY)
         });
         (text && may & KeyMemo::TEXT_MAY != 0) || (pii && may & KeyMemo::PII_MAY != 0)
-    }
-
-    /// `false` only when neither the text layer nor a PII check can change
-    /// `name`, read with no copy.
-    fn name_may_mask(&self, name: &[u8]) -> bool {
-        let c = self.compiled();
-        (self.layers.runs(Layer::Text) && field::may_mask(name, false))
-            || (self.layers.runs(Layer::Pii) && !c.pii.is_empty() && c.pii_gate.may_find(name))
     }
 
     /// Whether the secret layer finds a secret in `text` that it would mask,

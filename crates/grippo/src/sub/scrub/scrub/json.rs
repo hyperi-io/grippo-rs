@@ -99,10 +99,11 @@ impl Scrubber {
             let scoped = self.names_scoped();
             let mut names = self.take_names(scratch);
             let mut may_mask = false;
+            let memo = &mut scratch.keys;
             let mut events = events(root, |key| {
                 if !scoped {
                     names.push(key.as_bytes());
-                    may_mask = may_mask || self.name_may_mask(key.as_bytes());
+                    may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
                 }
             });
             let mut held = self.names_hold_secret(names, scratch);
@@ -138,7 +139,7 @@ impl Scrubber {
         for i in self.names_left(events, left) {
             if let Some(key) = events[i].key() {
                 names.push(key.as_bytes());
-                may_mask = may_mask || self.name_may_mask(key.as_bytes());
+                may_mask = may_mask || self.key_may_mask(key.as_bytes(), &mut scratch.keys);
             }
         }
         (self.names_hold_secret(names, scratch), may_mask)

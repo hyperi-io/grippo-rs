@@ -2144,64 +2144,112 @@ fn a_secure_string_literal_is_masked_whole_through_its_quotes() {
     }
 }
 
+/// Lines a scan that restarts past each match reads in quadratic time, each
+/// `k` times the base length.
+fn long_lines(k: usize) -> Vec<String> {
+    vec![
+        "A".repeat(100_000 * k) + " a://x",
+        "a://:".to_string() + &"A".repeat(100_000 * k),
+        "1a".repeat(50_000 * k) + " b://x",
+        "a://:".to_string() + &"@".repeat(100_000 * k),
+        "a://:".to_string() + &"@a".repeat(50_000 * k),
+        "a://:@".to_string() + &"a".repeat(100_000 * k) + "@",
+        "://a:".repeat(25_000 * k),
+        "://".to_string() + &"a".repeat(100_000 * k),
+        "password: f(".repeat(10_000 * k),
+        "password: \"".repeat(10_000 * k),
+        "token=".repeat(20_000 * k),
+        "bearer ".repeat(15_000 * k),
+        "password: \"".to_string() + &"\\".repeat(100_000 * k),
+        "password: \"".to_string() + &"\\\"".repeat(50_000 * k),
+        "password=\"".to_string() + &"\\\"".repeat(50_000 * k),
+        "password: '".to_string() + &"\\'".repeat(50_000 * k),
+        "{\"password\": \"".to_string() + &"\\\\".repeat(50_000 * k) + "\"}",
+        "password: \"".to_string() + &"password: \\\"".repeat(8_000 * k),
+        "password=\"\\\" ".repeat(7_500 * k),
+        "\"\\".repeat(50_000 * k),
+        "password: 'a ".repeat(10_000 * k),
+        "password='a\n".repeat(10_000 * k),
+        "password: \"a \n".repeat(10_000 * k),
+        "token=Some(\"\\\" ".repeat(7_500 * k),
+        "token=1(\n".repeat(12_500 * k),
+        "pin: f(\\' x) ".repeat(8_000 * k),
+        "token=".to_string() + &"a(".repeat(50_000 * k),
+        "token=Some(".to_string() + &"(".repeat(100_000 * k),
+        "authorization: a \"".repeat(15_000 * k),
+        "authorization: a ".to_string() + &"b, ".repeat(35_000 * k),
+        "authorization: a b=\"".to_string() + &"x".repeat(100_000 * k),
+        "authorization=a b=\"\n".repeat(12_500 * k),
+        "authorization: a b=\"\\\" ".repeat(7_500 * k),
+        "token: basic ".repeat(15_000 * k),
+        "x-api-key: Token ".to_string() + &"b, ".repeat(35_000 * k),
+        "password::".repeat(20_000 * k),
+        "authorization: a ".to_string() + &"b&".repeat(50_000 * k),
+        "?sig=a".repeat(20_000 * k),
+        "&si".repeat(35_000 * k),
+        "password=\u{201c}a ".repeat(15_000 * k),
+        "password: \u{201e}a ".repeat(15_000 * k),
+        "TTY=x ; PWD=a ".repeat(15_000 * k),
+    ]
+}
+
 #[test]
 fn a_long_line_is_masked_in_linear_time() {
-    let lines = [
-        "A".repeat(200_000) + " a://x",
-        "a://:".to_string() + &"A".repeat(200_000),
-        "1a".repeat(100_000) + " b://x",
-        "a://:".to_string() + &"@".repeat(200_000),
-        "a://:".to_string() + &"@a".repeat(100_000),
-        "a://:@".to_string() + &"a".repeat(200_000) + "@",
-        "://a:".repeat(50_000),
-        "://".to_string() + &"a".repeat(200_000),
-        "password: f(".repeat(20_000),
-        "password: \"".repeat(20_000),
-        "token=".repeat(40_000),
-        "bearer ".repeat(30_000),
-        "password: \"".to_string() + &"\\".repeat(200_000),
-        "password: \"".to_string() + &"\\\"".repeat(100_000),
-        "password=\"".to_string() + &"\\\"".repeat(100_000),
-        "password: '".to_string() + &"\\'".repeat(100_000),
-        "{\"password\": \"".to_string() + &"\\\\".repeat(100_000) + "\"}",
-        "password: \"".to_string() + &"password: \\\"".repeat(16_000),
-        "password=\"\\\" ".repeat(15_000),
-        "\"\\".repeat(100_000),
-        "password: 'a ".repeat(20_000),
-        "password='a\n".repeat(20_000),
-        "password: \"a \n".repeat(20_000),
-        "token=Some(\"\\\" ".repeat(15_000),
-        "token=1(\n".repeat(25_000),
-        "pin: f(\\' x) ".repeat(16_000),
-        "token=".to_string() + &"a(".repeat(100_000),
-        "token=Some(".to_string() + &"(".repeat(200_000),
-        "authorization: a \"".repeat(30_000),
-        "authorization: a ".to_string() + &"b, ".repeat(70_000),
-        "authorization: a b=\"".to_string() + &"x".repeat(200_000),
-        "authorization=a b=\"\n".repeat(25_000),
-        "authorization: a b=\"\\\" ".repeat(15_000),
-        "token: basic ".repeat(30_000),
-        "x-api-key: Token ".to_string() + &"b, ".repeat(70_000),
-        "password::".repeat(40_000),
-        "authorization: a ".to_string() + &"b&".repeat(100_000),
-        "?sig=a".repeat(40_000),
-        "&si".repeat(70_000),
-        "password=\u{201c}a ".repeat(30_000),
-        "password: \u{201e}a ".repeat(30_000),
-        "TTY=x ; PWD=a ".repeat(30_000),
+    // Each scan timed on its own, so a linear one can't hide a quadratic one.
+    let scans: [fn(&str); 3] = [
+        |line| {
+            let _ = mask_url_userinfo(line, MASK, true);
+        },
+        |line| {
+            let _ = mask_url_userinfo(line, MASK, false);
+        },
+        |line| {
+            let _ = masked(line);
+        },
     ];
-    for line in &lines {
+    let time = |scan: fn(&str), line: &str| {
         let started = Instant::now();
-        let _ = mask_url_userinfo(line, MASK, true);
-        let _ = mask_url_userinfo(line, MASK, false);
-        let _ = masked(line);
-        // A quadratic scan of 200,000 characters takes minutes, so the bound sits far above a linear one.
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "{} took {:?}",
-            &line[..20],
-            started.elapsed()
-        );
+        scan(line);
+        started.elapsed()
+    };
+    let ceiling = Duration::from_secs(60);
+    for (line, doubled) in long_lines(1).iter().zip(&long_lines(2)) {
+        for (i, &scan) in scans.iter().enumerate() {
+            // Best of 3 with the two lengths in turn, retried: a load that lands on the
+            // full-length runs alone can fail a linear scan once, but a quadratic scan fails
+            // every attempt.
+            let (mut once, mut twice) = (Duration::MAX, Duration::MAX);
+            let mut scaled = false;
+            for _ in 0..5 {
+                (once, twice) = (Duration::MAX, Duration::MAX);
+                for _ in 0..3 {
+                    once = once.min(time(scan, line));
+                    let took = time(scan, doubled);
+                    twice = twice.min(took);
+                    // One run past the ceiling is enough to fail on.
+                    if took >= ceiling {
+                        twice = took;
+                        break;
+                    }
+                }
+                // Doubling a line doubles a linear scan and quadruples a quadratic one. Under
+                // 2ms the ratio is timer noise.
+                scaled = twice < Duration::from_millis(2) || twice < once * 3;
+                if scaled || twice >= ceiling {
+                    break;
+                }
+            }
+            assert!(
+                scaled,
+                "scan {i} of {} took {once:?}, doubled {twice:?}",
+                &line[..20],
+            );
+            assert!(
+                twice < ceiling,
+                "scan {i} of {} doubled took {twice:?}",
+                &line[..20],
+            );
+        }
     }
 }
 

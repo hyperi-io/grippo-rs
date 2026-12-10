@@ -59,7 +59,5 @@ jobs:
       from-head: ${{ inputs.from-head || '' }}
       bump: ${{ inputs.bump || 'auto' }}
       test-tier: ${{ inputs.test-tier || 'core' }}
-      # GitHub-hosted arm64 is billed on a private repo, so the arm64 legs run on Namespace.
-      runner-build-arm64: nscloud-ubuntu-26.04-arm64-16x32
     # Risk accepted: hyperi-ci's own workflow, whose release tail needs the publish tokens.
     secrets: inherit # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit

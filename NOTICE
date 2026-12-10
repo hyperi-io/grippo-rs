@@ -103,3 +103,9 @@ tests/corpus/prometheus-textparse/ holds test data from Prometheus
 
     This product includes software developed at
     SoundCloud Ltd. (https://soundcloud.com/).
+
+tests/corpus/cfn-templates/ holds test data from AWS CloudFormation Sample Templates
+(https://github.com/aws-cloudformation/aws-cloudformation-templates), whose NOTICE reads:
+
+    AWS CloudFormation Sample Templates
+    Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
