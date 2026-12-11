@@ -18,12 +18,10 @@
 //! [`W3c::names`] and [`W3c::with_names`] save and restore them, for a reader
 //! that picks a file up where it stopped.
 
-use std::borrow::Cow;
-
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::sub::core::path::key_part;
+use crate::sub::parser::parse::columns::Columns;
 use crate::sub::parser::parse::w3c::{Row, names};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint};
 
@@ -71,22 +69,38 @@ pub enum W3cLine {
 }
 
 /// One file's reader: the names its last `#Fields:` line gave.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct W3c {
     names: Option<Vec<String>>,
+    /// `names` as field-name parts, built at the first record.
+    columns: Option<Columns>,
 }
+
+impl PartialEq for W3c {
+    fn eq(&self, other: &Self) -> bool {
+        self.names == other.names
+    }
+}
+
+impl Eq for W3c {}
 
 impl W3c {
     /// A reader with no names yet.
     #[must_use]
     pub const fn new() -> Self {
-        Self { names: None }
+        Self {
+            names: None,
+            columns: None,
+        }
     }
 
     /// A reader that goes on with names saved from an earlier one.
     #[must_use]
     pub const fn with_names(names: Vec<String>) -> Self {
-        Self { names: Some(names) }
+        Self {
+            names: Some(names),
+            columns: None,
+        }
     }
 
     /// The reader `config` describes.
@@ -94,6 +108,7 @@ impl W3c {
     pub fn from_config(config: &W3cConfig) -> Self {
         Self {
             names: config.names.clone(),
+            columns: None,
         }
     }
 
@@ -119,24 +134,30 @@ impl W3c {
         if let Some(directive) = line.strip_prefix(b"#") {
             if let Some(fields) = directive.strip_prefix(b"Fields:") {
                 self.names = Some(names(fields));
+                self.columns = None;
             }
             return Ok(W3cLine::Directive);
         }
         let names = self.names.as_deref().ok_or(W3cError::NoFields)?;
-        let row = Row::new(line);
-        let got = row.clone().count();
-        if got != names.len() {
+        let columns = self.columns.get_or_insert_with(|| Columns::new(names));
+        let mark = out.mark();
+        let mut got = 0;
+        for bytes in Row::new(line) {
+            if let Some(part) = columns.part(got) {
+                let value = FieldValue {
+                    bytes,
+                    hint: Hint::Text,
+                };
+                out.field(part, value);
+            }
+            got += 1;
+        }
+        if got != columns.len() {
+            out.rollback(mark);
             return Err(W3cError::Columns {
-                expected: names.len(),
+                expected: columns.len(),
                 got,
             });
-        }
-        for (name, bytes) in names.iter().zip(row) {
-            let value = FieldValue {
-                bytes,
-                hint: Hint::Text,
-            };
-            out.field(&key_part(Cow::Borrowed(name)), value);
         }
         Ok(W3cLine::Record(got))
     }
@@ -162,7 +183,7 @@ mod tests {
     #[cfg(feature = "record")]
     #[test]
     fn a_dotted_column_name_is_written_quoted_and_reads_back_whole() {
-        for (name, value) in [(r#"["a.b"]"#, "1"), ("c", "2")] {
+        for (name, value, next) in [(r#"["a.b"]"#, "1", "3"), ("c", "2", "4")] {
             let mut w3c = W3c::new();
             let mut out = Fields::new();
             w3c.line(b"#Fields: a.b c", &mut out).unwrap();
@@ -171,6 +192,12 @@ mod tests {
                 .get(name)
                 .map(|v| String::from_utf8_lossy(&v.bytes).into_owned());
             assert_eq!(got.as_deref(), Some(value), "{name}");
+            let mut second = Fields::new();
+            w3c.line(b"3 4", &mut second).unwrap();
+            let got = second
+                .get(name)
+                .map(|v| String::from_utf8_lossy(&v.bytes).into_owned());
+            assert_eq!(got.as_deref(), Some(next), "{name}, second record");
             {
                 use crate::sub::record::record::Record;
                 let keys: Vec<_> = crate::sub::core::path::keys(name).collect();

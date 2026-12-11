@@ -580,21 +580,22 @@ fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<
     let Some(columns) = state.names.as_deref() else {
         return Err(malformed("a W3C record before any #Fields line"));
     };
-    let row = Row::new(line);
-    if row.clone().count() != columns.len() {
-        return Err(malformed(
-            "a W3C record with another number of values than #Fields has names",
-        ));
-    }
+    let wrong = || malformed("a W3C record with another number of values than #Fields has names");
     let mut json = Vec::with_capacity(line.len() + 8 * columns.len());
     json.push(b'{');
-    for (i, (name, value)) in columns.iter().zip(row).enumerate() {
-        if i > 0 {
+    let mut got = 0;
+    for value in Row::new(line) {
+        let name = columns.get(got).ok_or_else(wrong)?;
+        if got > 0 {
             json.push(b',');
         }
         json_string(&mut json, name);
         json.push(b':');
         json_string(&mut json, &String::from_utf8_lossy(&value));
+        got += 1;
+    }
+    if got != columns.len() {
+        return Err(wrong());
     }
     json.push(b'}');
     out.push(Frame::new(json));

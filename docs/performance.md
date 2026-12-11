@@ -781,14 +781,14 @@ That split trims ASCII whitespace where the parser trims Unicode whitespace, and
 
 | Arm | Instructions | Cycles |
 | --- | --- | --- |
-| grippo `CsvReader`, a pass of 557 records | 2,619,604 | 1,352,252 |
-| csv crate `read_byte_record`, the same pass | 6,066,047 | 1,990,726 |
+| grippo `CsvReader`, a pass of 557 records | 1,251,245 | 748,790 |
+| csv crate `read_byte_record`, the same pass | 6,066,038 | 2,042,313 |
 | grippo `Kv::logfmt`, a line | 3,977 | 2,173 |
 | a hand-written split, a line | 2,051 | 1,056 |
 | the same split naming each field to a sink, escapes undone | 3,007 | 1,505 |
 | the regex crate's `captures_iter`, a line | 35,236 | 14,786 |
 
-CSV runs 2.3x under the csv crate. logfmt runs 8.9x under a regex, and 1.3x over the split doing the same work on the corpus in instructions (1.4x in cycles). That is a loss on the books. logfmt reads a whole line on the general reading, with a substring search for each delimiter, where the pair reading above has its own scan for one-byte delimiters.
+CSV runs 4.8x under the csv crate, because each header name is quoted once when the header is read rather than on every record. logfmt runs 8.9x under a regex, and 1.3x over the split doing the same work on the corpus in instructions (1.4x in cycles). That is a loss on the books. logfmt reads a whole line on the general reading, with a substring search for each delimiter, where the pair reading above has its own scan for one-byte delimiters.
 
 ## Formats over the crates they wrap
 
@@ -800,8 +800,8 @@ Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --ins
 
 | Format and input | grippo | The alternative | grippo over it |
 | --- | --- | --- | --- |
-| W3C, 2 IIS files of 8 lines | 68,354 (22,384) | hand split 40,663 (15,589) | 1.68x |
-| | | csv crate 570,756 (159,041) | 0.12x |
+| W3C, 2 IIS files of 8 lines | 49,154 (21,386) | hand split 41,388 (15,988) | 1.19x |
+| | | csv crate 570,684 (182,772) | 0.09x |
 | HTTP, 3 corpus header blocks, no body | 16,291 (6,273) | httparse 14,768 (5,992) | +10.3% |
 | INI, 4 corpus files | 1,312,736 (574,176) | configparser 1,318,653 (571,162) | -0.4% |
 | TOML, 266 toml-test valid files | 4,137,805 (2,777,053) | toml 4,126,184 (2,689,387) | +0.3% |
@@ -810,7 +810,7 @@ Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --ins
 
 INI costs what configparser costs. The protobuf row reads the OpenTelemetry logs example and the 177 OTLP log files the OpenTelemetry Collector Contrib tests expect as output.
 
-Two rows are losses on the books. W3C runs 8.4x under the csv crate but 1.7x over the split, because it splits each line twice (once to count its columns) and scans each field name for characters to quote on every line, where the split quotes them once at `#Fields`. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case.
+Two rows are losses on the books. W3C runs 11.6x under the csv crate and 1.19x over the split. It splits each line once and quotes each name once at `#Fields`, as the split does. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case.
 
 TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put TOML at par with the toml crate and MessagePack and protobuf under the crates they wrap. Beside the protobuf row, prost-reflect's decode alone takes 13,039,251, so grippo's walk costs 4,318,009 to prost-reflect's 4,439,814. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
 
