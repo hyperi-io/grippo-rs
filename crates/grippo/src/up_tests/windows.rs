@@ -563,7 +563,7 @@ mod scrubbed {
     /// OTRF Security-Datasets), so the other rows are hand-written.
     #[test]
     fn a_parameter_prefix_names_the_next_argument_on_the_text_path() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut text = |line: &str| {
             let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);
