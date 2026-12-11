@@ -8,8 +8,10 @@
 
 use jiff::tz::Offset;
 
+use super::kernel::{self, Wall, Zone, instant};
 use super::{
-    Stamp, TimeDefaults, TimeError, ZoneRead, civil, digits_at, nanos, num, offset, place, run,
+    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, check_fields, civil, digits_at, nanos,
+    num, offset, place, run,
 };
 
 /// What a [`TimeFormat::Iso`](super::TimeFormat::Iso) reading takes past
@@ -114,28 +116,12 @@ impl IsoProfile {
 /// Read `h` as `p` says.
 pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("an ISO 8601 timestamp");
-    let date = digits_at(h, 0, 4)
-        && h.get(4) == Some(&b'-')
-        && digits_at(h, 5, 2)
-        && h.get(7) == Some(&b'-')
-        && digits_at(h, 8, 2);
-    if !date {
-        return Err(shape());
-    }
-    let (y, mo, day) = (num(&h[0..4]), num(&h[5..7]), num(&h[8..10]));
-    if p.time_optional && h.len() == 10 {
-        return place(civil(y, mo, day, (0, 0, 0, 0))?, None, d);
-    }
-    let separator = match h.get(10) {
-        Some(b'T') => true,
-        Some(b't' | b' ') => p.loose_separator,
-        _ => false,
+    let Some((y, mo, day, hour, minute)) = kernel::iso_head(h, p.loose_separator) else {
+        return date_only(h, d, p);
     };
-    let time = separator && digits_at(h, 11, 2) && h.get(13) == Some(&b':') && digits_at(h, 14, 2);
-    if !time {
-        return Err(shape());
+    if kernel::on() {
+        check_date(y, mo, day)?;
     }
-    let (hour, minute) = (num(&h[11..13]), num(&h[14..16]));
     let mut i = 16;
     let (mut second, mut frac) = (0, 0);
     let colon = h.get(i) == Some(&b':');
@@ -165,9 +151,58 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     } else if sec_at != i {
         return Err(shape());
     }
-    let dt = civil(y, mo, day, (hour, minute, second, frac))?;
+    let wall = Wall {
+        year: y,
+        month: mo,
+        day,
+        hour,
+        minute,
+        second,
+        nanos: frac,
+    };
+    match zone_tail(h, i, p) {
+        Ok(zone) => finish(wall, zone, d),
+        // A field out of range is reported ahead of a zone that can't be read.
+        Err(e) => {
+            check_fields(
+                y,
+                mo,
+                day,
+                (hour, minute, if second == 60 { 59 } else { second }),
+            )?;
+            Err(e)
+        }
+    }
+}
+
+/// A date alone, where the profile reads one, else not a timestamp.
+fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
+    let date = h.len() == 10
+        && digits_at(h, 0, 4)
+        && h[4] == b'-'
+        && digits_at(h, 5, 2)
+        && h[7] == b'-'
+        && digits_at(h, 8, 2);
+    if !(p.time_optional && date) {
+        return Err(TimeError::Shape("an ISO 8601 timestamp"));
+    }
+    let wall = Wall {
+        year: num(&h[0..4]),
+        month: num(&h[5..7]),
+        day: num(&h[8..10]),
+        hour: 0,
+        minute: 0,
+        second: 0,
+        nanos: 0,
+    };
+    instant(wall, Zone::Default(d)).map_or_else(|| general(wall, None, d), Ok)
+}
+
+/// The offset after the clock, if the text has one, and the text's end there.
+fn zone_tail(h: &[u8], i: usize, p: IsoProfile) -> Result<Option<Offset>, TimeError> {
+    let shape = || TimeError::Shape("an ISO 8601 timestamp");
     let (off, end) = match h.get(i) {
-        None => return place(dt, None, d),
+        None => return Ok(None),
         Some(b'Z') => (Offset::UTC, i + 1),
         Some(b'z') if p.lower_z => (Offset::UTC, i + 1),
         Some(b'+' | b'-') if digits_at(h, i + 1, 2) => {
@@ -195,5 +230,38 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     if end != h.len() {
         return Err(shape());
     }
-    place(dt, Some(ZoneRead::Fixed(off)), d)
+    Ok(Some(off))
+}
+
+/// `wall` in the text's zone, else the defaults'.
+#[allow(
+    clippy::inline_always,
+    reason = "the arithmetic placement is a few instructions at each of its callers"
+)]
+#[inline(always)]
+fn finish(wall: Wall, zone: Option<Offset>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    let at = zone.map_or(Zone::Default(d), Zone::Text);
+    if let Some(stamp) = instant(wall, at) {
+        #[cfg(test)]
+        {
+            if kernel::on() {
+                kernel::probe::count(kernel::probe::Id::IsoHead);
+            }
+        }
+        return Ok(stamp);
+    }
+    general(wall, zone, d)
+}
+
+/// The fields `instant` refused, read as the general reader reads them: its range errors, and
+/// jiff's for an instant out of its range.
+#[cold]
+fn general(w: Wall, zone: Option<Offset>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    let dt = civil(
+        w.year,
+        w.month,
+        w.day,
+        (w.hour, w.minute, w.second, w.nanos),
+    )?;
+    place(dt, zone.map(ZoneRead::Fixed), d)
 }

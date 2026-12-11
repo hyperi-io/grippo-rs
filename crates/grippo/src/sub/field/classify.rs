@@ -60,8 +60,8 @@ mod tests {
         assert!(source.is::<jiff::Error>(), "{source}");
     }
 
-    /// Text jiff can't read is malformed, and a date or time that can't be
-    /// is out of range, with jiff's error below both.
+    /// Text jiff can't read is malformed, with jiff's error below it, and a
+    /// date or time that can't be is out of range.
     #[test]
     fn a_jiff_failure_is_malformed_or_out_of_range() {
         use crate::sub::field::time::{StrptimeDialect, TimeDefaults, TimeFormat, parse};
@@ -103,7 +103,9 @@ mod tests {
             let error = parse(format, text.as_bytes(), &defaults).expect_err(text);
             assert_eq!(error.class(), class, "{text}: {error}");
             let source = std::error::Error::source(&error).expect(text);
-            assert!(source.is::<jiff::Error>(), "{text}: {source}");
+            if class == ErrorClass::Malformed {
+                assert!(source.is::<jiff::Error>(), "{text}: {source}");
+            }
         }
     }
 

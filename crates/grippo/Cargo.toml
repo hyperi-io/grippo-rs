@@ -47,7 +47,7 @@ both-paths = ["parse"]
 glob = ["strmatch", "dep:globset"]
 # The grok field scanners and their checks, with no parser.
 field = ["dep:regex-syntax"]
-time = ["field", "dep:jiff"]
+time = ["field", "dep:jiff", "dep:jiff-core"]
 time-tz = ["time", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-platform"]
 format-cef = ["parse"]
 format-syslog = ["parse"]

@@ -1,0 +1,902 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/field/time/kernel_tests.rs
+// Purpose:   The timestamp kernels held to the general readers: answers, the kernel a format takes, and the hits
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! Three checks. Every kernel's answer on corpus stamps, their byte mutations and the edge dates
+//! is the general reader's. Each format takes the kernel its whole reading matches and no other.
+//! Every corpus stamp a kernel covers takes its `Hit`, so a kernel that always misses can't pass.
+
+#![cfg(feature = "time-tz")]
+
+use std::collections::BTreeSet;
+
+use jiff::Timestamp;
+use jiff::tz::{Offset, TimeZone};
+
+use super::answers::{kind, samples};
+use super::kernel::probe::{self, Id};
+use super::kernel::{Digits, Kernel, Tail, imf_zone_fits};
+use super::{
+    IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, parse,
+};
+
+fn java(pattern: &str) -> TimeFormat {
+    TimeFormat::strptime(StrptimeDialect::Java, pattern).unwrap()
+}
+
+fn java_strict(pattern: &str) -> TimeFormat {
+    TimeFormat::strptime(StrptimeDialect::JavaStrict, pattern).unwrap()
+}
+
+fn strptime(dialect: StrptimeDialect, format: &str) -> TimeFormat {
+    TimeFormat::strptime(dialect, format).unwrap()
+}
+
+/// UTC, a named zone across both of its changes, a fixed offset, and a year taken from `now` by
+/// each rule or from the settings.
+fn defaults() -> Vec<TimeDefaults> {
+    let now: Timestamp = "2026-12-09T00:00:00Z".parse().unwrap();
+    let sydney = TimeZone::get("Australia/Sydney").unwrap();
+    vec![
+        TimeDefaults::default(),
+        TimeDefaults {
+            zone: sydney.clone(),
+            year: Some(2026),
+            ..TimeDefaults::default()
+        },
+        TimeDefaults {
+            zone: sydney,
+            now: Some(now),
+            ..TimeDefaults::default()
+        },
+        TimeDefaults {
+            now: Some(now),
+            year_rule: YearRule::ThisYear,
+            ..TimeDefaults::default()
+        },
+        TimeDefaults {
+            zone: TimeZone::fixed(Offset::from_hours(10).unwrap()),
+            year: Some(2024),
+            ..TimeDefaults::default()
+        },
+    ]
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Year, month, day, hour, minute and second at the edges of what a reader checks: month and day
+/// lengths with 1900, 2000, 2024, 2026 and 2100, a leap second and the ranges' first miss, the
+/// ends of jiff's range, and the instants either side of a Sydney change.
+const EDGES: &[[i64; 6]] = &[
+    [2026, 12, 9, 12, 0, 0],
+    [2026, 11, 31, 0, 0, 0],
+    [2026, 2, 29, 0, 0, 0],
+    [2024, 2, 29, 12, 0, 0],
+    [2026, 12, 9, 25, 61, 61],
+    [2026, 12, 0, 0, 0, 0],
+    [2026, 13, 9, 0, 0, 0],
+    [2026, 0, 9, 0, 0, 0],
+    [2026, 12, 9, 23, 59, 60],
+    [2026, 12, 9, 23, 59, 61],
+    [2026, 12, 9, 24, 0, 0],
+    [2026, 12, 9, 0, 60, 0],
+    [1900, 2, 29, 0, 0, 0],
+    [2100, 2, 29, 0, 0, 0],
+    [2000, 2, 29, 0, 0, 0],
+    [0, 1, 1, 0, 0, 0],
+    [999, 12, 31, 0, 0, 0],
+    [9999, 12, 31, 23, 59, 59],
+    [9999, 12, 30, 22, 0, 0],
+    [9999, 12, 31, 0, 0, 0],
+    [1969, 12, 31, 23, 59, 59],
+    [1970, 1, 1, 0, 0, 0],
+    [2026, 4, 5, 2, 30, 0],
+    [2026, 10, 4, 2, 30, 0],
+    [2026, 2, 30, 12, 0, 99],
+    [2026, 13, 32, 25, 61, 61],
+];
+
+const FRACTION: &str = "1234567890123";
+
+/// ISO and `yyyy-MM-dd HH:mm:ss` texts: each edge with each date mark and split, then with
+/// fractions of 0, 1, 3, 6, 9 and 10 digits under three marks, and zones.
+fn ymd_texts() -> BTreeSet<Vec<u8>> {
+    let mut out = BTreeSet::new();
+    for [y, mo, d, h, mi, s] in EDGES {
+        let clock = format!("{h:02}:{mi:02}:{s:02}");
+        for (mark, split) in [('-', ' '), ('-', 'T'), ('/', ' '), ('.', ' '), ('-', 't')] {
+            out.insert(format!("{y:04}{mark}{mo:02}{mark}{d:02}{split}{clock}").into_bytes());
+        }
+        for split in [' ', 'T'] {
+            for digits in [0, 1, 3, 6, 9, 10] {
+                for mark in ['.', ',', ':'] {
+                    for zone in ["", "Z", "z", "+1100", "+11:00", "-0000", "+01:99", " +1100"] {
+                        let frac = if digits == 0 {
+                            String::new()
+                        } else {
+                            format!("{mark}{}", &FRACTION[..digits])
+                        };
+                        out.insert(
+                            format!("{y:04}-{mo:02}-{d:02}{split}{clock}{frac}{zone}").into_bytes(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn month_name(mo: i64) -> &'static str {
+    usize::try_from(mo - 1)
+        .ok()
+        .and_then(|i| MONTHS.get(i))
+        .copied()
+        .unwrap_or("Xyz")
+}
+
+fn syslog_texts() -> BTreeSet<Vec<u8>> {
+    let mut out = BTreeSet::new();
+    for mo in 1..=12 {
+        for d in [0, 1, 9, 10, 28, 29, 30, 31, 32, 99] {
+            let m = month_name(mo);
+            out.insert(format!("{m} {d:>2} 12:00:00").into_bytes());
+            out.insert(format!("{m} {d:02} 12:00:00").into_bytes());
+            out.insert(format!("{m} {d} 12:00:00").into_bytes());
+        }
+    }
+    for [_, mo, d, h, mi, s] in EDGES {
+        out.insert(format!("{} {d:>2} {h:02}:{mi:02}:{s:02}", month_name(*mo)).into_bytes());
+    }
+    out
+}
+
+fn clf_texts() -> BTreeSet<Vec<u8>> {
+    let mut out = BTreeSet::new();
+    for [y, mo, d, h, mi, s] in EDGES {
+        for zone in [
+            "+0000", "-0000", "+1100", "-0700", "+0199", "+2359", "+2400", "+1860", "+11:00",
+            "1100", " +1100",
+        ] {
+            out.insert(
+                format!(
+                    "{d:02}/{}/{y:04}:{h:02}:{mi:02}:{s:02} {zone}",
+                    month_name(*mo)
+                )
+                .into_bytes(),
+            );
+        }
+    }
+    out
+}
+
+/// Sunday = 0, of a date, or Monday where it has none.
+fn weekday(y: i64, mo: i64, d: i64) -> usize {
+    let date = (|| {
+        jiff::civil::Date::new(
+            i16::try_from(y).ok()?,
+            i8::try_from(mo).ok()?,
+            i8::try_from(d).ok()?,
+        )
+        .ok()
+    })();
+    date.and_then(|date| usize::try_from(date.weekday().to_sunday_zero_offset()).ok())
+        .unwrap_or(1)
+}
+
+fn rfc2822_texts() -> BTreeSet<Vec<u8>> {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let mut out = BTreeSet::new();
+    for [y, mo, d, h, mi, s] in EDGES {
+        let right = weekday(*y, *mo, *d);
+        for name in [DAYS[right], DAYS[(right + 1) % 7]] {
+            for zone in [
+                "GMT", "+0000", "-0000", "+1100", "+0199", "+2359", "+2400", "EST", "A", "CET",
+                "UT", "gmt", "GMT ",
+            ] {
+                out.insert(
+                    format!(
+                        "{name}, {d:02} {} {y:04} {h:02}:{mi:02}:{s:02} {zone}",
+                        month_name(*mo)
+                    )
+                    .into_bytes(),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn with(bytes: &[u8], at: usize, b: u8) -> Vec<u8> {
+    let mut v = bytes.to_vec();
+    v[at] = b;
+    v
+}
+
+/// Each digit as every other digit, each other byte as its neighbours, one byte dropped, one
+/// added as a copy and as a `0`, and `0` after the end.
+fn mutations(sample: &str) -> Vec<Vec<u8>> {
+    let b = sample.as_bytes();
+    let mut out = Vec::new();
+    for at in 0..b.len() {
+        if b[at].is_ascii_digit() {
+            out.extend(
+                (b'0'..=b'9')
+                    .filter(|&d| d != b[at])
+                    .map(|d| with(b, at, d)),
+            );
+        } else {
+            out.push(with(b, at, b[at].wrapping_sub(1)));
+            out.push(with(b, at, b[at].wrapping_add(1)));
+        }
+        let mut dropped = b.to_vec();
+        dropped.remove(at);
+        out.push(dropped);
+        for added in [b[at], b'0'] {
+            let mut v = b.to_vec();
+            v.insert(at, added);
+            out.push(v);
+        }
+    }
+    out.push([b, b"0"].concat());
+    out
+}
+
+/// Two digits of a stamp each raised to 9: several errors in one stamp.
+fn pairs(sample: &str) -> Vec<Vec<u8>> {
+    let b = sample.as_bytes();
+    let digits: Vec<usize> = (0..b.len()).filter(|&i| b[i].is_ascii_digit()).collect();
+    let mut out = Vec::new();
+    for (n, &i) in digits.iter().enumerate() {
+        for &j in &digits[n + 1..] {
+            out.push(with(&with(b, i, b'9'), j, b'9'));
+        }
+    }
+    out
+}
+
+/// A family of formats and the texts every one of them reads: the samples, their mutations, the
+/// edge texts, and one stamp of each other family.
+struct Family {
+    name: &'static str,
+    formats: Vec<TimeFormat>,
+    texts: Vec<Vec<u8>>,
+}
+
+fn family(
+    name: &'static str,
+    formats: Vec<TimeFormat>,
+    sets: &[&[&str]],
+    edges: BTreeSet<Vec<u8>>,
+) -> Family {
+    let mut texts = edges;
+    for set in sets {
+        for (i, sample) in set.iter().enumerate() {
+            texts.insert(sample.as_bytes().to_vec());
+            texts.extend(mutations(sample));
+            if i < 3 {
+                texts.extend(pairs(sample));
+            }
+        }
+    }
+    for other in [
+        samples::ISO_OFFSET,
+        samples::YMD_HMS,
+        samples::SYSLOG,
+        samples::CLF,
+        samples::HTTP_DATE,
+        samples::EPOCH_S,
+    ] {
+        texts.insert(other[0].as_bytes().to_vec());
+    }
+    texts.extend([Vec::new(), b"x".to_vec(), vec![0xff; 20], vec![b'0'; 40]]);
+    Family {
+        name,
+        formats,
+        texts: texts.into_iter().collect(),
+    }
+}
+
+fn families() -> Vec<Family> {
+    use StrptimeDialect::{Ctime, Jiff, PercentL, PercentN};
+    vec![
+        family(
+            "iso",
+            vec![
+                TimeFormat::Iso(IsoProfile::GROK),
+                TimeFormat::Iso(IsoProfile::JAVA_STRICT),
+                TimeFormat::Iso(IsoProfile::STRICT),
+            ],
+            &[samples::ISO_OFFSET, samples::ISO_Z, samples::SPLUNK_N],
+            ymd_texts(),
+        ),
+        family(
+            "ymd",
+            vec![
+                java("yyyy-MM-dd HH:mm:ss"),
+                java("yyyy-MM-dd'T'HH:mm:ss"),
+                java("yyyy/MM/dd HH:mm:ss"),
+                java("yyyy.MM.dd HH:mm:ss"),
+                java("y-M-d H:m:s"),
+                java("yyyy-MM-dd HH:mm:ss.SSS"),
+                java("yyyy-MM-dd HH:mm:ss,SSS"),
+                java("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"),
+                java_strict("yyyy-MM-dd HH:mm:ss.SSS"),
+                java_strict("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'"),
+                strptime(Jiff, "%Y-%m-%d %H:%M:%S"),
+                strptime(Jiff, "%F %T"),
+                strptime(Jiff, "%FT%T"),
+                strptime(Jiff, "%Y/%m/%d %H:%M:%S"),
+                strptime(Jiff, "%Y-%m-%d %H:%M:%S.%f"),
+                strptime(Jiff, "%Y-%m-%dT%H:%M:%S.%fZ"),
+                strptime(PercentN, "%Y-%m-%dT%H:%M:%S.%3NZ"),
+                strptime(PercentL, "%Y-%m-%d %H:%M:%S,%L"),
+                strptime(Ctime, "%Y-%m-%d %H:%M:%S.%L"),
+                java("yyyy-MM-dd HH:mm:ss z"),
+                java("yyyy-MM-dd kk:mm:ss"),
+                java("yyyy-MM-dd hh:mm:ss"),
+                java("yyyyMMdd HH:mm:ss"),
+                java("yyyy-MM-dd[ HH:mm:ss]"),
+            ],
+            &[samples::YMD_HMS, samples::SPLUNK_N, samples::ISO_Z],
+            ymd_texts(),
+        ),
+        family(
+            "syslog",
+            vec![
+                TimeFormat::Syslog,
+                java("MMM [ ]d HH:mm:ss"),
+                strptime(Jiff, "%b %e %H:%M:%S"),
+            ],
+            &[samples::SYSLOG],
+            syslog_texts(),
+        ),
+        family(
+            "clf",
+            vec![
+                TimeFormat::HttpDate,
+                java("dd/MMM/yyyy:HH:mm:ss Z"),
+                strptime(Jiff, "%d/%b/%Y:%H:%M:%S %z"),
+            ],
+            &[samples::CLF],
+            clf_texts(),
+        ),
+        family(
+            "rfc2822",
+            vec![TimeFormat::Rfc2822, java("EEE, dd MMM yyyy HH:mm:ss 'GMT'")],
+            &[samples::HTTP_DATE],
+            rfc2822_texts(),
+        ),
+    ]
+}
+
+/// A kernel's answer is the general reader's. The one difference: an ISO head holds the date to
+/// its range ahead of a tail it can't read, so text with both faults is `Range`, not `Shape`.
+fn agree(
+    format: &TimeFormat,
+    general: &Result<Stamp, TimeError>,
+    kernel: &Result<Stamp, TimeError>,
+) -> bool {
+    match (general, kernel) {
+        (Ok(a), Ok(b)) => a == b,
+        (Err(a), Err(b)) => {
+            kind(a) == kind(b)
+                || (matches!(format, TimeFormat::Iso(_))
+                    && kind(a) == "Shape"
+                    && kind(b) == "Range")
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn a_kernel_answers_as_the_general_reader_does() {
+    let defaults = defaults();
+    let (mut checked, mut shifted) = (0_usize, 0_usize);
+    let mut differ = Vec::new();
+    for family in families() {
+        for format in &family.formats {
+            for d in &defaults {
+                for text in &family.texts {
+                    let general = probe::without_kernels(|| parse(format, text, d));
+                    let kernel = parse(format, text, d);
+                    checked += 1;
+                    shifted += usize::from(
+                        matches!(format, TimeFormat::Iso(_))
+                            && matches!(&general, Err(e) if kind(e) == "Shape")
+                            && matches!(&kernel, Err(e) if kind(e) == "Range"),
+                    );
+                    if !agree(format, &general, &kernel) && differ.len() < 25 {
+                        differ.push(format!(
+                            "{} {format:?} on {:?}: general {general:?}, kernel {kernel:?}",
+                            family.name,
+                            String::from_utf8_lossy(text)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    println!("{checked} readings compared, {shifted} ISO texts Range where they were Shape");
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    assert!(shifted > 0, "the listed ISO difference is never exercised");
+}
+
+/// A clock of `hour`, `minute` and `second` in each layout the field scanners check, over a
+/// date the layout reads.
+type Clocked = fn(i64, i64, i64) -> String;
+
+/// The layouts whose general reader runs a grok field scanner first, the scanner's name, and
+/// the layout of `hour`, `minute` and `second`. RFC 2822 has no scanner: jiff reads it.
+fn clocked() -> Vec<(&'static str, TimeFormat, Option<&'static str>, Clocked)> {
+    vec![
+        (
+            "syslog",
+            TimeFormat::Syslog,
+            Some("SYSLOGTIMESTAMP"),
+            |h, m, s| format!("Jan  2 {h:02}:{m:02}:{s:02}"),
+        ),
+        ("clf", TimeFormat::HttpDate, Some("HTTPDATE"), |h, m, s| {
+            format!("10/Oct/2000:{h:02}:{m:02}:{s:02} -0700")
+        }),
+        ("rfc 2822", TimeFormat::Rfc2822, None, |h, m, s| {
+            format!("Tue, 10 Oct 2000 {h:02}:{m:02}:{s:02} GMT")
+        }),
+    ]
+}
+
+/// Whether the grok field `name` matches the whole of `text`.
+fn scanned_whole(name: &str, text: &[u8]) -> bool {
+    use crate::sub::field::field::{Scan, field};
+    field(name).is_some_and(|f| matches!((f.scan)(text, 0), Scan::Match(end) if end == text.len()))
+}
+
+/// Every hour, minute and second from 00 to 99, each alone over a valid stamp and together at
+/// their range ends, read by the kernel and by the general reader that runs the field scanner
+/// first. A kernel that took a clock the scanner refuses, or refused one it takes, differs.
+#[test]
+fn a_kernel_reads_every_clock_value_as_the_scanner_and_general_reader_do() {
+    let defaults = [defaults().remove(1), defaults().remove(4)];
+    let ends = [0, 23, 24, 25, 59, 60, 61, 99];
+    for (label, format, scanner, build) in clocked() {
+        let mut clocks: Vec<(i64, i64, i64)> = Vec::new();
+        for v in 0..100 {
+            clocks.extend([(v, 4, 5), (3, v, 5), (3, 4, v)]);
+        }
+        for &h in &ends {
+            for &m in &ends {
+                clocks.extend(ends.iter().map(|&s| (h, m, s)));
+            }
+        }
+        let (mut scanned, mut hits, mut leap) = (0_usize, 0_usize, 0_usize);
+        for &(h, m, s) in &clocks {
+            let text = build(h, m, s);
+            for d in &defaults {
+                let general = probe::without_kernels(|| parse(&format, text.as_bytes(), d));
+                probe::reset();
+                let kernel = parse(&format, text.as_bytes(), d);
+                assert!(
+                    agree(&format, &general, &kernel),
+                    "{label} {text:?}: general {general:?}, kernel {kernel:?}"
+                );
+                if let Some(name) = scanner
+                    && !scanned_whole(name, text.as_bytes())
+                {
+                    assert!(
+                        probe::hits().iter().sum::<u32>() == 0 && kernel.is_err(),
+                        "{label} {text:?}: the scanner refuses it and the kernel read it"
+                    );
+                } else {
+                    scanned += 1;
+                }
+                hits += usize::from(probe::hits().iter().sum::<u32>() > 0);
+                leap += usize::from(s == 60 && h < 24 && m < 60 && kernel.is_ok());
+            }
+        }
+        // Second 60 reads as 59 in the general reader, so it is a stamp, as the kernel gives.
+        assert!(leap > 0, "{label}: no second 60 was read");
+        println!(
+            "{label}: {} stamps, the scanner took {scanned}, the kernel read {hits}, {leap} leap seconds read",
+            clocks.len() * defaults.len()
+        );
+    }
+}
+
+/// The two stamps a review named: second 60 reads as the second 59 in the general reader, and
+/// the kernel gives that stamp.
+#[test]
+fn second_60_reads_as_59_in_the_kernel_and_the_general_reader() {
+    let d = TimeDefaults {
+        year: Some(2026),
+        ..TimeDefaults::default()
+    };
+    for (format, at, as_59) in [
+        (TimeFormat::Syslog, "Jan  2 03:04:60", "Jan  2 03:04:59"),
+        (
+            TimeFormat::HttpDate,
+            "10/Oct/2000:13:55:60 -0700",
+            "10/Oct/2000:13:55:59 -0700",
+        ),
+        (
+            TimeFormat::Rfc2822,
+            "Tue, 10 Oct 2000 13:55:60 GMT",
+            "Tue, 10 Oct 2000 13:55:59 GMT",
+        ),
+    ] {
+        let general = probe::without_kernels(|| parse(&format, at.as_bytes(), &d));
+        let kernel = parse(&format, at.as_bytes(), &d);
+        let want = parse(&format, as_59.as_bytes(), &d).expect(as_59);
+        assert_eq!(general.as_ref().ok(), Some(&want), "{at}: {general:?}");
+        assert_eq!(kernel.as_ref().ok(), Some(&want), "{at}: {kernel:?}");
+    }
+}
+
+/// A zone name, a military letter or an odd offset goes to jiff's reader on the zone's length and
+/// last bytes, and `GMT` and a signed four digits are the ones the kernel is called for.
+#[test]
+fn an_rfc2822_zone_is_screened_before_the_kernel_runs() {
+    let d = TimeDefaults::default();
+    let at = "Wed, 09 Dec 2026 12:00:00";
+    for (zone, fits) in [
+        ("GMT", true),
+        ("+1100", true),
+        ("-0000", true),
+        ("+0199", true),
+        ("EST", false),
+        ("CET", false),
+        ("AEDT", false),
+        ("A", false),
+        ("UT", false),
+        ("gmt", false),
+        ("+11:00", false),
+        ("+110x", false),
+        ("1100", false),
+        ("", false),
+    ] {
+        let text = format!("{at} {zone}");
+        assert_eq!(imf_zone_fits(text.as_bytes()), fits, "{text}");
+        probe::reset();
+        let read = parse(&TimeFormat::Rfc2822, text.as_bytes(), &d);
+        let general = probe::without_kernels(|| parse(&TimeFormat::Rfc2822, text.as_bytes(), &d));
+        assert!(
+            agree(&TimeFormat::Rfc2822, &general, &read),
+            "{text}: {general:?} {read:?}"
+        );
+        if !fits {
+            assert_eq!(probe::hits(), [0; 6], "{text} took a kernel");
+        }
+    }
+}
+
+/// The kernel a format reads by.
+fn kernel_of(format: &TimeFormat) -> Option<Kernel> {
+    match format {
+        TimeFormat::Java(pattern) => pattern.kernel(),
+        TimeFormat::Strptime(format) => format.kernel(),
+        TimeFormat::HttpDate => Some(Kernel::Clf26),
+        TimeFormat::Syslog => Some(Kernel::Syslog15),
+        TimeFormat::Rfc2822 => Some(Kernel::Rfc2822Fixed),
+        _ => None,
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "one table, a row a format")]
+fn a_format_takes_the_kernel_its_whole_reading_matches() {
+    use StrptimeDialect::{Ctime, Jiff, PercentL, PercentN};
+    #[allow(clippy::unnecessary_wraps, reason = "a row holds an optional kernel")]
+    const fn ymd(date: u8, split: u8) -> Option<Kernel> {
+        Some(Kernel::YmdHms { date, split })
+    }
+    #[allow(clippy::unnecessary_wraps, reason = "a row holds an optional kernel")]
+    const fn fraction(split: u8, mark: u8, digits: Digits, tail: Tail) -> Option<Kernel> {
+        Some(Kernel::YmdHmsFraction {
+            date: b'-',
+            split,
+            mark,
+            digits,
+            tail,
+        })
+    }
+    let rows: Vec<(TimeFormat, Option<Kernel>)> = vec![
+        // The layouts a kernel reads.
+        (java("yyyy-MM-dd HH:mm:ss"), ymd(b'-', b' ')),
+        (java("yyyy-MM-dd'T'HH:mm:ss"), ymd(b'-', b'T')),
+        (java("yyyy/MM/dd HH:mm:ss"), ymd(b'/', b' ')),
+        (java("yyyy.MM.dd HH:mm:ss"), ymd(b'.', b' ')),
+        (java("y-M-d H:m:s"), ymd(b'-', b' ')),
+        (
+            java("yyyy-MM-dd HH:mm:ss.SSS"),
+            fraction(b' ', b'.', Digits::Any, Tail::End),
+        ),
+        (
+            java("yyyy-MM-dd HH:mm:ss,SSS"),
+            fraction(b' ', b',', Digits::Any, Tail::End),
+        ),
+        (
+            java("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"),
+            fraction(b'T', b'.', Digits::Any, Tail::Zulu),
+        ),
+        (
+            java_strict("yyyy-MM-dd HH:mm:ss.SSS"),
+            fraction(b' ', b'.', Digits::Exact(3), Tail::End),
+        ),
+        (strptime(Jiff, "%Y-%m-%d %H:%M:%S"), ymd(b'-', b' ')),
+        (strptime(Jiff, "%F %T"), ymd(b'-', b' ')),
+        (strptime(Jiff, "%FT%T"), ymd(b'-', b'T')),
+        (
+            strptime(Jiff, "%Y-%m-%d %H:%M:%S.%f"),
+            fraction(b' ', b'.', Digits::Any, Tail::End),
+        ),
+        (
+            strptime(PercentN, "%Y-%m-%dT%H:%M:%S.%3NZ"),
+            fraction(b'T', b'.', Digits::Any, Tail::Zulu),
+        ),
+        (
+            strptime(PercentL, "%Y-%m-%d %H:%M:%S,%L"),
+            fraction(b' ', b',', Digits::Any, Tail::End),
+        ),
+        (
+            strptime(Ctime, "%Y-%m-%d %H:%M:%S.%L"),
+            fraction(b' ', b'.', Digits::Any, Tail::End),
+        ),
+        (TimeFormat::HttpDate, Some(Kernel::Clf26)),
+        (TimeFormat::Syslog, Some(Kernel::Syslog15)),
+        (TimeFormat::Rfc2822, Some(Kernel::Rfc2822Fixed)),
+        // A reading that isn't the whole layout: fields missing or repeated.
+        (java("yyyy-MM-dd HH:mm"), None),
+        (java("yyyy-MM-dd"), None),
+        (java("HH:mm:ss"), None),
+        (java("yyyy-MM-dd HH:mm:ss yyyy"), None),
+        (java("yyyy-MM-dd HH:mm:ss HH"), None),
+        (java("yyyy-MM-dd HH:mm:ss.SSS "), None),
+        (java("yyyy-MM-dd'T'HH:mm:ss'Z'"), None),
+        // Digit literals and fields with no separator, where a greedy read stops elsewhere.
+        (java("yyyyMMdd HH:mm:ss"), None),
+        (java("yyyy-MM-ddHH:mm:ss"), None),
+        (java("yyyy-MM-dd'0'HH:mm:ss"), None),
+        (java("yyyy-MM-dd HHmmss"), None),
+        // Literal white space beside a field, and two marks that differ.
+        (java("yyyy-MM-dd  HH:mm:ss"), None),
+        (java("yyyy-MM/dd HH:mm:ss"), None),
+        // Letters that read another way: k, h, a, E, week years, two-digit years, zones, sections.
+        (java("yyyy-MM-dd kk:mm:ss"), None),
+        (java("yyyy-MM-dd hh:mm:ss"), None),
+        (java("yyyy-MM-dd hh:mm:ss a"), None),
+        (java("EEE yyyy-MM-dd HH:mm:ss"), None),
+        (java("YYYY-MM-dd HH:mm:ss"), None),
+        (java("yy-MM-dd HH:mm:ss"), None),
+        (java("yyyy-MM-dd HH:mm:ss z"), None),
+        (java("yyyy-MM-dd HH:mm:ss.SSSXXX"), None),
+        (java("yyyy-MM-dd[ HH:mm:ss]"), None),
+        (java("dd/MMM/yyyy:HH:mm:ss Z"), None),
+        (java("EEE, dd MMM yyyy HH:mm:ss 'GMT'"), None),
+        (strptime(Jiff, "%Y-%m-%d %H:%M"), None),
+        (strptime(Jiff, "%Y-%m-%d%H:%M:%S"), None),
+        (strptime(Jiff, "%Y-%m-%d %H:%M:%S %z"), None),
+        (strptime(Jiff, "%Y-%m-%d %H:%M:%S%.f"), None),
+        (strptime(Jiff, "%y-%m-%d %H:%M:%S"), None),
+        (strptime(Jiff, "%Y-%m-%d %I:%M:%S"), None),
+        (strptime(Jiff, "%Y-%m-%d %-H:%M:%S"), None),
+        (strptime(Jiff, "%Y-%m-%d %H:%M:%S %Y"), None),
+        (strptime(Jiff, "%s"), None),
+        (TimeFormat::Iso(IsoProfile::GROK), None),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter(|(format, want)| kernel_of(format) != *want)
+        .map(|(format, want)| format!("{format:?}: took {:?}, want {want:?}", kernel_of(format)))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One covered layout: a format, a pattern for the stamps in that layout, and the kernel that
+/// takes them.
+struct Covered {
+    label: &'static str,
+    format: TimeFormat,
+    layout: &'static str,
+    id: Id,
+    seeds: &'static [&'static str],
+}
+
+const ISO_LAYOUT: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?";
+const YMD_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}";
+const YMD_T: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}";
+const FRACTION_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,9}";
+const FRACTION_Z: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z";
+const SYSLOG_LAYOUT: &str =
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2}";
+const CLF_LAYOUT: &str = r"[0-9]{2}/[A-Z][a-z]{2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}";
+const RFC_LAYOUT: &str = r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} (?:GMT|[+-][0-9]{4})";
+
+#[allow(clippy::too_many_lines, reason = "one table, a row a covered layout")]
+fn covered() -> Vec<Covered> {
+    use StrptimeDialect::{Jiff, PercentN};
+    let iso: &'static [&'static str] = [samples::ISO_OFFSET, samples::ISO_Z].concat().leak();
+    let case = |label, format, layout, id, seeds| Covered {
+        label,
+        format,
+        layout,
+        id,
+        seeds,
+    };
+    vec![
+        case(
+            "iso grok",
+            TimeFormat::Iso(IsoProfile::GROK),
+            ISO_LAYOUT,
+            Id::IsoHead,
+            iso,
+        ),
+        case(
+            "iso java strict",
+            TimeFormat::Iso(IsoProfile::JAVA_STRICT),
+            ISO_LAYOUT,
+            Id::IsoHead,
+            iso,
+        ),
+        case(
+            "iso strict",
+            TimeFormat::Iso(IsoProfile::STRICT),
+            ISO_LAYOUT,
+            Id::IsoHead,
+            iso,
+        ),
+        case(
+            "java ymd",
+            java("yyyy-MM-dd HH:mm:ss"),
+            YMD_SPACE,
+            Id::YmdHms,
+            samples::YMD_HMS,
+        ),
+        case(
+            "java ymd T",
+            java("yyyy-MM-dd'T'HH:mm:ss"),
+            YMD_T,
+            Id::YmdHms,
+            &[],
+        ),
+        case(
+            "jiff ymd",
+            strptime(Jiff, "%Y-%m-%d %H:%M:%S"),
+            YMD_SPACE,
+            Id::YmdHms,
+            samples::YMD_HMS,
+        ),
+        case(
+            "jiff ymd T",
+            strptime(Jiff, "%FT%T"),
+            YMD_T,
+            Id::YmdHms,
+            &[],
+        ),
+        case(
+            "java fraction",
+            java("yyyy-MM-dd HH:mm:ss.SSS"),
+            FRACTION_SPACE,
+            Id::YmdHmsFraction,
+            &["2023-05-24 13:09:53.477", "2024-01-15 14:30:03.000000000"],
+        ),
+        case(
+            "java fraction Z",
+            java_strict("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"),
+            FRACTION_Z,
+            Id::YmdHmsFraction,
+            samples::SPLUNK_N,
+        ),
+        case(
+            "percent n",
+            strptime(PercentN, "%Y-%m-%dT%H:%M:%S.%3NZ"),
+            FRACTION_Z,
+            Id::YmdHmsFraction,
+            samples::SPLUNK_N,
+        ),
+        case(
+            "syslog",
+            TimeFormat::Syslog,
+            SYSLOG_LAYOUT,
+            Id::Syslog15,
+            samples::SYSLOG,
+        ),
+        case(
+            "clf",
+            TimeFormat::HttpDate,
+            CLF_LAYOUT,
+            Id::Clf26,
+            samples::CLF,
+        ),
+        case(
+            "rfc 2822",
+            TimeFormat::Rfc2822,
+            RFC_LAYOUT,
+            Id::Rfc2822Fixed,
+            samples::HTTP_DATE,
+        ),
+    ]
+}
+
+/// The stamps the real-world corpus holds in each case's layout.
+fn harvest(cases: &[Covered]) -> Vec<BTreeSet<String>> {
+    use crate::sub::field::shared_tests::corpus::for_each_record_of;
+    let layouts: Vec<regex::Regex> = cases
+        .iter()
+        .map(|c| regex::Regex::new(c.layout).unwrap())
+        .collect();
+    let mut found = vec![BTreeSet::new(); cases.len()];
+    for_each_record_of(
+        &[
+            "time",
+            "access",
+            "syslog",
+            "w3c",
+            "cri",
+            "cef",
+            "cloud-alb",
+            "cloud-s3",
+            "cloud-vpc",
+        ],
+        |r| {
+            let Ok(line) = std::str::from_utf8(r.bytes) else {
+                return;
+            };
+            for (layout, set) in layouts.iter().zip(&mut found) {
+                set.extend(
+                    layout
+                        .find_iter(line)
+                        .take(8)
+                        .map(|m| m.as_str().to_owned()),
+                );
+            }
+        },
+    );
+    found
+}
+
+#[test]
+fn every_covered_corpus_stamp_takes_its_kernels_hit() {
+    let cases = covered();
+    let found = harvest(&cases);
+    let d = TimeDefaults {
+        year: Some(2026),
+        ..TimeDefaults::default()
+    };
+    for (case, corpus) in cases.iter().zip(found) {
+        let texts: BTreeSet<&str> = case
+            .seeds
+            .iter()
+            .copied()
+            .chain(corpus.iter().map(String::as_str))
+            .collect();
+        let (mut hit, mut read) = (0_usize, 0_usize);
+        for text in texts {
+            let general = probe::without_kernels(|| parse(&case.format, text.as_bytes(), &d));
+            if general.is_err() {
+                continue;
+            }
+            read += 1;
+            probe::reset();
+            let kernel = parse(&case.format, text.as_bytes(), &d);
+            assert_eq!(kernel.ok(), general.ok(), "{} on {text}", case.label);
+            let hits = probe::hits();
+            assert!(
+                hits[case.id as usize] == 1 && hits.iter().sum::<u32>() == 1,
+                "{} on {text}: hits {hits:?}, want one {:?}",
+                case.label,
+                case.id
+            );
+            hit += 1;
+        }
+        println!(
+            "{}: {hit} of {read} corpus stamps took {:?}",
+            case.label, case.id
+        );
+        assert!(read >= 3, "{} read {read} stamps", case.label);
+    }
+}

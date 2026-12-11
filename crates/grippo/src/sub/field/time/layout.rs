@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use super::kernel::Kernel;
+
 /// A strptime format in jiff's dialect, from [`TimeFormat::strptime`], which
 /// checks each directive once. It holds the text it reads by.
 ///
@@ -24,6 +26,7 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StrptimeFormat {
     text: Box<str>,
+    kernel: Option<Kernel>,
 }
 
 /// A strftime format in jiff's dialect, from [`RenderFormat::strftime`],
@@ -38,8 +41,14 @@ pub struct StrftimeFormat {
 impl StrptimeFormat {
     pub(super) fn new(text: String) -> Self {
         Self {
+            kernel: Kernel::for_strptime(&text),
             text: text.into_boxed_str(),
         }
+    }
+
+    /// The fixed layout the format reads as, where it is one.
+    pub(super) const fn kernel(&self) -> Option<Kernel> {
+        self.kernel
     }
 
     /// The format in jiff's dialect, after any translation from another.

@@ -159,6 +159,10 @@ pub enum FramingConfig {
     /// entry a record, with its `resource` and `scope` as context.
     #[cfg(feature = "format-ndjson")]
     OtlpJson,
+    /// Each input whose first key is `resourceLogs` is framed as `otlp_json`,
+    /// and any other input is one record, as it came.
+    #[cfg(feature = "format-ndjson")]
+    Auto,
     /// Each input is an OTLP logs export in protobuf, and each log record a
     /// record of its own protobuf bytes, with its `resource` and `scope` as
     /// context. `format::protobuf::Protobuf::otlp` reads them.
@@ -455,6 +459,12 @@ impl FramingPlan {
             FramingConfig::JsonArray => json_array(input, max, out)?,
             #[cfg(feature = "format-ndjson")]
             FramingConfig::OtlpJson => otlp_json(input, max, self.max_groups.get(), out)?,
+            #[cfg(feature = "format-ndjson")]
+            FramingConfig::Auto if opens_otlp_json(input) => {
+                otlp_json(input, max, self.max_groups.get(), out)?;
+            }
+            #[cfg(feature = "format-ndjson")]
+            FramingConfig::Auto => out.push(Frame::new(input)),
             #[cfg(feature = "format-otlp")]
             FramingConfig::OtlpProtobuf => {
                 otlp_protobuf::frame(input, max, self.max_groups.get(), out)?;
@@ -949,6 +959,15 @@ mod otlp {
         #[serde(rename = "logRecords", borrow, default)]
         pub log_records: Capped<Raw<'a>, true>,
     }
+}
+
+/// Whether `input` opens as an OTLP/JSON logs export, `{` then the key
+/// `resourceLogs`, its only key in every exporter's output.
+#[cfg(feature = "format-ndjson")]
+fn opens_otlp_json(input: &[u8]) -> bool {
+    let rest = input.trim_ascii_start();
+    rest.strip_prefix(b"{")
+        .is_some_and(|rest| rest.trim_ascii_start().starts_with(br#""resourceLogs""#))
 }
 
 #[cfg(feature = "format-ndjson")]
@@ -1508,6 +1527,57 @@ mod tests {
             );
             assert_eq!(matches!(out[0].bytes, Cow::Owned(_)), copied, "{given}");
         }
+    }
+
+    /// `auto` frames an export as `otlp_json` does and passes any other input
+    /// through as one record, a malformed export still an error.
+    #[cfg(feature = "format-ndjson")]
+    #[test]
+    fn auto_framing_splits_an_otlp_export_and_passes_anything_else_through() {
+        let export = r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"a"}},{"body":{"stringValue":"b"}}]}]}]}"#;
+        let auto = plan(FramingConfig::Auto);
+        let frame = |input: &str| {
+            let mut out = Vec::new();
+            auto.frame(
+                input.as_bytes(),
+                &mut FrameState::default(),
+                Instant::now(),
+                &mut out,
+            )
+            .map(|()| {
+                out.iter()
+                    .map(|f| String::from_utf8_lossy(&f.bytes).into_owned())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let split = vec![
+            r#"{"body":{"stringValue":"a"}}"#.to_owned(),
+            r#"{"body":{"stringValue":"b"}}"#.to_owned(),
+        ];
+        let spaced = format!(" \n{{ \t{}", &export[1..]);
+        for (input, want) in [
+            (export, split.clone()),
+            (spaced.as_str(), split),
+            (r#"{"a":1}"#, vec![r#"{"a":1}"#.to_owned()]),
+            (
+                r#"{"resourceLogsX":[]}"#,
+                vec![r#"{"resourceLogsX":[]}"#.to_owned()],
+            ),
+            (
+                r#"{"x":1,"resourceLogs":[]}"#,
+                vec![r#"{"x":1,"resourceLogs":[]}"#.to_owned()],
+            ),
+            (
+                "<134>Oct 30 16:05:54 fw01 up",
+                vec!["<134>Oct 30 16:05:54 fw01 up".to_owned()],
+            ),
+        ] {
+            assert_eq!(frame(input).unwrap(), want, "{input}");
+        }
+        assert!(matches!(
+            frame(r#"{"resourceLogs":[1,"#),
+            Err(FrameError::Malformed { .. })
+        ));
     }
 
     #[test]
