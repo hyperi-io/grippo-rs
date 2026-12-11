@@ -283,7 +283,7 @@ pub mod scrub {
     #[cfg(all(feature = "record", feature = "xml"))]
     pub use crate::sub::scrub::scrub::XmlBytes;
     pub use crate::sub::scrub::scrub::{
-        AllowMarker, AllowlistConfig, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
+        AllowMarker, AllowlistConfig, BUNDLED, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
         HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES,
         PiiConfig, PolicyBuilder, Redaction, Report, RuleConfig, RuleId, RuleList, RuleSpec, Scrub,
         ScrubError, ScrubRules, ScrubRulesBuilder, ScrubScratch, Scrubber, SkipReason, SkipTarget,

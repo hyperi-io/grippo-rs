@@ -44,7 +44,7 @@ use crate::sub::kernel::kernel::pool::Guard;
 use regex_automata::util::captures::Captures;
 use thiserror::Error;
 
-pub use config::{AllowlistConfig, GITLEAKS, PiiConfig, RuleConfig, RuleSpec};
+pub use config::{AllowlistConfig, BUNDLED, GITLEAKS, PiiConfig, RuleConfig, RuleSpec};
 pub use logfp::{LogFp, UnknownLogFp};
 pub use policy::PolicyBuilder;
 pub use record::JsonBytes;
@@ -1626,13 +1626,14 @@ impl Scrubber {
         ScrubRules::new(config)?.policy().build()
     }
 
-    /// The default policy over the gitleaks v8.30.1 default rules.
+    /// The default policy over the [`BUNDLED`] rules: gitleaks v8.30.1's
+    /// default rules, then grippo's own.
     ///
     /// # Errors
     ///
     /// As [`Scrubber::new`].
-    pub fn gitleaks() -> Result<Self, ScrubError> {
-        Self::new(&RuleConfig::from_toml(GITLEAKS)?)
+    pub fn bundled() -> Result<Self, ScrubError> {
+        Self::new(&RuleConfig::bundled()?)
     }
 
     /// The compiled rules behind this policy, to build a sibling policy over

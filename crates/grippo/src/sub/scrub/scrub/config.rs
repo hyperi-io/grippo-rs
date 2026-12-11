@@ -125,6 +125,17 @@ pub struct AllowlistConfig {
 /// under a name for one is [`super::LogFp::Digest`].
 pub const GITLEAKS: &str = include_str!("gitleaks.toml");
 
+/// The bundled rule config: [`GITLEAKS`], then grippo's own rules.
+///
+/// Each of grippo's cites the issuer's description of its format, and its id
+/// starts `grippo-`. They find a private key cut before its END line, GitHub's
+/// 2026 installation token and Slack's rotated tokens.
+pub const BUNDLED: &str = concat!(
+    include_str!("gitleaks.toml"),
+    "\n",
+    include_str!("grippo.toml")
+);
+
 impl RuleConfig {
     /// Read a config.
     ///
@@ -139,5 +150,22 @@ impl RuleConfig {
             }
         }
         Ok(config)
+    }
+
+    /// The [`BUNDLED`] config, to build rules with options of your own.
+    ///
+    /// ```
+    /// use grippo::scrub::{RuleConfig, ScrubRules};
+    ///
+    /// let rules = ScrubRules::builder().build(&RuleConfig::bundled()?)?;
+    /// let scrubber = rules.policy().build()?;
+    /// # Ok::<(), grippo::scrub::ScrubError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`RuleConfig::from_toml`].
+    pub fn bundled() -> Result<Self, ScrubError> {
+        Self::from_toml(BUNDLED)
     }
 }

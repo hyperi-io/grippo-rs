@@ -232,7 +232,7 @@ fn plan(chain: &str, line: &[u8], layers: usize) -> ParsePlan {
 }
 
 fn scrubber(text: &str, redacts: bool) -> Scrubber {
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let redacted = scrubber
         .scrub_text_with(
             text.as_bytes(),
