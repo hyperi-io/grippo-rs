@@ -1,5 +1,5 @@
-corpus	t1@7035163efb6ad81697166117dcd75010899d303cd7f9679d350415e237e9d9ba
-table	7cc2915455bf9d4a
+corpus	t1@e05ae9cd1719319508b51930990707807d3f9d88174657e77dc919cdc9ed2351
+table	c0f7c3afd54ec711
 check	label	taken	total
 field.BASE10NUM	addr4	0	2929
 field.BASE10NUM	addr6	0	42

@@ -86,7 +86,7 @@ Most lines hold nothing to mask, so each layer rules a value out before its real
 
 - The walk reads raw JSON once, checking it as it goes.
 - A value runs the keyword pass only when it holds the first three bytes of some keyword, looked up a byte pair at a time in a table.
-- The text layer reads a value only when it holds `:`, `=`, `?` or `&`, a `b` or `v` with room after it for a bearer token or a refused header, or a `-` that opens a command-line flag. A key there, and a field name with no parent, is spelled only when its letters and digits hold a term's first three.
+- The text layer reads a value only when it holds `:`, `=`, `?` or `&`, a `b` or `v` with room after it for a bearer token or a refused header, or a `-` or PowerShell dash that opens a command-line flag. A key there, and a field name with no parent, is spelled only when its letters and digits hold a term's first three.
 - A PII check runs its pattern only on a value with as many digits and bytes as its shortest match, and the email check only on one with an `@` or `%`.
 
 What's left on a clean line is the walk, each value's bookkeeping and the keyword table, which reads every byte of every value.
@@ -487,6 +487,16 @@ regex = '''(?i)(?:\b|\d|\\[nrt])net(?:\.exe)?\\?"?[ \t]+use\b[^\r\n]*?[ \t](?:\\
 keywords = ["net"]
 ```
 
+`windows-net-user-password` masks the password `net user` (or `net1 user`) takes after the user name, in double or single quotes or bare, in a command line, a script block or a JSON string holding either. Switches such as `/add` may come before the name. A switch, `*`, `&&`, a redirect such as `2>nul` or the next line is no password, so `net user bob /active:yes` and `net user bob *` are left, though `*secret` masks. A number of two digits or more before `>`, as in `1234>out.txt`, is masked, because one digit there is the handle `>` redirects. A `;`, as PowerShell reads it, and in a JSON string an escaped line break or quote end the name and the password, so `{"c":"net user bob p4ss\nnext"}` keeps `\nnext` and `net user bob a;net user carol b` masks `a` and `b`. A password holding a `;` or a raw `\n`, `\r` or `\t` masks only to it. It reads `net user` in prose too, so a comment such as `net user since the password ...` masks `the`.
+
+```toml
+[[rules]]
+id = "windows-net-user-password"
+description = "The password net user takes after the user name"
+regex = '''(?i)(?:\b|\d|\\[nrt])net1?(?:\.exe)?\\?"?[ \t]+user(?:[ \t]+/(?:[^\s";\\]|\\[^\s"nrt])+)*[ \t]+(?:\\?"[^"\r\n]+"|'(?:[^'\r\n]|'')+'|(?:[^\s"/*&|<>;\\]|\\[^\s"nrt])(?:[^\s"&|<>;\\]|\\[^\s"nrt])*)[ \t]+(?:(\\?"[^"\r\n]+"|'(?:[^'\r\n]|'')+'|\*(?:[^\s"&|<>;\\]|\\[^\s"nrt])+|[0-9]+\*(?:[^\s"&|<>;\\]|\\[^\s"nrt])*|(?:\\[^\s"nrt]|[0-9]*(?:[^\s"/*\\&|<>;0-9]|\\[^\s"nrt]))(?:[^\s"&|<>;\\]|\\[^\s"nrt])*)|([0-9]+)(?:[\s"&|<;]|\\[nrt"]|$)|([0-9]{2,})>)'''
+keywords = ["net"]
+```
+
 ## Where a text value ends
 
 - A value ends where its pair does: at a `,` or `;` before the next key, so `Server=db;Password=x;Database=app` keeps `;Database=app`, at a `)` or `]` closing what the pair sits in, and at the `"` closing a string the pair sits in, so `{"env":"PGPASSWORD=x","n":1}` stays JSON. A `,` or `;` with no key after it carries the value on.
@@ -521,7 +531,7 @@ keywords = ["net"]
 - After `X-Auth`, `Proxy-Authentication`, `Proxy Authentication`, `auth.header` or a name holding `authorization` or `authorisation`, with `:` or `=`, the value is a scheme and its credentials. A bare `auth:` masks one word, as it so often names a method or an outcome.
 - After any other `key:`, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz`, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
 - After a key holding an `auth` word and no other credential word, an outcome word (`SUCCEEDED`, `FAILED`, `denied`, `ok` and the like) stays, so `Authentication: FAILED` is left and `auth_password=FAILED` is masked.
-- `--password x` and `-api-key x` mask the next shell word, unless it is another flag: quoted and bare pieces with no blank between them are one word, so `--password "a""b"` and `--password a"b"` mask whole. Outside any string a `\"` followed by a letter or digit is a shell's escaped quote, so `--password a\"b` masks whole, and a `\"` followed by punctuation still ends the value, as an escaped-JSON string's close does. After `--authorization` or a scheme the credentials are masked too. Any other flag's argument is read as text, so `--cmd "--password x"` masks. `--password=` ending a line or JSON string stays.
+- `--password x` and `-api-key x` mask the next shell word, unless it is another flag, and so does `–Password x` with PowerShell's en dash, em dash or horizontal bar (U+2013, U+2014, U+2015): quoted and bare pieces with no blank between them are one word, so `--password "a""b"` and `--password a"b"` mask whole. Outside any string a `\"` followed by a letter or digit is a shell's escaped quote, so `--password a\"b` masks whole, and a `\"` followed by punctuation still ends the value, as an escaped-JSON string's close does. After `--authorization` or a scheme the credentials are masked too. Any other flag's argument is read as text, so `--cmd "--password x"` masks. `--password=` ending a line or JSON string stays.
 - A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. Inside `\"`, `\\\"` is part of the value.
 - A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word is a credential, `password_confirmation`, `user_pw_new` and `AuthorizationHeader` included, unless a later word says it is about the credential, as `PasswordLastSet`, `password_min_length` and `authorization_status` do. `authorized` holds no such word.
 - In plain text the layer reads no XML element, SQL `IDENTIFIED BY` or name/value object: `<password>x</password>`, `ALTER USER bob IDENTIFIED BY 'x'` and `{"name":"password","value":"x"}` pass through. The XML and JSON layers cover structured input.
