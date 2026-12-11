@@ -27,7 +27,8 @@ use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
 use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
-    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, today, year_for,
+    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, scope, today,
+    year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
@@ -217,8 +218,10 @@ impl JavaPattern {
         while let Some(op) = self.ops.get(i) {
             match op {
                 Op::Section { end, facts } => {
-                    if let Ok(ts) = self.walk(input, d, i + 1, path, seen.with(*facts)) {
-                        return Ok(ts);
+                    match self.walk(input, d, i + 1, path, seen.with(*facts)) {
+                        Ok(ts) => return Ok(ts),
+                        Err(e) if e.is_context() => return Err(e),
+                        Err(_) => {}
                     }
                     i = *end;
                 }
@@ -250,10 +253,12 @@ impl JavaPattern {
                     if inner.has(split.letter) {
                         taken[1] = None;
                     }
-                    if taken.iter().any(Option::is_some)
-                        && let Ok(ts) = self.walk_split(split, input, d, i + 1, taken, inner)
-                    {
-                        return Ok(ts);
+                    if taken.iter().any(Option::is_some) {
+                        match self.walk_split(split, input, d, i + 1, taken, inner) {
+                            Ok(ts) => return Ok(ts),
+                            Err(e) if e.is_context() => return Err(e),
+                            Err(_) => {}
+                        }
                     }
                     i = *end;
                 }
@@ -800,6 +805,13 @@ fn civil(
             if let Some(month) = tm.month() {
                 tm.set_year(Some(year_for(d, zone, month, tm.day().unwrap_or(1))?))
                     .map_err(TimeError::read)?;
+            } else if let Some(date) = scope().date
+                && tm.day().is_none()
+                && tm.day_of_year().is_none()
+            {
+                tm.set_year(Some(date.year())).map_err(TimeError::read)?;
+                tm.set_month(Some(date.month())).map_err(TimeError::read)?;
+                tm.set_day(Some(date.day())).map_err(TimeError::read)?;
             } else {
                 tm.set_year(Some(this_year(d, zone)?))
                     .map_err(TimeError::read)?;

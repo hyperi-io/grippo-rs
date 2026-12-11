@@ -148,6 +148,11 @@ pub enum ZoneError {
     /// The text names no zone, or is longer than 64 bytes.
     #[error("unknown time zone")]
     Unknown,
+    /// [`ZoneFallback::System`] on a host with no system zone to read, or on wasm32.
+    ///
+    /// [`ZoneFallback::System`]: super::ZoneFallback::System
+    #[error("no system time zone")]
+    NoSystemZone,
     /// An abbreviation that more than one zone uses at different offsets, such as
     /// `IST`. An alias settles it.
     #[error("{name} is ambiguous: {}", .meanings.join(", "))]

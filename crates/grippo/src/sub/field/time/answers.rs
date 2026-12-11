@@ -415,6 +415,7 @@ pub(super) const fn kind(e: &TimeError) -> &'static str {
         TimeError::Never => "Never",
         TimeError::UnitNeeded => "UnitNeeded",
         TimeError::Dst(_) => "Dst",
+        TimeError::Zone(_) => "Zone",
     }
 }
 

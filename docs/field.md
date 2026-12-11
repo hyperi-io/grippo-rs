@@ -122,7 +122,7 @@ Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. Th
 
 Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822`, `Strptime` and a Java zone id. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
 
-`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. With none read, the error is the last format's.
+`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d` and reads as `%d/%m`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject`, and `TimeError::NoYear`. With none read, the error is the last format's.
 
 `time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under a date pattern is refused. A bool, a null, a list or a map is `TimeError::Shape`.
 
@@ -133,9 +133,9 @@ Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where j
 - `zone(text)` reads a setting or a record field as `ZoneId.of` does: an alias, `Z`, `UTC`, `GMT`, `UT` or an offset (`+h`, `+hh`, `+hhmm`, `+hh:mm`, `+hhmmss`, `+hh:mm:ss`, up to 18:00, after an optional `UTC`, `GMT` or `UT`), a tz database id or link such as `CET`, `EST` or `US/Eastern`, then a POSIX TZ string. `CET` is the zone with its daylight saving. `EDT`, `PST` and `AEST` fail.
 - `abbreviation(text)` reads zone text inside a stamp: an alias, then the abbreviation table as a fixed offset, then the same `Z`, offset and id forms. `CET` is +01:00 and `EDT` is -04:00. `EST`, `EDT`, `CST`, `CDT`, `MST`, `MDT`, `PST` and `PDT` keep the US offsets RFC 5322 gives them. `IST` and `AST` are `ZoneError::Ambiguous`, naming India, Israel and Ireland, and Atlantic and Arabia.
 - `alias(name, zone)` wins over every built-in name in both lookups, whatever its ASCII case. `PST` as `America/Los_Angeles` is one.
-- Ids come from jiff's tz database, the host's with `time-tz`, and match exactly, as Java reads them, so `cet` is unknown. Text over 64 bytes is `ZoneError::Unknown`.
+- Ids come from the tz database jiff bundles with `time-tz`, so every host reads them the same, and match exactly, as Java reads them, so `cet` is unknown. Text over 64 bytes is `ZoneError::Unknown`.
 
-`Rfc2822` reads a name of three or more letters through `abbreviation`. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Syntax`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
+`Rfc2822` reads a name of three or more letters through `abbreviation`. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Zone`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
 
 ### The offset the text named
 
@@ -148,10 +148,19 @@ A `Stamp` holds the instant and the offset the text gave. That tells zoned text 
 Three more fields say how the zone placed it:
 
 - `effective` is the offset in force at the instant whichever zone placed it, so `render` in `TimeZone::fixed(stamp.effective)` writes the local time the stamp was read as.
-- `from` is `ZoneFrom::Text` where the text named an offset or a zone, `ZoneFrom::Format` where the format fixes UTC (an epoch count, a TAI64N label, a FILETIME), and `ZoneFrom::Reader` where `TimeDefaults::zone` placed it.
+- `from` is `ZoneFrom::Text` where the text named an offset or a zone, `ZoneFrom::Format` where the format fixes UTC (an epoch count, a TAI64N label, a FILETIME), and `ZoneFrom::Reader` where `TimeDefaults::zone` placed it. Under a `TimeReader` it is `Record`, `Batch`, `Reader` or `Fallback`, whichever zone placed it.
 - `resolution` is `Resolution::Unique` except for a local time in a daylight saving change. A time the clock showed twice is `Fold` and reads as the earlier instant. A time the clock skipped is `Gap` and reads as java.time reads it, with the clock run on: `2026-10-04 02:30` in Sydney is 03:30 AEDT.
 
 `stamp.zone_or(&zone)` is the text's own offset as a fixed zone, or `zone` for a stamp with none, so `render` in it writes `2026-11-30T10:00:00+10:00` back with its `+10:00`. See [Instants to text](#instants-to-text).
+
+### Reading under a zone chain
+
+`time::TimeReader::new(formats, options)` holds a list of formats and a `ReadOptions` once, and is `Send + Sync`. A stamp whose text names no zone takes the record's, else the batch's, else the reader's `ReadOptions::zone`, else `ZoneFallback`: `Utc`, or `System` for the host's zone, read once by `new`. Epoch counts, TAI64N labels and FILETIMEs are UTC and skip the chain.
+
+- `read(bytes, &record)` and `read_value(&value, &record)` read one record. `RecordContext::zone` is the text of a zone field, read through `ReadOptions::names` and only where the stamp's text names none. Empty is unset. Text that names no zone is `TimeError::Zone`, and never a step down the chain.
+- `batch(&BatchContext)` gives a `BatchReader` for one batch on one worker, which keeps the last 16 record zones. `BatchContext` and `RecordContext` carry a `year` and a `date`. A time of day with no date takes the record's date, then the batch's. With neither, a Java pattern reads 1 January and strptime fails.
+- `ReadOptions::dst` is the `DstRule` for a local time in a gap or fold. `now` and `year_rule` give a year-less stamp its year in the zone that places it, and a batch's `now` wins.
+- A `ReadOptions::names` alias settles an ambiguous name such as `IST` for a record zone and an `Rfc2822` stamp.
 
 ### Epoch units by size
 

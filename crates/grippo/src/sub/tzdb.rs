@@ -28,27 +28,58 @@ pub(crate) fn zone(name: &str) -> Result<TimeZone, jiff::Error> {
     BUNDLED.get(name)
 }
 
-/// The zones a thread read last, so a record stream that cycles through a few zone names
-/// finds each by comparing bytes, where jiff's own lookup takes a lock and hashes.
-const RECENT_SLOTS: usize = 16;
-
-struct Recent {
-    /// Zones under the spelling the database gives them.
-    slots: [Option<(Box<str>, TimeZone)>; RECENT_SLOTS],
-    /// The slot the last lookup found, tried first.
+/// The zones a stream of records read last, so one that cycles through a few zone names finds
+/// each by comparing bytes, where a lookup by name takes a lock and hashes. A scan beats a hash
+/// at this size, and the last hit is tried first.
+#[derive(Debug)]
+pub(crate) struct RecentZones {
+    slots: [Option<(Box<[u8]>, TimeZone)>; Self::SLOTS],
+    /// The slot the last lookup found.
     last: usize,
     /// The slot a miss fills next.
     next: usize,
 }
 
-thread_local! {
-    static RECENT: RefCell<Recent> = const {
-        RefCell::new(Recent {
-            slots: [const { None }; RECENT_SLOTS],
+impl RecentZones {
+    pub(crate) const SLOTS: usize = 16;
+
+    pub(crate) const fn new() -> Self {
+        Self {
+            slots: [const { None }; Self::SLOTS],
             last: 0,
             next: 0,
-        })
-    };
+        }
+    }
+
+    /// The zone kept under `key`.
+    pub(crate) fn find(&mut self, key: &[u8]) -> Option<TimeZone> {
+        let at = std::iter::once(self.last)
+            .chain(0..Self::SLOTS)
+            .find(|&i| self.slots[i].as_ref().is_some_and(|(k, _)| **k == *key))?;
+        self.last = at;
+        self.slots[at].as_ref().map(|(_, zone)| zone.clone())
+    }
+
+    /// Keep `zone` under `key`, in the slot that has gone longest without a miss filling it.
+    pub(crate) fn keep(&mut self, key: &[u8], zone: &TimeZone) {
+        let at = self.next;
+        self.slots[at] = Some((key.into(), zone.clone()));
+        self.last = at;
+        self.next = (at + 1) % Self::SLOTS;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn holds(&self, key: &[u8]) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|(k, _)| **k == *key)
+            .count()
+    }
+}
+
+thread_local! {
+    static RECENT: RefCell<RecentZones> = const { RefCell::new(RecentZones::new()) };
 }
 
 /// How closely `name` must match the database's spelling.
@@ -63,24 +94,12 @@ pub(crate) enum Spelling {
 /// [`zone`] through the thread's recent zones. A zone read under another case than the
 /// database's isn't kept, so a hit is always an exact spelling.
 pub(crate) fn recent_zone(name: &str, spelling: Spelling) -> Result<TimeZone, jiff::Error> {
-    let hit = RECENT.with_borrow_mut(|recent| {
-        let at = std::iter::once(recent.last)
-            .chain(0..RECENT_SLOTS)
-            .find(|&i| recent.slots[i].as_ref().is_some_and(|(n, _)| **n == *name))?;
-        recent.last = at;
-        recent.slots[at].as_ref().map(|(_, tz)| tz.clone())
-    });
-    if let Some(tz) = hit {
-        return Ok(tz);
+    if let Some(zone) = RECENT.with_borrow_mut(|recent| recent.find(name.as_bytes())) {
+        return Ok(zone);
     }
     let tz = BUNDLED.get(name)?;
     if tz.iana_name() == Some(name) {
-        RECENT.with_borrow_mut(|recent| {
-            let at = recent.next;
-            recent.slots[at] = Some((name.into(), tz.clone()));
-            recent.last = at;
-            recent.next = (at + 1) % RECENT_SLOTS;
-        });
+        RECENT.with_borrow_mut(|recent| recent.keep(name.as_bytes(), &tz));
     } else if spelling == Spelling::Exact {
         return Err(jiff::Error::from_args(format_args!(
             "{name} isn't spelled as the tz database spells a zone"
@@ -96,15 +115,7 @@ mod tests {
     #[cfg(feature = "time-tz")]
     #[test]
     fn recent_zones_hit_by_exact_name_and_evict_past_the_slots() {
-        let hits = |name: &str| {
-            RECENT.with_borrow(|r| {
-                r.slots
-                    .iter()
-                    .flatten()
-                    .filter(|(n, _)| &**n == name)
-                    .count()
-            })
-        };
+        let hits = |name: &str| RECENT.with_borrow(|r| r.holds(name.as_bytes()));
         let sydney = recent_zone("Australia/Sydney", Spelling::Exact).unwrap();
         assert_eq!(hits("Australia/Sydney"), 1);
         assert_eq!(
@@ -122,9 +133,9 @@ mod tests {
             .available()
             .map(|n| n.as_str().to_owned())
             .filter(|n| n.starts_with("Etc/GMT"))
-            .take(RECENT_SLOTS + 4)
+            .take(RecentZones::SLOTS + 4)
             .collect();
-        assert_eq!(names.len(), RECENT_SLOTS + 4);
+        assert_eq!(names.len(), RecentZones::SLOTS + 4);
         for name in &names {
             recent_zone(name, Spelling::Exact).unwrap();
         }

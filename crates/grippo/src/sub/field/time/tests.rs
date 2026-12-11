@@ -799,7 +799,7 @@ fn a_named_zone_follows_its_daylight_saving() {
         &TimeDefaults::default(),
     );
     assert!(
-        matches!(both_bad, Err(TimeError::Syntax(_))),
+        matches!(both_bad, Err(TimeError::Zone(ZoneError::Unknown))),
         "{both_bad:?}"
     );
 }
@@ -4550,7 +4550,7 @@ fn rfc2822_reads_a_zone_name_through_the_abbreviation_table() {
                 );
                 assert_eq!(stamp.offset.map(Offset::seconds), Some(secs), "{input:?}");
             }
-            (Err(TimeError::Syntax(e)), None) => {
+            (Err(TimeError::Zone(e @ ZoneError::Ambiguous { .. })), None) => {
                 assert!(e.to_string().contains("ambiguous"), "{input:?}: {e}");
             }
             (got, want) => panic!("{input:?}: {got:?}, wanted {want:?}"),
@@ -5112,7 +5112,7 @@ fn a_gap_or_fold_resolves_under_each_rule() {
         };
         for (rule, want) in [Compatible, Earlier, Later, Reject].into_iter().zip(wants) {
             for text_zone in [None, Some(ZoneRead::Named(zone))] {
-                let got = place_with(dt, text_zone, &defaults, rule);
+                let got = place_with(dt, text_zone, &defaults, Some(rule));
                 match want {
                     Some((instant, effective)) => {
                         let stamp = got.unwrap_or_else(|e| panic!("{zone} {local} {rule:?}: {e}"));
@@ -5147,12 +5147,12 @@ fn a_fixed_offset_resolves_uniquely_under_every_rule() {
         ..TimeDefaults::default()
     };
     for rule in [Compatible, Earlier, Later, Reject] {
-        let zone_less = place_with(dt, None, &plus_ten, rule).unwrap();
+        let zone_less = place_with(dt, None, &plus_ten, Some(rule)).unwrap();
         let text = place_with(
             dt,
             Some(ZoneRead::Fixed(Offset::from_hours(1).unwrap())),
             &plus_ten,
-            rule,
+            Some(rule),
         )
         .unwrap();
         assert_eq!(zone_less.timestamp, utc("2026-04-04T16:30:00Z"));

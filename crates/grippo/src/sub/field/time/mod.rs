@@ -19,10 +19,12 @@
     reason = "byte splitting reads h[i] at positions the way the field scanners do"
 )]
 
+use std::cell::Cell;
+
 use crate::sub::core::Value;
 use crate::sub::tzdb::{self, Spelling};
 use jiff::Timestamp;
-use jiff::civil::DateTime;
+use jiff::civil::{Date, DateTime};
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 use thiserror::Error;
 
@@ -39,6 +41,7 @@ mod iso;
 mod java;
 mod kernel;
 mod layout;
+mod reader;
 mod render;
 mod strptime;
 mod zone;
@@ -50,6 +53,7 @@ pub use dialect::StrptimeDialect;
 pub use iso::IsoProfile;
 pub use java::JavaPattern;
 pub use layout::{StrftimeFormat, StrptimeFormat};
+pub use reader::{BatchContext, BatchReader, ReadOptions, RecordContext, TimeReader, ZoneFallback};
 pub use render::{Fraction, RenderFormat, render, render_into};
 pub use zone::{ZoneError, ZoneNames};
 
@@ -78,7 +82,7 @@ pub enum TimeFormat {
     MsJsonDate,
     /// RFC 2822, as mail and HTTP headers write it. A zone name is read through
     /// [`ZoneNames::abbreviation`]: `CET` is +01:00 and an ambiguous name such as `IST`
-    /// is [`TimeError::Syntax`]. A name the table lacks reads as UTC, as RFC 5322
+    /// is [`TimeError::Zone`]. A name the table lacks reads as UTC, as RFC 5322
     /// section 4.3 says of a zone whose meaning isn't known.
     Rfc2822,
     /// A strptime-style format in jiff's dialect, such as
@@ -205,8 +209,15 @@ pub enum ZoneFrom {
     Text,
     /// The format fixes it: an epoch count, a TAI64N label and a FILETIME are UTC.
     Format,
-    /// [`TimeDefaults::zone`].
+    /// The record's own zone, [`RecordContext::zone`].
+    Record,
+    /// The batch's zone, [`BatchContext::zone`].
+    Batch,
+    /// The reader's zone: [`ReadOptions::zone`], or [`TimeDefaults::zone`] for the stateless
+    /// [`parse`].
     Reader,
+    /// [`ReadOptions::fallback`], where no scope named a zone.
+    Fallback,
 }
 
 /// How a local time read in a zone with daylight saving resolved.
@@ -320,9 +331,20 @@ pub enum TimeError {
     /// force refuses to pick an instant.
     #[error("a local time that falls in a daylight saving {0}")]
     Dst(Resolution),
+    /// Zone text that names no zone or an ambiguous one, in a stamp or in a record's zone.
+    #[error(transparent)]
+    Zone(#[from] ZoneError),
 }
 
 impl TimeError {
+    /// Whether the text fit its format and a zone, daylight saving or year rule then
+    /// rejected it. Reading another format wouldn't change that, so [`parse_any`] and a
+    /// reader stop on it. Any other error says the text isn't this format, or a field is out
+    /// of range, and the next format may read it.
+    pub(crate) const fn is_context(&self) -> bool {
+        matches!(self, Self::Zone(_) | Self::Dst(_) | Self::NoYear)
+    }
+
     /// [`TimeError::Range`] holding `error`, for a field grippo's own reader
     /// found out of range.
     pub(crate) fn range(error: jiff::Error) -> Self {
@@ -401,6 +423,15 @@ pub fn parse(
                     .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
                 let year = year_for(defaults, zone, month, day)?;
                 tm.set_year(Some(year)).map_err(TimeError::read)?;
+            } else if tm.hour().is_some()
+                && tm.year().is_none()
+                && tm.day().is_none()
+                && tm.day_of_year().is_none()
+                && let Some(date) = scope().date
+            {
+                tm.set_year(Some(date.year())).map_err(TimeError::read)?;
+                tm.set_month(Some(date.month())).map_err(TimeError::read)?;
+                tm.set_day(Some(date.day())).map_err(TimeError::read)?;
             }
             if let Some(ts) = tm.timestamp() {
                 // jiff drops a fraction parsed beside `%s`, as in `%s.%6f`. The
@@ -421,7 +452,8 @@ pub fn parse(
             } else {
                 // An unknown zone name outranks a bad date, as jiff ranks them.
                 if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
-                    let tz = tzdb::recent_zone(name, Spelling::AnyCase).map_err(TimeError::read)?;
+                    let tz = tzdb::recent_zone(name, Spelling::AnyCase)
+                        .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
                     return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
                 }
                 let zone = tm.offset().map(ZoneRead::Fixed);
@@ -446,6 +478,18 @@ pub fn parse_value(
     value: &Value<'_>,
     defaults: &TimeDefaults,
 ) -> Result<Stamp, TimeError> {
+    read_value(format, value, defaults, |text| {
+        parse(format, text, defaults)
+    })
+}
+
+/// [`parse_value`], where `read` reads the text a value is read as.
+fn read_value(
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
+) -> Result<Stamp, TimeError> {
     use std::io::Write as _;
 
     match (format, value) {
@@ -455,7 +499,7 @@ pub fn parse_value(
         (TimeFormat::Epoch(unit), Value::UInt(n)) => {
             return epoch_count(false, *n, *unit, defaults);
         }
-        (_, Value::Str(text)) => return parse(format, text.as_bytes(), defaults),
+        (_, Value::Str(text)) => return read(text.as_bytes()),
         _ => {}
     }
     let mut digits = [0_u8; 32];
@@ -468,7 +512,7 @@ pub fn parse_value(
     };
     let end = usize::try_from(cursor.position()).unwrap_or(0);
     printed.map_err(|_| TimeError::Shape("a number that prints in 32 bytes"))?;
-    parse(format, &digits[..end], defaults)
+    read(&digits[..end])
 }
 
 /// Convert `input` with the first of `formats` that reads it, as a list of
@@ -476,21 +520,38 @@ pub fn parse_value(
 ///
 /// # Errors
 ///
-/// The last format's error when none reads it, and [`TimeError::Shape`] for
-/// an empty list.
+/// The error of the first format whose text fit and a zone, daylight saving or year rule
+/// then rejected it: [`TimeError::Zone`], [`TimeError::Dst`] or [`TimeError::NoYear`].
+/// Otherwise the last format's error when none reads it, and [`TimeError::Shape`] for an
+/// empty list. A format the text doesn't fit, or whose field is out of range, passes to the
+/// next.
+#[inline]
 pub fn parse_any(
     formats: &[TimeFormat],
     input: &[u8],
     defaults: &TimeDefaults,
 ) -> Result<Stamp, TimeError> {
-    let mut last = TimeError::Shape("in any listed format");
-    for format in formats {
-        match parse(format, input, defaults) {
+    first_reading(formats, |format| parse(format, input, defaults))
+}
+
+/// The stamp of the first of `formats` that `read` reads, stopping at a context error. The last
+/// format's error is the answer where none reads.
+#[inline]
+fn first_reading(
+    formats: &[TimeFormat],
+    mut read: impl FnMut(&TimeFormat) -> Result<Stamp, TimeError>,
+) -> Result<Stamp, TimeError> {
+    let Some((last, earlier)) = formats.split_last() else {
+        return Err(TimeError::Shape("in any listed format"));
+    };
+    for format in earlier {
+        match read(format) {
             Ok(stamp) => return Ok(stamp),
-            Err(e) => last = e,
+            Err(e) if e.is_context() => return Err(e),
+            Err(_) => {}
         }
     }
-    Err(last)
+    read(last)
 }
 
 /// RFC 2822, with a zone name jiff reads as UTC read through [`ZoneNames::abbreviation`]
@@ -498,30 +559,45 @@ pub fn parse_any(
 /// something outside the text says what it means, and the table is that. A name it lacks
 /// stays UTC.
 fn rfc2822(input: &[u8]) -> Result<Stamp, TimeError> {
+    rfc2822_with(input, None)
+}
+
+/// [`rfc2822`], where `names` reads the zone names: the bundled database's where none.
+#[inline]
+fn rfc2822_with(input: &[u8], names: Option<&ZoneNames>) -> Result<Stamp, TimeError> {
     static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
-    // jiff reads bytes, so the check that the text is UTF-8 is this function's.
     let parsed = PARSER.parse_zoned_datetime(input);
     if !input.is_ascii() && std::str::from_utf8(input).is_err() {
         return Err(TimeError::Shape("an RFC 2822 timestamp"));
     }
     let zoned = parsed.map_err(TimeError::read)?;
     if zoned.offset() == Offset::UTC && zone::may_end_in_zone_name(input) {
-        return rfc2822_named(&zoned, input);
+        return rfc2822_named(
+            &zoned,
+            input,
+            names.unwrap_or_else(|| zone::default_names()),
+        );
     }
     Ok(Stamp::zoned(zoned.timestamp(), zoned.offset()))
 }
 
 /// `zoned`, which jiff read as UTC from the text `input`, in the zone `input` names, if it names one.
 #[inline(never)]
-fn rfc2822_named(zoned: &jiff::ZonedDateTime, input: &[u8]) -> Result<Stamp, TimeError> {
+fn rfc2822_named(
+    zoned: &jiff::ZonedDateTime,
+    input: &[u8],
+    names: &ZoneNames,
+) -> Result<Stamp, TimeError> {
     let s = std::str::from_utf8(input).map_err(|_| TimeError::Shape("an RFC 2822 timestamp"))?;
     let Some(name) = zone::rfc2822_zone_name(s) else {
         return Ok(Stamp::zoned(zoned.timestamp(), Offset::UTC));
     };
-    match zone::default_names().abbreviation(name.as_bytes()) {
+    match names.abbreviation(name.as_bytes()) {
         Ok(zone) => in_zone(zoned.datetime(), &zone),
-        Err(ZoneError::Unknown) => Ok(Stamp::zoned(zoned.timestamp(), Offset::UTC)),
-        Err(error) => Err(TimeError::Syntax(Box::new(error))),
+        Err(ZoneError::Unknown | ZoneError::NoSystemZone) => {
+            Ok(Stamp::zoned(zoned.timestamp(), Offset::UTC))
+        }
+        Err(error) => Err(TimeError::Zone(error)),
     }
 }
 
@@ -682,16 +758,11 @@ enum ZoneRead<'i> {
 }
 
 /// How a local time in a daylight saving gap or fold picks its instant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "only place_with's tests pick a rule other than Compatible"
-    )
-)]
-enum DstRule {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum DstRule {
     /// The earlier instant in a fold, and the clock run on past a gap, as java.time resolves.
+    #[default]
     Compatible,
     /// The earlier instant of the two a fold or gap allows.
     Earlier,
@@ -699,6 +770,56 @@ enum DstRule {
     Later,
     /// A gap or fold is [`TimeError::Dst`].
     Reject,
+}
+
+impl DstRule {
+    /// The rule of the read in progress on this thread.
+    fn scoped() -> Self {
+        scope().rule
+    }
+}
+
+/// What a [`TimeReader`] sets for one read, beside the defaults every reader takes: the rule
+/// for a gap or fold and the date a time with no date takes. Held for the duration of the
+/// read, so readers need no parameter for what only a gap, a fold or a time of day alone
+/// reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    rule: DstRule,
+    date: Option<Date>,
+}
+
+impl Scope {
+    const DEFAULT: Self = Self {
+        rule: DstRule::Compatible,
+        date: None,
+    };
+}
+
+thread_local! {
+    static SCOPE: Cell<Scope> = const { Cell::new(Scope::DEFAULT) };
+}
+
+fn scope() -> Scope {
+    SCOPE.get()
+}
+
+/// The scope of one read, put back as it was when this drops.
+struct ScopeGuard(Option<Scope>);
+
+impl ScopeGuard {
+    /// The default scope is what a thread starts in, so it costs nothing to leave in place.
+    fn enter(scope: Scope) -> Self {
+        Self((scope != Scope::DEFAULT).then(|| SCOPE.replace(scope)))
+    }
+}
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        if let Some(previous) = self.0 {
+            SCOPE.set(previous);
+        }
+    }
 }
 
 /// `dt` in the zone the text named, else in `d`'s zone. A named zone's
@@ -709,10 +830,11 @@ enum DstRule {
 )]
 #[inline(always)]
 fn place(dt: DateTime, zone: Option<ZoneRead<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
-    place_with(dt, zone, d, DstRule::Compatible)
+    place_with(dt, zone, d, None)
 }
 
-/// [`place`], where `rule` picks the instant of a local time in a gap or fold.
+/// [`place`], where `rule` picks the instant of a local time in a gap or fold, and `None`
+/// takes the scope's.
 #[allow(
     clippy::inline_always,
     reason = "with #[inline] alone an ISO read took 12 more instructions"
@@ -722,7 +844,7 @@ fn place_with(
     dt: DateTime,
     zone: Option<ZoneRead<'_>>,
     d: &TimeDefaults,
-    rule: DstRule,
+    rule: Option<DstRule>,
 ) -> Result<Stamp, TimeError> {
     Ok(match zone {
         Some(ZoneRead::Fixed(off)) => {
@@ -741,9 +863,10 @@ fn place_with(
 /// `dt` in the zone `name` names, spelled as the database spells it. Kept apart so [`place`]
 /// stays small enough to inline.
 #[inline(never)]
-fn in_named(dt: DateTime, name: &str, rule: DstRule) -> Result<Stamp, TimeError> {
-    let tz = tzdb::recent_zone(name, Spelling::Exact).map_err(TimeError::read)?;
-    in_zone_with(dt, &tz, rule)
+fn in_named(dt: DateTime, name: &str, rule: Option<DstRule>) -> Result<Stamp, TimeError> {
+    let tz = tzdb::recent_zone(name, Spelling::Exact)
+        .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
+    in_zone_with(dt, &tz, rule.unwrap_or_else(DstRule::scoped))
 }
 
 /// `dt` in `d`'s zone, where it falls in a gap or fold of the zone's clock.
@@ -751,9 +874,10 @@ fn in_named(dt: DateTime, name: &str, rule: DstRule) -> Result<Stamp, TimeError>
 fn in_default_zone(
     dt: DateTime,
     ambiguous: AmbiguousOffset,
-    rule: DstRule,
+    rule: Option<DstRule>,
 ) -> Result<Stamp, TimeError> {
-    let (timestamp, effective, resolution) = resolve(dt, ambiguous, rule)?;
+    let (timestamp, effective, resolution) =
+        resolve(dt, ambiguous, rule.unwrap_or_else(DstRule::scoped))?;
     Ok(Stamp {
         resolution,
         ..Stamp::zone_less(timestamp, effective)
@@ -762,7 +886,7 @@ fn in_default_zone(
 
 /// `dt` in `tz`, with the offset `tz` has at that instant.
 fn in_zone(dt: DateTime, tz: &TimeZone) -> Result<Stamp, TimeError> {
-    in_zone_with(dt, tz, DstRule::Compatible)
+    in_zone_with(dt, tz, DstRule::scoped())
 }
 
 fn in_zone_with(dt: DateTime, tz: &TimeZone, rule: DstRule) -> Result<Stamp, TimeError> {
@@ -1185,3 +1309,6 @@ mod kernel_tests;
 mod strptime_oracle;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reader_tests;
