@@ -851,6 +851,29 @@ fn a_repeat_goes_where_its_element_goes() {
         json(&gone).as_deref(),
         Ok(r##"{"D":{"@Name":"a","#text":"1"},"E":"3"}"##)
     );
+    let mut three = Fields::new();
+    for (k, v) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        if k != "a" {
+            again(&mut three, "D");
+        }
+        put(&mut three, "D.@Name", k, Hint::Text);
+        put(&mut three, "D", v, Hint::Text);
+    }
+    three.retain(|_, value| !matches!(&*value.bytes, b"b" | b"2"));
+    let ends = r##"{"D":[{"@Name":"a","#text":"1"},{"@Name":"c","#text":"3"}]}"##;
+    assert_eq!(json(&three).as_deref(), Ok(ends));
+    // An element that holds no field, and a mark before a field outside its name, start nothing.
+    let mut empty = Fields::new();
+    put(&mut empty, "D", "1", Hint::Text);
+    put(&mut empty, "F.x", "0", Hint::Text);
+    again(&mut empty, "D");
+    again(&mut empty, "D");
+    put(&mut empty, "D.@Name", "c", Hint::Text);
+    put(&mut empty, "D", "3", Hint::Text);
+    again(&mut empty, "D");
+    put(&mut empty, "F.x", "2", Hint::Text);
+    let held = r##"{"D":["1",{"@Name":"c","#text":"3"}],"F":{"x":["0","2"]}}"##;
+    assert_eq!(json(&empty).as_deref(), Ok(held));
     for rolled in [true, false] {
         let mut back = Fields::new();
         put(&mut back, "D.@Name", "a", Hint::Text);

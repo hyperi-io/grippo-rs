@@ -29,7 +29,9 @@
 //! `<` inside an attribute value.
 
 use std::borrow::Cow;
+use std::hash::BuildHasher as _;
 
+use hashbrown::HashTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use serde::{Deserialize, Serialize};
@@ -204,6 +206,8 @@ impl Parser for Xml {
             out,
             stack: Vec::new(),
             seen: Vec::with_capacity(32),
+            wide: HashTable::new(),
+            hasher: None,
             path: String::new(),
             pushed: 0,
             names: NameBudget::new(input.len()),
@@ -272,6 +276,25 @@ struct Frame<'a> {
     /// Each child name's [`bit`], so a name with its bit clear is new without
     /// a look through `seen`.
     children: u64,
+    /// Its children's names are in the walk's `wide` table, past [`WIDE`].
+    wide: bool,
+}
+
+/// How many child names a frame looks through one by one before it keeps them
+/// in a table, so an element with many children costs linear work.
+const WIDE: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// Child names compared on this thread, so a test can bound the work.
+    static NAME_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a child name already seen is `name`.
+fn same(seen: &str, name: &str) -> bool {
+    #[cfg(test)]
+    NAME_COMPARES.with(|n| n.set(n.get() + 1));
+    seen == name
 }
 
 struct Walk<'s, 'a, 'o> {
@@ -282,6 +305,10 @@ struct Walk<'s, 'a, 'o> {
     /// The names of each open element's children so far, so a repeat is told
     /// to the sink.
     seen: Vec<Cow<'a, str>>,
+    /// For each wide frame, by where its children start in `seen`, each
+    /// child name's place there.
+    wide: HashTable<(usize, usize)>,
+    hasher: Option<ahash::RandomState>,
     /// Local names of the open elements as a field name, kept only when
     /// there are keyed rules to match it against.
     path: String,
@@ -431,14 +458,8 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         }
         let name = key_part(name);
         self.push_prefix(&name);
-        if let Some(parent) = self.stack.last_mut() {
-            let bit = bit(&name);
-            if parent.children & bit != 0 && self.seen[parent.seen..].contains(&name) {
-                self.out.repeat();
-            } else {
-                parent.children |= bit;
-                self.seen.push(name.clone());
-            }
+        if self.repeats(&name) {
+            self.out.repeat();
         }
         self.push_prefix(".");
         let mut count = 0;
@@ -476,8 +497,95 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             counts: false,
             seen: self.seen.len(),
             children: 0,
+            wide: false,
         });
         Ok(())
+    }
+
+    /// Whether the innermost open element already holds a child `name`. A
+    /// new name is kept for the next child.
+    #[allow(
+        clippy::ptr_arg,
+        reason = "a borrowed name is kept in `seen` without a copy"
+    )]
+    fn repeats(&mut self, name: &Cow<'a, str>) -> bool {
+        let Some(parent) = self.stack.last_mut() else {
+            return false;
+        };
+        let start = parent.seen;
+        if parent.wide {
+            return self.repeats_wide(start, name);
+        }
+        let bit = bit(name);
+        if parent.children & bit != 0 && self.seen[start..].iter().any(|seen| same(seen, name)) {
+            return true;
+        }
+        parent.children |= bit;
+        self.seen.push(name.clone());
+        if self.seen.len() - start > WIDE {
+            self.widen(start);
+        }
+        false
+    }
+
+    /// [`Walk::repeats`] for a frame whose child names, from `start` in
+    /// `seen`, are in `wide`.
+    #[allow(
+        clippy::ptr_arg,
+        reason = "a borrowed name is kept in `seen` without a copy"
+    )]
+    #[cold]
+    fn repeats_wide(&mut self, start: usize, name: &Cow<'a, str>) -> bool {
+        let Self {
+            seen, wide, hasher, ..
+        } = self;
+        let hasher = hasher.get_or_insert_with(ahash::RandomState::new);
+        let hash = hasher.hash_one((start, &**name));
+        if wide
+            .find(hash, |&(s, i)| s == start && same(&seen[i], name))
+            .is_some()
+        {
+            return true;
+        }
+        let at = seen.len();
+        wide.insert_unique(hash, (start, at), |&(s, i)| hasher.hash_one((s, &*seen[i])));
+        seen.push(name.clone());
+        false
+    }
+
+    /// Moves the innermost frame's child names, from `start` in `seen`, into
+    /// `wide`.
+    #[cold]
+    fn widen(&mut self, start: usize) {
+        let Self {
+            stack,
+            seen,
+            wide,
+            hasher,
+            ..
+        } = self;
+        if let Some(parent) = stack.last_mut() {
+            parent.wide = true;
+        }
+        let hasher = hasher.get_or_insert_with(ahash::RandomState::new);
+        for i in start..seen.len() {
+            let hash = hasher.hash_one((start, &*seen[i]));
+            wide.insert_unique(hash, (start, i), |&(s, j)| hasher.hash_one((s, &*seen[j])));
+        }
+    }
+
+    /// Drops from `wide` the child names of the frame whose children start at
+    /// `start` in `seen`.
+    fn forget(&mut self, start: usize) {
+        let Some(hasher) = &self.hasher else {
+            return;
+        };
+        for i in start..self.seen.len() {
+            let hash = hasher.hash_one((start, &*self.seen[i]));
+            if let Ok(entry) = self.wide.find_entry(hash, |&(s, j)| s == start && j == i) {
+                entry.remove();
+            }
+        }
     }
 
     /// Close the innermost element: write its own text under its path.
@@ -487,6 +595,9 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             .pop()
             .ok_or_else(|| malformed(at, "an end tag with no element open"))?;
         self.path.truncate(self.path.len() - frame.path_len);
+        if frame.wide {
+            self.forget(frame.seen);
+        }
         self.seen.truncate(frame.seen);
         self.pop_prefix(1);
         self.pop_prefix(frame.name.len());

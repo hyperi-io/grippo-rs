@@ -16,6 +16,8 @@ use std::hash::BuildHasher as _;
 
 use hashbrown::HashTable;
 
+use crate::sub::parser::parse::fields::{Repeats, within};
+
 use super::{
     Fields, FieldsJsonError, Form, MAX_NESTING, Miss, TEXT_KEY, keys, separate, value,
     write_string, write_text, write_value,
@@ -132,16 +134,10 @@ impl<'f> Build<'f> {
         Ok(at)
     }
 
-    /// Starts another element of the name `name`'s first `len` bytes spell,
-    /// made by field `born`, so that name's later keys land in it. `false`
-    /// when the tree holds no such name yet or `len` ends no key.
-    fn again(&mut self, name: &str, len: usize, born: u32) -> Result<bool, FieldsJsonError> {
-        let Some(repeated) = name.get(..len) else {
-            return Ok(false);
-        };
-        if !matches!(name.as_bytes().get(len), None | Some(b'.' | b'[')) {
-            return Ok(false);
-        }
+    /// Starts another element of the name `repeated`, made by field `born`,
+    /// so that name's later keys land in it. `false` when the tree holds no
+    /// such name yet.
+    fn again(&mut self, repeated: &str, born: u32) -> Result<bool, FieldsJsonError> {
         let (mut at, mut hash) = (0, 0);
         for key in keys(repeated) {
             let (found, kept) = self.find(at, &key);
@@ -166,13 +162,13 @@ impl<'f> NameTree<'f> {
     /// The tree of `names`: each a field's position and its name below the
     /// root, or `None` for a field at the root. `fields` is how many fields the
     /// record holds, and `nodes` how many nodes to make room for. Each of
-    /// `repeats`, a field and a length of its name, starts another element of
-    /// that name before the field.
+    /// `repeats` starts another element of its name before the field it names,
+    /// where that field is under the name.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
-        repeats: &[(usize, usize)],
+        repeats: &Repeats,
     ) -> Result<Self, FieldsJsonError> {
         let mut build = Build {
             nodes: Vec::with_capacity(nodes + 1),
@@ -186,12 +182,12 @@ impl<'f> NameTree<'f> {
         let mut prev: &[u8] = &[];
         let mut repeat = 0;
         for (i, name) in names {
-            while let Some(&(at, len)) = repeats.get(repeat)
+            while let Some((at, repeated)) = repeats.get(repeat)
                 && at <= i
             {
                 repeat += 1;
-                if let Some(name) = name
-                    && build.again(name, len, id(i)?)?
+                if name.is_some_and(|name| within(name, repeated))
+                    && build.again(repeated, id(i)?)?
                 {
                     open.clear();
                 }

@@ -409,6 +409,61 @@ fn a_repeated_element_is_written_as_one_object_each() {
     }
 }
 
+/// A repeat goes through an `EditSink`, and one whose element the edits
+/// leave with no field starts nothing.
+#[cfg(feature = "record")]
+#[test]
+fn a_repeat_goes_through_an_edit_sink() {
+    use crate::number::NumberReading;
+    use crate::sub::parser::parse::{EditSink, FieldEdits};
+    let doc = r#"<r><a k="1">x</a><a j="2"/><a k="3">z</a></r>"#;
+    let mut only_k = FieldEdits::new();
+    only_k.include.insert("k".into());
+    let mut prefixed = FieldEdits::new();
+    prefixed.prefix = "kv_".into();
+    let rows = [
+        (
+            FieldEdits::new(),
+            r##"{"r":{"a":[{"@k":"1","#text":"x"},{"@j":"2","#text":""},{"@k":"3","#text":"z"}]}}"##,
+        ),
+        (only_k, r#"{"r":{"a":[{"@k":"1"},{"@k":"3"}]}}"#),
+        (
+            prefixed,
+            r#"{"r":{"a":[{"@kv_k":"1"},{"@kv_j":"2"},{"@kv_k":"3"}],"kv_a":["x","","z"]}}"#,
+        ),
+    ];
+    for (edits, want) in rows {
+        let mut fields = Fields::new();
+        let parsed = Xml::new().parse(doc.as_bytes(), &mut EditSink::new(&edits, &mut fields));
+        assert!(matches!(parsed, Ok(Parsed::Done)), "{edits:?}");
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{edits:?}");
+    }
+}
+
+/// Thousands of sibling names of one length and the same end bytes, each
+/// written twice, cost a linear count of name comparisons.
+#[test]
+fn many_sibling_names_cost_linear_work() {
+    use std::fmt::Write as _;
+    let n = 3_000;
+    let mut doc = String::from("<r>");
+    for i in (0..n).chain(0..n) {
+        write!(doc, "<n{i:04}x/>").unwrap();
+    }
+    doc.push_str("</r>");
+    super::NAME_COMPARES.with(|c| c.set(0));
+    let mut fields = Fields::new();
+    assert!(matches!(
+        Xml::new().parse(doc.as_bytes(), &mut fields),
+        Ok(Parsed::Done)
+    ));
+    assert_eq!(fields.repeats().len(), n);
+    let compares = super::NAME_COMPARES.with(std::cell::Cell::get);
+    assert!(compares < 2 * n, "{compares} comparisons for {n} names");
+}
+
 /// An element `depth` deep at most. `grouped` puts the repeats of a name
 /// next to each other.
 fn element(depth: u32, grouped: bool) -> BoxedStrategy<String> {

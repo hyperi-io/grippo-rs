@@ -30,6 +30,7 @@ use wide::u8x32;
 
 use crate::sub::core::Value;
 
+use crate::sub::parser::parse::fields::Repeats;
 use crate::sub::record::json::string_pieces;
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
@@ -1193,14 +1194,16 @@ fn write_place(
                 .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
                 .map(|(i, _)| (i, None));
-            NameTree::new(fields.len(), 0, same, &[])?.write_list(fields, 0, 0, form, out)
+            NameTree::new(fields.len(), 0, same, &Repeats::default())?
+                .write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
             let below = names(fields)
                 .enumerate()
                 .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
-            NameTree::new(fields.len(), 0, below, &[])?.write_object(fields, 0, 0, form, None, out)
+            NameTree::new(fields.len(), 0, below, &Repeats::default())?
+                .write_object(fields, 0, 0, form, None, out)
         }
     }
 }
