@@ -875,6 +875,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "rlibphonenumber",
+ "rmp",
  "rmpv",
  "roxmltree",
  "saphyr-parser",

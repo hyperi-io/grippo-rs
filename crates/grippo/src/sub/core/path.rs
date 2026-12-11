@@ -23,6 +23,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::str::FromStr;
 
 use memchr::{memchr, memchr2};
@@ -354,6 +355,49 @@ pub fn key_part(key: Cow<'_, str>) -> Cow<'_, str> {
     } else {
         key
     }
+}
+
+/// [`key_part`] of a non-empty `key` whose caller has already found whether it
+/// holds a byte that [`needs_quotes`] quotes, so a plain key is not read twice.
+pub(crate) fn key_part_flagged(key: &str, quoted: bool) -> Cow<'_, str> {
+    debug_assert_eq!(quoted, needs_quotes(key), "the flag reads {key:?} wrongly");
+    if quoted {
+        key_part(Cow::Borrowed(key))
+    } else {
+        Cow::Borrowed(key)
+    }
+}
+
+/// The keys of one run of bytes read as text. The run is checked as UTF-8 once, and
+/// a key of a valid run is a slice of it. A key the run can't slice, or any key of a
+/// run that isn't valid, is checked alone.
+pub(crate) struct KeyRun<'a> {
+    bytes: &'a [u8],
+    text: Option<&'a str>,
+}
+
+impl<'a> KeyRun<'a> {
+    #[inline]
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            text: std::str::from_utf8(bytes).ok(),
+        }
+    }
+
+    /// `at` of the run as text, `None` where that isn't UTF-8 or isn't in the run.
+    #[inline]
+    pub(crate) fn key(&self, at: Range<usize>) -> Option<&'a str> {
+        self.text
+            .and_then(|text| text.get(at.clone()))
+            .or_else(|| key_alone(self.bytes, at))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn key_alone(bytes: &[u8], at: Range<usize>) -> Option<&str> {
+    std::str::from_utf8(bytes.get(at)?).ok()
 }
 
 /// Appends `key` to the field name `name`: after a `.`, or quoted.

@@ -68,7 +68,7 @@ Each is a `Parser` in `grippo::format`. [formats.md](formats.md) says what each 
 | `format-yaml` | no | parse, noyalib | `format::yaml::Yaml`, registered as `yaml` |
 | `format-toml` | no | parse, toml | `format::toml::Toml`, registered as `toml` |
 | `format-http` | no | parse, httparse | `format::http::Http`, registered as `http` or `headers` by its `HttpKind` |
-| `format-msgpack` | no | parse, rmpv | `format::msgpack::Msgpack`, registered as `msgpack` |
+| `format-msgpack` | no | parse, rmp, rmpv | `format::msgpack::Msgpack`, registered as `msgpack`, and with `framing` the `msgpack` stream split: MessagePack values back to back, as Fluent forward sends them |
 | `format-protobuf` | no | parse, prost, prost-reflect | `format::protobuf::Protobuf`, registered as `protobuf`, built from a descriptor set |
 | `format-otlp` | no | format-protobuf | The `otlp_protobuf` framer, and `Protobuf::otlp` with the OTLP logs schema built in |
 | `formats` | no | the `format-*` features that pull in no crate | cef, syslog, leef, csv, kv, dissect, cri, w3c, access, uri, query, prometheus and cloud |

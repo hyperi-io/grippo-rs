@@ -71,7 +71,7 @@ format-ini = ["parse", "dep:configparser"]
 format-yaml = ["parse", "dep:noyalib"]
 format-toml = ["parse", "dep:toml"]
 format-http = ["parse", "dep:httparse"]
-format-msgpack = ["parse", "dep:rmpv"]
+format-msgpack = ["parse", "dep:rmp", "dep:rmpv"]
 format-protobuf = ["parse", "dep:base64", "dep:prost", "dep:prost-reflect"]
 format-otlp = ["format-protobuf"]
 # The formats that pull in no crate of their own.
@@ -198,6 +198,7 @@ quick-xml = { workspace = true, optional = true }
 regex-automata = { workspace = true, optional = true }
 regex-syntax = { workspace = true, optional = true }
 rlibphonenumber = { workspace = true, features = ["global_static", "regex"], optional = true }
+rmp = { workspace = true, optional = true }
 rmpv = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -350,7 +351,7 @@ required-features = ["format-csv"]
 
 [[example]]
 name = "instr_logfmt"
-required-features = ["format-kv"]
+required-features = ["format-kv", "format-query", "format-prometheus"]
 
 [[example]]
 name = "instr_w3c"
@@ -363,6 +364,10 @@ required-features = ["format-http"]
 [[example]]
 name = "instr_ini"
 required-features = ["format-ini"]
+
+[[example]]
+name = "instr_text"
+required-features = ["html", "domain"]
 
 [[example]]
 name = "instr_toml"

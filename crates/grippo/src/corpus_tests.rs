@@ -1349,6 +1349,9 @@ mod framing {
     }
 }
 
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+mod msgpack_framing;
+
 /// Every real line file framed as LF lines, and its lines written as LF, NUL
 /// and octet-counted streams, read back whole, a byte at a time, in 7 and
 /// 4,096 byte reads and in random sizes: the same frames every time, and the

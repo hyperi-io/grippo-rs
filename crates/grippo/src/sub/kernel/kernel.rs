@@ -17,11 +17,13 @@
 //!
 //! The base64 and hex decoders' vector steps live here too, in [`base64`]
 //! and [`hex`], the bounded pool of search caches and scratch in [`pool`], and
-//! where a quoted string's text stops in [`quoted`], and where a value ends
-//! by words of eight bytes in [`word`].
+//! where a quoted string's text stops in [`quoted`], where a value ends by
+//! words of eight bytes in [`word`], and a short name in lower case on the
+//! stack in [`lower`].
 
 pub mod base64;
 pub mod hex;
+pub mod lower;
 pub mod pool;
 pub mod quoted;
 pub mod word;
