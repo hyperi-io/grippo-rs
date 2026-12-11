@@ -21,9 +21,7 @@ use proptest::prelude::*;
 
 use super::answers::{kind, samples};
 use super::kernel::probe::{self, Id};
-use super::kernel::{
-    Digits, Kernel, Tail, Wall, Zone, epoch_day, imf_zone_fits, instant, iso_head,
-};
+use super::kernel::{Digits, Kernel, Tail, Wall, Zone, epoch_day, instant, iso_head};
 use super::{
     IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, parse,
 };
@@ -137,6 +135,48 @@ fn ymd_texts() -> BTreeSet<Vec<u8>> {
     out
 }
 
+/// Each edge date with zone names that are one offset, ones that need the zone database, ones that
+/// are none and numeric offsets, after `yyyy-MM-dd HH:mm:ss`.
+fn zone_texts() -> BTreeSet<Vec<u8>> {
+    let mut out = BTreeSet::new();
+    for [y, mo, d, h, mi, s] in EDGES {
+        for zone in [
+            "UTC",
+            "GMT",
+            "UT",
+            "Z",
+            "Zulu",
+            "AEST",
+            "AEDT",
+            "CEST",
+            "EST",
+            "WET",
+            "AET",
+            "IST",
+            "Australia/Sydney",
+            "utc",
+            "Utc",
+            "UTCX",
+            "UTC+1",
+            "UTC+01:00",
+            "+1100",
+            "",
+            "A",
+            "ABCDE",
+            "UTC ",
+            " UTC",
+        ] {
+            for split in [' ', 'T'] {
+                out.insert(
+                    format!("{y:04}-{mo:02}-{d:02}{split}{h:02}:{mi:02}:{s:02} {zone}")
+                        .into_bytes(),
+                );
+            }
+        }
+    }
+    out
+}
+
 fn month_name(mo: i64) -> &'static str {
     usize::try_from(mo - 1)
         .ok()
@@ -165,8 +205,8 @@ fn clf_texts() -> BTreeSet<Vec<u8>> {
     let mut out = BTreeSet::new();
     for [y, mo, d, h, mi, s] in EDGES {
         for zone in [
-            "+0000", "-0000", "+1100", "-0700", "+0199", "+2359", "+2400", "+1860", "+11:00",
-            "1100", " +1100",
+            "+0000", "-0000", "+1100", "-0700", "+0199", "+2359", "+2400", "+2559", "+2600",
+            "+1860", "+11:00", "1100", " +1100",
         ] {
             out.insert(
                 format!(
@@ -201,8 +241,9 @@ fn rfc2822_texts() -> BTreeSet<Vec<u8>> {
         let right = weekday(*y, *mo, *d);
         for name in [DAYS[right], DAYS[(right + 1) % 7]] {
             for zone in [
-                "GMT", "+0000", "-0000", "+1100", "+0199", "+2359", "+2400", "EST", "A", "CET",
-                "UT", "gmt", "GMT ",
+                "GMT", "+0000", "-0000", "+1100", "+0199", "+2359", "+2400", "EST", "EDT", "CST",
+                "CDT", "MST", "MDT", "PST", "PDT", "A", "I", "J", "K", "Z", "CET", "AEDT", "UT",
+                "UTC", "gmt", "ut", "est", "GMT ",
             ] {
                 out.insert(
                     format!(
@@ -402,11 +443,24 @@ fn families() -> Vec<Family> {
             ymd_texts(),
         ),
         family(
+            "ymd zone",
+            vec![
+                java("yyyy-MM-dd HH:mm:ss z"),
+                java("yyyy/MM/dd HH:mm:ss z"),
+                java("yyyy-MM-dd'T'HH:mm:ss z"),
+            ],
+            &[samples::JAVA_Z],
+            zone_texts(),
+        ),
+        family(
             "syslog",
             vec![
                 TimeFormat::Syslog,
                 java("MMM [ ]d HH:mm:ss"),
+                java("MMM d HH:mm:ss"),
+                java("MMM dd HH:mm:ss"),
                 strptime(Jiff, "%b %e %H:%M:%S"),
+                strptime(Jiff, "%b %d %H:%M:%S"),
             ],
             &[samples::SYSLOG],
             syslog_texts(),
@@ -551,7 +605,7 @@ fn an_iso_head_read_as_words_is_the_head_read_as_bytes() {
 /// RFC 2822 with each zone form. Every read is the general reader's.
 #[test]
 fn a_fixed_stamp_is_read_as_the_general_reader_reads_each_byte() {
-    use StrptimeDialect::PercentN;
+    use StrptimeDialect::{Jiff, PercentN};
     let defaults = defaults();
     let stamps: Vec<(TimeFormat, &str)> = vec![
         (java("yyyy-MM-dd HH:mm:ss"), "2026-12-09 12:34:56"),
@@ -571,9 +625,29 @@ fn a_fixed_stamp_is_read_as_the_general_reader_reads_each_byte() {
         (TimeFormat::Syslog, "Dec 19 12:34:56"),
         (TimeFormat::HttpDate, "10/Oct/2000:13:55:36 -0700"),
         (TimeFormat::HttpDate, "31/Dec/2026:23:59:59 +1030"),
+        (java("MMM [ ]d HH:mm:ss"), "Dec  9 12:34:56"),
+        (java("MMM [ ]d HH:mm:ss"), "Dec 19 12:34:56"),
+        (strptime(Jiff, "%b %e %H:%M:%S"), "Dec  9 12:34:56"),
+        (strptime(Jiff, "%b %e %H:%M:%S"), "Feb 29 23:59:60"),
+        (
+            strptime(Jiff, "%d/%b/%Y:%H:%M:%S %z"),
+            "10/Oct/2000:13:55:36 -0700",
+        ),
+        (
+            strptime(Jiff, "%d/%b/%Y:%H:%M:%S %z"),
+            "31/Dec/2026:23:59:59 +1030",
+        ),
         (TimeFormat::Rfc2822, "Tue, 10 Oct 2000 13:55:36 GMT"),
         (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 +1030"),
         (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 -0530"),
+        (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 EST"),
+        (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 PDT"),
+        (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 UT"),
+        (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 A"),
+        (java("yyyy-MM-dd HH:mm:ss z"), "2026-12-09 12:34:56 UTC"),
+        (java("yyyy-MM-dd HH:mm:ss z"), "2026-12-09 12:34:56 AEST"),
+        (java("yyyy-MM-dd HH:mm:ss z"), "2026-12-09 12:34:56 CEST"),
+        (java("yyyy-MM-dd HH:mm:ss z"), "2026-12-09 12:34:56 Z"),
     ];
     for (format, sample) in &stamps {
         for (at, d) in (0..sample.len()).flat_map(|at| defaults.iter().map(move |d| (at, d))) {
@@ -650,6 +724,15 @@ fn clocked() -> Vec<(&'static str, TimeFormat, Option<&'static str>, Clocked)> {
         ("rfc 2822", TimeFormat::Rfc2822, None, |h, m, s| {
             format!("Tue, 10 Oct 2000 {h:02}:{m:02}:{s:02} GMT")
         }),
+        ("java syslog", java("MMM [ ]d HH:mm:ss"), None, |h, m, s| {
+            format!("Jan  2 {h:02}:{m:02}:{s:02}")
+        }),
+        (
+            "jiff clf",
+            strptime(StrptimeDialect::Jiff, "%d/%b/%Y:%H:%M:%S %z"),
+            None,
+            |h, m, s| format!("10/Oct/2000:{h:02}:{m:02}:{s:02} -0700"),
+        ),
     ]
 }
 
@@ -739,40 +822,51 @@ fn second_60_reads_as_59_in_the_kernel_and_the_general_reader() {
     }
 }
 
-/// A zone name, a military letter or an odd offset goes to jiff's reader on the zone's length and
-/// last bytes, and `GMT` and a signed four digits are the ones the kernel is called for.
+/// A zone the kernel reads is `GMT`, a signed four digits, a North American zone, `UT` or a
+/// military letter, and any other zone is the general reader's.
 #[test]
-fn an_rfc2822_zone_is_screened_before_the_kernel_runs() {
+fn an_rfc2822_zone_is_read_by_the_kernel_or_left_to_the_general_reader() {
     let d = TimeDefaults::default();
     let at = "Wed, 09 Dec 2026 12:00:00";
-    for (zone, fits) in [
+    for (zone, taken) in [
         ("GMT", true),
         ("+1100", true),
         ("-0000", true),
-        ("+0199", true),
-        ("EST", false),
+        ("EST", true),
+        ("EDT", true),
+        ("CST", true),
+        ("CDT", true),
+        ("MST", true),
+        ("MDT", true),
+        ("PST", true),
+        ("PDT", true),
+        ("UT", true),
+        ("A", true),
+        ("I", true),
+        ("K", true),
+        ("Z", true),
+        ("J", false),
         ("CET", false),
         ("AEDT", false),
-        ("A", false),
-        ("UT", false),
         ("gmt", false),
+        ("est", false),
+        ("+0199", false),
+        ("+2400", false),
         ("+11:00", false),
         ("+110x", false),
         ("1100", false),
         ("", false),
     ] {
         let text = format!("{at} {zone}");
-        assert_eq!(imf_zone_fits(text.as_bytes()), fits, "{text}");
         probe::reset();
         let read = parse(&TimeFormat::Rfc2822, text.as_bytes(), &d);
+        let hits = probe::hits();
         let general = probe::without_kernels(|| parse(&TimeFormat::Rfc2822, text.as_bytes(), &d));
         assert!(
             agree(&TimeFormat::Rfc2822, &general, &read),
             "{text}: {general:?} {read:?}"
         );
-        if !fits {
-            assert_eq!(probe::hits(), [0; probe::IDS], "{text} took a kernel");
-        }
+        assert_eq!(kernels_taken(hits), u32::from(taken), "{text}: {hits:?}");
     }
 }
 
@@ -845,6 +939,10 @@ fn a_format_takes_the_kernel_its_whole_reading_matches() {
         Some(Kernel::YmdHms { date, split })
     }
     #[allow(clippy::unnecessary_wraps, reason = "a row holds an optional kernel")]
+    const fn zone(date: u8, split: u8) -> Option<Kernel> {
+        Some(Kernel::YmdHmsZone { date, split })
+    }
+    #[allow(clippy::unnecessary_wraps, reason = "a row holds an optional kernel")]
     const fn fraction(split: u8, mark: u8, digits: Digits, tail: Tail) -> Option<Kernel> {
         Some(Kernel::YmdHmsFraction {
             date: b'-',
@@ -899,6 +997,12 @@ fn a_format_takes_the_kernel_its_whole_reading_matches() {
         (TimeFormat::HttpDate, Some(Kernel::Clf26)),
         (TimeFormat::Syslog, Some(Kernel::Syslog15)),
         (TimeFormat::Rfc2822, Some(Kernel::Rfc2822Fixed)),
+        (strptime(Jiff, "%d/%b/%Y:%H:%M:%S %z"), Some(Kernel::Clf26)),
+        (strptime(Jiff, "%d/%h/%Y:%H:%M:%S\t%z"), Some(Kernel::Clf26)),
+        (java("MMM [ ]d HH:mm:ss"), Some(Kernel::Syslog15)),
+        (java("MMM d HH:mm:ss"), Some(Kernel::Syslog15)),
+        (strptime(Jiff, "%b %e %H:%M:%S"), Some(Kernel::Syslog15)),
+        (strptime(Jiff, "%b %d %H:%M:%S"), Some(Kernel::Syslog15)),
         // A reading that isn't the whole layout: fields missing or repeated.
         (java("yyyy-MM-dd HH:mm"), None),
         (java("yyyy-MM-dd"), None),
@@ -922,11 +1026,35 @@ fn a_format_takes_the_kernel_its_whole_reading_matches() {
         (java("EEE yyyy-MM-dd HH:mm:ss"), None),
         (java("YYYY-MM-dd HH:mm:ss"), None),
         (java("yy-MM-dd HH:mm:ss"), None),
-        (java("yyyy-MM-dd HH:mm:ss z"), None),
+        (java("yyyy-MM-dd HH:mm:ss z"), zone(b'-', b' ')),
+        (java("yyyy/MM/dd HH:mm:ss z"), zone(b'/', b' ')),
+        (java("yyyy-MM-dd'T'HH:mm:ss z"), zone(b'-', b'T')),
+        (java("yyyy-MM-dd HH:mm:ss  z"), None),
+        (java("yyyy-MM-dd HH:mm:ssz"), None),
+        (java("yyyy-MM-dd HH:mm:ss.SSS z"), None),
+        (java("yyyy-MM-dd HH:mm:ss Z"), None),
         (java("yyyy-MM-dd HH:mm:ss.SSSXXX"), None),
         (java("yyyy-MM-dd[ HH:mm:ss]"), None),
         (java("dd/MMM/yyyy:HH:mm:ss Z"), None),
         (java("EEE, dd MMM yyyy HH:mm:ss 'GMT'"), None),
+        // The syslog and CLF layouts with a field, a section or a directive that reads another way.
+        (java("MMM [ ]d HH:mm"), None),
+        (java("MMM [ ]d HH:mm:ss yyyy"), None),
+        (java("MMM [ ]d[ yyyy] HH:mm:ss"), None),
+        (java("MMM[ ]d HH:mm:ss"), None),
+        (java("MMMM d HH:mm:ss"), None),
+        (java("MMM [ ]d hh:mm:ss"), None),
+        (java("yyyy MMM [ ]d HH:mm:ss"), None),
+        (strptime(Jiff, "%b %e %H:%M"), None),
+        (strptime(Jiff, "%B %e %H:%M:%S"), None),
+        (strptime(Jiff, "%b %e %H:%M:%S %Y"), None),
+        (strptime(Jiff, "%b %e%H:%M:%S"), None),
+        (strptime(Jiff, "%d/%b/%Y:%H:%M:%S %:z"), None),
+        (strptime(Jiff, "%d/%b/%Y:%H:%M:%S%z"), None),
+        (java("MMM  dd HH:mm:ss"), None),
+        (strptime(Jiff, "%d/%B/%Y:%H:%M:%S %z"), None),
+        (strptime(Jiff, "%d/%b/%y:%H:%M:%S %z"), None),
+        (strptime(Jiff, "%d-%b-%Y:%H:%M:%S %z"), None),
         (strptime(Jiff, "%Y-%m-%d %H:%M"), None),
         (strptime(Jiff, "%Y-%m-%d%H:%M:%S"), None),
         (strptime(Jiff, "%Y-%m-%d %H:%M:%S %z"), None),
@@ -962,10 +1090,12 @@ const YMD_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
 const YMD_T: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}";
 const FRACTION_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,9}";
 const FRACTION_Z: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z";
+const YMD_ZONE: &str =
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} (?:UTC|GMT|UT|Z|AEST|CEST|EST)";
 const SYSLOG_LAYOUT: &str =
     r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2}";
 const CLF_LAYOUT: &str = r"[0-9]{2}/[A-Z][a-z]{2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}";
-const RFC_LAYOUT: &str = r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} (?:GMT|[+-][0-9]{4})";
+const RFC_LAYOUT: &str = r"[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} (?:GMT|[+-][0-9]{4}|UT|[ECMP][SD]T)";
 
 #[allow(clippy::too_many_lines, reason = "one table, a row a covered layout")]
 fn covered() -> Vec<Covered> {
@@ -1057,6 +1187,13 @@ fn covered() -> Vec<Covered> {
             samples::SPLUNK_N,
         ),
         case(
+            "java zone",
+            java("yyyy-MM-dd HH:mm:ss z"),
+            YMD_ZONE,
+            Id::YmdHmsZone,
+            samples::JAVA_Z,
+        ),
+        case(
             "syslog",
             TimeFormat::Syslog,
             SYSLOG_LAYOUT,
@@ -1069,6 +1206,27 @@ fn covered() -> Vec<Covered> {
             CLF_LAYOUT,
             Id::Clf26,
             samples::CLF,
+        ),
+        case(
+            "jiff clf",
+            strptime(Jiff, "%d/%b/%Y:%H:%M:%S %z"),
+            CLF_LAYOUT,
+            Id::Clf26,
+            samples::CLF,
+        ),
+        case(
+            "java syslog",
+            java("MMM [ ]d HH:mm:ss"),
+            SYSLOG_LAYOUT,
+            Id::Syslog15,
+            samples::SYSLOG,
+        ),
+        case(
+            "jiff syslog",
+            strptime(Jiff, "%b %e %H:%M:%S"),
+            SYSLOG_LAYOUT,
+            Id::Syslog15,
+            samples::SYSLOG,
         ),
         case(
             "rfc 2822",

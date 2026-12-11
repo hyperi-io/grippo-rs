@@ -101,6 +101,8 @@ pub(super) enum Kernel {
         digits: Digits,
         tail: Tail,
     },
+    /// [`Kernel::YmdHms`], a space and a zone name that is one offset.
+    YmdHmsZone { date: u8, split: u8 },
     /// `Mmm dd HH:mm:ss`, the day padded with a space.
     Syslog15,
     /// `dd/Mmm/yyyy:HH:mm:ss +hhmm`.
@@ -110,7 +112,8 @@ pub(super) enum Kernel {
 }
 
 impl Kernel {
-    /// Read `input` as this layout.
+    /// Read `input` as this layout. Each reader is a function of its own, so this is a jump and a
+    /// kernel doesn't pay for the registers the largest one saves.
     #[inline]
     pub(super) fn read(self, input: &[u8], d: &TimeDefaults) -> Read {
         #[cfg(test)]
@@ -121,13 +124,8 @@ impl Kernel {
         }
         let read = match self {
             Self::YmdHms { date, split } => ymd_hms(input, date, split, d),
-            Self::YmdHmsFraction {
-                date,
-                split,
-                mark,
-                digits,
-                tail,
-            } => ymd_hms_fraction(input, (date, split, mark), digits, tail, d),
+            Self::YmdHmsFraction { .. } => ymd_hms_fraction(input, self, d),
+            Self::YmdHmsZone { date, split } => ymd_hms_zone(input, date, split),
             Self::Syslog15 => syslog15(input, d),
             Self::Clf26 => clf26(input),
             Self::Rfc2822Fixed => rfc2822_fixed(input),
@@ -146,6 +144,7 @@ impl Kernel {
         match self {
             Self::YmdHms { .. } => probe::Id::YmdHms,
             Self::YmdHmsFraction { .. } => probe::Id::YmdHmsFraction,
+            Self::YmdHmsZone { .. } => probe::Id::YmdHmsZone,
             Self::Syslog15 => probe::Id::Syslog15,
             Self::Clf26 => probe::Id::Clf26,
             Self::Rfc2822Fixed => probe::Id::Rfc2822Fixed,
@@ -166,13 +165,60 @@ pub(super) enum Elem {
     Space,
     Lit(u8),
     Fraction(Digits),
+    /// A month's three-letter name, `%b` or `MMM`.
+    MonthName,
+    /// `%z` as jiff reads it: a sign and four digits.
+    Offset,
+    /// A zone's name, as a Java pattern's `z` reads it.
+    ZoneName,
 }
 
+/// The layouts with a kernel of their own, as the elements a format compiles to. Where the
+/// layout is the same for every format that reads it, the kernel's answer is theirs.
+const LAYOUTS: &[(&[Elem], Kernel)] = &[
+    (
+        &[
+            Elem::MonthName,
+            Elem::Space,
+            Elem::Day,
+            Elem::Space,
+            Elem::Hour,
+            Elem::Lit(b':'),
+            Elem::Minute,
+            Elem::Lit(b':'),
+            Elem::Second,
+        ],
+        Kernel::Syslog15,
+    ),
+    (
+        &[
+            Elem::Day,
+            Elem::Lit(b'/'),
+            Elem::MonthName,
+            Elem::Lit(b'/'),
+            Elem::Year,
+            Elem::Lit(b':'),
+            Elem::Hour,
+            Elem::Lit(b':'),
+            Elem::Minute,
+            Elem::Lit(b':'),
+            Elem::Second,
+            Elem::Space,
+            Elem::Offset,
+        ],
+        Kernel::Clf26,
+    ),
+];
+
 impl Kernel {
-    /// The kernel for a format that is exactly `elems`, or none: a date's fields joined by one of
-    /// `-`, `/` and `.`, `T` or a space, then `HH:mm:ss`, and at most a fraction and a `Z`.
+    /// The kernel for a format that is exactly `elems`, or none: a layout of [`LAYOUTS`], or a
+    /// date's fields joined by one of `-`, `/` and `.`, `T` or a space, then `HH:mm:ss`, and at
+    /// most a fraction and a `Z`.
     pub(super) fn for_elems(elems: &[Elem]) -> Option<Self> {
         use Elem::{Day, Fraction, Hour, Lit, Minute, Month, Second, Space, Year};
+        if let Some(&(_, kernel)) = LAYOUTS.iter().find(|(layout, _)| *layout == elems) {
+            return Some(kernel);
+        }
         let [
             Year,
             Lit(first),
@@ -214,12 +260,13 @@ impl Kernel {
             [Lit(mark @ (b'.' | b',')), Fraction(digits), Lit(b'Z')] => {
                 Some(fraction(*mark, *digits, Tail::Zulu))
             }
+            [Space, Elem::ZoneName] => Some(Self::YmdHmsZone { date, split }),
             _ => None,
         }
     }
 
-    /// The kernel for a strptime format in jiff's dialect: plain `%Y %m %d %H %M %S`, `%F`, `%T`,
-    /// `%f` with or without a width, and literal bytes.
+    /// The kernel for a strptime format in jiff's dialect: plain `%Y %m %d %e %b %H %M %S %z`,
+    /// `%F`, `%T`, `%f` with or without a width, and literal bytes.
     pub(super) fn for_strptime(text: &str) -> Option<Self> {
         let mut elems = Vec::new();
         let mut bytes = text.bytes();
@@ -235,7 +282,9 @@ impl Kernel {
             match bytes.next()? {
                 b'Y' => elems.push(Elem::Year),
                 b'm' => elems.push(Elem::Month),
-                b'd' => elems.push(Elem::Day),
+                b'd' | b'e' => elems.push(Elem::Day),
+                b'b' | b'h' => elems.push(Elem::MonthName),
+                b'z' => elems.push(Elem::Offset),
                 b'H' => elems.push(Elem::Hour),
                 b'M' => elems.push(Elem::Minute),
                 b'S' => elems.push(Elem::Second),
@@ -574,6 +623,7 @@ fn eight_digits(word: u64) -> i32 {
     i32::try_from(quads.wrapping_mul((10_000 << 32) | 1) >> 32).unwrap_or_default()
 }
 
+#[inline(never)]
 fn ymd_hms(input: &[u8], date: u8, split: u8, d: &TimeDefaults) -> Read {
     let Ok(b) = <&[u8; 19]>::try_from(input) else {
         return Read::Miss;
@@ -581,13 +631,18 @@ fn ymd_hms(input: &[u8], date: u8, split: u8, d: &TimeDefaults) -> Read {
     head19(b, date, split).map_or(Read::Miss, |w| conclude(w, Zone::Default(d)))
 }
 
-fn ymd_hms_fraction(
-    input: &[u8],
-    (date, split, mark): (u8, u8, u8),
-    digits: Digits,
-    tail: Tail,
-    d: &TimeDefaults,
-) -> Read {
+#[inline(never)]
+fn ymd_hms_fraction(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
+    let Kernel::YmdHmsFraction {
+        date,
+        split,
+        mark,
+        digits,
+        tail,
+    } = kernel
+    else {
+        return Read::Miss;
+    };
     let Some((head, [first, ..])) = input.split_first_chunk::<19>() else {
         return Read::Miss;
     };
@@ -613,6 +668,34 @@ fn ymd_hms_fraction(
     conclude(w, Zone::Default(d))
 }
 
+#[inline(never)]
+fn ymd_hms_zone(input: &[u8], date: u8, split: u8) -> Read {
+    let Some((head, [b' ', name @ ..])) = input.split_first_chunk::<19>() else {
+        return Read::Miss;
+    };
+    // No zone that is one offset is longer than four letters, so a longer name skips the lookup.
+    if name.len() > 4 {
+        return Read::Miss;
+    }
+    let (Some(w), Some(off)) = (head19(head, date, split), super::java::fixed_zone(name)) else {
+        return Read::Miss;
+    };
+    conclude(w, Zone::Text(off))
+}
+
+/// With a field out of range, the formats that read this layout disagree on whether that error or
+/// a missing year comes first, so their general readers answer.
+#[cold]
+#[inline(never)]
+fn no_year(e: TimeError, day: i64, (hour, minute, second): (i64, i64, i64)) -> Read {
+    if (1..=31).contains(&day) & (hour < 24) & (minute < 60) & (second <= 60) {
+        Read::ProvenReject(e)
+    } else {
+        Read::Miss
+    }
+}
+
+#[inline(never)]
 fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
     let Ok(b) = <&[u8; 15]>::try_from(input) else {
         return Read::Miss;
@@ -635,10 +718,9 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
     let (Ok(m), Ok(dd)) = (i8::try_from(month), i8::try_from(day)) else {
         return Read::Miss;
     };
-    // The year comes first, so a stamp with none to take is `NoYear` whatever else is wrong.
     let year = match year_for(d, m, dd) {
         Ok(year) => i64::from(year),
-        Err(e) => return Read::ProvenReject(e),
+        Err(e) => return no_year(e, day, (hour, minute, second)),
     };
     let w = Wall {
         year,
@@ -693,6 +775,7 @@ pub(super) fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> 
     offset_of(sign, two(hh[0], hh[1])?, two(mm[0], mm[1])?)
 }
 
+#[inline(never)]
 fn clf26(input: &[u8]) -> Read {
     let Ok(b) = <&[u8; 26]>::try_from(input) else {
         return Read::Miss;
@@ -722,33 +805,37 @@ fn clf26(input: &[u8]) -> Read {
         second,
         nanos: 0,
     };
-    // The date and clock are held to their ranges before the offset, as the general reader does.
+    // The formats that read this layout rank a bad offset and a bad date differently, so a bad offset
+    // goes to the general reader.
     let Some(off) = offset_plain(b[21], input) else {
-        return refuse(w);
+        return Read::Miss;
     };
     conclude(w, Zone::Text(off))
 }
 
-/// Whether `input` ends in a zone [`Kernel::Rfc2822Fixed`] reads: exactly `GMT`, or a sign and four
-/// digits. A zone name or a military letter fails this on its length and last bytes, so the text
-/// goes to the general reader with no kernel call.
-#[inline(always)]
-pub(super) fn imf_zone_fits(input: &[u8]) -> bool {
-    match input.len() {
-        29 => input.ends_with(b"GMT"),
-        31 => matches!(input[26], b'+' | b'-') && input[30].is_ascii_digit(),
-        _ => false,
-    }
+/// The offset of an obsolete zone name in the upper case: `UT`, `GMT`, the North American zones
+/// and a military letter, which RFC 2822 reads as UTC.
+const fn obsolete_zone(zone: &[u8]) -> Option<Offset> {
+    let hours = match zone {
+        b"UT" | b"GMT" | [b'A'..=b'I' | b'K'..=b'Z'] => 0,
+        b"EDT" => -4,
+        b"EST" | b"CDT" => -5,
+        b"CST" | b"MDT" => -6,
+        b"MST" | b"PDT" => -7,
+        b"PST" => -8,
+        _ => return None,
+    };
+    Some(Offset::constant(hours))
 }
 
+#[inline(never)]
 fn rfc2822_fixed(input: &[u8]) -> Read {
     let Some((b, zone)) = input.split_first_chunk::<26>() else {
         return Read::Miss;
     };
     let numeric = match *zone {
-        [b'G', b'M', b'T'] => None,
         [sign @ (b'+' | b'-'), _, _, _, m1] if m1.is_ascii_digit() => Some(sign),
-        _ => return Read::Miss,
+        _ => None,
     };
     if (b[3] != b',')
         | (b[4] != b' ')
@@ -759,22 +846,23 @@ fn rfc2822_fixed(input: &[u8]) -> Read {
     {
         return Read::Miss;
     }
-    let off = match numeric {
-        None => Offset::UTC,
-        Some(sign) => {
-            let Some(off) = offset_plain(sign, input) else {
-                return Read::Miss;
-            };
-            off
-        }
-    };
-    let (Some(weekday), Some(day), Some(month), Some(year), Some((hour, minute, second))) = (
+    let off = numeric.map_or_else(|| obsolete_zone(zone), |sign| offset_plain(sign, input));
+    let (
+        Some(off),
+        Some(weekday),
+        Some(day),
+        Some(month),
+        Some(year),
+        Some((hour, minute, second)),
+    ) = (
+        off,
         weekday_of(b[0], b[1], b[2]),
         two(b[5], b[6]),
         month_of(b[8], b[9], b[10]),
         four([b[12], b[13], b[14], b[15]]),
         b[17..].first_chunk::<8>().and_then(clock),
-    ) else {
+    )
+    else {
         return Read::Miss;
     };
     let w = Wall {
@@ -823,6 +911,7 @@ pub(super) mod probe {
         IsoHead,
         YmdHms,
         YmdHmsFraction,
+        YmdHmsZone,
         Syslog15,
         Clf26,
         Rfc2822Fixed,
@@ -830,7 +919,7 @@ pub(super) mod probe {
     }
 
     /// How many [`Id`]s there are.
-    pub(in crate::sub::field::time) const IDS: usize = 7;
+    pub(in crate::sub::field::time) const IDS: usize = 8;
 
     thread_local! {
         static OFF: Cell<bool> = const { Cell::new(false) };
