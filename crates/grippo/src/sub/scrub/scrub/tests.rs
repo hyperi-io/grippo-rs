@@ -83,6 +83,97 @@ fn the_gitleaks_config_reads_back_as_written() {
     }
 }
 
+/// The bundled rules are gitleaks' then grippo's own, and grippo's find what
+/// gitleaks' miss: a private key cut before its END line, GitHub's 2026
+/// installation token and Slack's rotated tokens. Each key-like string is
+/// built here, so none sits in the source.
+#[test]
+fn the_bundled_rules_add_grippos_own_after_gitleaks() {
+    let gitleaks = RuleConfig::from_toml(GITLEAKS).unwrap();
+    let bundled = RuleConfig::from_toml(BUNDLED).unwrap();
+    let ids = |c: &RuleConfig| c.rules.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    let (theirs, ours) = (ids(&gitleaks), ids(&bundled));
+    assert_eq!(ours[..theirs.len()], theirs[..]);
+    assert!(
+        ours[theirs.len()..]
+            .iter()
+            .all(|id| id.starts_with("grippo-"))
+    );
+    let bundled = Scrubber::bundled().unwrap();
+    let only_gitleaks = Scrubber::new(&gitleaks).unwrap();
+    let body = format!("MIIEowIBAAKCAQEA{}", "q7Xz".repeat(24));
+    // Built at runtime so the secret scan over this file finds no key block.
+    let begin = |kind: &str| format!("{0}BEGIN {kind}PRIVATE KEY{0}", "-".repeat(5));
+    let jwt = format!(
+        "eyJ{}.{}.{}",
+        "hbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+        "Qm9n5xT7vK2pL8wR4yZ1aB3cD6eF9gH0"
+    );
+    // A cut a few characters into the body still holds key bytes.
+    let short = "MC4CAQAwBQYDK2Vw";
+    let key = "grippo-private-key-unterminated";
+    let line = format!("MIIEowIBAAKCAQEA{}", "q7Xz".repeat(12));
+    let dek = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n";
+    for (text, secret, rule) in [
+        (
+            format!("key: {}\n{body}", begin("RSA ")),
+            body.as_str(),
+            key,
+        ),
+        (format!("{} {line} {short}", begin("")), short, key),
+        (format!("{}\n{dek}{short}", begin("RSA ")), short, key),
+        (
+            format!("{} {} {short}", begin("RSA "), dek.replace('\n', " ")),
+            short,
+            key,
+        ),
+        (
+            format!("{{\"k\":\"{}\\nQUJD\\/{short}\"}}", begin("")),
+            short,
+            key,
+        ),
+        (
+            format!("{{\"k\":\"{}\\n{body}\"}}", begin("")),
+            body.as_str(),
+            key,
+        ),
+        (format!("key: {}\n{short}", begin("")), short, key),
+        (
+            format!("{{\"k\":\"{}\\n{short}\"}}", begin("EC ")),
+            short,
+            key,
+        ),
+        (
+            format!("token ghs_123456_{jwt} next"),
+            jwt.as_str(),
+            "grippo-github-app-installation-token",
+        ),
+        (
+            format!("slack xoxe.xoxb-1-{} next", "MS0yLTE3Njk".repeat(12)),
+            "MS0yLTE3Njk",
+            "grippo-slack-rotated-access-token",
+        ),
+        (
+            format!("refresh xoxe-1-{} next", "My0xLTE3Njk".repeat(12)),
+            "My0xLTE3Njk",
+            "grippo-slack-refresh-token",
+        ),
+    ] {
+        let found = |report: &Report| report.entries().any(|e| e.rule == rule);
+        let (out, report) = scrub(&bundled, &text);
+        let out = out.unwrap_or_else(|| panic!("{text}"));
+        assert!(!out.contains(secret), "{out}");
+        assert!(found(&report), "{text}");
+        let (_, report) = scrub(&only_gitleaks, &text);
+        assert!(!found(&report), "{text}");
+    }
+    // A bare header gives up at most the next word, never the lines after it.
+    let rest = "connection accepted\nINFO retry succeeded";
+    let (out, _) = scrub(&bundled, &format!("{}\nINFO {rest}", begin("")));
+    assert!(out.is_some_and(|out| out.contains(rest)));
+}
+
 #[test]
 fn gitleaks_parity_over_every_vector() {
     let config = RuleConfig::from_toml(GITLEAKS).unwrap();
@@ -156,12 +247,12 @@ fn a_config_key_grippo_does_not_know_fails_the_read() {
 
 #[test]
 fn whole_default_set_builds() {
-    let s = Scrubber::gitleaks().unwrap();
-    // 222 rules, 5 of them gated on a file path, then the PII checks and the
-    // credential-field rule's field and text rows.
+    let s = Scrubber::bundled().unwrap();
+    // gitleaks' 222 rules, 5 of them gated on a file path, and grippo's 4, then
+    // the PII checks and the credential-field rule's field and text rows.
     let secret = s.rules().filter(|r| r.layer == Layer::Secret).count();
-    assert_eq!(secret, 217);
-    assert_eq!(s.len(), 217 + PII_RULES.len() + 2);
+    assert_eq!(secret, 221);
+    assert_eq!(s.len(), 221 + PII_RULES.len() + 2);
     assert_eq!(s.skipped().len(), 5);
     assert!(
         s.skipped()
@@ -663,7 +754,7 @@ fn keywords_gate_the_regex_without_case() {
     assert_eq!(secrets(&s, "Pin 1234"), ["1234"]);
     assert_eq!(secrets(&s, "code 1234"), NONE);
     // Short keywords and digest-prefix cuts: masked on a match, left on a near miss.
-    assert!(Scrubber::gitleaks().unwrap().compiled().cuts_keep_starts);
+    assert!(Scrubber::bundled().unwrap().compiled().cuts_keep_starts);
     let mut wrong = Vec::new();
     for (keyword, regex, text, masked, cuts_keep_starts) in [
         ("q", "q([a-z]{8})", "id qabcdefgh", true, true),
@@ -1424,7 +1515,7 @@ fn a_token_already_in_the_text_never_breaks_the_count() {
 #[test]
 fn a_scrubbed_line_scrubbed_again_is_unchanged() {
     const T: &str = "[CREDENTIAL_FIELD_REDACTED]";
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let mut wrong = Vec::new();
     for (text, want) in [
         (
@@ -1633,7 +1724,7 @@ fn a_left_match_hides_no_match_starting_before_its_secret() {
 /// value.
 #[test]
 fn a_keyword_in_the_name_lets_a_rule_read_the_value() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let c = s.compiled();
     let rule = |id: &str| c.meta.iter().position(|m| &*m.id == id).unwrap();
     let airtable = rule("airtable-personnal-access-token");
@@ -1706,7 +1797,7 @@ fn a_keyword_in_the_name_lets_a_rule_read_the_value() {
 #[test]
 fn adversarial_lines_scan_in_linear_time() {
     use std::time::{Duration, Instant};
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     // The best of nine, so a stall has to hold every run to set the time.
     let best = |line: &str| {
         (0..9)
@@ -1821,7 +1912,7 @@ fn an_excepted_field_counts_its_text_pairs() {
 #[test]
 fn a_report_from_another_scrubber_is_replaced() {
     let a = Scrubber::new(&RuleConfig::default()).unwrap();
-    let b = Scrubber::gitleaks().unwrap();
+    let b = Scrubber::bundled().unwrap();
     let mut scratch = b.scratch();
     let mut foreign = a.report();
     let out = b.scrub_text_with(b"password=hunter2", &mut scratch, &mut foreign);
@@ -1937,7 +2028,7 @@ fn only_the_policys_allowlist_spares_a_pii_match() {
 /// a value starting `true`, holding `false` or ending `null` (gitleaks #2293).
 #[test]
 fn the_bundled_global_allowlist_spares_only_the_words() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     // Built here so no key-like literal sits in source.
     let key = format!("key {}{}", "AKIA", "Z7Q2MXFALSEL6PWN");
     for text in [
@@ -2148,11 +2239,12 @@ fn an_unknown_id_is_named_with_its_list() {
 
 #[test]
 fn a_scrubber_lists_the_rules_it_runs() {
-    let s = Scrubber::gitleaks().unwrap();
-    let config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    let s = Scrubber::bundled().unwrap();
+    let config = RuleConfig::bundled().unwrap();
     let known: Vec<RuleId> = known_rules(&config).collect();
     let count = |s: &Scrubber, layer: Layer| s.rules().filter(|r| r.layer == layer).count();
-    assert_eq!(count(&s, Layer::Secret), 217);
+    // gitleaks' 217 and grippo's 4.
+    assert_eq!(count(&s, Layer::Secret), 221);
     assert_eq!(count(&s, Layer::Pii), PII_RULES.len());
     assert_eq!((count(&s, Layer::Field), count(&s, Layer::Text)), (1, 1));
     assert!(s.rules().all(|r| known.contains(&r)));
@@ -2241,7 +2333,7 @@ fn a_policy_runs_a_subset_of_the_compiled_layers() {
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
     let text = format!("used ghp_{run} by a@corp.io password=hunter2");
-    let rules = ScrubRules::gitleaks().unwrap();
+    let rules = ScrubRules::bundled().unwrap();
     let (mut scratch, mut report) = (rules.scratch(), rules.report());
     let secret = "[GITHUB_PAT_REDACTED]";
     let (email, field) = ("[EMAIL_REDACTED]", "[CREDENTIAL_FIELD_REDACTED]");
@@ -3730,7 +3822,7 @@ fn a_named_value_scrubs_the_same_from_every_source() {
         ),
     ]);
     // A raw duplicate `value` reads under the name like the first.
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let raw = br#"{"env":[{"name":"password","value":"decoy","value":"hunter2Zx9"}]}"#;
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let out = s.scrub_json_with(raw, &mut scratch, &mut report).unwrap();
@@ -3790,7 +3882,7 @@ fn a_label_names_its_sibling_from_every_source() {
     crate::sub::scrub::format::register_stock(&mut registry).unwrap();
     let plan = crate::sub::scrub::record::LayerPlan::from_chain("syslog > cef", &registry).unwrap();
     let line = "<134>Oct 30 16:05:55 fw01 CEF:0|Acme|Gate|1.0|100|login|5|cs1Label=Password cs1=hunter2Zx9 suser=bob";
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let out = s
         .scrub_layered_with(&plan, line.as_bytes(), &mut scratch, &mut report)
@@ -7212,7 +7304,7 @@ fn a_lookup_opens_a_mounted_field_as_the_walk_does() {
 /// text out early.
 #[test]
 fn a_find_after_a_long_clean_run_is_masked() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
@@ -7288,7 +7380,7 @@ fn text_scrubbed(s: &Scrubber, input: &str) -> String {
 #[test]
 fn a_card_is_found_after_cjk_text_and_through_zero_width_characters() {
     const CARD: &str = "[CREDIT_CARD_REDACTED]";
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let in_script = |zero: u32, text: &str| -> String {
         text.chars()
             .map(|c| {
@@ -7358,7 +7450,7 @@ fn a_card_is_found_after_cjk_text_and_through_zero_width_characters() {
 /// and field entry points.
 #[test]
 fn a_carriage_return_after_a_find_ends_it_in_every_layer() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
     let pat = format!("ghp_{run}");
@@ -7424,7 +7516,7 @@ fn a_connection_id_is_not_a_card_code() {
     else {
         return;
     };
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let mut seen = Vec::new();
     for (n, line) in corpus::lines(&bytes) {
         let line = String::from_utf8_lossy(line);
@@ -7482,7 +7574,7 @@ fn credential_terms_in_any_script_and_escaped_keys_mask_in_every_layer() {
             assert_eq!(value[name], mask, "{name}");
         }
     }
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let escaped = "p\\u0061ssword";
     assert_eq!(
         text_scrubbed(&s, "{\"p\\u0061ssword\": \"hunter2Zx9\"}"),
@@ -7495,7 +7587,7 @@ fn credential_terms_in_any_script_and_escaped_keys_mask_in_every_layer() {
 /// A raw JSON record with an escaped key spells the key as the parser does.
 #[test]
 fn a_raw_json_record_with_an_escaped_key_masks_its_value() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let got = s
         .scrub_json_with(
@@ -7514,7 +7606,7 @@ fn a_raw_json_record_with_an_escaped_key_masks_its_value() {
 /// text layer still reads a character past ASCII, an escape and a colour code.
 #[test]
 fn a_plain_record_leaves_no_word_that_later_text_is_plain() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     for record in [
         &br#"{"msg":"ok"}"#[..],
@@ -7557,7 +7649,7 @@ mod plain_paths {
     use super::*;
     use crate::sub::scrub::scrub::field::with_plain_off;
 
-    static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(|| Scrubber::gitleaks().unwrap());
+    static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(|| Scrubber::bundled().unwrap());
 
     /// What a scrub returns and counts, in a form two runs can be compared in.
     #[derive(Debug, PartialEq, Eq)]
@@ -8402,7 +8494,7 @@ mod names {
         // A namespace declaration's URI is no node either, so PII, a URL's
         // password or a secret in one, plain or as character references,
         // fails the document closed too, in a default or a prefixed one.
-        let secrets = Scrubber::gitleaks().unwrap();
+        let secrets = Scrubber::bundled().unwrap();
         // Built here so no token-like literal sits in source.
         let token = format!("ghp_{}", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY2zA4");
         let entity = token.replacen('g', "&#x67;", 1);
@@ -8531,7 +8623,7 @@ mod names {
         let input = json!({"r": {"msg": msg, "headers": {key: "1"}}});
         let doc =
             format!(r#"<r><msg>{msg}</msg><headers {tok}="1"><{tok}>1</{tok}></headers></r>"#);
-        let rules = ScrubRules::gitleaks().unwrap();
+        let rules = ScrubRules::bundled().unwrap();
         // Scope, exceptions, and whether they read the token's names.
         let cases: [(&[&str], &[&str], bool); 3] = [
             (&["r.msg"], &[], false),
@@ -8611,7 +8703,7 @@ mod names {
 #[test]
 fn the_plain_calls_scrub_as_their_with_forms() {
     use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let tags = ["syslog", "cef", "kv", "text", "json", "ndjson", "naughty"];
     let n = for_each_record_of(&tags, |r| {
@@ -8665,7 +8757,7 @@ fn with_buffers_lends_an_empty_report_and_a_nested_call_its_own_pair() {
 #[test]
 fn a_buffer_grown_past_the_limit_leaves_the_pool() {
     use crate::sub::core::lease::{KEEP_BYTES, Scratch};
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let grow = |scratch: &mut ScrubScratch| {
         scratch.lower.reserve(1 << 20);
         scratch.spliced.reserve(1 << 20);

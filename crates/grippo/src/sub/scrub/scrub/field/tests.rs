@@ -3070,7 +3070,7 @@ const NOT_AUTHORIZATION_WORD_NAMES: [&str; 12] = [
 /// authorization word in the text and field paths.
 #[test]
 fn authorization_words_mask_as_whole_words() {
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     for name in AUTHORIZATION_WORD_NAMES {
@@ -3110,7 +3110,7 @@ fn authorization_words_mask_as_whole_words() {
 /// whole value. An outcome word after an `auth` key stays.
 #[test]
 fn a_scheme_and_credential_mask_after_any_header_key() {
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     let mut text = |text: &str| {
@@ -3178,7 +3178,7 @@ fn a_scheme_and_credential_mask_after_any_header_key() {
 /// an invalid byte inside a key holds it together as a zero-width one does.
 #[test]
 fn text_masks_what_the_field_path_masks_under_the_same_key() {
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     let named: Vec<(String, &str)> = PASSWORD_WORD_NAMES
@@ -3525,7 +3525,7 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
             left.push(format!("not JSON: {out:?}"));
         }
     }
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     for (name, value, kept) in [
         ("plan", "Basic Enterprise", true),
@@ -3627,7 +3627,7 @@ fn an_empty_value_and_a_literal_escaped_quote_keep_the_json_strings_around_them(
             format!(r#"{{"msg":"msg=\"x password: {MASK} tail\" end"}}"#),
         ),
     ];
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     for (text, want) in &rows {
@@ -3706,7 +3706,7 @@ fn a_backslash_keeps_a_delimiter_in_the_value_in_text_and_in_a_json_string() {
             format!(r#"{{"msg":"password={MASK}&next=1"}}"#),
         ),
     ];
-    let s = crate::sub::scrub::scrub::Scrubber::gitleaks().unwrap();
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut left = Vec::new();
     for (text, want) in &rows {

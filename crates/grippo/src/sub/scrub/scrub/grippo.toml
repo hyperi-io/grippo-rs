@@ -1,0 +1,34 @@
+# Project:   grippo
+# File:      crates/grippo/src/sub/scrub/scrub/grippo.toml
+# Purpose:   grippo's own secret rules, bundled after gitleaks' defaults
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+# Each rule is written from the issuer's or the standard's own description
+# of the format, cited in its description.
+
+[[rules]]
+id = "grippo-private-key-unterminated"
+description = "A private key block whose END line a size cap cut off. PEM textual encoding, RFC 7468 section 2: https://www.rfc-editor.org/rfc/rfc7468#section-2"
+regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])*(?:(?:Proc-Type:[ \t]*4,ENCRYPTED|DEK-Info:[ \t]*[A-Z0-9-]{1,40},[A-F0-9]{1,64})(?:\s|\\[nr])+|[A-Z][A-Z0-9-]{0,30}:[^\r\n\\]{0,200}(?:\r?\n|\\r\\n|\\n)(?:\s|\\[nr])*){0,8}(?:(?:[A-Z0-9+/=]|\\/){60,76}(?:\s|\\[nr])+)*(?:[A-Z0-9+/=]|\\/)+'''
+keywords = ["-----begin"]
+
+[[rules]]
+id = "grippo-github-app-installation-token"
+description = "A GitHub App installation token in the ghs_APPID_JWT format. https://github.blog/changelog/2026-04-24-notice-about-upcoming-new-format-for-github-app-installation-tokens/"
+regex = '''\bghs_[0-9]+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'''
+keywords = ["ghs_"]
+
+[[rules]]
+id = "grippo-slack-rotated-access-token"
+description = "A Slack access token issued under token rotation, xoxe. before the token type. https://docs.slack.dev/authentication/using-token-rotation"
+regex = '''\bxoxe\.(?:xoxb|xoxp|xapp)-1-[A-Za-z0-9-]{20,}'''
+keywords = ["xoxe."]
+
+[[rules]]
+id = "grippo-slack-refresh-token"
+description = "A Slack refresh token issued under token rotation. https://docs.slack.dev/authentication/using-token-rotation"
+regex = '''\bxoxe-1-[A-Za-z0-9-]{20,}'''
+keywords = ["xoxe-"]

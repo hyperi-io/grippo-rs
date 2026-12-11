@@ -19,7 +19,7 @@ use std::borrow::Cow;
 
 use grippo::scrub::field::{self, CredentialMatcher};
 use grippo::scrub::{
-    AllowMarker, AllowlistConfig, FIELD_RULE, GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers,
+    AllowMarker, AllowlistConfig, BUNDLED, FIELD_RULE, HASH_ALGORITHM, HashKey, Layer, Layers,
     LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES, Redaction, Report as RustReport, RuleConfig,
     ScrubRules as RustRules, Scrubber as RustScrubber, Skipped, Strictness,
 };
@@ -328,15 +328,15 @@ fn redaction(
     }
 }
 
-/// The rule config `config` gives, gitleaks' own by default.
+/// The rule config `config` gives, grippo's bundled rules by default.
 fn rule_config(config: Option<&str>) -> PyResult<RuleConfig> {
-    RuleConfig::from_toml(config.unwrap_or(GITLEAKS))
+    RuleConfig::from_toml(config.unwrap_or(BUNDLED))
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 #[pymethods]
 impl Scrubber {
-    /// `config` is a gitleaks TOML config, gitleaks' own by default.
+    /// `config` is a gitleaks TOML config, grippo's bundled rules by default.
     /// `redaction` is `"mask"`, `"observe"` or `"hash"` with `hash_key`, at
     /// least 16 bytes unless `short_hash_key` and never empty.
     /// `only_rules` builds just those config rules, and `without_rules`
@@ -534,7 +534,7 @@ struct ScrubRules {
 
 #[pymethods]
 impl ScrubRules {
-    /// `config` is a gitleaks TOML config, gitleaks' own by default.
+    /// `config` is a gitleaks TOML config, grippo's bundled rules by default.
     /// `layers` are the layers to compile, all by default, and a policy runs
     /// these or fewer. `only_rules` builds just those config rules, and
     /// `without_rules` leaves rules out by id, a PII check or the
@@ -637,7 +637,7 @@ impl ScrubRules {
 }
 
 /// `(rule, layer)` for every rule id a `Scrubber` built from `config`
-/// accepts, gitleaks' own config by default.
+/// accepts, grippo's bundled rules by default.
 #[pyfunction]
 #[pyo3(signature = (config=None))]
 fn known_rules(config: Option<&str>) -> PyResult<Vec<(String, &'static str)>> {

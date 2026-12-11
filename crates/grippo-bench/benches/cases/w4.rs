@@ -12,7 +12,7 @@
 //! - `copy`: the event copied into a reused buffer, which every arm below pays.
 //! - `filters`: twelve CEL `when` filters as one `ProgramSet` over the XML record.
 //! - `mask`: a scrubber with one rule, masking the host name, in place.
-//! - `scrub`: `Scrubber::gitleaks()`, every default rule and layer, in place.
+//! - `scrub`: `Scrubber::bundled()`, every default rule and layer, in place.
 //! - `scoped`: the defaults scoped to `Event.EventData`, in place.
 //! - `all`: filters, then the mask, then the defaults.
 
@@ -65,9 +65,9 @@ fn arm(name: &'static str) -> Arm {
         let mask = matches!(name, "mask" | "all")
             .then(|| Scrubber::new(&RuleConfig::from_toml(MASK).unwrap()).unwrap());
         let defaults = match name {
-            "scrub" | "all" => Some(Scrubber::gitleaks().unwrap()),
+            "scrub" | "all" => Some(Scrubber::bundled().unwrap()),
             "scoped" => {
-                let rules = ScrubRules::gitleaks().unwrap();
+                let rules = ScrubRules::bundled().unwrap();
                 let policy = rules.policy().only_fields(["Event.EventData"]);
                 Some(policy.build().unwrap())
             }

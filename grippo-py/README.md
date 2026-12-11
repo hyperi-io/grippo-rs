@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from grippo import Field, LiteralSet, Scrubber
 
-scrubber = Scrubber()  # gitleaks' rules, every layer, mask redaction
+scrubber = Scrubber()  # the bundled rules, every layer, mask redaction
 text, report = scrubber.scrub_text("login password=hunter2 from alice@example.com")
 record, report = scrubber.scrub_value(
     {"user": {"password": "hunter2"}, "at": datetime.now(UTC)}
@@ -57,7 +57,7 @@ The module functions need no `Scrubber`:
 ## Rule ids
 
 - An id in `only_rules` or `without_rules` that no rule has is a `ValueError` naming it and the argument it came from.
-- `known_rules(config=None)` gives `(rule, layer)` for every id a `Scrubber` built from that config accepts, gitleaks' own by default. It builds nothing.
+- `known_rules(config=None)` gives `(rule, layer)` for every id a `Scrubber` built from that config accepts, grippo's bundled rules by default. It builds nothing.
 - `PII_RULES` is the id of every PII check, in the order they run, and `FIELD_RULE` is `credential-field`, the id of a value redacted for its field name.
 - `Scrubber.rules()` gives `(rule, layer)` for each rule that scrubber runs.
 - `Scrubber.skipped()` gives `(name, kind, reason)` for each rule or `except_fields` path the build left out. `kind` is `rule` or `field_path`.
