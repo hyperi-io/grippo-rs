@@ -89,6 +89,16 @@ fn names_split_at_their_public_suffix() {
             Case::Fold,
             ("com", Some("example.com"), Some("a.example.com"), Icann),
         ),
+        (
+            "B\u{fc}cher.EXAMPLE.CO.UK",
+            Case::Fold,
+            ("CO.UK", Some("EXAMPLE.CO.UK"), Some("B\u{fc}cher"), Icann),
+        ),
+        (
+            "\u{c4}\u{d6}.Example.COM",
+            Case::Fold,
+            ("COM", Some("Example.COM"), Some("\u{c4}\u{d6}"), Icann),
+        ),
     ];
     for (name, case, want) in cases {
         let got = split(name, *case).unwrap_or_else(|| panic!("{name} splits"));
@@ -102,5 +112,20 @@ fn names_that_cant_split_give_none() {
     let long = "a.".repeat(127) + "com";
     for name in ["", ".", "..", ".com", long.as_str()] {
         assert_eq!(split(name, Case::Fold), None, "{name:?}");
+    }
+}
+
+/// A name folds the same at 62 to 66 bytes, where the HTTP header fold's buffer
+/// ends, and at the longest the splitter takes, keeping the case it was written in.
+#[test]
+fn a_name_folds_the_same_at_every_length_it_takes() {
+    for len in [62, 63, 64, 65, 66, 253] {
+        let name = format!("{}.CO.UK", "W".repeat(len - ".CO.UK".len()));
+        let got = split(&name, Case::Fold).unwrap_or_else(|| panic!("{len} splits"));
+        let want = ("CO.UK", Some(name.as_str()), None, SuffixKind::Icann);
+        assert_eq!(spans(&got), want, "{len}");
+        let as_given = split(&name, Case::AsGiven).unwrap_or_else(|| panic!("{len} splits"));
+        assert_eq!(as_given.suffix, "UK", "{len}");
+        assert!(!as_given.known(), "{len}");
     }
 }

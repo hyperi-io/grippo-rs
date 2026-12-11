@@ -60,6 +60,7 @@ wide = { version = ">=1.7.1, <2" }
 configparser = { version = ">=3.3.0, <4", default-features = false }
 noyalib = { version = ">=0.0.64, <0.0.65", default-features = false }
 httparse = { version = ">=1.10.1, <2" }
+rmp = { version = ">=0.8.15, <0.9" }
 rmpv = { version = ">=1.3.1, <2" }
 prost = { version = ">=0.14.6, <0.15" }
 prost-reflect = { version = ">=0.16.5, <0.17" }
