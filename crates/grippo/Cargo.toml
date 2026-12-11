@@ -133,7 +133,7 @@ charset = ["dep:encoding_rs"]
 xml = ["charset", "dep:quick-xml"]
 strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
 # A record read by field path: raw JSON, a raw line, or parse::Fields with `parse`.
-record = ["dep:ahash", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
+record = ["dep:ahash", "dep:hashbrown", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
 expr = ["strmatch", "record", "json"]
 # CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
 expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
@@ -182,6 +182,7 @@ flate2 = { workspace = true, features = ["zlib-rs"], optional = true }
 futures-core = { workspace = true, optional = true }
 futures-sink = { workspace = true, optional = true }
 globset = { workspace = true, optional = true }
+hashbrown = { workspace = true, optional = true }
 hmac = { workspace = true, features = ["zeroize"], optional = true }
 httparse = { workspace = true, optional = true }
 iban_validate = { workspace = true, optional = true }
