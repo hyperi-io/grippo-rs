@@ -459,7 +459,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         let name = key_part(name);
         self.push_prefix(&name);
         if self.repeats(&name) {
-            self.out.repeat();
+            self.out.repeat_filled();
         }
         self.push_prefix(".");
         let mut count = 0;

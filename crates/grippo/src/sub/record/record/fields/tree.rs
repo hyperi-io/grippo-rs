@@ -16,7 +16,7 @@ use std::hash::BuildHasher as _;
 
 use hashbrown::HashTable;
 
-use crate::sub::parser::parse::fields::{Repeats, within};
+use crate::sub::parser::parse::fields::within;
 
 use super::{
     Fields, FieldsJsonError, Form, MAX_NESTING, Miss, TEXT_KEY, keys, separate, value,
@@ -161,14 +161,14 @@ impl<'f> Build<'f> {
 impl<'f> NameTree<'f> {
     /// The tree of `names`: each a field's position and its name below the
     /// root, or `None` for a field at the root. `fields` is how many fields the
-    /// record holds, and `nodes` how many nodes to make room for. Each of
-    /// `repeats` starts another element of its name before the field it names,
-    /// where that field is under the name.
+    /// record holds, and `nodes` how many nodes to make room for. `repeat(k)`
+    /// is the `k`th repeat: it starts another element of its name before the
+    /// field it names, where that field is under the name.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
-        repeats: &Repeats,
+        repeat: impl Fn(usize) -> Option<(usize, &'f str)>,
     ) -> Result<Self, FieldsJsonError> {
         let mut build = Build {
             nodes: Vec::with_capacity(nodes + 1),
@@ -180,12 +180,14 @@ impl<'f> NameTree<'f> {
         // The nodes of the name before, each with that name's bytes through its key.
         let mut open: Vec<(u32, usize)> = Vec::new();
         let mut prev: &[u8] = &[];
-        let mut repeat = 0;
+        let mut k = 0;
+        let mut next = repeat(0);
         for (i, name) in names {
-            while let Some((at, repeated)) = repeats.get(repeat)
+            while let Some((at, repeated)) = next
                 && at <= i
             {
-                repeat += 1;
+                k += 1;
+                next = repeat(k);
                 if name.is_some_and(|name| within(name, repeated))
                     && build.again(repeated, id(i)?)?
                 {

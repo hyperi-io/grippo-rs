@@ -68,6 +68,13 @@ pub trait FieldSink<'a> {
     /// is, up to its next `repeat`. The default keeps nothing.
     fn repeat(&mut self) {}
 
+    /// [`Self::repeat`] from a caller whose next field is in the element:
+    /// under the name, or the name itself. A sink that can drop that field
+    /// keeps this default.
+    fn repeat_filled(&mut self) {
+        self.repeat();
+    }
+
     /// The current position, for [`Self::rollback`].
     fn mark(&self) -> SinkMark;
 

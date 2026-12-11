@@ -30,7 +30,6 @@ use wide::u8x32;
 
 use crate::sub::core::Value;
 
-use crate::sub::parser::parse::fields::Repeats;
 use crate::sub::record::json::string_pieces;
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
@@ -1162,7 +1161,7 @@ impl Fields<'_> {
         let start = out.len();
         let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
         let n = self.len();
-        let written = NameTree::new(n, n + n / 2, all, self.repeats())
+        let written = NameTree::new(n, n + n / 2, all, |k| self.repeat_at(k))
             .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
         if written.is_err() {
             out.truncate(start);
@@ -1194,15 +1193,14 @@ fn write_place(
                 .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
                 .map(|(i, _)| (i, None));
-            NameTree::new(fields.len(), 0, same, &Repeats::default())?
-                .write_list(fields, 0, 0, form, out)
+            NameTree::new(fields.len(), 0, same, |_| None)?.write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
             let below = names(fields)
                 .enumerate()
                 .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
-            NameTree::new(fields.len(), 0, below, &Repeats::default())?
+            NameTree::new(fields.len(), 0, below, |_| None)?
                 .write_object(fields, 0, 0, form, None, out)
         }
     }

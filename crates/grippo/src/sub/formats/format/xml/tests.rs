@@ -397,7 +397,7 @@ fn a_repeated_element_is_written_as_one_object_each() {
             matches!(xml.parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)),
             "{doc}"
         );
-        assert_eq!(fields.repeats().len(), repeats, "{doc}");
+        assert_eq!(fields.repeat_count(), repeats, "{doc}");
         let mut json = String::new();
         fields.write_json(NumberReading::Exact, &mut json).unwrap();
         assert_eq!(json, want, "{doc}");
@@ -442,6 +442,40 @@ fn a_repeat_goes_through_an_edit_sink() {
     }
 }
 
+/// A repeat from the parser reads its name from its element's first field. It
+/// keeps that name when the field is renamed, and moves with the element
+/// through a retain.
+#[cfg(feature = "record")]
+#[test]
+fn a_repeat_read_from_its_field_survives_rename_and_retain() {
+    use crate::number::NumberReading;
+    let doc = r#"<r><a k="1">x</a><a j="2"/><a k="3">z</a></r>"#;
+    let parsed = || {
+        let mut fields = Fields::new();
+        let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+        assert!(matches!(read, Ok(Parsed::Done)));
+        fields
+    };
+    let mut renamed = parsed();
+    assert_eq!(renamed.repeat_at(0), Some((2, "r.a")));
+    renamed.rename(2, "q.z.@j");
+    assert_eq!(renamed.repeat_at(0), Some((2, "r.a")));
+    let rows: [(&[&str], &str); 2] = [
+        (
+            &["r.a.@j"],
+            r##"{"r":{"a":[{"@k":"1","#text":"x"},"",{"@k":"3","#text":"z"}]}}"##,
+        ),
+        (&["r.a.@j", "r.a"], r#"{"r":{"a":[{"@k":"1"},{"@k":"3"}]}}"#),
+    ];
+    for (dropped, want) in rows {
+        let mut fields = parsed();
+        fields.retain(|name, _| !dropped.contains(&name));
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{dropped:?}");
+    }
+}
+
 /// Thousands of sibling names of one length and the same end bytes, each
 /// written twice, cost a linear count of name comparisons.
 #[test]
@@ -459,7 +493,7 @@ fn many_sibling_names_cost_linear_work() {
         Xml::new().parse(doc.as_bytes(), &mut fields),
         Ok(Parsed::Done)
     ));
-    assert_eq!(fields.repeats().len(), n);
+    assert_eq!(fields.repeat_count(), n);
     let compares = super::NAME_COMPARES.with(std::cell::Cell::get);
     assert!(compares < 2 * n, "{compares} comparisons for {n} names");
 }
