@@ -1539,6 +1539,7 @@ impl ParsePlan {
         let mark = out.mark();
         out.push_prefix(prefix);
         let (budget, traced) = (cx.budget, cx.trace.is_some());
+        let copied = budget.copied();
         // In a batch the parser's own counts are held with the driver's.
         let own = cx
             .counts
@@ -1562,6 +1563,7 @@ impl ParsePlan {
         out.pop_prefix();
         if cx.budget.is_spent() {
             out.rollback(mark);
+            budget.refund_copies(copied);
             cx.truncate(at, input);
             return Attempt::Stopped;
         }
@@ -1570,6 +1572,7 @@ impl ParsePlan {
             Ok(Parsed::Body { span, .. }) => {
                 let Some(body) = input.get(span) else {
                     out.rollback(mark);
+                    budget.refund_copies(copied);
                     let error = ParseError::Malformed {
                         offset: 0,
                         reason: "a parser returned a body outside its input",
@@ -1599,10 +1602,12 @@ impl ParsePlan {
             // NoMatch, and a result the parser crate adds later.
             Ok(_) => {
                 out.rollback(mark);
+                budget.refund_copies(copied);
                 return Attempt::NoMatch;
             }
             Err(error) => {
                 out.rollback(mark);
+                budget.refund_copies(copied);
                 self.count(cx.counts.as_deref_mut(), Count::Error(id));
                 cx.step(
                     at,

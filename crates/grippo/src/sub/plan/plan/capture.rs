@@ -38,6 +38,11 @@ pub(super) struct Budget {
     /// The allowance not in use: detection's while the chain charges, the
     /// chain's while a detection does.
     held: Cell<(usize, bool)>,
+    /// What the promotes charged the allowance in use for copies, less what a
+    /// failed attempt gave back.
+    copied: Cell<usize>,
+    /// The held allowance's.
+    held_copied: Cell<usize>,
 }
 
 impl Budget {
@@ -46,6 +51,8 @@ impl Budget {
             left: Cell::new(bytes),
             spent: Cell::new(false),
             held: Cell::new((bytes, false)),
+            copied: Cell::new(0),
+            held_copied: Cell::new(0),
         }
     }
 
@@ -54,6 +61,7 @@ impl Budget {
         let (left, spent) = self.held.replace((self.left.get(), self.spent.get()));
         self.left.set(left);
         self.spent.set(spent);
+        self.copied.swap(&self.held_copied);
     }
 
     pub(super) const fn is_spent(&self) -> bool {
@@ -84,6 +92,33 @@ impl Budget {
             None => self.spent.set(true),
         }
         !self.spent.get()
+    }
+
+    /// [`Budget::charge`] for a copy a promote makes, counted so a failed
+    /// attempt can give it back.
+    pub(super) fn charge_copy(&self, bytes: usize) -> bool {
+        let charged = self.charge(bytes);
+        if charged {
+            self.copied.set(self.copied.get().saturating_add(bytes));
+        }
+        charged
+    }
+
+    /// What the promotes have charged for copies, to hand to
+    /// [`Budget::refund_copies`] when an attempt fails.
+    pub(super) const fn copied(&self) -> usize {
+        self.copied.get()
+    }
+
+    /// Give back the copies charged since [`Budget::copied`] read `since`,
+    /// because the sink dropped them. An allowance that has run out stays out:
+    /// the writes it refused don't come back.
+    pub(super) fn refund_copies(&self, since: usize) {
+        let back = self.copied.get().saturating_sub(since);
+        if back > 0 {
+            self.copied.set(since);
+            self.credit(back, false);
+        }
     }
 }
 
@@ -413,7 +448,7 @@ impl<'s, 'o> Promote<'s, 'o> {
     /// Take `bytes` off the budget, `false` when it has run out. A promote
     /// that doesn't charge leaves that to the one below it.
     fn pay(&self, bytes: usize) -> bool {
-        !self.charges || self.budget.charge(bytes)
+        !self.charges || self.budget.charge_copy(bytes)
     }
 
     /// `value` owned, or `None` when the copy would overrun the budget. This
@@ -424,7 +459,7 @@ impl<'s, 'o> Promote<'s, 'o> {
             Cow::Borrowed(bytes) => bytes.len(),
             Cow::Owned(_) => 0,
         };
-        self.budget.charge(copies).then(|| value.into_owned())
+        self.budget.charge_copy(copies).then(|| value.into_owned())
     }
 }
 
@@ -731,6 +766,50 @@ mod tests {
         );
         // A borrowed value and a copy are charged their bytes. An owned one and a number, none.
         assert_eq!(left(&budget), 1000 - 3 - 2);
+    }
+
+    /// A failed attempt gives back the copies charged since it began, once
+    /// however deep the promotes nest, and keeps the ones from before.
+    #[test]
+    fn a_refund_gives_back_the_copies_charged_since_the_checkpoint() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(1000));
+        let mut outer = Promote::new(&mut inner, &budget, false);
+        outer.field_copy("a", b"abc", Hint::Text);
+        let since = budget.copied();
+        {
+            let mut nested = Promote::new(&mut outer, &budget, true);
+            nested.field("b", FieldValue::borrowed(b"de", Hint::Text));
+            nested.body_field("c", FieldValue::borrowed(b"fghi", Hint::Text));
+            nested.number("n", Number::Int(1));
+        }
+        assert_eq!(left(&budget), 1000 - 3 - 2 - 4);
+        budget.refund_copies(since);
+        assert_eq!(left(&budget), 1000 - 3);
+        budget.refund_copies(since);
+        assert_eq!(left(&budget), 1000 - 3);
+        assert_eq!(budget.copied(), 3);
+    }
+
+    /// The refund goes to the allowance that paid, and only while it has room.
+    #[test]
+    fn a_refund_credits_neither_a_spent_nor_a_swapped_budget() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(4));
+        let mut promote = Promote::new(&mut inner, &budget, false);
+        promote.field_copy("a", b"abc", Hint::Text);
+        promote.field_copy("b", b"de", Hint::Text);
+        assert!(budget.is_spent());
+        budget.refund_copies(0);
+        assert!(budget.is_spent());
+        assert_eq!(left(&budget), 1);
+
+        let (mut inner, budget) = (Calls::default(), Budget::new(10));
+        let mut promote = Promote::new(&mut inner, &budget, false);
+        promote.field_copy("a", b"abc", Hint::Text);
+        budget.swap();
+        budget.refund_copies(0);
+        assert_eq!(left(&budget), 10);
+        budget.swap();
+        assert_eq!(left(&budget), 7);
     }
 
     /// One copy goes through three promotes, one inside another, and is charged
