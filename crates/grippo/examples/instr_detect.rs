@@ -25,6 +25,14 @@
 //!   files that its named chain parses, through `auto` and through the named
 //!   chain. The gap is what detection costs on a hit.
 //!
+//! The CEF lines also run without a chain, so the parser's own cost shows
+//! against the loop a developer writes:
+//!
+//! - `cef-parser`: `Cef::parse` on each line, into a sink that sums value bytes.
+//! - `cef-split`: the header split on `|` and the extension split on the space
+//!   before each `key=`, each value unescaped, into the same sink. Before any
+//!   arm runs it is held to `cef-parser`'s names and values on every line.
+//!
 //! Run `instr_detect miss 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_detect --features format-syslog,format-cef,format-leef,format-ndjson,format-gelf,format-xml`.
 
@@ -34,13 +42,19 @@
 )]
 
 use grippo_testkit::corpus;
+#[path = "common/count.rs"]
+mod count;
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::borrow::Cow;
 use std::process::ExitCode;
 
+use count::{Collect, Count};
 use grippo::format;
-use grippo::parse::{Fields, ParseConfig, ParsePlan, ParseStatus};
+use grippo::format::cef::{Cef, HEADER};
+use grippo::parse::{FieldSink, Fields, Hint, ParseConfig, ParsePlan, ParseStatus, Parser};
+use grippo::path::key_part;
 use instr::{Arm, Iteration};
 
 /// The formats `auto` tries, in order, and the corpus tags their hits come
@@ -146,6 +160,143 @@ fn arm(
     })
 }
 
+/// `bytes` with `\x` read as `x` for each `x` that `map` gives a byte for.
+fn undo(bytes: &[u8], map: fn(u8) -> Option<u8>) -> Cow<'_, [u8]> {
+    if !bytes.contains(&b'\\') {
+        return Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], bytes.get(i + 1).and_then(|&next| map(next))) {
+            (b'\\', Some(plain)) => {
+                out.push(plain);
+                i += 2;
+            }
+            (b, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// A CEF key byte.
+const fn key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'[' | b']')
+}
+
+/// The fields of the CEF `line` as a developer splits it: the header on
+/// unescaped `|`, then each `key=` that starts the extension or follows a
+/// space opens a value that runs to the space before the next key.
+fn split_cef(line: &[u8], mut field: impl FnMut(&str, Cow<'_, [u8]>)) {
+    let line = line.trim_ascii_end();
+    let mut at = 4;
+    for name in HEADER {
+        let mut end = at;
+        while end < line.len() && line[end] != b'|' {
+            end += if line[end] == b'\\' { 2 } else { 1 };
+        }
+        let end = end.min(line.len());
+        field(
+            name,
+            undo(&line[at..end], |b| matches!(b, b'|' | b'\\').then_some(b)),
+        );
+        at = end + 1;
+    }
+    let ext = &line[at.min(line.len())..];
+    let mut pair = |key: usize, eq: usize, end: usize| {
+        let name = std::str::from_utf8(&ext[key..eq]).unwrap();
+        let mut value = &ext[eq + 1..end];
+        while let [rest @ .., b' '] = value {
+            value = rest;
+        }
+        let unescaped = undo(value, |b| match b {
+            b'=' | b'\\' => Some(b),
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            _ => None,
+        });
+        field(&key_part(Cow::Borrowed(name)), unescaped);
+    };
+    let mut open: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i < ext.len() {
+        match ext[i] {
+            b'\\' => i += 2,
+            b'=' => {
+                let key = ext[..i]
+                    .iter()
+                    .rposition(|&b| !key_byte(b))
+                    .map_or(0, |p| p + 1);
+                if key < i && (key == 0 || ext[key - 1] == b' ') {
+                    if let Some((k, eq)) = open {
+                        pair(k, eq, key - 1);
+                    }
+                    open = Some((key, i));
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if let Some((k, eq)) = open {
+        pair(k, eq, ext.len());
+    }
+}
+
+/// The lines both CEF arms read: those the named chain parses.
+fn cef_lines() -> Vec<Vec<u8>> {
+    let lines = hits("cef", &["cef"]);
+    assert!(!lines.is_empty(), "cef: the corpus has no line for it");
+    lines
+}
+
+/// Holds [`split_cef`] to `Cef::parse`'s names and values on every line.
+fn same_cef_fields(lines: &[Vec<u8>]) {
+    let cef = Cef::new();
+    for line in lines {
+        let mut ours = Collect::default();
+        cef.parse(line, &mut ours).unwrap();
+        let mut split = Vec::new();
+        split_cef(line, |name, value| {
+            split.push((name.to_owned(), value.into_owned(), Hint::Text));
+        });
+        assert_eq!(ours.0, split, "{}", String::from_utf8_lossy(line));
+    }
+}
+
+/// `Cef::parse` over [`cef_lines`], a line an iteration.
+fn cef_parser() -> Arm {
+    Arm::new("cef-parser", || {
+        let (lines, cef) = (cef_lines(), Cef::new());
+        let iteration: Iteration = Box::new(move |i: usize| {
+            let mut sink = Count::default();
+            cef.parse(&lines[i % lines.len()], &mut sink).unwrap();
+            sink.0
+        });
+        iteration
+    })
+}
+
+/// [`split_cef`] over [`cef_lines`], a line an iteration.
+fn cef_split() -> Arm {
+    Arm::new("cef-split", || {
+        let lines = cef_lines();
+        same_cef_fields(&lines);
+        let iteration: Iteration = Box::new(move |i: usize| {
+            let mut sink = Count::default();
+            let out: &mut dyn FieldSink<'_> = &mut sink;
+            split_cef(&lines[i % lines.len()], |name, value| {
+                out.field_copy(name, &value, Hint::Text);
+            });
+            sink.0
+        });
+        iteration
+    })
+}
+
 fn main() -> ExitCode {
     let mut arms = vec![
         arm("off".to_owned(), || syslog(false), plain_syslog),
@@ -165,6 +316,10 @@ fn main() -> ExitCode {
             move || named(format),
             move || hits(format, tags),
         ));
+        if format == "cef" {
+            arms.push(cef_parser());
+            arms.push(cef_split());
+        }
     }
     instr::run("instr_detect", &arms)
 }

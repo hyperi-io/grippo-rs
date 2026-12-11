@@ -16,6 +16,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use memchr::memchr2;
+
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
@@ -83,12 +85,18 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
     Some(ends)
 }
 
-/// `bytes` with `\x` for each `x` in `escaped` unescaped, borrowed when it
-/// holds no backslash.
+/// `bytes` with `\x` for each `x` that `map` gives a byte for read as that
+/// byte, borrowed when it holds no backslash.
 fn unescape(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
-    if !bytes.contains(&b'\\') {
-        return FieldValue::borrowed(bytes, Hint::Text);
+    if bytes.contains(&b'\\') {
+        unescaped(bytes, map)
+    } else {
+        FieldValue::borrowed(bytes, Hint::Text)
     }
+}
+
+/// [`unescape`] of `bytes` known to hold a backslash.
+fn unescaped(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -125,59 +133,87 @@ const fn value_escape(b: u8) -> Option<u8> {
     }
 }
 
-const fn key_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'[' | b']')
-}
-
-/// The next `key=` at or after `from`: the key's start and the `=`.
-fn next_key(ext: &[u8], mut from: usize) -> Option<(usize, usize)> {
-    while from < ext.len() {
-        match ext[from] {
-            b'\\' => from += 2,
-            b'=' => {
-                let start = ext[..from]
-                    .iter()
-                    .rposition(|&b| !key_byte(b))
-                    .map_or(0, |p| p + 1);
-                if start < from && (start == 0 || ext[start - 1] == b' ') {
-                    return Some((start, from));
-                }
-                from += 1;
-            }
-            _ => from += 1,
+/// The next `key=` at or after `from`: the key's start, its `=`, and whether
+/// the key holds a `.`, `[` or `]`, which [`key_part`] writes quoted. The scan
+/// jumps between `=` and `\`, so a value is crossed in one search, and sets
+/// `escaped` when it meets a backslash.
+fn next_key(ext: &[u8], mut from: usize, escaped: &mut bool) -> Option<(usize, usize, bool)> {
+    while let Some(found) = memchr2(b'=', b'\\', ext.get(from..)?) {
+        let at = from + found;
+        if ext[at] == b'\\' {
+            *escaped = true;
+            from = at + 2;
+            continue;
         }
+        let mut quoted = false;
+        let len = ext[..at]
+            .iter()
+            .rev()
+            .take_while(|&&b| {
+                if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-') {
+                    return true;
+                }
+                let dotted = matches!(b, b'.' | b'[' | b']');
+                quoted |= dotted;
+                dotted
+            })
+            .count();
+        let start = at - len;
+        if len > 0 && (start == 0 || ext[start - 1] == b' ') {
+            return Some((start, at, quoted));
+        }
+        from = at + 1;
     }
     None
 }
 
-/// The extension's `key=value` pairs in order: each key's start and its `=`,
-/// and the value's range with its trailing spaces cut.
+/// A `key=value` pair of the extension, as ranges of it.
+struct Pair {
+    key: Range<usize>,
+    /// The value with its trailing spaces cut.
+    value: Range<usize>,
+    /// Whether the key is written quoted.
+    quoted: bool,
+    /// Whether the value holds a backslash.
+    escaped: bool,
+}
+
+/// The extension's pairs in order.
 struct Pairs<'e> {
     ext: &'e [u8],
-    next: Option<(usize, usize)>,
+    next: Option<(usize, usize, bool)>,
 }
 
 impl<'e> Pairs<'e> {
     fn new(ext: &'e [u8]) -> Self {
         Self {
             ext,
-            next: next_key(ext, 0),
+            next: next_key(ext, 0, &mut false),
         }
     }
 }
 
 impl Iterator for Pairs<'_> {
-    type Item = (usize, usize, Range<usize>);
+    type Item = Pair;
 
-    fn next(&mut self) -> Option<Self::Item> {
-        let (k, eq) = self.next?;
-        self.next = next_key(self.ext, eq + 1);
+    fn next(&mut self) -> Option<Pair> {
+        let (k, eq, quoted) = self.next?;
+        let mut escaped = false;
+        self.next = next_key(self.ext, eq + 1, &mut escaped);
         let end = self
             .next
-            .map_or(self.ext.len(), |(n, _)| n.saturating_sub(1));
+            .map_or(self.ext.len(), |(n, ..)| n.saturating_sub(1));
         let from = (eq + 1).min(end);
-        let value = trim_end_by(&self.ext[from..end], b" ");
-        Some((k, eq, from..from + value.len()))
+        let mut value = &self.ext[from..end];
+        while let [rest @ .., b' '] = value {
+            value = rest;
+        }
+        Some(Pair {
+            key: k..eq,
+            value: from..from + value.len(),
+            quoted,
+            escaped,
+        })
     }
 }
 
@@ -263,7 +299,7 @@ impl Parser for Cef {
         }
         let (from, tail) = extension(input, &ends);
         spans.extend(
-            Pairs::new(&input[from..tail]).map(|(.., value)| from + value.start..from + value.end),
+            Pairs::new(&input[from..tail]).map(|p| from + p.value.start..from + p.value.end),
         );
         Some(spans)
     }
@@ -286,12 +322,20 @@ impl Parser for Cef {
         }
         let (from, tail) = extension(input, &ends);
         let ext = &input[from..tail];
-        for (k, eq, value) in Pairs::new(ext) {
-            let name = std::str::from_utf8(&ext[k..eq]).unwrap_or_default();
-            out.field(
-                &key_part(Cow::Borrowed(name)),
-                unescape(&ext[value], value_escape),
-            );
+        for pair in Pairs::new(ext) {
+            let name = std::str::from_utf8(&ext[pair.key]).unwrap_or_default();
+            let name = if pair.quoted {
+                key_part(Cow::Borrowed(name))
+            } else {
+                Cow::Borrowed(name)
+            };
+            let value = &ext[pair.value];
+            let value = if pair.escaped {
+                unescaped(value, value_escape)
+            } else {
+                FieldValue::borrowed(value, Hint::Text)
+            };
+            out.field(&name, value);
         }
         Ok(Parsed::Done)
     }
@@ -300,7 +344,7 @@ impl Parser for Cef {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sub::parser::parse::Fields;
+    use crate::sub::parser::parse::{Fields, SinkMark};
 
     fn parse(line: &str) -> (Parsed, Vec<(String, String)>) {
         let mut out = Fields::new();
@@ -487,5 +531,115 @@ mod tests {
             doubled[8],
             ("fname".to_owned(), r"C:\Windows\notepad.exe".to_owned())
         );
+    }
+
+    /// Each field a parser writes: its name, its bytes and whether it handed
+    /// them over owned.
+    #[derive(Default)]
+    struct Seen(Vec<(String, Vec<u8>, bool)>);
+
+    impl<'a> FieldSink<'a> for Seen {
+        fn field(&mut self, name: &str, value: FieldValue<'a>) {
+            let owned = matches!(value.bytes, Cow::Owned(_));
+            self.0
+                .push((name.to_owned(), value.bytes.into_owned(), owned));
+        }
+        fn push_prefix(&mut self, _prefix: &str) {}
+        fn pop_prefix(&mut self) {}
+        fn mark(&self) -> SinkMark {
+            SinkMark(self.0.len())
+        }
+        fn rollback(&mut self, mark: SinkMark) {
+            self.0.truncate(mark.0);
+        }
+    }
+
+    /// What the parser writes for `line`, `None` when it isn't CEF.
+    fn read(line: &[u8]) -> Option<Vec<(String, Vec<u8>, bool)>> {
+        let mut out = Seen::default();
+        let parsed = Cef::new().parse(line, &mut out).unwrap();
+        (parsed == Parsed::Done).then_some(out.0)
+    }
+
+    /// The fields the extension read as when it was walked a byte at a time:
+    /// every byte tested, each key found by walking back from its `=`, and a
+    /// value cut at the space before the next key.
+    fn byte_walk(line: &[u8]) -> Option<Vec<(String, Vec<u8>, bool)>> {
+        let ends = header_ends(line).filter(|_| line.starts_with(b"CEF:"))?;
+        let mut fields = Vec::new();
+        let mut start = 4;
+        for (name, end) in HEADER.iter().zip(ends) {
+            let value = unescape(&line[start..end], header_escape);
+            let owned = matches!(value.bytes, Cow::Owned(_));
+            fields.push(((*name).to_owned(), value.bytes.into_owned(), owned));
+            start = end + 1;
+        }
+        let (from, tail) = extension(line, &ends);
+        let ext = &line[from..tail];
+        let key_byte =
+            |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'[' | b']');
+        let mut keys = Vec::new();
+        let mut at = 0;
+        while at < ext.len() {
+            match ext[at] {
+                b'\\' => at += 2,
+                b'=' => {
+                    let key = ext[..at]
+                        .iter()
+                        .rposition(|&b| !key_byte(b))
+                        .map_or(0, |p| p + 1);
+                    if key < at && (key == 0 || ext[key - 1] == b' ') {
+                        keys.push((key, at));
+                    }
+                    at += 1;
+                }
+                _ => at += 1,
+            }
+        }
+        for (i, &(key, eq)) in keys.iter().enumerate() {
+            let end = keys.get(i + 1).map_or(ext.len(), |&(next, _)| next - 1);
+            let value = unescape(trim_end_by(&ext[eq + 1..end], b" "), value_escape);
+            let name = std::str::from_utf8(&ext[key..eq]).unwrap_or_default();
+            let owned = matches!(value.bytes, Cow::Owned(_));
+            fields.push((
+                key_part(Cow::Borrowed(name)).into_owned(),
+                value.bytes.into_owned(),
+                owned,
+            ));
+        }
+        Some(fields)
+    }
+
+    #[test]
+    fn every_corpus_line_reads_as_the_byte_walk_read_it() {
+        let lines = grippo_testkit::corpus::for_each_record("cef", |r| {
+            assert_eq!(read(r.bytes), byte_walk(r.bytes), "{}:{}", r.file, r.line);
+        });
+        assert!(lines > 0);
+    }
+
+    proptest::proptest! {
+        /// An extension built from keys, `=`, `\=`, `\\`, spaces inside values
+        /// and trailing spaces reads as the byte walk read it.
+        #[test]
+        fn the_scan_reads_what_the_byte_walk_read(
+            parts in proptest::collection::vec(
+                proptest::prop_oneof![
+                    "[a-zA-Z0-9_.\\[\\]-]{1,6}",
+                    proptest::strategy::Just("=".to_owned()),
+                    proptest::strategy::Just(r"\=".to_owned()),
+                    proptest::strategy::Just(r"\\".to_owned()),
+                    proptest::strategy::Just(r"\n".to_owned()),
+                    proptest::strategy::Just(r"\".to_owned()),
+                    proptest::strategy::Just(" ".to_owned()),
+                    proptest::strategy::Just("  ".to_owned()),
+                    proptest::strategy::Just("\t".to_owned()),
+                ],
+                0..24,
+            ),
+        ) {
+            let line = format!("CEF:0|v|p|1|id|n|5|{}", parts.concat());
+            proptest::prop_assert_eq!(read(line.as_bytes()), byte_walk(line.as_bytes()));
+        }
     }
 }
