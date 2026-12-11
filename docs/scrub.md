@@ -473,6 +473,16 @@ regex = '''(?i)(?:\b|\d|\\[nrt])net(?:\.exe)?\\?"?[ \t]+use\b[^\r\n]*?[ \t](?:\\
 keywords = ["net"]
 ```
 
+`windows-net-user-password` masks the password `net user` (or `net1 user`) takes after the user name, in double or single quotes or bare, in a command line, a script block or a JSON string holding either. Switches such as `/add` may come before the name. A switch, `*`, `&&`, a redirect such as `2>nul` or the next line is no password, so `net user bob /active:yes` and `net user bob *` are left, though `*secret` masks. A number of two digits or more before `>`, as in `1234>out.txt`, is masked, because one digit there is the handle `>` redirects. A `;`, as PowerShell reads it, and in a JSON string an escaped line break or quote end the name and the password, so `{"c":"net user bob p4ss\nnext"}` keeps `\nnext` and `net user bob a;net user carol b` masks `a` and `b`. A password holding a `;` or a raw `\n`, `\r` or `\t` masks only to it. It reads `net user` in prose too, so a comment such as `net user since the password ...` masks `the`.
+
+```toml
+[[rules]]
+id = "windows-net-user-password"
+description = "The password net user takes after the user name"
+regex = '''(?i)(?:\b|\d|\\[nrt])net1?(?:\.exe)?\\?"?[ \t]+user(?:[ \t]+/(?:[^\s";\\]|\\[^\s"nrt])+)*[ \t]+(?:\\?"[^"\r\n]+"|'(?:[^'\r\n]|'')+'|(?:[^\s"/*&|<>;\\]|\\[^\s"nrt])(?:[^\s"&|<>;\\]|\\[^\s"nrt])*)[ \t]+(?:(\\?"[^"\r\n]+"|'(?:[^'\r\n]|'')+'|\*(?:[^\s"&|<>;\\]|\\[^\s"nrt])+|[0-9]+\*(?:[^\s"&|<>;\\]|\\[^\s"nrt])*|(?:\\[^\s"nrt]|[0-9]*(?:[^\s"/*\\&|<>;0-9]|\\[^\s"nrt]))(?:[^\s"&|<>;\\]|\\[^\s"nrt])*)|([0-9]+)(?:[\s"&|<;]|\\[nrt"]|$)|([0-9]{2,})>)'''
+keywords = ["net"]
+```
+
 ## Where a text value ends
 
 - A value ends where its pair does: at a `,` or `;` before the next key, so `Server=db;Password=x;Database=app` keeps `;Database=app`, at a `)` or `]` closing what the pair sits in, and at the `"` closing a string the pair sits in, so `{"env":"PGPASSWORD=x","n":1}` stays JSON. A `,` or `;` with no key after it carries the value on.

@@ -2683,6 +2683,28 @@ fn a_non_ascii_keyword_gates_the_text_it_names() {
     assert_eq!(out, None);
 }
 
+/// The bundled rules and the opt-in rule `id`, read from the toml block that
+/// holds it in docs/scrub.md.
+fn with_opt_in_rule(id: &str) -> Scrubber {
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scrub.md"))
+        .unwrap();
+    let section = doc
+        .split("## Opt-in rules")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("an opt-in section");
+    let snippet = section
+        .split("```toml\n")
+        .filter_map(|s| s.split("```").next())
+        .find(|block| block.contains(&format!("id = \"{id}\"")))
+        .unwrap_or_else(|| panic!("no toml block holds {id}"));
+    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    config
+        .rules
+        .extend(RuleConfig::from_toml(snippet).unwrap().rules);
+    Scrubber::new(&config).unwrap()
+}
+
 /// The `net use` rule docs/scrub.md ships, read from the doc, masks the
 /// password after `/user:` in the APT29 day 2 records, as JSON and as raw
 /// text, and finds nothing in their Mimikatz lines, where a switch follows
@@ -2691,22 +2713,7 @@ fn a_non_ascii_keyword_gates_the_text_it_names() {
 fn the_documented_net_use_rule_masks_its_password() {
     use crate::sub::scrub::shared_tests::corpus::{MANIFEST, lines, load};
     const ID: &str = "windows-net-use-password";
-    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scrub.md"))
-        .unwrap();
-    let section = doc
-        .split("## Opt-in rules")
-        .nth(1)
-        .expect("an opt-in section");
-    let snippet = section
-        .split("```toml\n")
-        .nth(1)
-        .and_then(|s| s.split("```").next())
-        .expect("a toml block");
-    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
-    config
-        .rules
-        .extend(RuleConfig::from_toml(snippet).unwrap().rules);
-    let s = Scrubber::new(&config).unwrap();
+    let s = with_opt_in_rule(ID);
     let (mut scratch, mut report) = (s.scratch(), s.report());
     // Built here so no credential literal sits in source.
     let password = format!("V@m0s0rc0!{}", 2020);
@@ -2814,6 +2821,109 @@ fn the_documented_net_use_rule_masks_its_password() {
             "{text}: {out}"
         );
     }
+}
+
+/// The `net user` rule docs/scrub.md ships masks the password in the
+/// `attack_data` T1078 Sysmon events, run through net1, net.exe and
+/// PowerShell, and finds nothing in the three that only enable the account.
+#[test]
+fn the_documented_net_user_rule_masks_its_password() {
+    use crate::sub::scrub::shared_tests::corpus::{file_bytes, lines};
+    const ID: &str = "windows-net-user-password";
+    let s = with_opt_in_rule(ID);
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    // Built here so no credential literal sits in source.
+    let password = format!("P@ssw0{}", "rd");
+    let bytes = file_bytes(
+        "attack-data",
+        "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log",
+    );
+    let (mut masked, mut enabled) = (0, 0);
+    for (n, line) in lines(&bytes) {
+        let text = String::from_utf8_lossy(line);
+        report.clear();
+        let out = s.scrub_text_with(line, &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(line)).into_owned();
+        let found = report.count(ID, FindKind::Redacted);
+        if text.contains(&format!("user DefaultAccount {password}")) {
+            assert!(!out.contains(&password) && found > 0, "{n}: {out}");
+            masked += 1;
+        } else {
+            assert_eq!(found, 0, "{n}: {text}");
+            enabled += usize::from(text.contains("user DefaultAccount /active:yes"));
+        }
+    }
+    assert_eq!((masked, enabled), (3, 3));
+    // Hand-written supplements: what is no password, then the forms the
+    // events don't hold.
+    for (text, value) in [
+        ("net user bob *", None),
+        ("net user bob", None),
+        ("net user /domain", None),
+        ("net user bob /domain", None),
+        ("net user bob && dir", None),
+        ("net user bob 2>nul", None),
+        ("net localgroup administrators bob /add", None),
+        ("netstat user bob p4ss", None),
+        ("net use x: \\\\srv\\share p4ss", None),
+        ("net user\necho hello world", None),
+        ("net user /add carol t0pS3cr3t!", Some("t0pS3cr3t!")),
+        ("net user carol t0pS3cr3t! /add", Some("t0pS3cr3t!")),
+        (r#"net user /add carol "two words""#, Some("two words")),
+        (
+            r#"{"c":"net user /add carol \"two words\""}"#,
+            Some("two words"),
+        ),
+        ("net user carol 1234 /add", Some("1234")),
+        ("net user carol 1234>out.txt", Some("1234")),
+        (r#"{"c":"net user carol 1234\nnext"}"#, Some("1234")),
+        ("net user carol 1>nul", None),
+        (r#"net user "Carol Ng" p4ss /domain"#, Some("p4ss")),
+        (r#"{"c":"cmd /c \"net user carol 1234\""}"#, Some("1234")),
+        (r#"{"c":"net user bob\nnet user carol p4ss"}"#, Some("p4ss")),
+        (r"net user carol pa\ss", Some(r"pa\ss")),
+        (r"net user carol 12\x34", Some(r"12\x34")),
+        ("net user carol *s3cret", Some("s3cret")),
+        ("net user carol 123*s3cret", Some("123*s3cret")),
+        ("net user carol 'two words'", Some("two words")),
+        ("net user 'Carol Ng' p4ss", Some("p4ss")),
+        ("net user carol 'it''s here'", Some("s here")),
+        (r#"{"c":"net user 'Carol Ng' p4ss"}"#, Some("p4ss")),
+        // Prose reads as a user and a password.
+        ("# net user since the password may show", Some("the")),
+    ] {
+        report.clear();
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        match value {
+            Some(value) => assert!(
+                !out.contains(value) && report.count(ID, FindKind::Redacted) == 1,
+                "{text}: {out}"
+            ),
+            None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
+        }
+    }
+    // An escaped line break or quote ends the password, so what follows stays.
+    for (text, kept) in [
+        (r#"{"c":"net user carol p4ss\nnext"}"#, r#"\nnext"}"#),
+        (r#"{"c":"cmd /c \"net user carol p4ss\""}"#, r#"\""}"#),
+        (r#"{"c":"net user carol pa\\\nnext"}"#, r#"\nnext"}"#),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        let leaked = out.contains("p4ss") || out.contains("pa\\");
+        assert!(!leaked && out.ends_with(kept), "{text}: {out}");
+    }
+    // A `;` ends a password, as PowerShell reads it, so each command masks.
+    let text = "net user bob first;net user carol 1234";
+    report.clear();
+    let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+    let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+    let leaked = out.contains("first") || out.contains("1234");
+    assert!(
+        !leaked && report.count(ID, FindKind::Redacted) == 2,
+        "{out}"
+    );
 }
 
 /// A redaction rewrites the values it finds and leaves every other byte as it
