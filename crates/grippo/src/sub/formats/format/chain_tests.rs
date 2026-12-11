@@ -452,6 +452,40 @@ fn auto_leaves_json_that_only_looks_like_hec_or_beats_to_ndjson() {
     }
 }
 
+/// A record whose `event` or `@metadata` key is spelt with a JSON escape still
+/// reaches `hec` or `beats`, and reads as the named parser reads it. A
+/// backslash in a value, or in a key no parser wants, leaves the record with
+/// `ndjson`, with the fields it gave before.
+#[test]
+fn auto_offers_a_record_with_an_escaped_key_to_its_parser() {
+    let auto = chain_listing_dialects("auto");
+    let beats = BEATS.replace(r#""@metadata""#, r#""@m\u0065tadata""#);
+    assert!(beats != BEATS);
+    let hec = r#"{"ev\u0065nt":{"a":1},"host":"h"}"#;
+    let cases = [
+        (hec, "hec"),
+        (beats.as_str(), "beats"),
+        (r#"{"event":"C:\\temp \"q\"","host":"h"}"#, "hec"),
+        (r#"{"msg":"a\nb \"q\"","version":"1.1"}"#, "ndjson"),
+        (r#"{"msg":"{\"event\":1}","n":1}"#, "ndjson"),
+        (r#"{"us\u0065r":"bob","host":"h","n":1}"#, "ndjson"),
+        (r#"{"ev\u0065nt":"x","foo":1}"#, "ndjson"),
+    ];
+    for (record, parser) in cases {
+        let (outcome, steps) = traced(&auto, record);
+        assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+        assert_eq!(steps, [format!("0 record {parser} Parsed")], "{record}");
+        let (_, by_auto) = run(&auto, record);
+        let (_, by_name) = run(&chain(parser), record);
+        assert_eq!(rows(&by_auto), rows(&by_name), "{record}");
+    }
+    let (_, out) = run(&auto, hec);
+    assert!(
+        out.get("a").is_some(),
+        "the event's fields are the record's"
+    );
+}
+
 /// `auto` takes every line the OpenTelemetry Collector posted to HEC and every
 /// line Filebeat wrote as JSON, and none of the lines Filebeat's text codec
 /// wrote is read as beats or HEC.

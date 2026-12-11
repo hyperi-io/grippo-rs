@@ -35,9 +35,9 @@ impl Default for Beats {
 }
 
 impl Beats {
-    /// A beats parser. Its signature needs the literal key `@metadata`, and
-    /// the reader enforces the `beat` inside it, so `auto` moves on to
-    /// `ndjson` when it rejects a record.
+    /// A beats parser. Its signature needs the key `@metadata`, spelt out or
+    /// with an escape, and the reader enforces the `beat` inside it, so `auto`
+    /// moves on to `ndjson` when it rejects a record.
     ///
     /// # Panics
     ///
@@ -46,7 +46,7 @@ impl Beats {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(["{"])
-            .all_of([r#""@metadata""#])
+            .json_keys(["@metadata"])
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the beats literals are non-empty"));
         Self {
@@ -73,8 +73,8 @@ impl Parser for Beats {
         &self.signature
     }
 
-    /// The signature needs the literal key, which a JSON escape can spell
-    /// another way, so only `auto` goes by it.
+    /// The reader rejects a record that isn't beats output, so a chain that
+    /// names it skips the signature.
     fn gated_by_signature(&self) -> bool {
         false
     }

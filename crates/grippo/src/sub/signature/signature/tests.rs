@@ -821,7 +821,7 @@ impl<'a> OldSet<'a> {
                 }
                 p[i].touched = true;
                 p[i].settled = true;
-                p[i].trigger = self.sigs[i].searched(span);
+                p[i].trigger = self.sigs[i].searched(span, &mut KeyEscape::default());
             }
         } else if let Some(ac) = &self.ac
             && read > 0
@@ -1766,5 +1766,122 @@ proptest! {
             .filter(|&i| !sigs[i].is_literal_free() && sigs[i].may_match(spans[0]))
             .collect();
         prop_assert_eq!(fired, alone);
+    }
+}
+
+fn keyed() -> Signature {
+    Signature::builder()
+        .anchored(["{"])
+        .json_keys(["event", "host"])
+        .build()
+        .unwrap()
+}
+
+/// Enough unanchored literals that a set reads a span with its automaton.
+fn pads() -> Vec<Signature> {
+    (0..=DIRECT_LITERALS)
+        .map(|i| {
+            Signature::builder()
+                .any_of([format!("pad{i}")])
+                .build()
+                .unwrap()
+        })
+        .collect()
+}
+
+/// A `\u00` escape of a character in a key matches a `json_keys` signature, and
+/// no other backslash does.
+#[test]
+fn json_keys_match_an_escaped_key_character_and_no_other_escape() {
+    let rows = [
+        (r#"{"event":1,"host":2}"#, true),
+        (r#"{"ev\u0065nt":1}"#, true),
+        (r#"{"a":1,"h\u006Fst" : 2}"#, true),
+        (r#"{"a":"\u0065"}"#, true),
+        (r#"{"a":"x\ny","b\\":"\"z\""}"#, false),
+        (r#"{"a":"\u0041\u003c\u00e9\u2603"}"#, false),
+        (r#"{"a":"{\"event\":1}","b":2}"#, false),
+        (r#"{"event":1,"ho\"#, false),
+        (r#"x{"ev\u0065nt":1}"#, false),
+        ("", false),
+    ];
+    let alone = keyed();
+    let mut wide = vec![alone.clone()];
+    wide.extend(pads());
+    for (record, want) in rows {
+        let span = record.as_bytes();
+        assert_eq!(alone.may_match(span), want, "{record}");
+        for set in [
+            SignatureSet::new([&alone]).unwrap(),
+            SignatureSet::new(&wide).unwrap(),
+        ] {
+            let got = matches(&set, span, &mut set.scratch());
+            assert_eq!(got.iter().any(|m| m.index == 0), want, "{record}");
+        }
+    }
+}
+
+/// Any backslash matches a signature whose key an escape can spell without
+/// `\u00`, and a folded signature reads either case of an escaped letter.
+#[test]
+fn json_keys_widen_for_a_key_with_a_slash_and_for_folded_letters() {
+    let slash = Signature::builder()
+        .anchored(["{"])
+        .json_keys(["a/b"])
+        .build()
+        .unwrap();
+    assert!(slash.may_match(br#"{"a\/b":1}"#));
+    assert!(slash.may_match(br#"{"x":"\n"}"#));
+    assert!(!slash.may_match(br#"{"x":1}"#));
+    let folded = Signature::builder()
+        .anchored(["{"])
+        .json_keys(["event"])
+        .ascii_case_insensitive(true)
+        .build()
+        .unwrap();
+    assert!(folded.may_match(br#"{"\u0045vent":1}"#));
+    assert!(folded.may_match(br#"{"\u0065vent":1}"#));
+    assert!(!folded.may_match(br#"{"\u0031vent":1}"#));
+}
+
+/// Over several spans a `json_keys` signature fires on an escaped key in a
+/// span it reads, and in one it doesn't, it doesn't.
+#[test]
+fn json_keys_read_the_escaped_key_of_any_span_the_signature_reads() {
+    let set = SignatureSet::new([&keyed()]).unwrap();
+    let rows: [(&[&[u8]], bool); 4] = [
+        (&[br#"{"a":1}"#, br#"{"ho\u0073t":2}"#], true),
+        (&[br#"{"event":1}"#, br#"{"ho\u0073t":2}"#], true),
+        (&[br#"{"ho\u0073t":2}"#, b"[1]"], true),
+        (&[br#"{"a":1}"#, br#"["ho\u0073t":2]"#], false),
+    ];
+    for (spans, want) in rows {
+        let got = matches_spans(&set, spans, &mut set.scratch());
+        assert_eq!(!got.is_empty(), want, "{spans:?}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_json_keys_signature_agrees_alone_and_in_a_set(
+        pieces in prop::collection::vec(
+            prop::sample::select(vec![
+                "{", "\"event\"", "\"host\"", "\"ev\\u0065nt\"", "\\", "\\\"", "\"", ":", " ",
+                "x", ",",
+            ]),
+            0..24,
+        ),
+    ) {
+        let span = pieces.concat().into_bytes();
+        let alone = keyed();
+        let want = alone.may_match(&span);
+        let mut wide = vec![alone.clone()];
+        wide.extend(pads());
+        for set in [SignatureSet::new([&alone]).unwrap(), SignatureSet::new(&wide).unwrap()] {
+            let one = matches(&set, &span, &mut set.scratch());
+            prop_assert_eq!(one.iter().any(|m| m.index == 0), want);
+            let two = matches_spans(&set, &[span.as_slice(), b""], &mut set.scratch());
+            prop_assert_eq!(two.iter().any(|m| m.index == 0), want);
+        }
     }
 }

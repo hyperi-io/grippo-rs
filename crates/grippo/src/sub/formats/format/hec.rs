@@ -49,9 +49,9 @@ impl Default for Hec {
 }
 
 impl Hec {
-    /// A HEC parser. Its signature needs the literal key `event`, and the
-    /// reader enforces the rest of the envelope, so `auto` moves on to
-    /// `ndjson` when it rejects a record.
+    /// A HEC parser. Its signature needs the key `event`, spelt out or with an
+    /// escape, and the reader enforces the rest of the envelope, so `auto`
+    /// moves on to `ndjson` when it rejects a record.
     ///
     /// # Panics
     ///
@@ -60,7 +60,7 @@ impl Hec {
     pub fn new() -> Self {
         let signature = Signature::builder()
             .anchored(["{"])
-            .all_of([r#""event""#])
+            .json_keys(["event"])
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the HEC literals are non-empty"));
         Self {
@@ -87,8 +87,8 @@ impl Parser for Hec {
         &self.signature
     }
 
-    /// The signature needs the literal key, which a JSON escape can spell
-    /// another way, so only `auto` goes by it.
+    /// The reader rejects a record that isn't HEC, so a chain that names it
+    /// skips the signature.
     fn gated_by_signature(&self) -> bool {
         false
     }
@@ -299,15 +299,14 @@ mod tests {
         }
     }
 
-    /// `auto` finds an event by the literal key, which a JSON escape can spell
-    /// another way, so a chain that names `hec` reads it.
+    /// The reader decodes an escaped `event` key, and the signature matches it.
     #[test]
-    fn an_escaped_event_key_reads_through_a_named_chain() {
+    fn an_escaped_event_key_is_read_and_matched() {
         let record = r#"{"ev\u0065nt":"x","host":"h"}"#;
         let (got, written) = read(record);
         assert!(matches!(got, Ok(Parsed::Body { .. })), "{got:?}");
         assert_eq!(written[0].0, "message");
-        assert!(!Hec::new().signature().may_match(record.as_bytes()));
+        assert!(Hec::new().signature().may_match(record.as_bytes()));
     }
 
     /// A record nested past the bound is a limit error, never a stack
