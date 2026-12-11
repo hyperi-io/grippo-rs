@@ -985,6 +985,88 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     assert!(o.rest().is_none(), "the value isn't a range of the record");
 }
 
+/// Writes a value for each byte it reads and then fails, as a parser does that
+/// finds its fault late. `takes_back` rolls its own writes back first.
+struct Late {
+    name: &'static str,
+    takes_back: bool,
+    signature: Signature,
+}
+
+impl Parser for Late {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn tier(&self) -> Tier {
+        Tier::Byte
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn parse<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        let mark = out.mark();
+        for _ in input {
+            out.field("v", FieldValue::borrowed(&input[..0], Hint::Text));
+        }
+        if self.takes_back {
+            out.rollback(mark);
+        }
+        Err(ParseError::Malformed {
+            offset: input.len(),
+            reason: "a fault after the values",
+        })
+    }
+}
+
+/// What a parser captured for the next hop and then rolled back costs the
+/// budget nothing, so a parser that fails late and a second one after it both
+/// run, and the record ends as a miss and not as truncated. At `max_depth` 2
+/// the budget is 16 bytes for each byte of the record.
+#[test]
+fn a_parser_that_fails_late_gives_what_it_captured_back_to_the_budget() {
+    let mut registry = registry();
+    for (name, takes_back) in [
+        ("late1", false),
+        ("late2", false),
+        ("back1", true),
+        ("back2", true),
+    ] {
+        let signature = Signature::builder().build().unwrap();
+        let late = Late {
+            name,
+            takes_back,
+            signature,
+        };
+        registry.register(Arc::new(late)).unwrap();
+    }
+    // `Late` captures 8 bytes of budget for each byte it reads, and `ndjson`
+    // 9 for each `1,` of a record cut short, so one miss costs a plan a half
+    // or a third of its budget.
+    let bytes = "x".repeat(8192);
+    let cut = format!("{{\"a\":[{}", "1,".repeat(50_000));
+    let cases = [
+        ("(late1, late2) > each:kv", &bytes),
+        ("(back1, back2) > each:kv", &bytes),
+        ("(ndjson, ndjson, ndjson, ndjson) > each:kv", &cut),
+    ];
+    let mut wrong = Vec::new();
+    for (chain, record) in cases {
+        let config = json!({"chain": chain, "max_depth": 2});
+        let config: ParseConfig = serde_json::from_value(config).unwrap();
+        let plan = ParsePlan::compile(&config, &registry).unwrap();
+        let (o, out) = run(&plan, record);
+        let failed = o.error.is_some();
+        if (o.status, o.layers(), failed, out.len()) != (ParseStatus::Fallback, 0, true, 0) {
+            wrong.push(format!("{chain}: {o:?}, {} fields", out.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_wide_record_is_read_whole() {
     let fields: Vec<String> = (0..3000).map(|i| format!("\"k{i}\":{i}")).collect();

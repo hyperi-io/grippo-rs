@@ -1549,6 +1549,13 @@ impl ParsePlan {
             want => {
                 let mut capture = Capture::new(&mut *out, want, budget, traced);
                 let result = call(parser.as_ref(), input, &mut capture, own);
+                if !matches!(
+                    result,
+                    Ok(Parsed::Done | Parsed::Body { .. } | Parsed::Decoded(_))
+                ) {
+                    // A parser that missed keeps nothing, so what it captured is given back.
+                    capture.rollback(mark);
+                }
                 (result, capture.into_values())
             }
         };

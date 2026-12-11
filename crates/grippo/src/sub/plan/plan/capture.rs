@@ -220,6 +220,16 @@ pub(super) enum Want<'p> {
     },
 }
 
+/// What keeping `value` takes off the budget: [`VALUE_COST`], and its bytes
+/// when the capture holds a copy.
+const fn cost(value: &FieldValue<'_>) -> usize {
+    let copied = match &value.bytes {
+        Cow::Borrowed(_) => 0,
+        Cow::Owned(bytes) => bytes.len(),
+    };
+    VALUE_COST.saturating_add(copied)
+}
+
 /// A value kept for the next hop.
 pub(super) struct Captured<'i> {
     /// The sink's position when it was written.
@@ -295,11 +305,7 @@ impl<'s, 'i> Capture<'s, 'i> {
     /// Keep `value`, which the next hop reads. `false` when that would
     /// overrun the budget.
     fn retain(&mut self, name: &str, value: &FieldValue<'i>) -> bool {
-        let copied = match &value.bytes {
-            Cow::Borrowed(_) => 0,
-            Cow::Owned(bytes) => bytes.len(),
-        };
-        if !self.budget.charge(VALUE_COST.saturating_add(copied)) {
+        if !self.budget.charge(cost(value)) {
             return false;
         }
         let name = self
@@ -370,9 +376,12 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
         self.inner.mark()
     }
 
+    /// The values written at `mark` or after are dropped and their cost goes
+    /// back to the budget, since nothing reads them. A budget already spent
+    /// stays spent, because the writes it refused don't come back.
     fn rollback(&mut self, mark: SinkMark) {
-        while self.got.last().is_some_and(|c| c.mark >= mark) {
-            self.got.pop();
+        while let Some(kept) = self.got.pop_if(|c| c.mark >= mark) {
+            self.budget.credit(cost(&kept.value), false);
         }
         self.inner.rollback(mark);
     }
@@ -659,6 +668,49 @@ mod tests {
         capture.number("n", Number::Int(9));
         capture.rollback(mark);
         assert!(capture.into_values().is_empty());
+        assert_eq!(inner.log, Vec::<String>::new());
+        assert_eq!(left(&budget), 1000);
+    }
+
+    /// A rollback gives back what each value it drops cost, a borrowed one, a
+    /// number's text and a copy alike, and keeps what was written before it.
+    #[test]
+    fn a_rollback_credits_what_the_dropped_values_cost() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(1000));
+        let values = Want::Values {
+            body_too: true,
+            detect: None,
+        };
+        let mut capture = Capture::new(&mut inner, values, &budget, false);
+        capture.field("a", FieldValue::borrowed(b"x", Hint::Text));
+        let mark = capture.mark();
+        capture.number("n", Number::Int(9));
+        capture.field_copy("c", b"text", Hint::Text);
+        capture.field("o", FieldValue::owned(b"xy".to_vec(), Hint::Text));
+        let (number, copy, owned) = (VALUE_COST + 1, VALUE_COST + 4, VALUE_COST + 2);
+        assert_eq!(left(&budget), 1000 - VALUE_COST - number - copy - owned);
+        capture.rollback(mark);
+        assert_eq!(left(&budget), 1000 - VALUE_COST);
+        assert_eq!(capture.into_values().len(), 1);
+    }
+
+    /// The latch stays thrown through a rollback: the writes a spent budget
+    /// refused are gone, so the record can't read as whole.
+    #[test]
+    fn a_rollback_does_not_unspend_the_budget() {
+        let (mut inner, budget) = (Calls::default(), Budget::new(VALUE_COST + 1));
+        let values = Want::Values {
+            body_too: true,
+            detect: None,
+        };
+        let mut capture = Capture::new(&mut inner, values, &budget, false);
+        let mark = capture.mark();
+        capture.field("a", FieldValue::borrowed(b"x", Hint::Text));
+        capture.number("n", Number::Int(9));
+        assert!(budget.is_spent());
+        capture.rollback(mark);
+        assert!(budget.is_spent());
+        capture.field("b", FieldValue::borrowed(b"y", Hint::Text));
         assert_eq!(inner.log, Vec::<String>::new());
     }
 
