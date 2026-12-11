@@ -213,6 +213,56 @@ fn rfc2822_texts() -> BTreeSet<Vec<u8>> {
     out
 }
 
+/// ISO stamps ending in each form of tail, the usual ones and the ones the tail reader leaves to
+/// the general reader: seconds, fraction and zone, each right and wrong, over dates good and bad.
+fn iso_tail_texts() -> BTreeSet<Vec<u8>> {
+    const SECONDS: [&str; 11] = [
+        "", ":00", ":59", ":60", ":61", ":5", ":05", "05", ":123", ":", ":ab",
+    ];
+    const FRACTIONS: [&str; 12] = [
+        "",
+        ".",
+        ",",
+        ":",
+        ".5",
+        ",5",
+        ":5",
+        ".123456789",
+        ".1234567890123",
+        ",000000001",
+        ".x",
+        ".5x",
+    ];
+    const ZONES: [&str; 23] = [
+        "", "Z", "z", "ZZ", "Z ", "+10", "-10", "+1030", "-10:30", "+10:", "+10:3", "+10:300",
+        "+24", "+2400", "+23:59", "+23:60", "+10 30", " +10:30", " +1030", "+1", "+", "-00:00",
+        "+00",
+    ];
+    let mut out = BTreeSet::new();
+    for head in [
+        "2026-12-09T12:34",
+        "2026-12-09 12:34",
+        "2026-12-09t12:34",
+        "2024-02-29T23:59",
+        "2026-02-30T12:34",
+        "2026-12-09T24:00",
+    ] {
+        for seconds in SECONDS {
+            for fraction in FRACTIONS {
+                for zone in ZONES {
+                    out.insert(format!("{head}{seconds}{fraction}{zone}").into_bytes());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How many kernels took a text: the hits, less the ISO tail read counted beside its head.
+fn kernels_taken(hits: [u32; probe::IDS]) -> u32 {
+    hits.iter().sum::<u32>() - hits[Id::IsoTail as usize]
+}
+
 fn with(bytes: &[u8], at: usize, b: u8) -> Vec<u8> {
     let mut v = bytes.to_vec();
     v[at] = b;
@@ -314,7 +364,7 @@ fn families() -> Vec<Family> {
                 TimeFormat::Iso(IsoProfile::STRICT),
             ],
             &[samples::ISO_OFFSET, samples::ISO_Z, samples::SPLUNK_N],
-            ymd_texts(),
+            ymd_texts().union(&iso_tail_texts()).cloned().collect(),
         ),
         family(
             "ymd",
@@ -569,8 +619,56 @@ fn an_rfc2822_zone_is_screened_before_the_kernel_runs() {
             "{text}: {general:?} {read:?}"
         );
         if !fits {
-            assert_eq!(probe::hits(), [0; 6], "{text} took a kernel");
+            assert_eq!(probe::hits(), [0; probe::IDS], "{text} took a kernel");
         }
+    }
+}
+
+/// A text with a usual tail takes the tail reader, whatever its profile reads, and any other tail
+/// is left to the general reader.
+#[test]
+fn an_iso_tail_takes_the_tail_reader_in_its_usual_forms() {
+    const GROK: IsoProfile = IsoProfile::GROK;
+    let d = TimeDefaults::default();
+    let at = "2026-12-09T12:34";
+    for (profile, tail, fast) in [
+        (GROK, ":00", true),
+        (GROK, ":59Z", true),
+        (GROK, ":59z", true),
+        (GROK, ":59.5Z", true),
+        (GROK, ":59,5Z", true),
+        (GROK, ":59.123456789012Z", true),
+        (GROK, ":59.000+00:00", true),
+        (GROK, ":59-05:30", true),
+        (GROK, ":59+1030", true),
+        (GROK, ":59+10", true),
+        (GROK, ":59.5-0000", true),
+        (IsoProfile::STRICT, ":59.5z", true),
+        (IsoProfile::STRICT, ":59,5Z", false),
+        (IsoProfile::JAVA_STRICT, ":59,5Z", true),
+        (IsoProfile::JAVA_STRICT, ":59z", false),
+        (GROK, "", false),
+        (GROK, ":60Z", false),
+        (GROK, ":5Z", false),
+        (GROK, "05Z", false),
+        (GROK, ":59:5Z", false),
+        (GROK, ":59.Z", false),
+        (GROK, ":59 +10:30", false),
+        (GROK, ":59+24:00", false),
+        (GROK, ":59+10:60", false),
+        (GROK, ":59+10:3", false),
+        (GROK, ":59+10:300", false),
+        (GROK, ":59ZZ", false),
+        (GROK, ":59.5x", false),
+    ] {
+        let text = format!("{at}{tail}");
+        probe::reset();
+        let read = parse(&TimeFormat::Iso(profile), text.as_bytes(), &d);
+        assert_eq!(
+            probe::hits()[Id::IsoTail as usize],
+            u32::from(fast),
+            "{text} as {profile:?}: {read:?}"
+        );
     }
 }
 
@@ -707,6 +805,7 @@ struct Covered {
 }
 
 const ISO_LAYOUT: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?";
+const ISO_TAIL_LAYOUT: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)?";
 const YMD_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}";
 const YMD_T: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}";
 const FRACTION_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,9}";
@@ -747,6 +846,13 @@ fn covered() -> Vec<Covered> {
             TimeFormat::Iso(IsoProfile::STRICT),
             ISO_LAYOUT,
             Id::IsoHead,
+            iso,
+        ),
+        case(
+            "iso grok tail",
+            TimeFormat::Iso(IsoProfile::GROK),
+            ISO_TAIL_LAYOUT,
+            Id::IsoTail,
             iso,
         ),
         case(
@@ -886,7 +992,7 @@ fn every_covered_corpus_stamp_takes_its_kernels_hit() {
             assert_eq!(kernel.ok(), general.ok(), "{} on {text}", case.label);
             let hits = probe::hits();
             assert!(
-                hits[case.id as usize] == 1 && hits.iter().sum::<u32>() == 1,
+                hits[case.id as usize] == 1 && kernels_taken(hits) == 1,
                 "{} on {text}: hits {hits:?}, want one {:?}",
                 case.label,
                 case.id

@@ -265,7 +265,7 @@ impl Kernel {
 
 /// Two ASCII digits.
 #[inline(always)]
-fn two(a: u8, b: u8) -> Option<i64> {
+pub(super) fn two(a: u8, b: u8) -> Option<i64> {
     let (a, b) = (a.wrapping_sub(b'0'), b.wrapping_sub(b'0'));
     (a < 10 && b < 10).then(|| i64::from(a) * 10 + i64::from(b))
 }
@@ -527,7 +527,7 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
 
 /// A `+hhmm` or `-hhmm` offset up to 23:59.
 #[inline(always)]
-fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> {
+pub(super) fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> {
     let (hh, mm) = (two(hh[0], hh[1])?, two(mm[0], mm[1])?);
     if hh > 23 || mm > 59 {
         return None;
@@ -675,6 +675,8 @@ pub(super) fn iso_head(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64
 pub(super) mod probe {
     use std::cell::Cell;
 
+    /// What a read went through. A text whose tail the ISO reader takes without a loop counts
+    /// `IsoTail` as well as `IsoHead`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(in crate::sub::field::time) enum Id {
         IsoHead,
@@ -683,11 +685,15 @@ pub(super) mod probe {
         Syslog15,
         Clf26,
         Rfc2822Fixed,
+        IsoTail,
     }
+
+    /// How many [`Id`]s there are.
+    pub(in crate::sub::field::time) const IDS: usize = 7;
 
     thread_local! {
         static OFF: Cell<bool> = const { Cell::new(false) };
-        static HITS: Cell<[u32; 6]> = const { Cell::new([0; 6]) };
+        static HITS: Cell<[u32; IDS]> = const { Cell::new([0; IDS]) };
     }
 
     pub(in crate::sub::field::time) fn enabled() -> bool {
@@ -701,12 +707,12 @@ pub(super) mod probe {
     }
 
     /// The hits so far, by `Id`'s order.
-    pub(in crate::sub::field::time) fn hits() -> [u32; 6] {
+    pub(in crate::sub::field::time) fn hits() -> [u32; IDS] {
         HITS.get()
     }
 
     pub(in crate::sub::field::time) fn reset() {
-        HITS.set([0; 6]);
+        HITS.set([0; IDS]);
     }
 
     /// Run `f` with the kernels off.

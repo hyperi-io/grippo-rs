@@ -121,6 +121,20 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     };
     if kernel::on() {
         check_date(y, mo, day)?;
+        if let Some((second, nanos, zone)) = tail(h, p) {
+            #[cfg(test)]
+            kernel::probe::count(kernel::probe::Id::IsoTail);
+            let wall = Wall {
+                year: y,
+                month: mo,
+                day,
+                hour,
+                minute,
+                second,
+                nanos,
+            };
+            return finish(wall, zone, d);
+        }
     }
     let mut i = 16;
     let (mut second, mut frac) = (0, 0);
@@ -173,6 +187,45 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
             Err(e)
         }
     }
+}
+
+/// The seconds, fraction and zone of the usual tail: `:SS` to 59, then a `.` fraction, then `Z`,
+/// `+hh`, `+hhmm` or `+hh:mm`, each after the first optional, and nothing after. None for any other
+/// tail, which [`parse`] reads on.
+#[inline]
+fn tail(h: &[u8], p: IsoProfile) -> Option<(i64, i32, Option<Offset>)> {
+    let [b':', s0, s1, rest @ ..] = h.get(16..)? else {
+        return None;
+    };
+    let second = kernel::two(*s0, *s1).filter(|&s| s < 60)?;
+    let (nanos, rest) = match rest {
+        [b'.', digits @ ..] => fraction(digits)?,
+        [b',', digits @ ..] if p.any_fraction_mark => fraction(digits)?,
+        _ => (0, rest),
+    };
+    let zone = match rest {
+        [] => None,
+        [b'Z'] => Some(Offset::UTC),
+        [b'z'] if p.lower_z => Some(Offset::UTC),
+        [sign @ (b'+' | b'-'), h0, h1, minutes @ ..] => {
+            let minutes = match minutes {
+                [] => *b"00",
+                [b':', m0, m1] | [m0, m1] => [*m0, *m1],
+                _ => return None,
+            };
+            Some(kernel::offset_hhmm(*sign, [*h0, *h1], minutes)?)
+        }
+        _ => return None,
+    };
+    Some((second, nanos, zone))
+}
+
+/// The nanoseconds of the digits at the head of `digits` and the text after them, or none with no
+/// digit.
+#[inline]
+fn fraction(digits: &[u8]) -> Option<(i32, &[u8])> {
+    let n = digits.iter().take_while(|b| b.is_ascii_digit()).count();
+    (n > 0).then(|| (nanos(&digits[..n]), &digits[n..]))
 }
 
 /// A date alone, where the profile reads one, else not a timestamp.
