@@ -13,6 +13,12 @@
 //! - `json200-secret`: a 200 B line whose message holds a token.
 //! - `text-plain`: `scrub_text_with` on a plain log line of about 256 B.
 //! - `text-pooled`: `scrub_text` on the same lines, its buffers from the rules' pool.
+//! - `text-typographic`: `scrub_text_with` on each corpus line holding a
+//!   curly quote or apostrophe, padded to about 256 B as `text-plain` is.
+//!   The corpus holds no curly-quoted prose, so these are the 7 such lines of
+//!   `naughty-strings` and `regex-testdata`.
+//! - `text-typographic-raw`: the same 7 lines as they are, so the share of
+//!   0xE2 bytes is near that of typographic prose.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -20,6 +26,9 @@
 //!   records under its key path, 20,000 leaves in turn.
 //! - `argument-path`: `scrub_argument_with` on those leaves, each after its
 //!   last key as a `--` flag.
+//! - `argument-words`: `scrub_argument_with` on each argument of the Sysmon
+//!   command lines in the corpus, each after the argument before it, so bare
+//!   and dashed words name what follows as they do on a real command line.
 //!
 //! It builds against any tree that has `Scrubber::gitleaks`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
@@ -62,6 +71,41 @@ fn line(n: usize, tail: &str) -> String {
     }
     text.push_str(tail);
     text
+}
+
+/// Each corpus line holding a curly quote or apostrophe.
+fn typographic_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    for (id, path) in [
+        ("naughty-strings", "blns.txt"),
+        ("regex-testdata", "testdata/regression.toml"),
+    ] {
+        let bytes = grippo_testkit::corpus::file_bytes(id, path);
+        for (_, line) in grippo_testkit::corpus::lines(&bytes) {
+            let line = String::from_utf8_lossy(line);
+            if line.contains(['\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}']) {
+                out.push(line.into_owned());
+            }
+        }
+    }
+    assert!(!out.is_empty(), "the corpus has no curly-quoted line");
+    out
+}
+
+/// A `scrub_text_with` arm over `lines` in turn.
+fn text_arm(name: &'static str, lines: fn() -> Vec<String>) -> Arm {
+    Arm::new(name, move || {
+        let lines = lines();
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        Box::new(move |i: usize| {
+            report.clear();
+            let text = lines[i % lines.len()].as_bytes();
+            scrubber
+                .scrub_text_with(text, &mut scratch, &mut report)
+                .map_or(0, |v| v.len() as u64)
+        })
+    })
 }
 
 /// A JSON log line about `size` bytes long, its message ending in `tail`.
@@ -127,6 +171,33 @@ fn corpus_pairs(most: usize) -> Vec<(Vec<String>, Vec<u8>)> {
     out
 }
 
+/// Each argument of the corpus's Sysmon command lines with the one before it,
+/// split at white space.
+fn command_pairs() -> Vec<(String, Vec<u8>)> {
+    const OPEN: &str = "<Data Name='CommandLine'>";
+    let mut out = Vec::new();
+    for path in [
+        "datasets/attack_techniques/T1003.001/atomic_red_team/windows-sysmon.log",
+        "datasets/attack_techniques/T1057/process_commandline_discovery/wmic-cmdline-sysmon.log",
+        "datasets/attack_techniques/T1059.001/soaphound/sysmon_soaphound.log",
+        "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log",
+    ] {
+        let bytes = grippo_testkit::corpus::file_bytes("attack-data", path);
+        let text = String::from_utf8_lossy(&bytes);
+        for rest in text.split(OPEN).skip(1) {
+            let Some((line, _)) = rest.split_once("</Data>") else {
+                continue;
+            };
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for pair in words.windows(2) {
+                out.push((pair[0].to_owned(), pair[1].as_bytes().to_vec()));
+            }
+        }
+    }
+    assert!(!out.is_empty(), "the corpus has no Sysmon command line");
+    out
+}
+
 /// The record `fields-*` scrub, its message ending in `tail`.
 fn fields(tail: &str) -> Fields<'static> {
     let mut out = Fields::new();
@@ -167,17 +238,10 @@ fn arms() -> Vec<Arm> {
         json_arm("json200-clean", 200, false),
         json_arm("json1k-clean", 1024, false),
         json_arm("json200-secret", 200, true),
-        Arm::new("text-plain", || {
-            let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
-            let scrubber = Scrubber::gitleaks().unwrap();
-            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
-            Box::new(move |i: usize| {
-                report.clear();
-                let text = lines[i % lines.len()].as_bytes();
-                scrubber
-                    .scrub_text_with(text, &mut scratch, &mut report)
-                    .map_or(0, |v| v.len() as u64)
-            })
+        text_arm("text-plain", || (0..300).map(|n| line(n, "")).collect()),
+        text_arm("text-typographic", || {
+            let lines = typographic_lines();
+            (0..300).map(|n| line(n, &lines[n % lines.len()])).collect()
         }),
         Arm::new("text-pooled", || {
             let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
@@ -187,6 +251,7 @@ fn arms() -> Vec<Arm> {
                 scrubber.scrub_text(text).map_or(0, |v| v.len() as u64)
             })
         }),
+        text_arm("text-typographic-raw", typographic_lines),
         Arm::new("fields-clean", || {
             let mut record = fields("");
             let scrubber = Scrubber::gitleaks().unwrap();
@@ -222,6 +287,18 @@ fn arms() -> Vec<Arm> {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 scrubber
                     .scrub_field_with(&path, value, &mut scratch, &mut report)
+                    .map_or(0, |v| v.len() as u64)
+            })
+        }),
+        Arm::new("argument-words", || {
+            let pairs = command_pairs();
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |i: usize| {
+                report.clear();
+                let (flag, value) = &pairs[i % pairs.len()];
+                scrubber
+                    .scrub_argument_with(Some(flag), value, &mut scratch, &mut report)
                     .map_or(0, |v| v.len() as u64)
             })
         }),

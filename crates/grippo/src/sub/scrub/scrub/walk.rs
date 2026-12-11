@@ -918,12 +918,14 @@ fn mark_flags<'a, P: Copy>(
             };
             if open
                 && events[j].kind == ValueKind::Str
-                && let Some(name) = values
+                && let Some(flag) = values
                     .bytes(events[j].pos)
                     .and_then(|flag| flag_name(flag, credentials, words))
             {
                 command = true;
-                if next < end {
+                if next < end
+                    && let Flag::Names(name) = flag
+                {
                     events[next].also = Some(Also::Under(name));
                 }
             }
@@ -933,6 +935,63 @@ fn mark_flags<'a, P: Copy>(
             return;
         }
     }
+    // A value opening a typographic quote it leaves open runs on, under the
+    // same name, through the item holding its closer. A set no later item
+    // closes is not searched again, so the pass stays linear.
+    let mut unclosed: Vec<&'static [char]> = Vec::new();
+    let mut j = list + 1;
+    while j < end {
+        let next = events[j].next;
+        let carry = match &events[j].also {
+            Some(Also::Under(name)) if events[j].kind == ValueKind::Str => values
+                .bytes(events[j].pos)
+                .and_then(utf8)
+                .and_then(|item| super::field::unclosed_quote(&item))
+                .filter(|closers| !unclosed.contains(closers))
+                .map(|closers| (name.clone(), closers)),
+            _ => None,
+        };
+        let Some((name, closers)) = carry else {
+            j = next;
+            continue;
+        };
+        let mut k = next;
+        while k < end
+            && !(events[k].kind == ValueKind::Str
+                && values
+                    .bytes(events[k].pos)
+                    .and_then(utf8)
+                    .is_some_and(|item| super::field::closer_end(&item, closers).is_some()))
+        {
+            k = events[k].next;
+        }
+        if k == end {
+            unclosed.push(closers);
+            j = next;
+            continue;
+        }
+        let stop = events[k].next;
+        let mut m = next;
+        while m < stop {
+            // A credential name an item has already is kept.
+            let kept =
+                matches!(&events[m].also, Some(Also::Under(n)) if credentials.matches(n, ""));
+            if !kept {
+                events[m].also = Some(Also::Under(name.clone()));
+            }
+            m = events[m].next;
+        }
+        j = stop;
+    }
+}
+
+/// What a flag in a command-line list says of the item after it.
+enum Flag<'a> {
+    /// It names the item, as `--password` does.
+    Names(Cow<'a, str>),
+    /// It holds its own value, as `/password:x` does, so the list is a
+    /// command line and the item is named by nothing.
+    Holds,
 }
 
 /// The name an item such as `--password`, `-Passw`, `/password=` or, with
@@ -942,19 +1001,23 @@ fn flag_name<'a>(
     flag: Cow<'a, [u8]>,
     credentials: &CredentialMatcher,
     words: bool,
-) -> Option<Cow<'a, str>> {
+) -> Option<Flag<'a>> {
     // A dash past ASCII is 3 bytes, led by 0xE2 or 0xEF.
+    let word = words || flag.last().is_some_and(|&b| b == b'=' || b == b':');
     let opens = |b: u8| {
-        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (words && (b.is_ascii_alphabetic() || b >= 0x80))
+        matches!(b, b'-' | b'/' | 0xE2 | 0xEF) || (word && (b.is_ascii_alphabetic() || b >= 0x80))
     };
     if !flag.first().is_some_and(|&b| opens(b)) {
         return None;
     }
+    let holds = |s: &str| super::holds_credential(credentials, s).then_some(Flag::Holds);
     match utf8(flag)? {
-        Cow::Borrowed(s) => super::flag_name(credentials, s, words),
-        Cow::Owned(s) => {
-            super::flag_name(credentials, &s, words).map(|n| Cow::Owned(n.into_owned()))
-        }
+        Cow::Borrowed(s) => super::flag_name(credentials, s, words)
+            .map(Flag::Names)
+            .or_else(|| holds(s)),
+        Cow::Owned(s) => super::flag_name(credentials, &s, words)
+            .map(|n| Flag::Names(Cow::Owned(n.into_owned())))
+            .or_else(|| holds(&s)),
     }
 }
 

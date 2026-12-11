@@ -1526,8 +1526,13 @@ impl Scrubber {
     /// switch that is the first 4 letters or more of a credential term, as
     /// PowerShell reads `-Passw` as `-Password`. An argument that is itself
     /// `--key=value` or `-key:value` is read as that pair, its whole value one
-    /// value. Anything else goes to [`Scrubber::scrub_text_with`]. The flag
-    /// and the argument are the unit a [`LogFp`] exemption reads.
+    /// value, and names nothing after it. A credential name ending in `=` or
+    /// `:`, as sc.exe's `password=` is, holds no value: it names the next
+    /// argument, and only the text rules read it. An argument closing a
+    /// typographic quote the flag opens and leaves open, as `2”` after
+    /// `“hunter`, is masked whole whatever named the flag. Anything else goes
+    /// to [`Scrubber::scrub_text_with`]. The flag and the argument are the
+    /// unit a [`LogFp`] exemption reads.
     pub fn scrub_argument_with(
         &self,
         flag: Option<&str>,
@@ -1540,6 +1545,23 @@ impl Scrubber {
             && self.credentials.matches(name, "")
         {
             return self.scrub_field_with(&[name], value, scratch, report);
+        }
+        if flag.is_some_and(|f| closes_split_quote(f, value))
+            && let Some(term) = self.credentials.any_term()
+        {
+            return self.scrub_field_with(&[term], value, scratch, report);
+        }
+        if let Some(&sep) = value.last().filter(|&&b| b == b'=' || b == b':')
+            && std::str::from_utf8(value).is_ok_and(|v| {
+                flag_name(&self.credentials, v, true)
+                    .is_some_and(|name| self.credentials.matches(&name, ""))
+            })
+        {
+            // The name still goes to the text rules, so a token in it masks.
+            let name = &value[..value.len() - 1];
+            let mut out = self.scrub_text_with(name, scratch, report)?;
+            out.push(sep);
+            return Some(out);
         }
         let pair = std::str::from_utf8(value).ok().and_then(|v| {
             let (key, rest) = v.split_once(['=', ':'])?;
@@ -2882,29 +2904,105 @@ const FLAG_DASHES: [char; 9] = [
     '-', '/', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{fe63}', '\u{ff0d}', '\u{ff0f}',
 ];
 
+/// Whether `value` holds a closer of the typographic quote `flag` opens and
+/// leaves open, by PowerShell's quote sets, as the C runtime splits
+/// `“hunter 2”` into `“hunter` and `2”`.
+fn closes_split_quote(flag: &str, value: &[u8]) -> bool {
+    field::unclosed_quote(flag).is_some_and(|closers| {
+        std::str::from_utf8(value).is_ok_and(|v| field::closer_end(v, closers).is_some())
+    })
+}
+
 /// The name the item before an argument gives it, in
 /// [`Scrubber::scrub_argument_with`] and in a record's lists. A switch gives
 /// its name, as [`switch_name`] reads it. Other text gives itself less its
 /// [`FLAG_DASHES`] where that is a credential name and the text opens with a
 /// dash, as `--db password` does, or, with `words`, is one word, as
-/// `password` is. A command line takes `words`, and so does a record's list
-/// holding a flag, so a list of field names such as `["password",
-/// "username"]` names nothing. `None` for anything else, as `-1`, `--` and
-/// `bad password for bob` are.
+/// `password` is, or, with or without `words`, one word and an `=` or `:`, as
+/// sc.exe's `password= x` is. A word gives the `pass` or `pw` it ends with,
+/// as `dbpass` and `rootpw` do, as [`pass_suffix`] reads it. A command line
+/// takes `words`, and so does a record's list holding a flag, so a list of
+/// field names such as `["password", "username"]` names nothing. `None` for
+/// anything else, as `-1`, `--`, `bad password for bob` and a pair holding
+/// its own value, as `/password:x` is.
 pub(super) fn flag_name<'f>(
     credentials: &CredentialMatcher,
     item: &'f str,
     words: bool,
 ) -> Option<Cow<'f, str>> {
     if let Some(name) = switch_name(credentials, item) {
+        // The byte test runs first, so a flag that ends in neither costs no match.
+        if let Cow::Borrowed(word) = name
+            && let Some(end) = pass_suffix(word)
+            && !credentials.matches(word, "")
+        {
+            return Some(Cow::Borrowed(end));
+        }
         return Some(name);
     }
     let bare = item.trim_start_matches(FLAG_DASHES);
+    if bare
+        .split_once(['=', ':'])
+        .is_some_and(|(_, value)| !value.is_empty())
+    {
+        return None;
+    }
     let first = bare.chars().next()?;
     let letter = |c: char| c.is_ascii_alphabetic() || !c.is_ascii();
     let dashed = || bare.len() < item.len() && bare.chars().any(letter);
-    let word = || words && letter(first) && bare.chars().all(pii::is_name_char);
-    ((dashed() || word()) && credentials.matches(bare, "")).then_some(Cow::Borrowed(bare))
+    let name = bare.strip_suffix(['=', ':']).unwrap_or(bare);
+    let open = words || name.len() < bare.len();
+    let word = || open && letter(first) && name.chars().all(pii::is_name_char);
+    if dashed() && credentials.matches(bare, "") {
+        return Some(Cow::Borrowed(bare));
+    }
+    if !word() {
+        return None;
+    }
+    if credentials.matches(name, "") {
+        return Some(Cow::Borrowed(name));
+    }
+    pass_suffix(name).map(Cow::Borrowed)
+}
+
+/// The `pass` or `pw` that `word` ends with after a letter, as `dbpass` and
+/// `rootpw` do, unless `word` is an English word or a tool's name ending in
+/// one, as `bypass` and `multipass` are.
+fn pass_suffix(word: &str) -> Option<&str> {
+    const ENGLISH: [&str; 7] = [
+        "bypass",
+        "compass",
+        "encompass",
+        "overpass",
+        "surpass",
+        "trespass",
+        "underpass",
+    ];
+    const TOOLS: [&str; 3] = ["keepass", "multipass", "sshpass"];
+    let suffix = ["pass", "pw"].into_iter().find_map(|end| {
+        let cut = word.len().checked_sub(end.len())?;
+        let tail = word.get(cut..)?;
+        let head = &word[..cut];
+        let lettered = head.chars().any(char::is_alphabetic);
+        (lettered && tail.eq_ignore_ascii_case(end)).then_some(tail)
+    })?;
+    let named = ENGLISH
+        .iter()
+        .chain(&TOOLS)
+        .any(|e| e.eq_ignore_ascii_case(word));
+    (!named).then_some(suffix)
+}
+
+/// Whether `item` is a credential switch holding its own value, as
+/// `/password:x` is: a record's list holding one reads as a command line,
+/// though [`flag_name`] gives it no name.
+pub(super) fn holds_credential(credentials: &CredentialMatcher, item: &str) -> bool {
+    let bare = item.trim_start_matches(FLAG_DASHES);
+    bare.len() < item.len()
+        && bare
+            .split_once(['=', ':'])
+            .is_some_and(|(_, value)| !value.is_empty())
+        && credentials.matches(bare, "")
 }
 
 /// The name a command-line switch gives the argument after it: `flag` less

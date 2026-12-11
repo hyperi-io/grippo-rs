@@ -6671,3 +6671,114 @@ mod line_end_cut {
         assert!(checked >= 20_000, "{checked} pairs");
     }
 }
+
+/// Every dialect fixture pattern's tier, reason and the minimum tiers it builds
+/// under, held to a committed snapshot so a tier change shows in its diff.
+mod tier_snapshot {
+    use std::fmt::Write as _;
+    use std::path::Path;
+
+    use super::*;
+
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    const SNAPSHOT: &str = "tiers.tsv";
+    #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
+    const SNAPSHOT: &str = "tiers-no-backtracking.tsv";
+
+    /// The dialect a fixture file is answered in, none for the replace fixtures.
+    fn dialect_of(file: &str) -> Option<Dialect> {
+        if file.starts_with("replace_") {
+            return None;
+        }
+        [
+            ("python", Dialect::Python),
+            ("pcre2", Dialect::Pcre),
+            ("java", Dialect::Java),
+            ("js", Dialect::JavaScript),
+        ]
+        .into_iter()
+        .find(|(name, _)| file.contains(name))
+        .map(|(_, dialect)| dialect)
+    }
+
+    /// `pattern` built as its dialect's fixture test builds it: PCRE2 and Python
+    /// take the row's flags as a leading group, Java and JavaScript hold them.
+    fn tiers(dialect: Dialect, flags: &str, pattern: &str) -> String {
+        let text = if flags.is_empty() || !matches!(dialect, Dialect::Python | Dialect::Pcre) {
+            pattern.to_owned()
+        } else {
+            format!("(?{flags}){pattern}")
+        };
+        let build = |min: Option<Tier>| {
+            let builder = StrMatcher::builder().dialect(dialect);
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            let builder = builder.backtracking(true);
+            let builder = match min {
+                Some(tier) => builder.min_tier(tier).on_below_min(OnBelowMin::Reject),
+                None => builder,
+            };
+            builder.build(&text)
+        };
+        let tier = build(None).map_or_else(
+            |_| "refused".to_owned(),
+            |m| format!("{:?} {}", m.tier(), m.reason()),
+        );
+        let mins: String = Tier::ALL
+            .iter()
+            .map(|t| if build(Some(*t)).is_ok() { '1' } else { '0' })
+            .collect();
+        format!("{tier}\t{mins}")
+    }
+
+    /// A tier that moves fails here, and `GRIPPO_UPDATE_TIERS=1` rewrites the
+    /// snapshot so the move is in the change's diff.
+    #[test]
+    fn every_fixture_pattern_keeps_its_tier() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dialect");
+        let mut files: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext == "jsonl")
+            })
+            .collect();
+        files.sort();
+        let mut got = String::new();
+        for file in &files {
+            let Some(dialect) = dialect_of(file) else {
+                continue;
+            };
+            for line in std::fs::read_to_string(root.join(file)).unwrap().lines() {
+                let row: serde_json::Value = serde_json::from_str(line).unwrap();
+                let Some(pattern) = row["pattern"].as_str() else {
+                    continue;
+                };
+                let flags = row["flags"].as_str().unwrap_or_default();
+                let tiers = tiers(dialect, flags, pattern);
+                writeln!(got, "{file}\t{flags}\t{pattern:?}\t{tiers}").unwrap();
+            }
+        }
+        let path = root.join(SNAPSHOT);
+        if std::env::var_os("GRIPPO_UPDATE_TIERS").is_some() {
+            std::fs::write(&path, &got).unwrap();
+            return;
+        }
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let moved: Vec<String> = want
+            .lines()
+            .zip(got.lines())
+            .filter(|(was, now)| was != now)
+            .take(20)
+            .map(|(was, now)| format!("- {was}\n+ {now}"))
+            .collect();
+        assert!(
+            want == got,
+            "tiers moved, GRIPPO_UPDATE_TIERS=1 rewrites {SNAPSHOT} ({} rows were {}):\n{}",
+            got.lines().count(),
+            want.lines().count(),
+            moved.join("\n")
+        );
+    }
+}
