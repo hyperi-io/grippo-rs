@@ -276,6 +276,9 @@ def test_table_joins_the_sides_and_says_why_a_side_is_empty() -> None:
     )
     readings = {
         ("before", "dset/x"): st.Reading(warm=None, why="no arm x"),
+        ("before", "instr_scrub/text-pooled"): st.Reading(warm=None, why="no arm"),
+        ("after", "instr_scrub/text-pooled"): st.Reading(warm=7.0),
+        ("after", "instr_ipset/set/long"): st.Reading(warm=3.0),
         ("after", "vs_crates/syslog.grippo.hit"): st.Reading(warm=100.0, tier="Field"),
         ("after", "vs_crates/syslog.regex.hit"): st.Reading(warm=90.0),
     }
@@ -286,6 +289,12 @@ def test_table_joins_the_sides_and_says_why_a_side_is_empty() -> None:
     assert rows["W1/a"]["note"] == ""
     assert rows["W1/new"]["before"] == ""
     assert rows["W1/new"]["note"] == "no before: the row is not in that tree"
+    assert rows["instr_ipset/set/long"]["note"] == (
+        "no before: grippo::ip::IpSet does not exist at v0.4.0"
+    )
+    assert rows["instr_scrub/text-pooled"]["note"].startswith(
+        "no before: the arm calls scrub_text"
+    )
     assert rows["dset/x"]["note"].startswith("no before: no arm x")
     assert rows["vs_crates/syslog.grippo.hit"]["tier_after"] == "Field"
     assert rows["vs_crates/syslog.grippo.hit"]["alt"] == "regex"

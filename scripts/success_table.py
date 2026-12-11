@@ -81,6 +81,11 @@ GUNGRAUN = (
 )
 # Arms beside `grippo` that aren't a reader a developer would use instead.
 NOT_ALTERNATIVES = {"instr_protobuf": ("decode",), "instr_cel_parse": ("refuse",)}
+# Rows (or whole sources) bench/v040-ports can't run on v0.4.0, and why.
+NOT_PORTED = {
+    "instr_ipset": "grippo::ip::IpSet does not exist at v0.4.0",
+    "instr_scrub/text-pooled": "the arm calls scrub_text, which v0.4.0 does not have",
+}
 # Where a host mixes core types, the CPUs of the performance cores.
 CORE_CPUS = Path("/sys/devices/cpu_core/cpus")
 GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
@@ -535,12 +540,15 @@ def shown(value: float | None, places: int = 1) -> str:
 
 def note_for(side: Side, row: str, got: Reading | None) -> str:
     """Return why a side has no figure for a row, or empty."""
+    if got is not None and got.warm is not None:
+        return ""
+    known = NOT_PORTED.get(row, NOT_PORTED.get(source_of(row)))
+    if side.name == "before" and known:
+        return f"no before: {known}"
     if got is None:
         why = side.why.get(source_of(row)) or "the row is not in that tree"
         return f"no {side.name}: {why}"
-    if got.warm is None:
-        return f"no {side.name}: {got.why}"
-    return ""
+    return f"no {side.name}: {got.why}"
 
 
 def table(
