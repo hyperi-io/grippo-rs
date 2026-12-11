@@ -1277,6 +1277,14 @@ impl StrMatcherBuilder {
         let merged = if merge_lits.is_empty() {
             None
         } else {
+            // aho-corasick may pick packed Teddy as its prefilter, which it
+            // doesn't run on a fold.
+            if !self.ascii_case_insensitive
+                && let Some(order) = scan::teddy_order(&merge_lits, scan::Prefer::Longest)
+            {
+                scan::reorder(&mut pattern_indices, &order);
+                scan::reorder(&mut merge_lits, &order);
+            }
             let scan = scan::LiteralScan::with_kind(
                 &merge_lits,
                 self.ascii_case_insensitive,

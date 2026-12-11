@@ -30,7 +30,8 @@
 //!   the first 4 KiB of the sshd log, sshd words that hit on most lines or
 //!   firewall-log words that never hit. Each also runs `-reversed`, `-sorted`
 //!   and `-shuffle1` to `-shuffle3`: the same words in other orders, which
-//!   move only which words share a Teddy bucket.
+//!   move only which words share a Teddy bucket. The given order also runs
+//!   aho-corasick at its defaults (`-ac`).
 //! - `find-iter-set-17-miss-nginx` to `-64-miss-fwline`: the firewall words on
 //!   the head of a real nginx access log and on the firewall line.
 //! - `find-iter-ci-set-*`: folded sets in `find_iter` on the sshd head.
@@ -40,7 +41,10 @@
 //!   Regex-tier pattern whose prefixes reach Teddy.
 //! - `find-iter-set-32-2byte`: 31 firewall words and `OK`, so Teddy reads two
 //!   bytes.
-//! - `build-set-17` to `-64`: `StrMatcher::new` of the firewall words.
+//! - `build-set-17` to `-64`: `StrMatcher::new` of the firewall words, and
+//!   `build-set-256` of 256 words of the firewall and named logs, each with
+//!   `regex::Regex::new` of the same alternation (`-regex`) and
+//!   `AhoCorasick::new` of the words at its defaults (`-ac`).
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -403,6 +407,15 @@ fn theirs_rewritten(name: &str, rewritten: &'static str, line: fn() -> &'static 
     })
 }
 
+/// Every match of `words` by aho-corasick at its defaults.
+fn theirs_ac(name: &str, words: Vec<String>, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let ac = aho_corasick::AhoCorasick::new(&words).unwrap();
+        let hay = line();
+        Box::new(move |_| ac.find_iter(hay).count() as u64)
+    })
+}
+
 fn theirs(name: &str, pattern: &'static str, line: fn() -> &'static [u8], op: Op) -> Arm {
     Arm::new(name, move || -> Iteration {
         let re = regex::bytes::Regex::new(pattern).unwrap();
@@ -627,6 +640,9 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
                     sshd_head,
                     Op::FindIter,
                 ));
+                if order == "given" {
+                    arms.push(theirs_ac(&format!("{name}-ac"), words, sshd_head));
+                }
             }
         }
         let pattern: &'static str = String::leak(firewall_words(n).join("|"));
@@ -708,11 +724,45 @@ fn push_planner_arms(arms: &mut Vec<Arm>) {
         sshd_head,
         Op::FindIter,
     ));
-    for n in [17, 32, 64] {
-        let pattern: &'static str = String::leak(firewall_words(n).join("|"));
+    push_build_arms(arms);
+}
+
+/// 256 words of the firewall log and a named log, past Teddy's 64.
+fn wide_words() -> Vec<String> {
+    let mut log = corpus::file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
+    log.push(b'\n');
+    log.extend(corpus::file_bytes("own-syslog", "3164/named.log"));
+    let words = corpus::words(&log, 256);
+    assert_eq!(words.len(), 256);
+    words
+}
+
+/// The `build-set-*` arms: grippo, the regex crate and aho-corasick at its
+/// defaults, each building the same set.
+fn push_build_arms(arms: &mut Vec<Arm>) {
+    let sets = [17, 32, 64].map(|n| (n, firewall_words(n)));
+    for (n, words) in sets.into_iter().chain([(256, wide_words())]) {
+        let pattern: &'static str = String::leak(words.join("|"));
         arms.push(Arm::new(format!("build-set-{n}"), move || -> Iteration {
             Box::new(move |_| StrMatcher::new(pattern).unwrap().pattern().len() as u64)
         }));
+        arms.push(Arm::new(
+            format!("build-set-{n}-regex"),
+            move || -> Iteration {
+                Box::new(move |_| regex::Regex::new(pattern).unwrap().as_str().len() as u64)
+            },
+        ));
+        arms.push(Arm::new(
+            format!("build-set-{n}-ac"),
+            move || -> Iteration {
+                let words = words.clone();
+                Box::new(move |_| {
+                    aho_corasick::AhoCorasick::new(&words)
+                        .unwrap()
+                        .patterns_len() as u64
+                })
+            },
+        ));
     }
 }
 
