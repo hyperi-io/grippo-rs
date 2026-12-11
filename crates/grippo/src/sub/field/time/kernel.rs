@@ -26,7 +26,7 @@ use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
 use jiff_core::civil::Date;
 
-use super::{POW10, Stamp, TimeDefaults, TimeError, check_fields, year_for};
+use super::{Stamp, TimeDefaults, TimeError, check_fields, nanos, year_for};
 
 /// What a kernel made of a text.
 pub(super) enum Read {
@@ -480,19 +480,8 @@ fn ymd_hms_fraction(
     if *first != mark || !fits || !ended {
         return Read::Miss;
     }
-    w.nanos = fraction(&rest[..n]);
+    w.nanos = nanos(&rest[..n]);
     conclude(w, Zone::Default(d))
-}
-
-/// Up to nine fraction digits as nanoseconds. The caller has checked they are digits.
-#[inline(always)]
-fn fraction(digits: &[u8]) -> i32 {
-    let n = digits.len().min(9);
-    let scaled = digits[..n]
-        .iter()
-        .fold(0_u64, |v, &b| v * 10 + u64::from(b - b'0'))
-        * POW10[9 - n];
-    i32::try_from(scaled).unwrap_or(0)
 }
 
 fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {

@@ -22,9 +22,7 @@
 use std::fmt::Write;
 
 use super::GrokError;
-use super::date::{
-    DAY, DAY_OF_YEAR, HOUR, ISO_WEEK, MINUTE, MONTH, SECOND, WEEK, WEEKDAY_MON, WEEKDAY_SUN, YEAR2,
-};
+use crate::sub::field::steps::Field;
 use crate::sub::grok::field::{MONTHS, WEEKDAYS, abbreviation, ending};
 use crate::sub::grok::time::{Item, Name, Number, StrptimeDialect, TimeFormat, Zone};
 
@@ -75,7 +73,7 @@ pub fn chrono_date_pattern(format: &str) -> Result<String, GrokError> {
                 let re = numeric(*number, digit_next)
                     .ok_or_else(|| fail("a digit straight after %s"))?;
                 out.push_str(r"\s*(?:");
-                out.push_str(re);
+                out.push_str(&re);
                 out.push(')');
             }
             Item::DotFraction(None) if spaced => {
@@ -126,33 +124,31 @@ pub fn chrono_date_pattern(format: &str) -> Result<String, GrokError> {
 
 /// The regex of a number: where no digit can follow, or at its full width
 /// where one can. `None` where it takes any count of digits and one follows.
-const fn numeric(number: Number, digit_next: bool) -> Option<&'static str> {
+fn numeric(number: Number, digit_next: bool) -> Option<String> {
     // A number chrono reads as jiff does has jiff's regexes.
-    let (free, fixed) = match number {
-        Number::Month | Number::Hour12 => MONTH.pair(),
-        Number::Day => DAY.pair(),
-        Number::Hour => HOUR.pair(),
-        Number::Minute => MINUTE.pair(),
-        Number::Second => SECOND.pair(),
-        Number::Ordinal => DAY_OF_YEAR.pair(),
-        Number::WeekFromSun | Number::WeekFromMon => WEEK.pair(),
-        Number::IsoWeek => ISO_WEEK.pair(),
-        Number::Quarter => ("[1-4]", "[1-4]"),
-        Number::DaysFromSun => WEEKDAY_SUN.pair(),
-        Number::WeekdayFromMon => WEEKDAY_MON.pair(),
-        Number::YearDiv100 | Number::YearMod100 | Number::IsoYearMod100 => YEAR2.pair(),
+    let jiff = |field: Field| field.spec().regex(digit_next).to_owned();
+    let text = |free: &str, fixed: &str| (if digit_next { fixed } else { free }).to_owned();
+    Some(match number {
+        Number::Month => jiff(Field::Month),
+        Number::Hour12 => jiff(Field::Hour12),
+        Number::Day => jiff(Field::Day),
+        Number::Hour => jiff(Field::Hour),
+        Number::Minute => jiff(Field::Minute),
+        Number::Second => jiff(Field::Second),
+        Number::Ordinal => jiff(Field::DayOfYear),
+        Number::WeekFromSun | Number::WeekFromMon => jiff(Field::Week),
+        Number::IsoWeek => jiff(Field::IsoWeek),
+        Number::Quarter => "[1-4]".to_owned(),
+        Number::DaysFromSun => jiff(Field::WeekdaySun),
+        Number::WeekdayFromMon => jiff(Field::WeekdayMon),
+        Number::YearDiv100 | Number::YearMod100 | Number::IsoYearMod100 => jiff(Field::Year2),
         // After a sign the digits run on, so a digit can't follow one.
-        Number::Year | Number::IsoYear => ("[+-]0*[0-9]{1,4}|[0-9]{1,4}", "[0-9]{4}"),
-        Number::Nanosecond => ("[0-9]{1,9}", "[0-9]{9}"),
+        Number::Year | Number::IsoYear => text("[+-]0*[0-9]{1,4}|[0-9]{1,4}", "[0-9]{4}"),
+        Number::Nanosecond => text("[0-9]{1,9}", "[0-9]{9}"),
         // Eleven digits reach the year 5138, inside the years an instant holds.
-        Number::Timestamp => {
-            if digit_next {
-                return None;
-            }
-            return Some("0*[0-9]{1,11}");
-        }
-    };
-    Some(if digit_next { fixed } else { free })
+        Number::Timestamp if digit_next => return None,
+        Number::Timestamp => "0*[0-9]{1,11}".to_owned(),
+    })
 }
 
 /// A word with each letter in either case, as chrono folds ASCII case.

@@ -29,6 +29,7 @@ use super::{
     Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
+use crate::sub::field::steps::{Field, Names, read_number, word};
 
 #[cfg(test)]
 pub(super) mod oracle;
@@ -595,7 +596,7 @@ impl<'i> Path<'i> {
             Step::Year => {
                 let sign = usize::from(matches!(rest.first(), Some(b'+' | b'-')));
                 let (n, used) = number(&rest[sign..], 4)?;
-                let year: i16 = Unit::Year.bound(n, 0, 9999)?;
+                let year: i16 = bound(Field::Year, n)?;
                 f.year = Some(if rest.first() == Some(&b'-') {
                     -year
                 } else {
@@ -605,38 +606,38 @@ impl<'i> Path<'i> {
             }
             Step::Year2 => {
                 let (n, used) = number(rest, 2)?;
-                f.year = Some(Unit::Year.bound(n + 2000, 2000, 2099)?);
+                f.year = Some(bound(Field::Year, n + 2000)?);
                 used
             }
             Step::Month => {
                 let (n, used) = number(rest, 2)?;
-                f.month = Some(Unit::Month.bound(n, 1, 12)?);
+                f.month = Some(bound(Field::Month, n)?);
                 used
             }
             Step::MonthAbbrev => {
-                f.month = Some(abbreviation(rest, &MONTHS).ok_or(Miss::Shape)?);
+                f.month = Some(name(rest, Names::Month { full: false })?.0);
                 3
             }
             Step::MonthName => {
-                let (i, used) = full_name(rest, &MONTHS).ok_or(Miss::Shape)?;
+                let (i, used) = name(rest, Names::Month { full: true })?;
                 f.month = Some(i);
                 used
             }
             Step::Day => {
                 let (n, used) = number(rest, 2)?;
-                f.day = Some(Unit::Day.bound(n, 1, 31)?);
+                f.day = Some(bound(Field::Day, n)?);
                 used
             }
             Step::DayOfYear => {
                 let (n, used) = number(rest, 3)?;
-                f.day_of_year = Some(Unit::DayOfYear.bound(n, 1, 366)?);
+                f.day_of_year = Some(bound(Field::DayOfYear, n)?);
                 used
             }
             Step::WeekdayAbbrev => {
-                abbreviation(rest, &WEEKDAYS).ok_or(Miss::Shape)?;
+                name(rest, Names::Weekday { full: false })?;
                 3
             }
-            Step::WeekdayName => full_name(rest, &WEEKDAYS).ok_or(Miss::Shape)?.1,
+            Step::WeekdayName => name(rest, Names::Weekday { full: true })?.1,
             Step::AmPm => {
                 let half = rest.get(..2).ok_or(Miss::Shape)?;
                 f.set_meridiem(if half.eq_ignore_ascii_case(b"am") {
@@ -650,30 +651,30 @@ impl<'i> Path<'i> {
             }
             Step::Hour => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour(Unit::Hour.bound(n, 0, 23)?);
+                f.set_hour(bound(Field::Hour, n)?);
                 used
             }
             Step::ClockHour => {
                 let (n, used) = number(rest, 2)?;
                 // The clock hour of the day runs 1 to 24, and 24 is hour 0.
-                let hour: i8 = Unit::Hour.bound(n, 1, 24)?;
+                let hour: i8 = bound(Field::ClockHour, n)?;
                 f.set_hour(hour % 24);
                 used
             }
             Step::Hour12 => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour(Unit::Hour.bound(n, 1, 12)?);
+                f.set_hour(bound(Field::Hour12, n)?);
                 used
             }
             Step::Minute => {
                 let (n, used) = number(rest, 2)?;
-                f.minute = Some(Unit::Minute.bound(n, 0, 59)?);
+                f.minute = Some(bound(Field::Minute, n)?);
                 used
             }
             Step::Second => {
                 let (n, used) = number(rest, 2)?;
                 // strtime reads a leap second as 59.
-                f.second = Some(Unit::Second.bound(if n == 60 { 59 } else { n }, 0, 59)?);
+                f.second = Some(bound::<i8>(Field::Second, n)?.min(59));
                 used
             }
             Step::Fraction(exact) => {
@@ -722,7 +723,7 @@ enum Miss {
     Shape,
     Zone,
     /// A number outside the range strtime holds the unit to.
-    Range(Unit, i16),
+    Range(Field, i16),
 }
 
 impl From<Miss> for TimeError {
@@ -730,83 +731,32 @@ impl From<Miss> for TimeError {
         match miss {
             Miss::Shape => Self::Shape("a timestamp in the Java pattern"),
             Miss::Zone => Self::Shape("a zone the Java pattern reads"),
-            Miss::Range(unit, n) => Self::range(jiff::Error::from_args(format_args!(
+            Miss::Range(field, n) => Self::range(jiff::Error::from_args(format_args!(
                 "{} {n} is out of range",
-                unit.name()
+                field.name()
             ))),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Unit {
-    Year,
-    Month,
-    Day,
-    DayOfYear,
-    Hour,
-    Minute,
-    Second,
-}
-
-impl Unit {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Year => "year",
-            Self::Month => "month",
-            Self::Day => "day",
-            Self::DayOfYear => "day of the year",
-            Self::Hour => "hour",
-            Self::Minute => "minute",
-            Self::Second => "second",
-        }
-    }
-
-    /// `n` where it lies in `lo..=hi`.
-    fn bound<T: TryFrom<i64>>(self, n: i64, lo: i64, hi: i64) -> Result<T, Miss> {
-        (lo..=hi)
-            .contains(&n)
-            .then(|| T::try_from(n).ok())
-            .flatten()
-            .ok_or_else(|| Miss::Range(self, i16::try_from(n).unwrap_or(i16::MAX)))
-    }
+/// `n` where it lies in the values of `field`.
+#[inline]
+fn bound<T: TryFrom<i64>>(field: Field, n: i64) -> Result<T, Miss> {
+    field
+        .check(n)
+        .ok_or_else(|| Miss::Range(field, i16::try_from(n).unwrap_or(i16::MAX)))
 }
 
 /// Up to `width` digits after any ASCII whitespace, as strtime reads a number,
 /// and the bytes they took.
 fn number(rest: &[u8], width: usize) -> Result<(i64, usize), Miss> {
-    let lead = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
-    let mut n = 0;
-    let mut end = lead;
-    while let Some(&b) = rest.get(end)
-        && b.is_ascii_digit()
-        && end - lead < width
-    {
-        n = n * 10 + i64::from(b - b'0');
-        end += 1;
-    }
-    if end == lead {
-        return Err(Miss::Shape);
-    }
-    Ok((n, end))
+    read_number(rest, width).map_err(|_| Miss::Shape)
 }
 
-/// January or Sunday = 1, from the first three letters of a name in any case.
-fn abbreviation(rest: &[u8], names: &[&str]) -> Option<i8> {
-    let head = rest.get(..3)?;
-    let i = names
-        .iter()
-        .position(|name| head.eq_ignore_ascii_case(&name.as_bytes()[..3]))?;
-    i8::try_from(i + 1).ok()
-}
-
-/// January or Sunday = 1, from the first whole name in any case, and its length.
-fn full_name(rest: &[u8], names: &[&str]) -> Option<(i8, usize)> {
-    names.iter().zip(1..).find_map(|(name, i)| {
-        rest.get(..name.len())
-            .filter(|head| head.eq_ignore_ascii_case(name.as_bytes()))
-            .map(|_| (i, name.len()))
-    })
+/// January or Sunday = 1, from the name at the head of `rest` in any case, and its length.
+fn name(rest: &[u8], names: Names) -> Result<(i8, usize), Miss> {
+    let (i, len) = word(rest, names).ok_or(Miss::Shape)?;
+    Ok((i8::try_from(i + 1).map_err(|_| Miss::Shape)?, len))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
