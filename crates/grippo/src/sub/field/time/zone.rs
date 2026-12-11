@@ -164,8 +164,8 @@ pub enum ZoneError {
 /// [`ZoneNames::zone`] reads a setting or a record field, where `CET` is the zone
 /// with its daylight saving. [`ZoneNames::abbreviation`] reads zone text inside a
 /// stamp, where `CET` is the fixed +01:00 that was in force when it was written.
-/// Zone ids come from jiff's tz database, which is the host's with the `time-tz`
-/// feature. With only the `time` feature it is empty and ids don't resolve.
+/// Zone ids come from the tz database jiff bundles, so every host reads them the same. It
+/// needs the `time-tz` feature: with only `time` it is empty and ids don't resolve.
 #[derive(Debug, Clone)]
 pub struct ZoneNames {
     database: TimeZoneDatabase,
@@ -174,7 +174,7 @@ pub struct ZoneNames {
 }
 
 static DEFAULT: LazyLock<ZoneNames> =
-    LazyLock::new(|| ZoneNames::with_database(jiff::tz::db().clone()));
+    LazyLock::new(|| ZoneNames::with_database(crate::sub::tzdb::database().clone()));
 
 /// The names [`ZoneNames::new`] gives, built once.
 pub(super) fn default_names() -> &'static ZoneNames {
@@ -188,7 +188,7 @@ impl Default for ZoneNames {
 }
 
 impl ZoneNames {
-    /// The names of jiff's tz database, with no aliases.
+    /// The names of the tz database jiff bundles, with no aliases.
     #[must_use]
     pub fn new() -> Self {
         DEFAULT.clone()

@@ -20,9 +20,10 @@
 )]
 
 use crate::sub::core::Value;
+use crate::sub::tzdb::{self, Spelling};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
-use jiff::tz::{Offset, TimeZone};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 use thiserror::Error;
 
 use crate::sub::field::field::{Scan, field};
@@ -170,12 +171,13 @@ pub enum YearRule {
     /// line read in early January lands in the year before.
     #[default]
     Nearest,
-    /// The year `now` is in, in [`TimeDefaults::zone`], as Java resolves a
-    /// pattern with no year.
+    /// The year `now` is in, in the zone that places the timestamp: the one its text
+    /// names, else [`TimeDefaults::zone`]. Elasticsearch takes the year in UTC, so the two
+    /// differ in the hours either side of new year where the zone and UTC disagree.
     ThisYear,
 }
 
-/// An instant read from a timestamp, and the offset its text named.
+/// An instant read from a timestamp, the offset its text named, and the offset that placed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stamp {
@@ -185,26 +187,89 @@ pub struct Stamp {
     /// offset at that instant, or UTC for an epoch count or a TAI64N label.
     /// `None` when the text named none and [`TimeDefaults::zone`] placed it.
     pub offset: Option<Offset>,
+    /// The offset in force at the instant, whichever zone placed it: the text's, or
+    /// [`TimeDefaults::zone`]'s at that instant. [`render`] in `TimeZone::fixed` of it writes
+    /// the local time the stamp was read as.
+    pub effective: Offset,
+    /// Where the zone that placed the instant came from.
+    pub from: ZoneFrom,
+    /// How a local time in a daylight saving gap or fold resolved.
+    pub resolution: Resolution,
 }
 
+/// Where the zone that placed a [`Stamp`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ZoneFrom {
+    /// The text named an offset or a zone.
+    Text,
+    /// The format fixes it: an epoch count, a TAI64N label and a FILETIME are UTC.
+    Format,
+    /// [`TimeDefaults::zone`].
+    Reader,
+}
+
+/// How a local time read in a zone with daylight saving resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Resolution {
+    /// One instant has that local time, as in a fixed zone and almost always elsewhere.
+    Unique,
+    /// The clock showed that time twice, as it goes back. The instant is the earlier one.
+    Fold,
+    /// The clock skipped that time, as it goes forward. The instant is as if the clock hadn't.
+    Gap,
+}
+
+impl std::fmt::Display for Resolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unique => "unique",
+            Self::Fold => "fold",
+            Self::Gap => "gap",
+        })
+    }
+}
+
+/// The three fields every constructor fills beside the instant, in one place.
 impl Stamp {
+    /// An offset the text gave.
     const fn zoned(timestamp: Timestamp, offset: Offset) -> Self {
         Self {
             timestamp,
             offset: Some(offset),
+            effective: offset,
+            from: ZoneFrom::Text,
+            resolution: Resolution::Unique,
         }
     }
 
-    const fn zone_less(timestamp: Timestamp) -> Self {
+    /// A count whose zone is UTC by definition.
+    const fn counted(timestamp: Timestamp) -> Self {
+        Self {
+            timestamp,
+            offset: Some(Offset::UTC),
+            effective: Offset::UTC,
+            from: ZoneFrom::Format,
+            resolution: Resolution::Unique,
+        }
+    }
+
+    /// A local time [`TimeDefaults::zone`] placed, at `effective`.
+    const fn zone_less(timestamp: Timestamp, effective: Offset) -> Self {
         Self {
             timestamp,
             offset: None,
+            effective,
+            from: ZoneFrom::Reader,
+            resolution: Resolution::Unique,
         }
     }
 
     /// The zone to write the stamp in its text's own offset: that offset as
     /// a fixed zone, or `zone` for a text that named none. [`render`] in it
-    /// writes `2026-11-30T10:00:00+10:00` back as it came.
+    /// writes `2026-11-30T10:00:00+10:00` back as it came. [`Stamp::effective`]
+    /// is the offset whichever zone placed the stamp.
     #[must_use]
     pub fn zone_or(&self, zone: &TimeZone) -> TimeZone {
         self.offset.map_or_else(|| zone.clone(), TimeZone::fixed)
@@ -251,6 +316,10 @@ pub enum TimeError {
     /// 5138 or later.
     #[error("an 18-digit count reads past year 5138 as Auto sizes it: name its unit")]
     UnitNeeded,
+    /// A local time that falls in a daylight saving gap or fold, where the rule in
+    /// force refuses to pick an instant.
+    #[error("a local time that falls in a daylight saving {0}")]
+    Dst(Resolution),
 }
 
 impl TimeError {
@@ -293,11 +362,11 @@ pub fn parse(
         TimeFormat::Syslog => Kernel::Syslog15
             .read(input, defaults)
             .or_else(|| syslog(input, defaults)),
-        TimeFormat::Epoch(EpochUnit::FileTime) => Ok(Stamp::zoned(filetime(input)?, Offset::UTC)),
+        TimeFormat::Epoch(EpochUnit::FileTime) => Ok(Stamp::counted(filetime(input)?)),
         TimeFormat::Epoch(EpochUnit::DotNetTicks) => dotnet_ticks(input, defaults),
-        TimeFormat::Epoch(unit) => Ok(Stamp::zoned(epoch(input, *unit)?, Offset::UTC)),
+        TimeFormat::Epoch(unit) => Ok(Stamp::counted(epoch(input, *unit)?)),
         TimeFormat::MsJsonDate => ms_json_date(input),
-        TimeFormat::Tai64n => Ok(Stamp::zoned(tai64n(input)?, Offset::UTC)),
+        TimeFormat::Tai64n => Ok(Stamp::counted(tai64n(input)?)),
         TimeFormat::Java(pattern) => pattern.parse(input, defaults),
         TimeFormat::Chrono(format) => format.parse(input, defaults),
         TimeFormat::Rfc2822 => {
@@ -326,8 +395,12 @@ pub fn parse(
             if tm.year().is_none() && tm.month().is_some() {
                 let month = tm.month().unwrap_or(1);
                 let day = tm.day().unwrap_or(1);
-                tm.set_year(Some(year_for(defaults, month, day)?))
-                    .map_err(TimeError::read)?;
+                let zone = tm
+                    .offset()
+                    .map(ZoneRead::Fixed)
+                    .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
+                let year = year_for(defaults, zone, month, day)?;
+                tm.set_year(Some(year)).map_err(TimeError::read)?;
             }
             if let Some(ts) = tm.timestamp() {
                 // jiff drops a fraction parsed beside `%s`, as in `%s.%6f`. The
@@ -344,11 +417,11 @@ pub fn parse(
                 let ts = ts
                     .checked_add(jiff::SignedDuration::from_nanos(ns))
                     .map_err(TimeError::read)?;
-                Ok(Stamp::zoned(ts, Offset::UTC))
+                Ok(Stamp::counted(ts))
             } else {
                 // An unknown zone name outranks a bad date, as jiff ranks them.
                 if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
-                    let tz = TimeZone::get(name).map_err(TimeError::read)?;
+                    let tz = tzdb::recent_zone(name, Spelling::AnyCase).map_err(TimeError::read)?;
                     return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
                 }
                 let zone = tm.offset().map(ZoneRead::Fixed);
@@ -608,6 +681,26 @@ enum ZoneRead<'i> {
     Named(&'i str),
 }
 
+/// How a local time in a daylight saving gap or fold picks its instant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "only place_with's tests pick a rule other than Compatible"
+    )
+)]
+enum DstRule {
+    /// The earlier instant in a fold, and the clock run on past a gap, as java.time resolves.
+    Compatible,
+    /// The earlier instant of the two a fold or gap allows.
+    Earlier,
+    /// The later instant of the two a fold or gap allows.
+    Later,
+    /// A gap or fold is [`TimeError::Dst`].
+    Reject,
+}
+
 /// `dt` in the zone the text named, else in `d`'s zone. A named zone's
 /// [`Stamp::offset`] is its offset at the resolved instant.
 #[allow(
@@ -616,25 +709,99 @@ enum ZoneRead<'i> {
 )]
 #[inline(always)]
 fn place(dt: DateTime, zone: Option<ZoneRead<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    place_with(dt, zone, d, DstRule::Compatible)
+}
+
+/// [`place`], where `rule` picks the instant of a local time in a gap or fold.
+#[allow(
+    clippy::inline_always,
+    reason = "with #[inline] alone an ISO read took 12 more instructions"
+)]
+#[inline(always)]
+fn place_with(
+    dt: DateTime,
+    zone: Option<ZoneRead<'_>>,
+    d: &TimeDefaults,
+    rule: DstRule,
+) -> Result<Stamp, TimeError> {
     Ok(match zone {
         Some(ZoneRead::Fixed(off)) => {
             Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::read)?, off)
         }
-        Some(ZoneRead::Named(name)) => in_named(dt, name)?,
-        None => Stamp::zone_less(d.zone.to_timestamp(dt).map_err(TimeError::read)?),
+        Some(ZoneRead::Named(name)) => in_named(dt, name, rule)?,
+        None => match d.zone.to_ambiguous_timestamp(dt).offset() {
+            AmbiguousOffset::Unambiguous { offset } => {
+                Stamp::zone_less(offset.to_timestamp(dt).map_err(TimeError::read)?, offset)
+            }
+            ambiguous => in_default_zone(dt, ambiguous, rule)?,
+        },
     })
 }
 
-/// `dt` in the zone `name` names. Kept apart so [`place`] stays small enough to inline.
+/// `dt` in the zone `name` names, spelled as the database spells it. Kept apart so [`place`]
+/// stays small enough to inline.
 #[inline(never)]
-fn in_named(dt: DateTime, name: &str) -> Result<Stamp, TimeError> {
-    in_zone(dt, &TimeZone::get(name).map_err(TimeError::read)?)
+fn in_named(dt: DateTime, name: &str, rule: DstRule) -> Result<Stamp, TimeError> {
+    let tz = tzdb::recent_zone(name, Spelling::Exact).map_err(TimeError::read)?;
+    in_zone_with(dt, &tz, rule)
+}
+
+/// `dt` in `d`'s zone, where it falls in a gap or fold of the zone's clock.
+#[cold]
+fn in_default_zone(
+    dt: DateTime,
+    ambiguous: AmbiguousOffset,
+    rule: DstRule,
+) -> Result<Stamp, TimeError> {
+    let (timestamp, effective, resolution) = resolve(dt, ambiguous, rule)?;
+    Ok(Stamp {
+        resolution,
+        ..Stamp::zone_less(timestamp, effective)
+    })
 }
 
 /// `dt` in `tz`, with the offset `tz` has at that instant.
 fn in_zone(dt: DateTime, tz: &TimeZone) -> Result<Stamp, TimeError> {
-    let ts = tz.to_timestamp(dt).map_err(TimeError::read)?;
-    Ok(Stamp::zoned(ts, tz.to_offset(ts)))
+    in_zone_with(dt, tz, DstRule::Compatible)
+}
+
+fn in_zone_with(dt: DateTime, tz: &TimeZone, rule: DstRule) -> Result<Stamp, TimeError> {
+    let offset = tz.to_ambiguous_timestamp(dt).offset();
+    if let AmbiguousOffset::Unambiguous { offset } = offset {
+        let timestamp = offset.to_timestamp(dt).map_err(TimeError::read)?;
+        return Ok(Stamp::zoned(timestamp, offset));
+    }
+    let (timestamp, effective, resolution) = resolve(dt, offset, rule)?;
+    Ok(Stamp {
+        resolution,
+        ..Stamp::zoned(timestamp, effective)
+    })
+}
+
+/// The instant `dt` is in a zone whose offset there is `offset`, the offset the instant has,
+/// and how a gap or fold resolved. A local time with one offset never reaches it.
+#[cold]
+fn resolve(
+    dt: DateTime,
+    offset: AmbiguousOffset,
+    rule: DstRule,
+) -> Result<(Timestamp, Offset, Resolution), TimeError> {
+    let (applied, effective, resolution) = match offset {
+        AmbiguousOffset::Unambiguous { offset } => (offset, offset, Resolution::Unique),
+        AmbiguousOffset::Gap { before, after } => match rule {
+            // The clock skipped `dt`, so the offset applied isn't the one the instant has.
+            DstRule::Compatible | DstRule::Later => (before, after, Resolution::Gap),
+            DstRule::Earlier => (after, before, Resolution::Gap),
+            DstRule::Reject => return Err(TimeError::Dst(Resolution::Gap)),
+        },
+        AmbiguousOffset::Fold { before, after } => match rule {
+            DstRule::Compatible | DstRule::Earlier => (before, before, Resolution::Fold),
+            DstRule::Later => (after, after, Resolution::Fold),
+            DstRule::Reject => return Err(TimeError::Dst(Resolution::Fold)),
+        },
+    };
+    let timestamp = applied.to_timestamp(dt).map_err(TimeError::read)?;
+    Ok((timestamp, effective, resolution))
 }
 
 /// `+HH` or `-HH`, then `MM` or `:MM` where `minutes` holds the byte they start at, as
@@ -697,7 +864,7 @@ fn syslog(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let p = after_name + h[after_name..].iter().take_while(|&&b| b == b' ').count();
     let dd = run(h, p);
     let day = num(&h[p..p + dd]);
-    let year = year_for(d, narrow(mo)?, narrow(day)?)?;
+    let year = year_for(d, None, narrow(mo)?, narrow(day)?)?;
     let (hour, minute, second, frac, _) = hms(h, p + dd + 1, b".,");
     place(
         civil(i64::from(year), mo, day, (hour, minute, second, frac))?,
@@ -708,15 +875,47 @@ fn syslog(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
 
 /// The year for a date with none: the configured one, else the one
 /// `d.year_rule` takes from `now`.
-fn year_for(d: &TimeDefaults, month: i8, day: i8) -> Result<i16, TimeError> {
-    if let Some(year) = d.year {
-        return Ok(year);
-    }
-    let now = d.zone.to_datetime(d.now.ok_or(TimeError::NoYear)?).date();
+#[inline]
+fn year_for(
+    d: &TimeDefaults,
+    zone: Option<ZoneRead<'_>>,
+    month: i8,
+    day: i8,
+) -> Result<i16, TimeError> {
+    d.year
+        .map_or_else(|| year_from_now(d, zone, month, day), Ok)
+}
+
+/// [`year_for`] where the defaults hold no year, kept out of line so a read with one stays short.
+#[inline(never)]
+fn year_from_now(
+    d: &TimeDefaults,
+    zone: Option<ZoneRead<'_>>,
+    month: i8,
+    day: i8,
+) -> Result<i16, TimeError> {
+    let now = today(d, zone, d.now.ok_or(TimeError::NoYear)?)?;
     match d.year_rule {
         YearRule::Nearest => Ok(nearest_year(now, month, day)),
         YearRule::ThisYear => Ok(now.year()),
     }
+}
+
+/// The date `now` is in the zone that places the timestamp: the one its text names, else
+/// `d`'s.
+fn today(
+    d: &TimeDefaults,
+    zone: Option<ZoneRead<'_>>,
+    now: Timestamp,
+) -> Result<jiff::civil::Date, TimeError> {
+    Ok(match zone {
+        None => d.zone.to_datetime(now).date(),
+        Some(ZoneRead::Fixed(offset)) => offset.to_datetime(now).date(),
+        Some(ZoneRead::Named(name)) => tzdb::recent_zone(name, Spelling::AnyCase)
+            .map_err(TimeError::read)?
+            .to_datetime(now)
+            .date(),
+    })
 }
 
 /// The year that puts month and day nearest `now`, the earlier of two
@@ -777,15 +976,11 @@ fn epoch_count(neg: bool, mag: u64, unit: EpochUnit, d: &TimeDefaults) -> Result
         }
     };
     match unit {
-        EpochUnit::FileTime => Ok(Stamp::zoned(
-            filetime_at(ticks("a FILETIME tick count")?)?,
-            Offset::UTC,
-        )),
+        EpochUnit::FileTime => Ok(Stamp::counted(filetime_at(ticks(
+            "a FILETIME tick count",
+        )?)?)),
         EpochUnit::DotNetTicks => dotnet_at(ticks("a .NET tick count")?, d),
-        _ => Ok(Stamp::zoned(
-            unix(neg, mag, scale(unit, neg, mag)?, 0)?,
-            Offset::UTC,
-        )),
+        _ => Ok(Stamp::counted(unix(neg, mag, scale(unit, neg, mag)?, 0)?)),
     }
 }
 
@@ -944,15 +1139,15 @@ fn ms_json_date(h: &[u8]) -> Result<Stamp, TimeError> {
     }
     let ms = num_wide(&inner[usize::from(neg)..at]);
     let off = match &inner[at..] {
-        [] => Offset::UTC,
-        zone @ [b'+' | b'-', _, _, _, _] if digits_at(zone, 1, 4) => offset(zone, 0, Some(3))?,
+        [] => None,
+        zone @ [b'+' | b'-', _, _, _, _] if digits_at(zone, 1, 4) => {
+            Some(offset(zone, 0, Some(3))?)
+        }
         _ => return Err(shape()),
     };
     let ns = (if neg { -ms } else { ms }) * 1_000_000;
-    Ok(Stamp::zoned(
-        Timestamp::from_nanosecond(ns).map_err(TimeError::read)?,
-        off,
-    ))
+    let at = Timestamp::from_nanosecond(ns).map_err(TimeError::read)?;
+    Ok(off.map_or_else(|| Stamp::counted(at), |off| Stamp::zoned(at, off)))
 }
 
 /// ASCII digits as a number, in 128 bits for up to 20 of them. The caller

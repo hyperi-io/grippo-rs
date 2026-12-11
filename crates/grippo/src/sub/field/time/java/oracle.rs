@@ -18,7 +18,7 @@ use super::{
     Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, number,
     text_zone, tree,
 };
-use crate::sub::field::time::{Stamp, TimeDefaults, TimeError, num, run};
+use crate::sub::field::time::{Stamp, TimeDefaults, TimeError, num, place, run};
 
 /// One way through the pattern's optional sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,19 +157,8 @@ impl Reading {
                     .map_err(TimeError::read)?;
             }
         }
-        let dt = civil(&mut tm, input, d, (self.year, bc), self.clock)?;
-        Ok(match zone {
-            Some(ZoneRead::Fixed(off)) => {
-                Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::read)?, off)
-            }
-            Some(ZoneRead::Named(name)) => {
-                let zoned = dt
-                    .to_zoned_datetime(TimeZone::get(name).map_err(TimeError::read)?)
-                    .map_err(TimeError::read)?;
-                Stamp::zoned(zoned.timestamp(), zoned.offset())
-            }
-            None => Stamp::zone_less(d.zone.to_timestamp(dt).map_err(TimeError::read)?),
-        })
+        let dt = civil(&mut tm, input, (d, zone), (self.year, bc), self.clock)?;
+        place(dt, zone, d)
     }
 }
 

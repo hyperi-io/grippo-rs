@@ -12,7 +12,8 @@ use crate::sub::field::time::TimeError;
 
 impl Classify for TimeError {
     /// [`ErrorClass::Missing`] for a year neither the text nor the defaults
-    /// give, and [`ErrorClass::Range`] for parts that make no instant.
+    /// give, [`ErrorClass::Range`] for parts that make no instant, and
+    /// [`ErrorClass::Refused`] for a local time the daylight saving rule won't place.
     fn class(&self) -> ErrorClass {
         match self {
             Self::Shape(_) | Self::Syntax(_) | Self::Directive(_) | Self::Pattern { .. } => {
@@ -20,6 +21,7 @@ impl Classify for TimeError {
             }
             Self::NoYear => ErrorClass::Missing,
             Self::Range(_) | Self::Never | Self::UnitNeeded => ErrorClass::Range,
+            Self::Dst(_) => ErrorClass::Refused,
         }
     }
 }
@@ -51,6 +53,10 @@ mod tests {
             (TimeError::Range(Box::new(range)), ErrorClass::Range),
             (TimeError::Never, ErrorClass::Range),
             (TimeError::UnitNeeded, ErrorClass::Range),
+            (
+                TimeError::Dst(crate::sub::field::time::Resolution::Gap),
+                ErrorClass::Refused,
+            ),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");

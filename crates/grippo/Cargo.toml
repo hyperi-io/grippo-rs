@@ -48,7 +48,17 @@ glob = ["strmatch", "dep:globset"]
 # The grok field scanners and their checks, with no parser.
 field = ["dep:regex-syntax"]
 time = ["field", "dep:jiff", "dep:jiff-core"]
-time-tz = ["time", "jiff/tz-system", "jiff/tzdb-zoneinfo", "jiff/tzdb-bundle-platform"]
+# grippo reads a zone name from jiff's bundled tz database, never the host's, so every host
+# agrees. jiff's own global lookup keeps the host's zoneinfo ahead of the bundle, which a
+# TimeZone::get on every record needs: the bundle's cache costs about four times as much.
+time-tz = [
+    "time",
+    "jiff/tz-system",
+    "jiff/tzdb-zoneinfo",
+    "jiff/tzdb-bundle-always",
+    # The bundle is slim data, so each lookup past its last transition evaluates a POSIX rule. Fat adds transitions to 2037.
+    "jiff/tz-fat",
+]
 format-cef = ["parse"]
 format-syslog = ["parse"]
 format-leef = ["parse"]
@@ -136,7 +146,7 @@ strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
 record = ["dep:ahash", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
 expr = ["strmatch", "record", "json"]
 # CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
-expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
+expr-cel = ["expr", "dep:cel", "dep:jiff", "jiff/tzdb-bundle-always", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
 # The fallback reads all its CEL through cel's Pratt parser with the environment's macros.
 # Needs a cel with Env::pratt_parser: the workspace's [patch.crates-io] line, or the same
 # line in the consumer's. Not on docs.rs, which builds against crates.io cel.

@@ -145,6 +145,12 @@ A `Stamp` holds the instant and the offset the text gave. That tells zoned text 
 - An epoch count, a FILETIME, a TAI64N label and a JSON date with no offset are UTC. A JSON date's `+hhmm` is its offset.
 - Text that names none, which `TimeDefaults::zone` placed, has `None`.
 
+Three more fields say how the zone placed it:
+
+- `effective` is the offset in force at the instant whichever zone placed it, so `render` in `TimeZone::fixed(stamp.effective)` writes the local time the stamp was read as.
+- `from` is `ZoneFrom::Text` where the text named an offset or a zone, `ZoneFrom::Format` where the format fixes UTC (an epoch count, a TAI64N label, a FILETIME), and `ZoneFrom::Reader` where `TimeDefaults::zone` placed it.
+- `resolution` is `Resolution::Unique` except for a local time in a daylight saving change. A time the clock showed twice is `Fold` and reads as the earlier instant. A time the clock skipped is `Gap` and reads as java.time reads it, with the clock run on: `2026-10-04 02:30` in Sydney is 03:30 AEDT.
+
 `stamp.zone_or(&zone)` is the text's own offset as a fixed zone, or `zone` for a stamp with none, so `render` in it writes `2026-11-30T10:00:00+10:00` back with its `+10:00`. See [Instants to text](#instants-to-text).
 
 ### Epoch units by size
@@ -198,6 +204,7 @@ An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's 
 - `zone`, for a text with no offset: UTC, a fixed offset, or with `time-tz` a zone such as `Europe/Berlin` that follows its daylight saving rules.
 - `year`, for a syslog timestamp or a strptime format with a month and no year.
 - `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
+- Both read `now` in the zone that places the stamp, which is the one the text names, else `zone`. `Jan 01 00:30:00 +1100` read at 18:00 UTC on 31 December is in 2027, because it is already 2027 at +11:00. Elasticsearch takes the year in UTC, so it differs for the hours either side of new year where the zone and UTC disagree.
 
 Day 31 of November is an error.
 
