@@ -511,7 +511,12 @@ fn auto_picks_hec_and_beats_on_every_real_line_and_not_on_text() {
             let line = std::str::from_utf8(line).unwrap();
             let (outcome, steps) = traced(&auto, line);
             assert_eq!(outcome.status, ParseStatus::Parsed, "{file}:{at}");
-            assert_eq!(steps, [format!("0 record {parser} Parsed")], "{file}:{at}");
+            assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{file}:{at}");
+            // Any step after it detects the body the event hands on.
+            assert!(
+                steps[1..].iter().all(|s| s.contains(" body<0 ")),
+                "{file}:{at}: {steps:?}"
+            );
             seen += 1;
         }
         assert_eq!(seen, count, "{file}");
