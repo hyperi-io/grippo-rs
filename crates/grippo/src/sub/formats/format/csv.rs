@@ -30,9 +30,9 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 
 use crate::sub::core::UTF8_BOM as BOM;
-use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::framing::Frame;
+use crate::sub::parser::parse::columns::Columns;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, quoted_span,
 };
@@ -313,7 +313,7 @@ enum Take {
 pub struct Csv {
     delimiter: u8,
     quote: u8,
-    header: Vec<String>,
+    header: Columns,
     columns: ColumnNames,
     quoting: Quoting,
     ragged: Ragged,
@@ -368,7 +368,7 @@ impl Csv {
         Ok(Self {
             delimiter,
             quote,
-            header: config.header,
+            header: Columns::new(config.header),
             columns: config.columns,
             quoting: config.quoting,
             ragged: config.ragged,
@@ -526,7 +526,11 @@ impl Csv {
             .split_as::<SKIP_SPACE, _>(&input[span], |column, value| {
                 if expected.is_none_or(|n| column < n) {
                     let value = if trim { trimmed(value) } else { value };
-                    write(&key_part(Cow::Borrowed(namer.name(self, column))), value);
+                    let name = self
+                        .header
+                        .part(column)
+                        .map_or_else(|| namer.name(self.columns, column), |part| part);
+                    write(name, value);
                 }
             })
             .map_err(|e| e.moved(|at| at + start))?;
@@ -809,12 +813,10 @@ struct Namer {
 }
 
 impl Namer {
-    fn name<'n>(&'n mut self, csv: &'n Csv, column: usize) -> &'n str {
-        if let Some(name) = csv.header.get(column) {
-            return name;
-        }
+    /// Column `column`'s generated name, which never needs quoting.
+    fn name(&mut self, columns: ColumnNames, column: usize) -> &str {
         self.len = 0;
-        let written = match csv.columns {
+        let written = match columns {
             ColumnNames::Column1 => write!(self, "column_{}", column + 1),
             ColumnNames::Col0 => write!(self, "col_{column}"),
         };
@@ -1157,10 +1159,11 @@ impl CsvReader {
             self.csv
                 .read(&record, Take::Header, &mut fields)
                 .map_err(|e| e.parse_error(record.len()))?;
-            self.csv.header = fields
-                .iter()
-                .map(|(_, v)| String::from_utf8_lossy(&v.bytes).into_owned())
-                .collect();
+            self.csv.header = Columns::new(
+                fields
+                    .iter()
+                    .map(|(_, v)| String::from_utf8_lossy(&v.bytes).into_owned()),
+            );
             self.header_due = false;
             return Ok(());
         }

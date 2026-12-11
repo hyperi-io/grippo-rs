@@ -11,6 +11,8 @@
 //! [`Resolve`], which turns a name into a parser.
 
 #[doc(hidden)]
+pub mod columns;
+#[doc(hidden)]
 pub mod cri;
 #[doc(hidden)]
 pub mod edit;
