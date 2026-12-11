@@ -25,6 +25,9 @@
 //!   records under its key path, 20,000 leaves in turn.
 //! - `argument-path`: `scrub_argument_with` on those leaves, each after its
 //!   last key as a `--` flag.
+//! - `argument-words`: `scrub_argument_with` on each argument of the Sysmon
+//!   command lines in the corpus, each after the argument before it, so bare
+//!   and dashed words name what follows as they do on a real command line.
 //!
 //! It builds against any tree that has `Scrubber::gitleaks`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
@@ -167,6 +170,33 @@ fn corpus_pairs(most: usize) -> Vec<(Vec<String>, Vec<u8>)> {
     out
 }
 
+/// Each argument of the corpus's Sysmon command lines with the one before it,
+/// split at white space.
+fn command_pairs() -> Vec<(String, Vec<u8>)> {
+    const OPEN: &str = "<Data Name='CommandLine'>";
+    let mut out = Vec::new();
+    for path in [
+        "datasets/attack_techniques/T1003.001/atomic_red_team/windows-sysmon.log",
+        "datasets/attack_techniques/T1057/process_commandline_discovery/wmic-cmdline-sysmon.log",
+        "datasets/attack_techniques/T1059.001/soaphound/sysmon_soaphound.log",
+        "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log",
+    ] {
+        let bytes = grippo_testkit::corpus::file_bytes("attack-data", path);
+        let text = String::from_utf8_lossy(&bytes);
+        for rest in text.split(OPEN).skip(1) {
+            let Some((line, _)) = rest.split_once("</Data>") else {
+                continue;
+            };
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for pair in words.windows(2) {
+                out.push((pair[0].to_owned(), pair[1].as_bytes().to_vec()));
+            }
+        }
+    }
+    assert!(!out.is_empty(), "the corpus has no Sysmon command line");
+    out
+}
+
 /// The record `fields-*` scrub, its message ending in `tail`.
 fn fields(tail: &str) -> Fields<'static> {
     let mut out = Fields::new();
@@ -248,6 +278,18 @@ fn arms() -> Vec<Arm> {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
                 scrubber
                     .scrub_field_with(&path, value, &mut scratch, &mut report)
+                    .map_or(0, |v| v.len() as u64)
+            })
+        }),
+        Arm::new("argument-words", || {
+            let pairs = command_pairs();
+            let scrubber = Scrubber::gitleaks().unwrap();
+            let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+            Box::new(move |i: usize| {
+                report.clear();
+                let (flag, value) = &pairs[i % pairs.len()];
+                scrubber
+                    .scrub_argument_with(Some(flag), value, &mut scratch, &mut report)
                     .map_or(0, |v| v.len() as u64)
             })
         }),

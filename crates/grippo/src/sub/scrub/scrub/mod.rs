@@ -2652,16 +2652,25 @@ fn closes_split_quote(flag: &str, value: &[u8]) -> bool {
 /// [`FLAG_DASHES`] where that is a credential name and the text opens with a
 /// dash, as `--db password` does, or, with `words`, is one word, as
 /// `password` is, or, with or without `words`, one word and an `=` or `:`, as
-/// sc.exe's `password= x` is. A command line takes `words`, and so does a record's list holding a
-/// flag, so a list of field names such as `["password", "username"]` names
-/// nothing. `None` for anything else, as `-1`, `--`, `bad password for bob`
-/// and a pair holding its own value, as `/password:x` is.
+/// sc.exe's `password= x` is. A word gives the `pass` or `pw` it ends with,
+/// as `dbpass` and `rootpw` do, as [`pass_suffix`] reads it. A command line
+/// takes `words`, and so does a record's list holding a flag, so a list of
+/// field names such as `["password", "username"]` names nothing. `None` for
+/// anything else, as `-1`, `--`, `bad password for bob` and a pair holding
+/// its own value, as `/password:x` is.
 pub(super) fn flag_name<'f>(
     credentials: &CredentialMatcher,
     item: &'f str,
     words: bool,
 ) -> Option<Cow<'f, str>> {
     if let Some(name) = switch_name(credentials, item) {
+        // The byte test runs first, so a flag that ends in neither costs no match.
+        if let Cow::Borrowed(word) = name
+            && let Some(end) = pass_suffix(word)
+            && !credentials.matches(word, "")
+        {
+            return Some(Cow::Borrowed(end));
+        }
         return Some(name);
     }
     let bare = item.trim_start_matches(FLAG_DASHES);
@@ -2680,7 +2689,41 @@ pub(super) fn flag_name<'f>(
     if dashed() && credentials.matches(bare, "") {
         return Some(Cow::Borrowed(bare));
     }
-    (word() && credentials.matches(name, "")).then_some(Cow::Borrowed(name))
+    if !word() {
+        return None;
+    }
+    if credentials.matches(name, "") {
+        return Some(Cow::Borrowed(name));
+    }
+    pass_suffix(name).map(Cow::Borrowed)
+}
+
+/// The `pass` or `pw` that `word` ends with after a letter, as `dbpass` and
+/// `rootpw` do, unless `word` is an English word or a tool's name ending in
+/// one, as `bypass` and `multipass` are.
+fn pass_suffix(word: &str) -> Option<&str> {
+    const ENGLISH: [&str; 7] = [
+        "bypass",
+        "compass",
+        "encompass",
+        "overpass",
+        "surpass",
+        "trespass",
+        "underpass",
+    ];
+    const TOOLS: [&str; 3] = ["keepass", "multipass", "sshpass"];
+    let suffix = ["pass", "pw"].into_iter().find_map(|end| {
+        let cut = word.len().checked_sub(end.len())?;
+        let tail = word.get(cut..)?;
+        let head = &word[..cut];
+        let lettered = head.chars().any(char::is_alphabetic);
+        (lettered && tail.eq_ignore_ascii_case(end)).then_some(tail)
+    })?;
+    let named = ENGLISH
+        .iter()
+        .chain(&TOOLS)
+        .any(|e| e.eq_ignore_ascii_case(word));
+    (!named).then_some(suffix)
 }
 
 /// Whether `item` is a credential switch holding its own value, as

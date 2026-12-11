@@ -464,6 +464,47 @@ mod scrubbed {
         }
     }
 
+    /// A word ending in `pass` or `pw` after a letter names the argument after
+    /// it, as `dbpass` does, but an English word such as `Bypass` names
+    /// nothing. No public corpus we searched holds one before a credential,
+    /// so these rows are hand-written.
+    #[test]
+    fn a_word_ending_in_pass_or_pw_names_the_next_argument() {
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let mask = "[CREDENTIAL_FIELD_REDACTED]";
+        for word in [
+            "dbpass",
+            "adminpass",
+            "rootpw",
+            "DBPASS",
+            "vpn_pw",
+            "--dbpass",
+            "-rootpw",
+        ] {
+            let line = format!("tool.exe {word} Tr0ub4dor3 -x");
+            let want = format!("tool.exe {word} {mask} -x");
+            assert_eq!(scrub_line(&scrubber, &line), want, "{line:?}");
+        }
+        for kept in [
+            "powershell.exe -ExecutionPolicy Bypass C:\\x.ps1",
+            "nav.exe compass north",
+            "app.exe surpass limit",
+            "sudo multipass launch",
+            "keepass vault.kdbx",
+        ] {
+            assert_eq!(scrub_line(&scrubber, kept), kept);
+        }
+        // sshpass names no argument, so its `-p` switch survives in a list.
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let json = r#"{"argv":["sshpass","-p","x","ssh","host"]}"#;
+        let out = scrubber.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
+        let out = out.map_or_else(
+            || json.to_owned(),
+            |o| String::from_utf8_lossy(&o).into_owned(),
+        );
+        assert!(out.contains(r#""sshpass","-p""#), "{out}");
+    }
+
     #[test]
     fn the_raw_line_alone_is_dodged() {
         let scrubber = Scrubber::gitleaks().unwrap();
