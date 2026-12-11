@@ -15,8 +15,7 @@ convert = []
 time = []
 
 [dependencies]
-# gungraun-runner on each bench host must be this same version.
-gungraun = "=0.20.1"
+gungraun = "0.20.1"
 
 # The cases live beside each bench, so all they read is a dev-dependency.
 [dev-dependencies]
