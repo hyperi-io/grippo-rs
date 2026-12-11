@@ -1369,7 +1369,7 @@ fn tai64n(h: &[u8]) -> Result<Timestamp, TimeError> {
 #[cfg(test)]
 mod kernel_tests;
 #[cfg(test)]
-mod strptime_oracle;
+mod strptime_reference;
 #[cfg(test)]
 mod tests;
 

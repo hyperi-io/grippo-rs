@@ -1331,8 +1331,8 @@ fn java_patterns_read_to_the_right_instant() {
 fn java_rows_read_as_trying_every_reading_does() {
     for &(pattern, input, hours, _) in JAVA_ROWS {
         let d = at_hours(hours, 2026);
-        let readings = java::oracle::build(pattern).unwrap();
-        let want = java::oracle::parse(&readings, input.as_bytes(), &d).ok();
+        let readings = java::reference::build(pattern).unwrap();
+        let want = java::reference::parse(&readings, input.as_bytes(), &d).ok();
         let got = parse(&java(pattern), input.as_bytes(), &d).ok();
         assert_eq!(got, want, "{pattern:?} {input:?}");
     }

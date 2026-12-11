@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/src/sub/field/time/strptime_oracle.rs
+// File:      crates/grippo/src/sub/field/time/strptime_reference.rs
 // Purpose:   The strptime reader as it was before its formats compiled to steps, kept to hold the steps to it
 // Language:  Rust
 //

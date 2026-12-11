@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/src/sub/field/time/java/oracle.rs
+// File:      crates/grippo/src/sub/field/time/java/reference.rs
 // Purpose:   The expand-and-try Java pattern reader the one-pass reader is tested against
 // Language:  Rust
 //

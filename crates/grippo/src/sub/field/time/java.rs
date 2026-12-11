@@ -34,7 +34,7 @@ use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
 
 #[cfg(test)]
-pub(super) mod oracle;
+pub(super) mod reference;
 
 /// The most readings a pattern's optional sections may give it: a miss can
 /// try every one.
@@ -109,7 +109,7 @@ impl JavaPattern {
 
     #[cfg(test)]
     pub(super) fn readings_len(&self) -> usize {
-        oracle::build(&self.pattern).map_or(0, |readings| readings.len())
+        reference::build(&self.pattern).map_or(0, |readings| readings.len())
     }
 
     /// `exact` reads each `S` run as exactly that many digits.
