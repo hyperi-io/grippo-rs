@@ -1885,3 +1885,77 @@ proptest! {
         }
     }
 }
+
+/// A `json_keys` escape fires wherever it lies, `within` or not, alone, in a
+/// set of few literals, in a set read by its automaton and over several spans,
+/// while a literal key past `within` doesn't.
+#[test]
+fn json_keys_escapes_ignore_within_and_literal_keys_do_not() {
+    let bounded = Signature::builder()
+        .anchored(["{"])
+        .json_keys(["event"])
+        .within(1)
+        .build()
+        .unwrap();
+    let mut wide = vec![bounded.clone()];
+    wide.extend(pads());
+    let rows = [
+        (r#"{"a":1,"ev\u0065nt":2}"#, true),
+        (r#"{"a":1,"event":2}"#, false),
+    ];
+    for (record, want) in rows {
+        let span = record.as_bytes();
+        assert_eq!(bounded.may_match(span), want, "{record}");
+        for set in [
+            SignatureSet::new([&bounded]).unwrap(),
+            SignatureSet::new(&wide).unwrap(),
+        ] {
+            let one = matches(&set, span, &mut set.scratch());
+            assert_eq!(one.iter().any(|m| m.index == 0), want, "{record}");
+            let two = matches_spans(&set, &[span, b"{}"], &mut set.scratch());
+            assert_eq!(two.iter().any(|m| m.index == 0), want, "{record}");
+        }
+    }
+}
+
+/// A span an escape fires on is one `could_fire` lets through, for a
+/// signature with no anchor whose escape is shorter than its keys.
+#[test]
+fn could_fire_lets_through_a_span_an_escape_fires_on() {
+    let unanchored = Signature::builder().json_keys(["event"]).build().unwrap();
+    let slashed = Signature::builder().json_keys(["a/b"]).build().unwrap();
+    for (sig, span) in [(&unanchored, r"\u006"), (&slashed, r"\")] {
+        let set = SignatureSet::new([sig]).unwrap();
+        assert!(sig.may_match(span.as_bytes()), "{span}");
+        assert_eq!(matches(&set, span.as_bytes(), &mut set.scratch()).len(), 1);
+        assert!(set.could_fire(span.as_bytes()), "{span}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_span_a_set_fires_on_passes_could_fire(
+        pieces in prop::collection::vec(
+            prop::sample::select(vec![
+                "{", "\"event\"", "\"a/b\"", "\\u006", "\\u0065", "\\", "\"", ":", "x", ",",
+            ]),
+            0..12,
+        ),
+    ) {
+        let sigs = [
+            keyed(),
+            Signature::builder().json_keys(["event"]).build().unwrap(),
+            Signature::builder().json_keys(["a/b"]).build().unwrap(),
+        ];
+        let mut wide = sigs.to_vec();
+        wide.extend(pads());
+        let span = pieces.concat().into_bytes();
+        for set in [SignatureSet::new(&sigs).unwrap(), SignatureSet::new(&wide).unwrap()] {
+            for cut in 0..=span.len() {
+                let head = &span[..cut];
+                let fired = matches(&set, head, &mut set.scratch());
+                prop_assert!(fired.is_empty() || set.could_fire(head), "{:?}", head);
+            }
+        }
+    }
+}

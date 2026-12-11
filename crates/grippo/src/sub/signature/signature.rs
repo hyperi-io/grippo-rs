@@ -154,6 +154,15 @@ static ESCAPE_LITERALS: [&[u8]; 9] = [
     b"\\u000", b"\\u001", b"\\u002", b"\\u003", b"\\u004", b"\\u005", b"\\u006", b"\\u007", b"\\",
 ];
 
+/// The [`ESCAPE_LITERALS`] an automaton searches for `escapes`.
+fn escape_literals(escapes: Escapes) -> impl Iterator<Item = &'static [u8]> {
+    ESCAPE_LITERALS
+        .iter()
+        .enumerate()
+        .filter(move |&(n, _)| escapes & if n == 8 { ANY_ESCAPE } else { 1 << n } != 0)
+        .map(|(_, &literal)| literal)
+}
+
 /// The [`Escapes`] a span holds, read once however many signatures ask.
 #[derive(Debug, Clone, Copy, Default)]
 struct KeyEscape(Option<Escapes>);
@@ -963,10 +972,8 @@ impl SignatureSet {
             for (slot, f) in (0_u8..).zip(&sig.all_of) {
                 lits.add(f.bytes(), false, use_(slot));
             }
-            for (n, literal) in ESCAPE_LITERALS.iter().enumerate() {
-                if sig.escapes & if n == 8 { ANY_ESCAPE } else { 1 << n } != 0 {
-                    lits.add(literal, false, use_(ESCAPE));
-                }
+            for literal in escape_literals(sig.escapes) {
+                lits.add(literal, false, use_(ESCAPE));
             }
             let every = sig.every_hit && !sig.any_of.is_empty();
             every_hit |= every;
@@ -975,7 +982,12 @@ impl SignatureSet {
             }
             let within = sig.within.unwrap_or(usize::MAX);
             let searched = sig.searched_len() > 0;
-            let reach = if searched { within } else { 0 };
+            // An escape fires wherever it lies, so its scan reads the whole span.
+            let reach = match (searched, sig.escapes) {
+                (false, _) => 0,
+                (true, 0) => within,
+                (true, _) => usize::MAX,
+            };
             if sig.anchored.is_empty() {
                 let k = usize::from(sig.folded);
                 free_reach[k] = free_reach[k].max(reach);
@@ -985,7 +997,9 @@ impl SignatureSet {
                     let longest_needed = sig.all_of.iter().map(|f| f.bytes().len()).max();
                     let shortest_any = sig.any_of.iter().map(|f| f.bytes().len()).min();
                     let least = longest_needed.unwrap_or(0).max(shortest_any.unwrap_or(0));
-                    free_min = free_min.min(least);
+                    // An escape stands in for the keys, so a span as short as it can fire.
+                    let escape = escape_literals(sig.escapes).map(<[u8]>::len).min();
+                    free_min = free_min.min(escape.map_or(least, |e| least.min(e)));
                 }
             } else {
                 anchored += 1;
@@ -1310,7 +1324,7 @@ impl SignatureSet {
         };
         for (k, u) in self.uses[from..run.end].iter().enumerate() {
             let i = u.sig as usize;
-            if u.bounded && end > self.metas[i].within {
+            if u.bounded && u.slot != ESCAPE && end > self.metas[i].within {
                 continue;
             }
             if POOLED && u.anchored && scratch.marks[i].anchored != span_epoch {
