@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use proptest::prelude::*;
 
 use super::{
-    FieldsAt, MAX_NESTING, UNDER_CALLS, Within, first_key, locate, name_at, names, one, prefix_of,
-    under, value, write_json,
+    FieldsAt, MAX_NESTING, UNDER_CALLS, first_key, locate, name_at, names, one, prefix_of, under,
+    value, write_place,
 };
 use crate::Value;
 use crate::sub::record::number::NumberReading;
@@ -257,7 +257,7 @@ fn reference_members<'a, F: FnMut(Node<'a, FieldsAt<'a>>)>(
     Ok(())
 }
 
-/// [`write_json`] as it was written before names were grouped.
+/// The text of `place`, its lists and objects written key by key with [`locate`].
 fn reference_json(
     fields: &Fields<'_>,
     place: super::Place<'_>,
@@ -300,9 +300,7 @@ fn reference_json(
             out.push('}');
             Ok(())
         }
-        place => {
-            write_json(fields, place, Within::All, 0, super::Form::Text, out).map_err(super::miss)
-        }
+        place => write_place(fields, place, super::Form::Text, out).map_err(super::miss),
     }
 }
 
@@ -382,6 +380,64 @@ fn written() -> impl Strategy<Value = String> {
 fn a_field_and_an_object_of_one_key_read_as_a_scan_does() {
     for names in [[r#"["c"][""]"#, "c"], ["c", r#"["c"][""]"#]] {
         reads_as_a_scan_does(&names.map(str::to_owned)).expect("reads alike");
+    }
+}
+
+/// Names whose first key is empty, spelled plain and quoted, or whose quoted
+/// key is followed by a bare `[`, walk, find and write as `path::keys` reads
+/// them.
+#[test]
+fn an_empty_or_bracketed_key_walks_finds_and_writes_as_keys_reads_it() {
+    use Kind::{List, Map, Str};
+    type Walked = &'static [(usize, Option<&'static str>, Kind)];
+    type Found = &'static [(&'static [&'static str], &'static str)];
+    let rows: [(&[&str], Walked, Found); 3] = [
+        (
+            &[".", r#"[""]."#],
+            &[
+                (0, Some(""), Map),
+                (1, Some(""), List),
+                (2, None, Str),
+                (2, None, Str),
+            ],
+            &[(&[""], r#"{"":["v","v"]}"#), (&["", ""], r#"["v","v"]"#)],
+        ),
+        (
+            &["", r#"[""]."#],
+            &[(0, Some(""), Str), (0, Some(""), Map), (1, Some(""), Str)],
+            &[(&[""], "v"), (&["", ""], "v")],
+        ),
+        (
+            &[r#"[""]["#],
+            &[(0, Some(""), Map), (1, Some("["), Str)],
+            &[(&[""], r#"{"[":"v"}"#), (&["", "["], "v")],
+        ),
+    ];
+    for (names, walked, found) in rows {
+        let fields = fields_of(names.iter().map(|n| (*n).to_owned()));
+        let record = &fields;
+        let mut nodes = Vec::new();
+        record.walk(|node| nodes.push(node)).expect("walks");
+        let got: Vec<_> = nodes
+            .iter()
+            .map(|n| (n.depth, n.key.as_deref(), n.kind))
+            .collect();
+        assert_eq!(got, walked, "{names:?}");
+        for node in &nodes {
+            if node.kind == Map {
+                let text = record.text(node.at).expect("text");
+                assert!(!text.contains("#text"), "{names:?}: {text}");
+            }
+        }
+        for (path, text) in found {
+            let at = record
+                .find(path)
+                .unwrap_or_else(|e| panic!("{names:?} {path:?}: {e}"));
+            assert_eq!(record.text(at).as_deref(), Ok(*text), "{names:?} {path:?}");
+        }
+        let owned: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        find_all_reads_as_find_does(&owned).expect("find_all");
+        reads_as_a_scan_does(&owned).expect("reads alike");
     }
 }
 

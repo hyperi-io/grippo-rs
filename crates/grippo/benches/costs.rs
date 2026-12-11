@@ -98,6 +98,11 @@ const SAMPLES: &[(&str, &str, bool)] = &[
 /// The start of a line each stock parser reads. The line grows after it.
 const LINES: &[(&str, &str, &str)] = &[
     (
+        "beats",
+        r#"{"@metadata":{"beat":"filebeat","version":"8.0.0"},"message":""#,
+        r#""}"#,
+    ),
+    (
         "cef",
         "CEF:0|Acme|Gate|1.0|100|Login|5|src=10.0.0.1 msg=",
         "",
@@ -106,6 +111,11 @@ const LINES: &[(&str, &str, &str)] = &[
     (
         "gelf",
         r#"{"version":"1.1","host":"web-01","level":6,"short_message":""#,
+        r#""}"#,
+    ),
+    (
+        "hec",
+        r#"{"host":"web-01","sourcetype":"app","event":""#,
         r#""}"#,
     ),
     ("kv", "src=10.0.0.1 dst=10.0.0.2 msg=", ""),

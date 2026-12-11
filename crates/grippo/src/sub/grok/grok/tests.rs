@@ -1139,14 +1139,88 @@ fn four_stock_patterns_read_as_the_legacy_files_do() {
         field("^%{SYSLOGLINE}$", syslog, "message").as_deref(),
         Some("msg")
     );
-    let sd = r#"<34>1 - host app proc msgid [a m="foo\] bar"] message"#;
-    assert_eq!(
-        field("^%{SYSLOG5424LINE}$", sd, "syslog5424_sd").as_deref(),
-        Some(r#"[a m="foo\] bar"]"#)
-    );
-    assert_eq!(
-        field("^%{SYSLOG5424LINE}$", sd, "syslog5424_msg").as_deref(),
-        Some("message")
+    // (SD, the SD read when the line matches), each read by the steps and by
+    // the compiled code as the regex reads it. A value escapes `"`, `\` and
+    // `]`, and an unescaped `]` inside one is the pattern's reading too.
+    let compiled = grok(&["^%{SYSLOG5424LINE}$"]);
+    let steps = build("^%{SYSLOG5424LINE}$");
+    for (sd, read) in [
+        (r#"[a m="foo\] bar"]"#, Some(r#"[a m="foo\] bar"]"#)),
+        (r#"[a m="say \"hi\""]"#, Some(r#"[a m="say \"hi\""]"#)),
+        (r#"[a m="C:\\"]"#, Some(r#"[a m="C:\\"]"#)),
+        (r#"[a m="x\"] y"]"#, Some(r#"[a m="x\"] y"]"#)),
+        (r#"[a m="C:\\]x"]"#, Some(r#"[a m="C:\\]x"]"#)),
+        (r#"[a m=""]"#, Some(r#"[a m=""]"#)),
+        ("[x]", Some("[x]")),
+        (
+            r#"[x][a@1 m="1" n="2"][b@2 o="3"]"#,
+            Some(r#"[x][a@1 m="1" n="2"][b@2 o="3"]"#),
+        ),
+        (r#"[a m="v""#, None),
+        (r#"[a m="v" n="w""#, None),
+        (r#"[a m="a"b"]"#, None),
+        (r#"[a m="v\"]"#, None),
+        ("[a m=v]", None),
+        ("[a b]", None),
+        ("[]", None),
+        (r#"[a m="v"] [b n="w"]"#, Some(r#"[a m="v"]"#)),
+    ] {
+        let line = format!("<34>1 - host app proc msgid {sd} message");
+        let want = parse_by_regex(&compiled, &line);
+        let got = want.as_ref().and_then(|w| {
+            w.iter()
+                .find(|(n, _, _)| n == "syslog5424_sd")
+                .map(|(_, v, _)| v.as_str())
+        });
+        assert_eq!(got, read, "{line}");
+        assert_eq!(parse(&compiled, &line), want, "compiled on {line}");
+        assert_eq!(parse(&steps, &line), want, "steps on {line}");
+        assert!(
+            compiled
+                .stock_says(line.as_bytes())
+                .is_some_and(|s| s.is_some()),
+            "the compiled code leaves {line} to the regex"
+        );
+    }
+    // Every RFC 5424 line of the corpus: the compiled code settles each ASCII
+    // one and writes what the regex does.
+    let files = [
+        ("own-syslog", "5424/dovecot.log"),
+        ("own-syslog", "5424/named.log"),
+        ("own-syslog", "5424/postfix.log"),
+        ("own-syslog", "5424/sshd.log"),
+        ("own-syslog", "5424/system.log"),
+        ("own-syslog", "5424/vsftpd.log"),
+        ("jc", "tests/fixtures/generic/syslog-5424.out"),
+        (
+            "jc",
+            "tests/fixtures/generic/syslog-5424-escaped-backslash.out",
+        ),
+        ("jc", "tests/fixtures/generic/syslog-5424-long-sd.out"),
+    ];
+    let (mut matched, mut with_sd) = (0, 0);
+    for (source, path) in files {
+        let bytes = crate::sub::grok::shared_tests::corpus::file_bytes(source, path);
+        for (_, line) in crate::sub::grok::shared_tests::corpus::lines(&bytes) {
+            let line = std::str::from_utf8(line).unwrap();
+            let want = parse_by_regex(&compiled, line);
+            assert_eq!(parse(&compiled, line), want, "{source} {path}: {line}");
+            if line.is_ascii() {
+                assert!(
+                    compiled
+                        .stock_says(line.as_bytes())
+                        .is_some_and(|s| s.is_some()),
+                    "{source} {path}: {line}"
+                );
+            }
+            matched += usize::from(want.is_some());
+            with_sd +=
+                usize::from(want.is_some_and(|w| w.iter().any(|(n, _, _)| n == "syslog5424_sd")));
+        }
+    }
+    assert!(
+        matched > 400 && with_sd >= 4,
+        "{matched} lines, {with_sd} with SD"
     );
 }
 
@@ -2260,8 +2334,19 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
                 r#"[a@1 x="1"][b@2 y="2"]"#,
                 "[x]",
                 r#"[a@1 m="say \"hi\" \] ok"]"#,
+                r#"[a m="C:\\"][x]"#,
+                r#"[a m="x\"] y" n=""]"#,
             ],
-            vec!["-", "", "[a@1 x=1]", "[a b]"],
+            vec![
+                "-",
+                "",
+                "[a@1 x=1]",
+                "[a b]",
+                "[]",
+                r#"[a m="v""#,
+                r#"[a m="a"b"]"#,
+                r#"[a m="v\"]"#,
+            ],
             vec!["[a@1 x=\"1\"] trailing"],
         ),
         (

@@ -10,6 +10,8 @@
     feature = "format-syslog",
     feature = "format-ndjson",
     feature = "format-gelf",
+    feature = "format-hec",
+    feature = "format-beats",
     feature = "format-cef",
     feature = "format-leef",
     feature = "format-cri",
@@ -42,6 +44,24 @@ fn registry() -> Parsers {
 
 fn chain(text: &str) -> ParsePlan {
     ParsePlan::from_chain(text, &registry()).unwrap_or_else(|e| panic!("{text}: {e}"))
+}
+
+/// `chain` with `hec` and `beats` listed beside the stock candidates, which a
+/// plan does to have `auto` take them.
+fn chain_listing_dialects(text: &str) -> ParsePlan {
+    use crate::sub::parser::parse::{Resolve, detects};
+    let registry = registry();
+    let mut config = ParseConfig::from_chain(text).unwrap();
+    config.candidates = Some(
+        registry
+            .candidates()
+            .iter()
+            .filter(|p| detects(p.as_ref()))
+            .map(|p| p.name().to_owned())
+            .chain(["hec", "beats"].map(str::to_owned))
+            .collect(),
+    );
+    ParsePlan::compile(&config, &registry).unwrap_or_else(|e| panic!("{text}: {e}"))
 }
 
 fn config(config: serde_json::Value) -> ParsePlan {
@@ -121,6 +141,8 @@ const SPACED_JSON: &str = r#"<174>May 24 13:09:53 gw01 uvm[0]:  {"login":"admin"
 const CEF: &str = "CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
 const LEEF: &str = "LEEF:1.0|Acme|Gate|1.0|login|src=10.0.0.1\tusrName=bob";
 const GELF: &str = r#"{"version":"1.1","host":"web-01","short_message":"disk at 91%","level":4}"#;
+const HEC: &str = r#"{"host":"web-01","sourcetype":"app","event":"disk at 91%"}"#;
+const BEATS: &str = r#"{"@metadata":{"beat":"filebeat","version":"8.0.0"},"message":"disk at 91%","host":{"name":"web-01"}}"#;
 const BSD_CEF: &str =
     "<134>Oct 30 16:05:55 fw01 CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
 const BSD_LEEF: &str =
@@ -353,12 +375,14 @@ fn a_syslog_message_goes_to_the_parser_its_content_names() {
 /// message: the parser `auto` picks is a function of the line.
 #[test]
 fn auto_picks_each_stock_parser_on_its_own_line() {
-    let top = chain("auto");
-    let under = chain("syslog > auto");
+    let top = chain_listing_dialects("auto");
+    let under = chain_listing_dialects("syslog > auto");
     let lines = [
         ("cef", CEF),
         ("leef", LEEF),
         ("gelf", GELF),
+        ("hec", HEC),
+        ("beats", BEATS),
         ("ndjson", r#"{"user":"bob","version":"1.1"}"#),
         ("cri", CRI_JSON),
         ("syslog", BSD_TEXT),
@@ -391,6 +415,232 @@ fn auto_picks_each_stock_parser_on_its_own_line() {
         ["0 record - Unparsed"],
         "kv has no literal to detect"
     );
+    // Unlisted, `hec` and `beats` are none of `auto`'s: `ndjson` reads their lines.
+    for line in [HEC, BEATS] {
+        let (_, steps) = traced(&chain("auto"), line);
+        assert_eq!(steps, ["0 record ndjson Parsed"], "{line}");
+    }
+}
+
+/// JSON that only looks like a HEC or beats event is `ndjson`'s: the signature
+/// nominates it, the reader declines, and `auto` goes on to the next candidate
+/// with nothing written. The three authentik records are real ones, with a root
+/// `event` and `host` among keys of their own.
+#[test]
+fn auto_leaves_json_that_only_looks_like_hec_or_beats_to_ndjson() {
+    let auto = chain_listing_dialects("auto");
+    let ndjson = chain("ndjson");
+    let authentik = grippo_testkit::corpus::file_bytes(
+        "crowdsec-hub",
+        ".tests/authentik-logs/authentik-logs.log",
+    );
+    let authentik = String::from_utf8(authentik).unwrap();
+    assert_eq!(authentik.lines().count(), 3);
+    let looks_like = [
+        r#"{"event":"x"}"#,
+        r#"{"event":"x","foo":1}"#,
+        r#"{"@metadata":{},"message":"x"}"#,
+        r#"{"@metadata":{"type":"_doc"},"message":"x"}"#,
+    ];
+    for record in authentik.lines().chain(looks_like) {
+        let (outcome, steps) = traced(&auto, record);
+        assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+        assert_eq!(steps, ["0 record ndjson Parsed"], "{record}");
+        let (_, by_auto) = run(&auto, record);
+        let (_, by_ndjson) = run(&ndjson, record);
+        assert_eq!(rows(&by_auto), rows(&by_ndjson), "{record}");
+    }
+}
+
+/// A record whose `event` or `@metadata` key is spelt with a JSON escape still
+/// reaches `hec` or `beats`, and reads as the named parser reads it. A
+/// backslash in a value, or in a key no parser wants, leaves the record with
+/// `ndjson`, with the fields it gave before.
+#[test]
+fn auto_offers_a_record_with_an_escaped_key_to_its_parser() {
+    let auto = chain_listing_dialects("auto");
+    let beats = BEATS.replace(r#""@metadata""#, r#""@m\u0065tadata""#);
+    assert!(beats != BEATS);
+    let hec = r#"{"ev\u0065nt":{"a":1},"host":"h"}"#;
+    let cases = [
+        (hec, "hec"),
+        (beats.as_str(), "beats"),
+        (r#"{"event":"C:\\temp \"q\"","host":"h"}"#, "hec"),
+        (r#"{"msg":"a\nb \"q\"","version":"1.1"}"#, "ndjson"),
+        (r#"{"msg":"{\"event\":1}","n":1}"#, "ndjson"),
+        (r#"{"us\u0065r":"bob","host":"h","n":1}"#, "ndjson"),
+        (r#"{"ev\u0065nt":"x","foo":1}"#, "ndjson"),
+    ];
+    for (record, parser) in cases {
+        let (outcome, steps) = traced(&auto, record);
+        assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+        assert_eq!(steps, [format!("0 record {parser} Parsed")], "{record}");
+        let (_, by_auto) = run(&auto, record);
+        let (_, by_name) = run(&chain(parser), record);
+        assert_eq!(rows(&by_auto), rows(&by_name), "{record}");
+    }
+    let (_, out) = run(&auto, hec);
+    assert!(
+        out.get("a").is_some(),
+        "the event's fields are the record's"
+    );
+}
+
+/// A candidate that takes nothing spends no parser call, so the next one still
+/// runs under `max_invocations`. An escaped letter in a value, a literal
+/// `event` key beside a foreign one, and a record all three dialects decline
+/// are read by `ndjson`, with one call a record or two, and at one level.
+#[test]
+fn a_candidate_that_takes_nothing_leaves_its_call_to_the_next() {
+    let padded = format!(
+        r#"{{"event":"x","@metadata":{{}},"version":"1.1","short_message":"x","pad":"{}"}}"#,
+        "x".repeat(20_000)
+    );
+    let cases = [
+        (r#"{"message":"\u0065"}"#, &["hec", "ndjson"][..], 1, 4),
+        (
+            r#"{"message":"\u0065"}"#,
+            &["hec", "beats", "ndjson"][..],
+            2,
+            4,
+        ),
+        (r#"{"event":"x","foo":1}"#, &["hec", "ndjson"][..], 1, 4),
+        (
+            padded.as_str(),
+            &["hec", "beats", "gelf", "ndjson"][..],
+            256,
+            1,
+        ),
+    ];
+    let mut stopped = Vec::new();
+    for (record, candidates, calls, depth) in cases {
+        let plan = config(json!({
+            "chain": "auto",
+            "candidates": candidates,
+            "max_invocations": calls,
+            "max_depth": depth,
+        }));
+        let (outcome, steps) = traced(&plan, record);
+        if outcome.status != ParseStatus::Parsed || steps != ["0 record ndjson Parsed"] {
+            let status = outcome.status;
+            stopped.push(format!(
+                "{record:.24} {candidates:?}, {calls} calls: {status:?}"
+            ));
+        }
+    }
+    assert!(stopped.is_empty(), "{stopped:#?}");
+}
+
+/// A record led by a UTF-8 byte order mark reaches its dialect parser and is
+/// read as the record without one: the same fields, and for a HEC or beats
+/// message the body the next hop reads, which a shifted span would mangle.
+#[test]
+fn a_dialect_record_after_a_byte_order_mark_reads_as_without_it() {
+    let auto = chain_listing_dialects("auto");
+    let hec_cef = format!(r#"{{"host":"h","event":"{CEF}"}}"#);
+    let beats_cef = format!(r#"{{"@metadata":{{"beat":"b"}},"message":"{CEF}"}}"#);
+    let cases = [
+        ("gelf", GELF),
+        ("hec", HEC),
+        ("beats", BEATS),
+        ("hec", hec_cef.as_str()),
+        ("beats", beats_cef.as_str()),
+    ];
+    for (parser, record) in cases {
+        let marked = format!("\u{feff}{record}");
+        let (outcome, steps) = traced(&auto, &marked);
+        assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+        assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{record}");
+        let (_, with) = run(&auto, &marked);
+        let (_, without) = run(&auto, record);
+        assert_eq!(rows(&with), rows(&without), "{record}");
+    }
+    let marked = format!("\u{feff}{hec_cef}");
+    let (_, out) = run(&auto, &marked);
+    assert_eq!(text(&out, "cef.name"), "login ok");
+}
+
+/// `auto` takes every line the OpenTelemetry Collector posted to HEC and every
+/// line Filebeat wrote as JSON, and none of the lines Filebeat's text codec
+/// wrote is read as beats or HEC.
+#[test]
+fn auto_picks_hec_and_beats_on_every_real_line_and_not_on_text() {
+    use grippo_testkit::corpus::{file_bytes, lines};
+    let auto = chain_listing_dialects("auto");
+    let files = [
+        ("lab-hec", "hec-a-bare-single.ndjson", "hec", 385),
+        ("lab-hec", "hec-b-fields-single.ndjson", "hec", 385),
+        ("lab-beats", "filebeat-run1-default.ndjson", "beats", 547),
+        (
+            "lab-beats",
+            "filebeat-run2-multiline-fields.ndjson",
+            "beats",
+            385,
+        ),
+    ];
+    for (source, file, parser, count) in files {
+        let bytes = file_bytes(source, file);
+        let mut seen = 0;
+        for (at, line) in lines(&bytes) {
+            let line = std::str::from_utf8(line).unwrap();
+            let (outcome, steps) = traced(&auto, line);
+            assert_eq!(outcome.status, ParseStatus::Parsed, "{file}:{at}");
+            assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{file}:{at}");
+            // Any step after it detects the body the event hands on.
+            assert!(
+                steps[1..].iter().all(|s| s.contains(" body<0 ")),
+                "{file}:{at}: {steps:?}"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, count, "{file}");
+    }
+    let text = file_bytes("lab-beats", "filebeat-run3-codec-format.txt");
+    for (at, line) in lines(&text) {
+        let line = std::str::from_utf8(line).unwrap();
+        let (_, steps) = traced(&auto, line);
+        assert!(
+            steps
+                .iter()
+                .all(|s| !s.contains(" beats ") && !s.contains(" hec ")),
+            "text line {at}: {steps:?}"
+        );
+    }
+}
+
+/// A string `event` or `message` is the body `auto*` reads next, with or
+/// without a JSON escape in it.
+#[test]
+fn auto_star_reads_the_line_a_hec_or_beats_event_holds() {
+    let plan = chain_listing_dialects("auto*");
+    let rows = [
+        (
+            r#"{"host":"h","event":"CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob"}"#,
+            "hec",
+            ("cef.src", "10.0.0.1"),
+        ),
+        (
+            r#"{"host":"h","event":"CEF:0|Acme|Gate|1.0|100|login ok|5|msg=say \"hi\" src=10.0.0.1"}"#,
+            "hec",
+            ("cef.msg", r#"say "hi""#),
+        ),
+        (
+            r#"{"@metadata":{"beat":"filebeat"},"message":"<134>Oct 30 16:05:54 fw01 sshd[12]: Accepted"}"#,
+            "beats",
+            ("syslog.hostname", "fw01"),
+        ),
+    ];
+    for (line, parser, (name, value)) in rows {
+        let (outcome, steps) = traced(&plan, line);
+        assert_eq!(
+            (outcome.status, outcome.layers()),
+            (ParseStatus::Parsed, 2),
+            "{line}"
+        );
+        assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{line}");
+        let (_, out) = run(&plan, line);
+        assert_eq!(text(&out, name), value, "{line}");
+    }
 }
 
 /// A line with no `<PRI>`: `auto` takes a file's header and reads what is
@@ -851,6 +1101,8 @@ fn a_mixed_stream_parses_each_line_as_it_would_alone() {
         BSD_PAIRS,
         SHORT_JSON,
         GELF,
+        HEC,
+        BEATS,
         JSON_EVENTS,
         CRI_SYSLOG_JSON,
         BSD_CEF,
@@ -1988,6 +2240,27 @@ impl Parser for Miss {
     }
 }
 
+/// A parser that fails on any input.
+struct Fault(Signature);
+
+impl Parser for Fault {
+    fn name(&self) -> &'static str {
+        "fault"
+    }
+    fn tier(&self) -> Tier {
+        Tier::Byte
+    }
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+    fn parse<'a>(&self, _: &'a [u8], _: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
+        Err(ParseError::Malformed {
+            offset: 0,
+            reason: "a fault",
+        })
+    }
+}
+
 /// A parser that takes what follows a run of `Z` as the record's body.
 struct Skip(Signature);
 
@@ -2134,16 +2407,15 @@ fn two_plans_count_apart_under_the_plan_label() {
 #[cfg(feature = "metrics")]
 #[test]
 fn a_dropped_detection_is_counted_alone_and_in_a_batch() {
-    // A miss ahead of `cef` spends detection's one call, so `cef` never runs.
+    // A fault ahead of `cef` spends detection's one call, so `cef` never runs.
+    // A miss gives its call back, so it can't drop one.
     let mut registry = registry();
     let signature = Signature::builder()
         .anchored(["CEF:"])
         .priority(255)
         .build()
         .unwrap();
-    registry
-        .register(Arc::new(Miss("miss".into(), signature)))
-        .unwrap();
+    registry.register(Arc::new(Fault(signature))).unwrap();
     let line: &[u8] = b"<34>Oct 11 22:14:15 host app[1]: CEF:0|Acme|Gate|1.0|1|boom|5|src=10.0.0.1";
     let plan = |name: &str, calls: usize| {
         let config: ParseConfig = serde_json::from_value(

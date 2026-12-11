@@ -25,7 +25,8 @@ license = "Apache-2.0"
 # Listed, not all-features: a feature left off is missing from docs.rs, so add each new one here.
 features = [
     "parse", "schemars", "both-paths", "glob", "field", "time", "time-tz",
-    "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-csv",
+    "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-hec",
+    "format-beats", "format-csv",
     "format-kv", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
     "format-uri", "format-query", "format-prometheus", "format-cloud", "format-ini", "format-yaml",
     "format-toml", "format-http", "format-msgpack", "format-protobuf", "format-otlp",
@@ -54,6 +55,8 @@ format-syslog = ["parse"]
 format-leef = ["parse"]
 format-ndjson = ["parse", "dep:ahash", "dep:wide", "dep:sonic-rs", "serde_json/raw_value"]
 format-gelf = ["format-ndjson"]
+format-hec = ["format-ndjson"]
+format-beats = ["format-ndjson"]
 format-csv = ["parse"]
 format-kv = ["parse"]
 format-kv-patterns = ["format-kv", "dep:fancy-regex"]
@@ -111,7 +114,8 @@ decode-text = ["parse", "charset"]
 decode-rsyslog = ["parse"]
 # Every format and decoder, grok and backtracking.
 full = [
-    "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-csv",
+    "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-hec",
+    "format-beats", "format-csv",
     "format-kv", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
     "grok", "backtracking", "format-uri", "format-query", "format-prometheus",
     "format-cloud", "format-ini", "format-yaml", "format-toml", "format-http", "format-msgpack",
@@ -133,7 +137,7 @@ charset = ["dep:encoding_rs"]
 xml = ["charset", "dep:quick-xml"]
 strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
 # A record read by field path: raw JSON, a raw line, or parse::Fields with `parse`.
-record = ["dep:ahash", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
+record = ["dep:ahash", "dep:hashbrown", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
 expr = ["strmatch", "record", "json"]
 # CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
 expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
@@ -182,6 +186,7 @@ flate2 = { workspace = true, features = ["zlib-rs"], optional = true }
 futures-core = { workspace = true, optional = true }
 futures-sink = { workspace = true, optional = true }
 globset = { workspace = true, optional = true }
+hashbrown = { workspace = true, optional = true }
 hmac = { workspace = true, features = ["zeroize"], optional = true }
 httparse = { workspace = true, optional = true }
 iban_validate = { workspace = true, optional = true }

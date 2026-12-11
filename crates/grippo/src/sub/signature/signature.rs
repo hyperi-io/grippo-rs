@@ -12,6 +12,7 @@
 //! calls each signature's verify function only at its own literal hits.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use aho_corasick::{AhoCorasickKind, MatchKind};
 use memchr::memmem::Finder;
@@ -140,6 +141,59 @@ impl Needle {
     }
 }
 
+/// The [`Escapes`] bit for a backslash of any kind.
+const ANY_ESCAPE: u16 = 1 << 15;
+
+/// What the escapes in a span can spell: bit n for a `\u00` escape of an ASCII
+/// character whose high hex digit is n, and [`ANY_ESCAPE`] for any backslash.
+type Escapes = u16;
+
+/// The literals an automaton searches for the bits of [`Escapes`]: `\u00` and
+/// the high hex digit of an ASCII character, for each of 0 to 7, then a backslash.
+static ESCAPE_LITERALS: [&[u8]; 9] = [
+    b"\\u000", b"\\u001", b"\\u002", b"\\u003", b"\\u004", b"\\u005", b"\\u006", b"\\u007", b"\\",
+];
+
+/// The [`ESCAPE_LITERALS`] an automaton searches for `escapes`.
+fn escape_literals(escapes: Escapes) -> impl Iterator<Item = &'static [u8]> {
+    ESCAPE_LITERALS
+        .iter()
+        .enumerate()
+        .filter(move |&(n, _)| escapes & if n == 8 { ANY_ESCAPE } else { 1 << n } != 0)
+        .map(|(_, &literal)| literal)
+}
+
+/// The [`Escapes`] a span holds, read once however many signatures ask.
+#[derive(Debug, Clone, Copy, Default)]
+struct KeyEscape(Option<Escapes>);
+
+impl KeyEscape {
+    /// `span` has an escape that spells a character of `wanted`.
+    fn spells(&mut self, span: &[u8], wanted: Escapes) -> bool {
+        if wanted & ANY_ESCAPE != 0 && memchr::memchr(b'\\', span).is_some() {
+            return true;
+        }
+        *self.0.get_or_insert_with(|| ascii_escapes(span)) & wanted != 0
+    }
+}
+
+/// The `\u00` escapes of ASCII characters in `span`, by high hex digit. One
+/// byte search shows a span with no backslash, which most hold.
+fn ascii_escapes(span: &[u8]) -> Escapes {
+    static PREFIX: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\\u00"));
+    let Some(first) = memchr::memchr(b'\\', span) else {
+        return 0;
+    };
+    let (mut found, tail) = (0, &span[first..]);
+    for at in PREFIX.find_iter(tail) {
+        // The high digit of an ASCII character is 0 to 7.
+        if let Some(digit) = tail.get(at + 4).and_then(|&d| char::from(d).to_digit(8)) {
+            found |= 1 << digit;
+        }
+    }
+    found
+}
+
 /// `span` starts with `literal`, with ASCII case folded when `folded`.
 fn starts_with(span: &[u8], literal: &[u8], folded: bool) -> bool {
     if folded {
@@ -158,6 +212,9 @@ fn starts_with(span: &[u8], literal: &[u8], folded: bool) -> bool {
 ///   its verify cap, [`MAX_VERIFY`] by default, of them appear, when there
 ///   are `any_of` literals, else `verify` accepts the span, when it is set
 /// - with `within` set, "appears" means inside that many leading bytes
+///
+/// With [`json_keys`](SignatureBuilder::json_keys), a span with an escaped
+/// object key also satisfies the `all_of` rule.
 ///
 /// With `ascii_case_insensitive` set, every literal matches with ASCII case
 /// folded. A signature with no literal at all can't rule a span out for a
@@ -180,6 +237,9 @@ pub struct Signature {
     folded: bool,
     verify_cap: Option<u8>,
     every_hit: bool,
+    /// The [`Escapes`] a span can hold to satisfy `all_of` with an escaped
+    /// object key, 0 for none.
+    escapes: Escapes,
     specificity: Specificity,
     priority: u8,
 }
@@ -198,6 +258,7 @@ pub struct SignatureBuilder {
     folded: bool,
     verify_cap: Option<u8>,
     every_hit: bool,
+    escapes: Escapes,
     specificity: Specificity,
     priority: u8,
 }
@@ -215,6 +276,7 @@ impl Default for SignatureBuilder {
             folded: false,
             verify_cap: Some(MAX_VERIFY),
             every_hit: false,
+            escapes: 0,
             specificity: Specificity::default(),
             priority: 0,
         }
@@ -243,6 +305,32 @@ impl SignatureBuilder {
     {
         self.all_of
             .extend(literals.into_iter().map(|l| l.as_ref().into()));
+        self
+    }
+
+    /// JSON object keys that must all appear, each as its quoted spelling in
+    /// `all_of`. An escape can spell a key another way, so a span with a
+    /// `\u00` escape of one of the keys' ASCII characters matches whatever the
+    /// keys, and so does any backslash when a key holds a `"`, `\`, `/` or a
+    /// byte outside printable ASCII. `within` doesn't bound that check, and a
+    /// signature with `any_of` literals keeps the literal rule alone.
+    #[must_use]
+    pub fn json_keys<I, L>(mut self, keys: I) -> Self
+    where
+        I: IntoIterator<Item = L>,
+        L: AsRef<[u8]>,
+    {
+        for key in keys {
+            let key = key.as_ref();
+            for &b in key {
+                self.escapes |= if (0x20..0x7f).contains(&b) && !matches!(b, b'"' | b'\\' | b'/') {
+                    1 << (b >> 4)
+                } else {
+                    ANY_ESCAPE
+                };
+            }
+            self.all_of.push([b"\"", key, b"\""].concat().into());
+        }
         self
     }
 
@@ -378,9 +466,17 @@ impl SignatureBuilder {
             .into_iter()
             .filter(|l| listed.insert(l.clone()))
             .collect();
+        // A folded letter is spelt in either case, whose high digits differ by 2.
+        let case = (self.escapes & 0x30) << 2 | (self.escapes & 0xc0) >> 2;
+        let escapes = match (any_of.is_empty(), folded) {
+            (false, _) => 0,
+            (true, false) => self.escapes,
+            (true, true) => self.escapes | case,
+        };
         Ok(Signature {
             anchored: lower(self.anchored),
             all_of: needles(self.all_of),
+            escapes,
             any_of: needles(any_of),
             verify: self.verify,
             checked: self.checked,
@@ -475,14 +571,15 @@ impl Signature {
                 .anchored
                 .iter()
                 .any(|a| starts_with(span, a, self.folded)))
-            && self.searched(span).is_some()
+            && self.searched(span, &mut KeyEscape::default()).is_some()
     }
 
     /// Every rule but the anchor: the start of the `any_of` hit that fires
     /// the signature, 0 when it has none, or `None` when a rule fails.
-    fn searched(&self, span: &[u8]) -> Option<usize> {
+    fn searched(&self, span: &[u8], escape: &mut KeyEscape) -> Option<usize> {
         let head = self.within.map_or(span, |n| &span[..span.len().min(n)]);
-        if !self.all_of.iter().all(|f| f.find(head).is_some()) {
+        let literals = self.all_of.iter().all(|f| f.find(head).is_some());
+        if !(literals || (self.escapes != 0 && escape.spells(span, self.escapes))) {
             return None;
         }
         if self.any_of.is_empty() {
@@ -590,6 +687,9 @@ struct Use {
 
 /// [`Use::slot`] for an `any_of` literal: past every `all_of` index.
 const ANY_OF: u8 = u8::MAX;
+
+/// [`Use::slot`] for an escape literal, which stands in for every `all_of` one.
+const ESCAPE: u8 = u8::MAX - 1;
 
 /// The uses of one literal: those in `start..every` count at its first hit
 /// on a span, and those in `every..end`, `any_of` uses with a `verify`, at
@@ -872,6 +972,9 @@ impl SignatureSet {
             for (slot, f) in (0_u8..).zip(&sig.all_of) {
                 lits.add(f.bytes(), false, use_(slot));
             }
+            for literal in escape_literals(sig.escapes) {
+                lits.add(literal, false, use_(ESCAPE));
+            }
             let every = sig.every_hit && !sig.any_of.is_empty();
             every_hit |= every;
             for f in &sig.any_of {
@@ -879,7 +982,12 @@ impl SignatureSet {
             }
             let within = sig.within.unwrap_or(usize::MAX);
             let searched = sig.searched_len() > 0;
-            let reach = if searched { within } else { 0 };
+            // An escape fires wherever it lies, so its scan reads the whole span.
+            let reach = match (searched, sig.escapes) {
+                (false, _) => 0,
+                (true, 0) => within,
+                (true, _) => usize::MAX,
+            };
             if sig.anchored.is_empty() {
                 let k = usize::from(sig.folded);
                 free_reach[k] = free_reach[k].max(reach);
@@ -889,7 +997,9 @@ impl SignatureSet {
                     let longest_needed = sig.all_of.iter().map(|f| f.bytes().len()).max();
                     let shortest_any = sig.any_of.iter().map(|f| f.bytes().len()).min();
                     let least = longest_needed.unwrap_or(0).max(shortest_any.unwrap_or(0));
-                    free_min = free_min.min(least);
+                    // An escape stands in for the keys, so a span as short as it can fire.
+                    let escape = escape_literals(sig.escapes).map(<[u8]>::len).min();
+                    free_min = free_min.min(escape.map_or(least, |e| least.min(e)));
                 }
             } else {
                 anchored += 1;
@@ -1038,11 +1148,12 @@ impl SignatureSet {
             }
         }
         let direct = literals <= DIRECT_LITERALS && !self.every_hit;
+        let mut escape = KeyEscape::default();
         if direct {
             // The anchored ones touched above, then the ones that need none.
             for &sig in scratch.anchored.iter().chain(&self.free) {
                 let i = sig as usize;
-                if let Some(at) = self.sigs[i].searched(span) {
+                if let Some(at) = self.sigs[i].searched(span, &mut escape) {
                     scratch.trigger[i] = at;
                     scratch.ready.push(sig);
                 }
@@ -1213,7 +1324,7 @@ impl SignatureSet {
         };
         for (k, u) in self.uses[from..run.end].iter().enumerate() {
             let i = u.sig as usize;
-            if u.bounded && end > self.metas[i].within {
+            if u.bounded && u.slot != ESCAPE && end > self.metas[i].within {
                 continue;
             }
             if POOLED && u.anchored && scratch.marks[i].anchored != span_epoch {
@@ -1231,6 +1342,13 @@ impl SignatureSet {
                 if POOLED {
                     scratch.all[i] = 0;
                 }
+            }
+            if u.slot == ESCAPE {
+                if live.met < u.need {
+                    live.met = u.need;
+                    scratch.ready.push(u.sig);
+                }
+                continue;
             }
             if u.slot == ANY_OF {
                 let m = &self.metas[i];
