@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
-use aho_corasick::AhoCorasick;
+use crate::sub::strmatch::strmatch::scan::LiteralScan;
+use aho_corasick::MatchKind;
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::util::syntax;
@@ -42,8 +43,8 @@ enum Condition {
 #[derive(Debug, Clone)]
 pub(super) struct Allow {
     regexes: Vec<Regex>,
-    /// Lower-cased stopwords in one automaton, matched without ASCII case.
-    stopwords: Option<AhoCorasick>,
+    /// Lower-cased stopwords in one scan, matched without ASCII case.
+    stopwords: Option<LiteralScan>,
     target: Target,
     condition: Condition,
 }
@@ -100,7 +101,8 @@ pub(super) fn fold_keyword(keyword: &str) -> String {
 
 /// Words found in any ASCII case in short text, such as a key, by walking
 /// their automaton a byte at a time, where a search's set-up costs more than
-/// the text.
+/// the text. It keeps its own DFA rather than a `LiteralScan`, because it
+/// visits every byte whichever scan is picked.
 #[derive(Debug)]
 pub(super) struct ShortWords(aho_corasick::dfa::DFA);
 
@@ -346,11 +348,9 @@ pub(super) fn allow(cfg: &AllowlistConfig) -> Result<Allow, (ErrorClass, String)
         None
     } else {
         let words: Vec<String> = cfg.stopwords.iter().map(|s| s.to_lowercase()).collect();
-        let ac = AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build(&words)
+        let scan = LiteralScan::with_kind(&words, true, MatchKind::Standard, None)
             .map_err(|e| (ErrorClass::Limit, e.to_string()))?;
-        Some(ac)
+        Some(scan)
     };
     Ok(Allow {
         regexes,
@@ -475,7 +475,7 @@ impl Allow {
 #[derive(Debug)]
 pub(super) struct KeywordStarts {
     /// Every occurrence of the rule's keywords, without ASCII case.
-    keywords: AhoCorasick,
+    keywords: LiteralScan,
     class: [bool; 256],
     reach: usize,
 }
@@ -531,10 +531,7 @@ impl KeywordStarts {
         if run.min != 0 || !covered {
             return None;
         }
-        let keywords = AhoCorasick::builder()
-            .ascii_case_insensitive(true)
-            .build(keywords)
-            .ok()?;
+        let keywords = LiteralScan::with_kind(keywords, true, MatchKind::Standard, None).ok()?;
         Some(Self {
             keywords,
             class,
