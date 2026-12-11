@@ -1130,6 +1130,11 @@ impl Fields<'_> {
     /// cel reads from it. An `Int` field's whole number is written from its
     /// digits under either, so none is rounded.
     ///
+    /// JSON has no number for NaN or an infinity, so a native float that
+    /// isn't finite is written as the string `"NaN"`, `"Infinity"` or
+    /// `"-Infinity"`, never as `null`. Text that is no finite number, `inf`
+    /// and `1e999` among it, is written as a string of that text.
+    ///
     /// ```
     /// use grippo::number::NumberReading;
     /// use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
@@ -1402,14 +1407,26 @@ fn write_value(
         Some(Value::Str(s)) => write_string(&s, out),
         Some(Value::Int(n)) => write_decimal(n, out),
         Some(Value::UInt(n)) => write_decimal(n, out),
-        Some(Value::Float(n)) => {
-            let text = serde_json::to_string(&n).map_err(|_| Miss::Malformed)?;
-            out.push_str(&text);
-        }
+        Some(Value::Float(n)) => write_float(n, out)?,
         Some(Value::Bool(b)) => out.push_str(if b { "true" } else { "false" }),
         Some(Value::Null) => out.push_str("null"),
         // A list or an object, and a kind the core crate adds later.
         _ => return Err(Miss::Malformed.into()),
+    }
+    Ok(())
+}
+
+/// Appends a float as its shortest JSON number, or as the string `"NaN"`,
+/// `"Infinity"` or `"-Infinity"` where it has none.
+fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
+    if n.is_finite() {
+        out.push_str(&serde_json::to_string(&n).map_err(|_| Miss::Malformed)?);
+    } else if n.is_nan() {
+        out.push_str(r#""NaN""#);
+    } else if n.is_sign_negative() {
+        out.push_str(r#""-Infinity""#);
+    } else {
+        out.push_str(r#""Infinity""#);
     }
     Ok(())
 }

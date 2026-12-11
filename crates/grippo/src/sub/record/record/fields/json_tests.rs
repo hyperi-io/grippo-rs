@@ -239,8 +239,66 @@ fn values() -> Vec<Case> {
             },
             Want::Json(r#"{"n":-5,"u":18446744073709551615,"f":1.5}"#),
         ),
+        case(
+            "a native NaN and infinities are strings under Exact",
+            EXACT,
+            non_finite_native,
+            Want::Json(NON_FINITE_NATIVE),
+        ),
+        case(
+            "a native NaN and infinities are strings under Cel",
+            CEL,
+            non_finite_native,
+            Want::Json(NON_FINITE_NATIVE),
+        ),
+        case(
+            "native non-finite floats in a list",
+            EXACT,
+            |f| {
+                f.number("f", Number::Float(f64::NAN));
+                f.number("f", Number::Float(f64::NEG_INFINITY));
+                f.number("f", Number::Float(2.5));
+            },
+            Want::Json(r#"{"f":["NaN","-Infinity",2.5]}"#),
+        ),
+        case(
+            "Float text that is no finite number is that text under Exact",
+            EXACT,
+            non_finite_text,
+            Want::Json(NON_FINITE_TEXT),
+        ),
+        case(
+            "Float text that is no finite number is that text under Cel",
+            CEL,
+            non_finite_text,
+            Want::Json(NON_FINITE_TEXT),
+        ),
     ]
 }
+
+fn non_finite_native(f: &mut Fields<'static>) {
+    f.number("nan", Number::Float(f64::NAN));
+    f.number("inf", Number::Float(f64::INFINITY));
+    f.number("neg", Number::Float(f64::NEG_INFINITY));
+}
+
+const NON_FINITE_NATIVE: &str = r#"{"nan":"NaN","inf":"Infinity","neg":"-Infinity"}"#;
+
+fn non_finite_text(f: &mut Fields<'static>) {
+    for (name, text) in [
+        ("nan", "NaN"),
+        ("inf", "inf"),
+        ("neg", "-inf"),
+        ("word", "Infinity"),
+        ("big", "1e999"),
+        ("small", "-1e999"),
+    ] {
+        put(f, name, text, Hint::Float);
+    }
+}
+
+const NON_FINITE_TEXT: &str =
+    r#"{"nan":"NaN","inf":"inf","neg":"-inf","word":"Infinity","big":"1e999","small":"-1e999"}"#;
 
 fn shared_keys() -> Vec<Case> {
     use Hint::{Int, Json, Text};
