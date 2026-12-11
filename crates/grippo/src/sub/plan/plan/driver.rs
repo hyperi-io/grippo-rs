@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -197,6 +198,42 @@ pub struct ParseOutcome {
     /// a choice a later one made good, or on a value nothing had to parse,
     /// are in the [`Trace`] alone.
     pub error: Option<ParseError>,
+    /// The parser that took the record's first hop, its index in the plan's
+    /// names plus one, kept small because every record returns this.
+    first: Option<NonZeroU32>,
+    /// That parser's stock name.
+    family: Option<&'static &'static str>,
+}
+
+impl ParseOutcome {
+    /// Whether no parser took the record and `fallback: raw` left it as written.
+    #[must_use]
+    pub fn missed(&self) -> bool {
+        self.status == ParseStatus::Fallback && self.layers == 0
+    }
+
+    /// The format of the parser that took the record's first hop, by its
+    /// stock name: `cef` for a CEF parser however it was configured. `None`
+    /// when none did.
+    #[must_use]
+    pub const fn format(&self) -> Option<&'static str> {
+        match self.family {
+            Some(family) => Some(*family),
+            None => None,
+        }
+    }
+
+    /// The name that parser was configured under in `plan`: `arcsight` for a
+    /// CEF parser configured under that name, else the same as
+    /// [`Self::format`].
+    ///
+    /// `plan` must be the plan that parsed the record. The outcome holds an
+    /// index into it, so another plan gives that index's name there, or
+    /// `None` when it has fewer parsers.
+    #[must_use]
+    pub fn instance<'p>(&self, plan: &'p ParsePlan) -> Option<&'p str> {
+        plan.names.get(slot(self.first?)).map(String::as_str)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -420,11 +457,34 @@ impl Drop for Borrowed<'_> {
     }
 }
 
+/// The format part of a parser name, held for the life of the process.
+/// Formats come from registered parsers, not records, so the set stays small.
+fn family(name: &str) -> &'static &'static str {
+    static HELD: Mutex<Vec<&'static &'static str>> = Mutex::new(Vec::new());
+    let format = name.split_once(':').map_or(name, |(format, _)| format);
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&known) = held.iter().find(|&&known| *known == format) {
+        return known;
+    }
+    let text: &'static str = Box::leak(format.into());
+    let known: &'static &'static str = Box::leak(Box::new(text));
+    held.push(known);
+    known
+}
+
+/// A plan index from its `ParseOutcome::first` form.
+fn slot(first: NonZeroU32) -> usize {
+    usize::try_from(first.get() - 1).unwrap_or(usize::MAX)
+}
+
 /// A source's parse config, compiled.
 pub struct ParsePlan {
     parsers: Vec<Arc<dyn Parser>>,
     /// Per parser, the name the config gave it, such as `kv:fw`.
     names: Vec<String>,
+    /// Per parser, its format: `kv` for `kv:fw`, `cef` for a CEF parser
+    /// configured as `arcsight`.
+    families: Vec<&'static &'static str>,
     /// Per parser, whether its signature rejects a span more cheaply than
     /// the parser does.
     gated: Vec<bool>,
@@ -850,6 +910,8 @@ struct Run<'r> {
     calls: usize,
     status: ParseStatus,
     layers: usize,
+    /// The parser that took the first hop, as `ParseOutcome::first` holds it.
+    first: Option<NonZeroU32>,
     rest: Option<Range<usize>>,
     error: Option<ParseError>,
     /// Set by a reject or a spent bound: nothing more is scheduled.
@@ -1072,9 +1134,11 @@ impl ParsePlan {
             config.max_depth,
         );
         let gated = parsers.iter().map(|p| gate_pays(p.as_ref())).collect();
+        let families = parsers.iter().map(|p| family(p.name())).collect();
         Ok(Self {
             parsers,
             names,
+            families,
             gated,
             dotted,
             hops,
@@ -1287,6 +1351,7 @@ impl ParsePlan {
             calls: self.max_invocations,
             status: ParseStatus::Parsed,
             layers: 0,
+            first: None,
             rest: None,
             error: None,
             stop: false,
@@ -1313,6 +1378,8 @@ impl ParsePlan {
             layers: cx.layers,
             rest: cx.rest,
             error: cx.error,
+            first: cx.first,
+            family: cx.first.map(|first| self.families[slot(first)]),
         }
     }
 
@@ -1537,6 +1604,9 @@ impl ParsePlan {
             }
         };
         cx.layers += 1;
+        if at.depth == 1 {
+            cx.first = u32::try_from(id + 1).ok().and_then(NonZeroU32::new);
+        }
         let depth = at.depth;
         self.count(cx.counts.as_deref_mut(), Count::Layer { depth, id });
         let step = cx.step(at, Some(self.names[id].as_str()), win);
@@ -1559,6 +1629,7 @@ impl ParsePlan {
                 out.rollback(cx.mark);
                 cx.raise(ParseStatus::Rejected, rest, error);
                 cx.layers = 0;
+                cx.first = None;
                 cx.stop = true;
                 if let Some(trace) = cx.trace.as_deref_mut() {
                     trace.steps.iter_mut().for_each(|step| step.kept = false);

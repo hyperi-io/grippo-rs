@@ -350,7 +350,7 @@ flowchart LR
 
 An `each:` value, and every level below the first under `auto*`, is tried and left alone when nothing takes it. In a list, a later parser makes good an earlier one's error. A parser that fails has its fields rolled back.
 
-`ParseOutcome` has the status, the parsers that kept their fields, the unparsed range and the error behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ.
+`ParseOutcome` has the status, the parsers that kept their fields, the unparsed range and the error behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ. `outcome.missed()` is a record no parser took and `fallback: raw` left as written, `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured), and `outcome.instance(&plan)` the name the plan configured it under (`arcsight`). A router reads either after parsing, at no allocation.
 
 `plan.parse_traced(input, &mut sink, &mut trace)` also fills a `Trace`: a step for each parser that ran and each hop that missed, with its input, its parent and what it came to.
 
