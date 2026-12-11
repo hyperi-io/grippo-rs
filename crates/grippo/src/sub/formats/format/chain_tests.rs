@@ -2135,6 +2135,27 @@ impl Parser for Miss {
     }
 }
 
+/// A parser that fails on any input.
+struct Fault(Signature);
+
+impl Parser for Fault {
+    fn name(&self) -> &'static str {
+        "fault"
+    }
+    fn tier(&self) -> Tier {
+        Tier::Byte
+    }
+    fn signature(&self) -> &Signature {
+        &self.0
+    }
+    fn parse<'a>(&self, _: &'a [u8], _: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
+        Err(ParseError::Malformed {
+            offset: 0,
+            reason: "a fault",
+        })
+    }
+}
+
 /// A parser that takes what follows a run of `Z` as the record's body.
 struct Skip(Signature);
 
@@ -2281,16 +2302,15 @@ fn two_plans_count_apart_under_the_plan_label() {
 #[cfg(feature = "metrics")]
 #[test]
 fn a_dropped_detection_is_counted_alone_and_in_a_batch() {
-    // A miss ahead of `cef` spends detection's one call, so `cef` never runs.
+    // A fault ahead of `cef` spends detection's one call, so `cef` never runs.
+    // A miss gives its call back, so it can't drop one.
     let mut registry = registry();
     let signature = Signature::builder()
         .anchored(["CEF:"])
         .priority(255)
         .build()
         .unwrap();
-    registry
-        .register(Arc::new(Miss("miss".into(), signature)))
-        .unwrap();
+    registry.register(Arc::new(Fault(signature))).unwrap();
     let line: &[u8] = b"<34>Oct 11 22:14:15 host app[1]: CEF:0|Acme|Gate|1.0|1|boom|5|src=10.0.0.1";
     let plan = |name: &str, calls: usize| {
         let config: ParseConfig = serde_json::from_value(
