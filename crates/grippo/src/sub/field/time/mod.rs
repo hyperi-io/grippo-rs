@@ -26,6 +26,7 @@ use jiff::tz::{Offset, TimeZone};
 use thiserror::Error;
 
 use crate::sub::field::field::{Scan, field};
+use crate::sub::field::steps::decimal;
 use kernel::Kernel;
 
 #[cfg(test)]
@@ -38,6 +39,7 @@ mod java;
 mod kernel;
 mod layout;
 mod render;
+mod strptime;
 pub use cache::FormatCache;
 pub use chrono_format::ChronoFormat;
 #[doc(hidden)]
@@ -308,9 +310,14 @@ pub fn parse(
             {
                 return answer;
             }
+            let compiled = fmt.steps();
             let fmt = fmt.as_str();
-            let mut tm =
-                jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?;
+            let mut tm = match compiled {
+                Some(steps) => strptime::read(steps, input)?,
+                None => {
+                    jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?
+                }
+            };
             if tm.year().is_none() && tm.month().is_some() {
                 let month = tm.month().unwrap_or(1);
                 let day = tm.day().unwrap_or(1);
@@ -425,9 +432,7 @@ fn whole(name: &'static str, label: &'static str, input: &[u8]) -> Result<(), Ti
 
 /// ASCII digits as a number. The caller has checked they are digits.
 fn num(digits: &[u8]) -> i64 {
-    digits.iter().fold(0_i64, |n, &d| {
-        n.saturating_mul(10).saturating_add(i64::from(d - b'0'))
-    })
+    decimal(digits)
 }
 
 fn run(h: &[u8], i: usize) -> usize {
@@ -435,10 +440,18 @@ fn run(h: &[u8], i: usize) -> usize {
         .map_or(0, |r| r.iter().take_while(|b| b.is_ascii_digit()).count())
 }
 
-/// Up to nine fraction digits as nanoseconds.
+/// Up to nine fraction digits as nanoseconds. The caller has checked they are digits.
+#[allow(
+    clippy::inline_always,
+    reason = "the kernels call it per stamp, and a call that stays costs more than its few instructions"
+)]
+#[inline(always)]
 fn nanos(digits: &[u8]) -> i32 {
     let kept = &digits[..digits.len().min(9)];
-    let scaled = num(kept) * 10_i64.pow(9 - u32::try_from(kept.len()).unwrap_or(9));
+    let value = kept
+        .iter()
+        .fold(0_u64, |v, &b| v * 10 + u64::from(b - b'0'));
+    let scaled = value * POW10[9 - kept.len()];
     i32::try_from(scaled).unwrap_or(0)
 }
 
@@ -806,9 +819,7 @@ fn epoch_wide(
     unit: EpochUnit,
     neg: bool,
 ) -> Result<Timestamp, TimeError> {
-    let whole: i128 = digits.iter().fold(0_i128, |n, &d| {
-        n.saturating_mul(10).saturating_add(i128::from(d - b'0'))
-    });
+    let whole = num_wide(digits);
     let scale: u32 = match unit {
         EpochUnit::Seconds => 9,
         EpochUnit::Millis => 6,
@@ -829,9 +840,7 @@ fn epoch_wide(
     };
     let mut ns = whole.saturating_mul(10_i128.pow(scale));
     let kept = &frac_digits[..frac_digits.len().min(scale as usize)];
-    let frac = kept
-        .iter()
-        .fold(0_i128, |n, &d| n * 10 + i128::from(d - b'0'));
+    let frac = num_wide(kept);
     let pad = scale - u32::try_from(kept.len()).unwrap_or(scale);
     ns = ns.saturating_add(frac * 10_i128.pow(pad));
     Timestamp::from_nanosecond(if neg { -ns } else { ns }).map_err(TimeError::read)
@@ -919,9 +928,7 @@ fn ms_json_date(h: &[u8]) -> Result<Stamp, TimeError> {
 /// ASCII digits as a number, in 128 bits for up to 20 of them. The caller
 /// has checked they are digits.
 fn num_wide(digits: &[u8]) -> i128 {
-    digits
-        .iter()
-        .fold(0_i128, |n, &d| n * 10 + i128::from(d - b'0'))
+    decimal(digits)
 }
 
 /// The TAI64 label of 1970-01-01T00:00:00Z.
@@ -949,5 +956,7 @@ fn tai64n(h: &[u8]) -> Result<Timestamp, TimeError> {
 
 #[cfg(test)]
 mod kernel_tests;
+#[cfg(test)]
+mod strptime_oracle;
 #[cfg(test)]
 mod tests;

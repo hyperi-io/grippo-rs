@@ -8,9 +8,8 @@
 
 use std::borrow::Cow;
 
-use jiff::fmt::strtime::BrokenDownTime;
-
 use super::{ChronoFormat, JavaPattern, StrptimeFormat, TimeError, TimeFormat};
+use crate::sub::field::steps;
 
 /// The strptime dialect a format string is written in. Each reads a few
 /// directives differently from jiff, such as `%L`, or `%j` as an offset.
@@ -61,7 +60,7 @@ impl TimeFormat {
         let built = Self::translate(dialect, format)?;
         if let Self::Strptime(text) = &built {
             for spec in specs(text.as_str())? {
-                if !jiff_reads(spec) {
+                if steps::compile(spec).is_none() {
                     return Err(TimeError::Directive(spec.to_owned()));
                 }
             }
@@ -121,48 +120,6 @@ fn specs(format: &str) -> Result<Vec<&str>, TimeError> {
     }
     Ok(out)
 }
-
-/// Whether jiff reads `spec`, one directive in its dialect: the text jiff
-/// writes with it, or one of [`READABLE`]. A directive it writes and doesn't
-/// read, such as `%Z`, or one it doesn't know, fails here and not on the
-/// first record.
-fn jiff_reads(spec: &str) -> bool {
-    let Ok(at) = jiff::Timestamp::new(1_764_000_000, 123_456_789) else {
-        return false;
-    };
-    let zoned = at.to_zoned_datetime(jiff::tz::TimeZone::UTC);
-    let mut text = String::new();
-    let written = BrokenDownTime::from(&zoned)
-        .format(spec.as_bytes(), &mut text)
-        .is_ok();
-    (written && jiff::fmt::strtime::parse(spec, &text).is_ok())
-        || READABLE
-            .iter()
-            .any(|sample| jiff::fmt::strtime::parse(spec, sample).is_ok())
-}
-
-/// Text for a directive jiff reads and won't write, such as `%00f`: digits,
-/// names, offsets and white space.
-const READABLE: &[&str] = &[
-    "0",
-    "12",
-    "123",
-    "123456789",
-    "2026",
-    "1764000000",
-    "Jan",
-    "January",
-    "Mon",
-    "Monday",
-    "AM",
-    "+00",
-    "+0000",
-    "+00:00",
-    "+00:00:00",
-    "Z",
-    " ",
-    "%",
-];
 
 /// One directive, `%` through its letter, in jiff's dialect.
 fn directive(dialect: StrptimeDialect, spec: &str) -> Result<Cow<'_, str>, TimeError> {

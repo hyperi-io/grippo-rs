@@ -24,9 +24,8 @@
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
-use jiff_core::civil::Date;
 
-use super::{POW10, Stamp, TimeDefaults, TimeError, check_fields, year_for};
+use super::{Stamp, TimeDefaults, TimeError, check_fields, nanos, year_for};
 
 /// What a kernel made of a text.
 pub(super) enum Read {
@@ -265,7 +264,7 @@ impl Kernel {
 
 /// Two ASCII digits.
 #[inline(always)]
-fn two(a: u8, b: u8) -> Option<i64> {
+pub(super) fn two(a: u8, b: u8) -> Option<i64> {
     let (a, b) = (a.wrapping_sub(b'0'), b.wrapping_sub(b'0'));
     (a < 10 && b < 10).then(|| i64::from(a) * 10 + i64::from(b))
 }
@@ -364,16 +363,8 @@ pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Stamp> {
     if !((0..24).contains(&w.hour) & (0..60).contains(&w.minute) & (0..60).contains(&second)) {
         return None;
     }
-    let date = Date::new(
-        i16::try_from(w.year).ok()?,
-        i8::try_from(w.month).ok()?,
-        i8::try_from(w.day).ok()?,
-    )
-    .ok()?;
-    let local = i64::from(date.to_unix_epoch_day().day()) * 86_400
-        + w.hour * 3_600
-        + w.minute * 60
-        + second;
+    let local =
+        epoch_day(w.year, w.month, w.day)? * 86_400 + w.hour * 3_600 + w.minute * 60 + second;
     let at = |off: Offset| Timestamp::new(local - i64::from(off.seconds()), w.nanos).ok();
     match zone {
         Zone::Text(off) => Some(Stamp::zoned(at(off)?, off)),
@@ -382,6 +373,34 @@ pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Stamp> {
             None => in_named(&d.zone, w, second),
         },
     }
+}
+
+/// Days from 1970-01-01 to a date, or none for a year outside jiff's -9999 to 9999, a month outside
+/// 1 to 12 or a day the month lacks.
+///
+/// Howard Hinnant's `days_from_civil` (<https://howardhinnant.github.io/date_algorithms.html>): the
+/// year runs from 1 March so the leap day ends it, and a table gives each month's start. The year
+/// is moved up 10,000, whole 400-year eras, so the divisions are of an unsigned number and the
+/// era split folds into three divisions of the year.
+#[inline(always)]
+pub(super) fn epoch_day(year: i64, month: i64, day: i64) -> Option<i64> {
+    /// Days from 1 March to the first of each month, January and February in the year before.
+    const MONTH_START: [u32; 12] = [306, 337, 0, 31, 61, 92, 122, 153, 184, 214, 245, 275];
+    /// Days from 0000-03-01 to 1970-01-01 and to the 10,000 years the year is moved up.
+    const SHIFTED_EPOCH: u32 = 719_468 + 25 * 146_097;
+    let y = u32::try_from(year + 9_999).ok().filter(|&y| y <= 19_998)?;
+    let m = usize::try_from(month - 1).ok().filter(|&m| m < 12)?;
+    let d = u32::try_from(day - 1).ok().filter(|&d| d < 31)?;
+    if d >= 28 {
+        let last =
+            jiff_core::civil::days_in_month(i16::try_from(year).ok()?, i8::try_from(month).ok()?);
+        if day > i64::from(last) {
+            return None;
+        }
+    }
+    let y = y + 1 - u32::from(m < 2);
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + MONTH_START[m] + d;
+    Some(i64::from(days) - i64::from(SHIFTED_EPOCH))
 }
 
 /// The offset of a zone that has one: UTC and a fixed offset.
@@ -433,18 +452,60 @@ fn conclude(w: Wall, zone: Zone<'_>) -> Read {
 /// `YYYY-MM-DD`, `HH:MM` and `:SS`, with `date` and `split` between them, as fields.
 #[inline(always)]
 fn head19(b: &[u8; 19], date: u8, split: u8) -> Option<Wall> {
-    if (b[4] != date) | (b[7] != date) | (b[10] != split) | (b[13] != b':') | (b[16] != b':') {
+    let (head, [colon, s0, s1]) = b.split_first_chunk::<16>()? else {
+        return None;
+    };
+    if (head[10] != split) | (*colon != b':') {
         return None;
     }
+    let (year, month, day, hour, minute) = head16(head, date)?;
     Some(Wall {
-        year: four([b[0], b[1], b[2], b[3]])?,
-        month: two(b[5], b[6])?,
-        day: two(b[8], b[9])?,
-        hour: two(b[11], b[12])?,
-        minute: two(b[14], b[15])?,
-        second: two(b[17], b[18])?,
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second: two(*s0, *s1)?,
         nanos: 0,
     })
+}
+
+/// The byte of `word` that starts at bit `at`.
+#[inline(always)]
+fn byte(word: u64, at: u32) -> i64 {
+    i64::try_from((word >> at) & 0xFF).unwrap_or_default()
+}
+
+/// The year, month, day, hour and minute of `YYYY?MM?DD_HH:MM`, with `date` at the two `?` and a
+/// colon after the hour, and the byte at 10 (`_`) left unread. Each half is one word: XOR with the
+/// layout turns a digit into 0 to 9 and a literal into 0, one add and an OR find a byte that is
+/// neither, and a multiply by 10 * 256 + 1 leaves each digit pair's value in its second byte.
+#[inline(always)]
+fn head16(b: &[u8; 16], date: u8) -> Option<(i64, i64, i64, i64, i64)> {
+    const PAIR: u64 = (10 << 8) | 1;
+    let (lo, rest) = b.split_first_chunk::<8>()?;
+    let hi = rest.first_chunk::<8>()?;
+    let lo = u64::from_le_bytes(*lo)
+        ^ (0x0030_3000_3030_3030 | (u64::from(date) * 0x0100_0001_0000_0000));
+    let hi = u64::from_le_bytes(*hi) ^ 0x3030_3A30_3000_3030;
+    // A digit lane may hold at most 9, and a literal lane 0.
+    let bad = ((lo.wrapping_add(0x0006_0600_0606_0606) | lo) & 0xFFF0_F0FF_F0F0_F0F0)
+        | ((hi.wrapping_add(0x0606_0006_0600_0606) | hi) & 0xF0F0_FFF0_F000_F0F0);
+    if bad != 0 {
+        return None;
+    }
+    // The byte at 10 is left out of the product, or its value carries into the hour.
+    let (lo, hi) = (
+        lo.wrapping_mul(PAIR),
+        (hi & 0xFFFF_FFFF_FF00_FFFF).wrapping_mul(PAIR),
+    );
+    Some((
+        byte(lo, 8) * 100 + byte(lo, 24),
+        byte(lo, 48),
+        byte(hi, 8),
+        byte(hi, 32),
+        byte(hi, 56),
+    ))
 }
 
 fn ymd_hms(input: &[u8], date: u8, split: u8, d: &TimeDefaults) -> Read {
@@ -480,19 +541,8 @@ fn ymd_hms_fraction(
     if *first != mark || !fits || !ended {
         return Read::Miss;
     }
-    w.nanos = fraction(&rest[..n]);
+    w.nanos = nanos(&rest[..n]);
     conclude(w, Zone::Default(d))
-}
-
-/// Up to nine fraction digits as nanoseconds. The caller has checked they are digits.
-#[inline(always)]
-fn fraction(digits: &[u8]) -> i32 {
-    let n = digits.len().min(9);
-    let scaled = digits[..n]
-        .iter()
-        .fold(0_u64, |v, &b| v * 10 + u64::from(b - b'0'))
-        * POW10[9 - n];
-    i32::try_from(scaled).unwrap_or(0)
 }
 
 fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
@@ -536,9 +586,27 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
     conclude(w, Zone::Default(d))
 }
 
+/// A `+hh:mm` or `-hh:mm` offset up to 23:59 that ends `h`, read as the last word of it: after the
+/// sign byte, four digit lanes and a colon lane, laid out as `head16` lays out a head.
+#[inline(always)]
+pub(super) fn offset_colon(sign: u8, h: &[u8]) -> Option<Offset> {
+    let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3A30_3000_0000;
+    let bad = (word.wrapping_add(0x0606_0006_0600_0000) | word) & 0xF0F0_FFF0_F000_0000;
+    if bad != 0 {
+        return None;
+    }
+    let pairs = (word & 0xFFFF_FFFF_FF00_0000).wrapping_mul((10 << 8) | 1);
+    let (hh, mm) = (byte(pairs, 32), byte(pairs, 56));
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    let secs = i32::try_from((hh * 60 + mm) * 60).ok()?;
+    Offset::from_seconds(if sign == b'-' { -secs } else { secs }).ok()
+}
+
 /// A `+hhmm` or `-hhmm` offset up to 23:59.
 #[inline(always)]
-fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> {
+pub(super) fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> {
     let (hh, mm) = (two(hh[0], hh[1])?, two(mm[0], mm[1])?);
     if hh > 23 || mm > 59 {
         return None;
@@ -668,16 +736,10 @@ fn rfc2822_fixed(input: &[u8]) -> Read {
 pub(super) fn iso_head(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64)> {
     let b = h.first_chunk::<16>()?;
     let joined = b[10] == b'T' || (loose && matches!(b[10], b't' | b' '));
-    if (b[4] != b'-') | (b[7] != b'-') | (b[13] != b':') | !joined {
+    if !joined {
         return None;
     }
-    Some((
-        four([b[0], b[1], b[2], b[3]])?,
-        two(b[5], b[6])?,
-        two(b[8], b[9])?,
-        two(b[11], b[12])?,
-        two(b[14], b[15])?,
-    ))
+    head16(b, b'-')
 }
 
 /// A test's view of the kernels: a switch that leaves the general readers alone, and a count of
@@ -686,6 +748,8 @@ pub(super) fn iso_head(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64
 pub(super) mod probe {
     use std::cell::Cell;
 
+    /// What a read went through. A text whose tail the ISO reader takes without a loop counts
+    /// `IsoTail` as well as `IsoHead`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(in crate::sub::field::time) enum Id {
         IsoHead,
@@ -694,11 +758,15 @@ pub(super) mod probe {
         Syslog15,
         Clf26,
         Rfc2822Fixed,
+        IsoTail,
     }
+
+    /// How many [`Id`]s there are.
+    pub(in crate::sub::field::time) const IDS: usize = 7;
 
     thread_local! {
         static OFF: Cell<bool> = const { Cell::new(false) };
-        static HITS: Cell<[u32; 6]> = const { Cell::new([0; 6]) };
+        static HITS: Cell<[u32; IDS]> = const { Cell::new([0; IDS]) };
     }
 
     pub(in crate::sub::field::time) fn enabled() -> bool {
@@ -712,12 +780,12 @@ pub(super) mod probe {
     }
 
     /// The hits so far, by `Id`'s order.
-    pub(in crate::sub::field::time) fn hits() -> [u32; 6] {
+    pub(in crate::sub::field::time) fn hits() -> [u32; IDS] {
         HITS.get()
     }
 
     pub(in crate::sub::field::time) fn reset() {
-        HITS.set([0; 6]);
+        HITS.set([0; IDS]);
     }
 
     /// Run `f` with the kernels off.
