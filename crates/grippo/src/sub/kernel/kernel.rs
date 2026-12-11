@@ -17,12 +17,14 @@
 //!
 //! The base64 and hex decoders' vector steps live here too, in [`base64`]
 //! and [`hex`], the bounded pool of search caches and scratch in [`pool`], and
-//! where a quoted string's text stops in [`quoted`].
+//! where a quoted string's text stops in [`quoted`], and where a value ends
+//! by words of eight bytes in [`word`].
 
 pub mod base64;
 pub mod hex;
 pub mod pool;
 pub mod quoted;
+pub mod word;
 
 /// Why a base64 or hex decode failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1159,11 +1159,10 @@ impl CsvReader {
             self.csv
                 .read(&record, Take::Header, &mut fields)
                 .map_err(|e| e.parse_error(record.len()))?;
-            self.csv.header = Columns::new(
-                fields
-                    .iter()
-                    .map(|(_, v)| String::from_utf8_lossy(&v.bytes).into_owned()),
-            );
+            self.csv.header = Columns::new(fields.iter().map(|(_, v)| match v.bytes {
+                Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
+                Cow::Owned(bytes) => Cow::Owned(String::from_utf8_lossy(&bytes).into_owned()),
+            }));
             self.header_due = false;
             return Ok(());
         }
