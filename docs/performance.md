@@ -822,7 +822,7 @@ The http, ini, toml, msgpack and protobuf parsers each wrap a crate, so their ex
 
 Each arm does grippo's checks too. The split and the csv arm quote names as grippo does and reject a row with the wrong column count. The rmpv arm rejects bytes after the map, and the toml, rmpv and prost-reflect walks hold each document to grippo's depth and field-name limits. The httparse arm reads the headers that bound a body, names the body's format and gives the same parse result, though the corpus holds `curl -I` output with no bodies.
 
-Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --instructions --side --pin 0`, desktop-ubuntu, 11 Dec 2026, 3 repeats, 0.00% instruction spread, cycles spread up to 2.9%):
+Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --instructions --side --pin 0`, 11 Dec 2026, 3 repeats, 0.00% instruction spread, cycles spread up to 2.9%):
 
 | Format and input | grippo | The alternative | grippo over it |
 | --- | --- | --- | --- |
