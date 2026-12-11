@@ -1,3 +1,19 @@
+casefold_js.jsonl	i	"/^ene/i"	Byte shape:start-classes	0111111
+casefold_js.jsonl	i	"/^gru/i"	Byte shape:start-classes	0111111
+casefold_js.jsonl	i	"/^[a-z]{2}/i"	Byte shape:start-classes	0111111
+casefold_js.jsonl	i	"/^sk/i"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^[a-zA-Z]:"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^/[a-zA-Z]:/"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^[a-zA-Z]:/"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^/[a-zA-Z]:"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^[A-Z]{2}"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl	i	"^[A-Z]:[/\\\\]"	Regex unicode-class	0000011
+casefold_pcre2.jsonl		"^[A-Za-z]:\\\\"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^\\d"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl		"^[0-7]"	Byte shape:start-classes	0111111
+casefold_pcre2.jsonl	i	"^[A-Z]{2}"	Regex unicode-class	0000011
+casefold_pcre2.jsonl	i	"^[a-z]:"	Regex unicode-class	0000011
+casefold_pcre2.jsonl	i	"^sk"	Regex unicode-class	0000011
 java.jsonl		"^(.+)@(\\S+)$"	Regex unbounded-quantifier	0000011
 java.jsonl		"^\\[((?i)IPv6:)?(.*)\\]$"	refused	0000000
 java.jsonl		"^(((\\\\[^\\p{Cc}])|[^\\s\\p{Cc}\\(\\)<>@,;:'\\\\\\\"\\.\\[\\]]|')+|(\"(\\\\\"|[^\"\\p{Cc}])*\"))(\\.(((\\\\[^\\p{Cc}])|[^\\s\\p{Cc}\\(\\)<>@,;:'\\\\\\\"\\.\\[\\]]|')+|(\"(\\\\\"|[^\"\\p{Cc}])*\")))*$"	Regex unbounded-quantifier	0000011
@@ -238,7 +254,7 @@ js.jsonl	g	"/[-\\/\\\\^$*+?.()|[\\]{}]/g"	LiteralSet literal-only:extracted	0001
 js.jsonl	i	"/[ap]\\.?m?\\.?/i"	Regex unbounded-quantifier	0000011
 js.jsonl		"/D[oD]?(\\[[^\\[\\]]*\\]|\\s)+MMMM?/"	Regex unbounded-quantifier	0000011
 js.jsonl	gi	"/([\\+\\-]|\\d\\d)/gi"	LiteralSet literal-only:extracted	0001111
-js.jsonl	i	"/vm|nm/i"	LiteralSet literal-only:extracted	0001111
+js.jsonl	i	"/vm|nm/i"	LiteralSet literal-only:alternation	0001111
 js.jsonl		"/ጥዋት|ከሰዓት/"	LiteralSet literal-only:alternation	0001111
 js.jsonl	g	"/[٣٤٥٦٧٨٩٠]/g"	Regex unicode-class	0000011
 js.jsonl	g	"/[١٢](?![\\u062a\\u0643])/g"	refused	0000000
@@ -256,7 +272,7 @@ js.jsonl		"/DD?[o.]?(\\[[^\\[\\]]*\\]|\\s)+MMMM/"	Regex unbounded-quantifier	000
 js.jsonl	i	"/^(Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)/i"	Regex unicode-class	0000011
 js.jsonl	i	"/[ΠΜ]\\.?Μ?\\.?/i"	Regex unicode-class	0000011
 js.jsonl	i	"/[ap]\\.t\\.m/i"	LiteralSet literal-only:extracted	0001111
-js.jsonl	i	"/^ene/i"	LiteralSet literal-only:extracted	0001111
+js.jsonl	i	"/^ene/i"	Byte shape:start-classes	0111111
 js.jsonl		"/\\d{1,2}/"	Regex unbounded-quantifier	0000011
 js.jsonl	i	"/(janv\\.?|févr\\.?|mars|avr\\.?|mai|juin|juil\\.?|août|sept\\.?|oct\\.?|nov\\.?|déc\\.?)/i"	Regex unbounded-quantifier	0000011
 js.jsonl	i	"/(janv\\.?|févr\\.?|mars|avr\\.?|mai|juin|juil\\.?|août|sept\\.?|oct\\.?|nov\\.?|déc\\.?|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)/i"	Regex unbounded-quantifier	0000011
@@ -292,7 +308,7 @@ js.jsonl	g	"/[၁၂၃၄၅၆၇၈၉၀]/g"	Regex unicode-class	0000011
 js.jsonl	i	"/^jun[i.]?$/i"	Regex unbounded-quantifier	0000011
 js.jsonl	i	"/^jul[i.]?$/i"	Regex unbounded-quantifier	0000011
 js.jsonl	i	"/^(januari|februari|maart|april|mei|ju[nl]i|augustus|september|oktober|november|december)/i"	LiteralSet literal-only:extracted	0001111
-js.jsonl	i	"/^gru/i"	LiteralSet literal-only:extracted	0001111
+js.jsonl	i	"/^gru/i"	Byte shape:start-classes	0111111
 js.jsonl		"/D\\.? MMMM/"	Regex unbounded-quantifier	0000011
 js.jsonl		"/D[oD]?(\\[[^\\[\\]]*\\]|\\s|,)+MMMM?/"	Regex unbounded-quantifier	0000011
 js.jsonl	i	"/^(فبروري|فېبروري)$/i"	LiteralSet literal-only:extracted	0001111
@@ -493,7 +509,7 @@ js.jsonl		"/^\\[([^\\]]+)\\](?::([0-9]+))?$/"	Regex unbounded-quantifier	0000011
 js.jsonl		"/[\\s<>]/"	Regex unicode-class	0000011
 js.jsonl	i	"/^([a-z][a-z0-9+\\-.]*):/i"	Regex unicode-class	0000011
 js.jsonl	i	"/^[0-9A-F]{8}-[0-9A-F]{4}-7[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i"	Regex unicode-class	0000011
-js.jsonl	i	"/^ffffffff-ffff-ffff-ffff-ffffffffffff$/i"	Regex complex-shape	0000011
+js.jsonl	i	"/^ffffffff-ffff-ffff-ffff-ffffffffffff$/i"	LiteralSet literal-only:case-insensitive	0001111
 js.jsonl	i	"/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i"	Regex unicode-class	0000011
 js.jsonl	i	"/^[0-9A-F]{8}-[0-9A-F]{4}-1[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i"	Regex unicode-class	0000011
 js.jsonl	i	"/^[0-9A-F]{8}-[0-9A-F]{4}-2[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i"	Regex unicode-class	0000011
@@ -556,8 +572,8 @@ pcre2.jsonl		"[^\\x00-\\x{10FF}]"	Regex unicode-class	0000011
 pcre2.jsonl		"(\\|)-?"	Regex unbounded-quantifier	0000011
 pcre2.jsonl	i	"^localhost/"	Regex unicode-class	0000011
 pcre2.jsonl		"^[^/]"	Regex unicode-class	0000011
-pcre2.jsonl		"^[a-zA-Z]:"	Regex unicode-class	0000011
-pcre2.jsonl		"^/[a-zA-Z]:/"	Regex unicode-class	0000011
+pcre2.jsonl		"^[a-zA-Z]:"	Byte shape:start-classes	0111111
+pcre2.jsonl		"^/[a-zA-Z]:/"	Byte shape:start-classes	0111111
 pcre2.jsonl		"\\\\(.)"	Regex unicode-class	0000011
 pcre2.jsonl		"^[^,]+(?:,[^,]+)*$"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"service \"\\.service_locator\\.[^\"]++\""	refused	0000000
@@ -704,9 +720,9 @@ pcre2.jsonl		"^---(?=[ \\t]|$)"	refused	0000000
 pcre2.jsonl		"^#\\s+(?:yaml-language-server\\s*:|\\$schema:)"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"\\$schema(?:=|:[^\\S\\r\\n]*)(\\S+)"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"^(?:[A-Za-z]:)?[/\\\\]"	Regex unbounded-quantifier	0000011
-pcre2.jsonl		"^[a-zA-Z]:/"	Regex unicode-class	0000011
+pcre2.jsonl		"^[a-zA-Z]:/"	Byte shape:start-classes	0111111
 pcre2.jsonl	i	"^file:(?://([^/?#]*))?([^?#]*)"	Regex unbounded-quantifier	0000011
-pcre2.jsonl		"^/[a-zA-Z]:"	Regex unicode-class	0000011
+pcre2.jsonl		"^/[a-zA-Z]:"	Byte shape:start-classes	0111111
 pcre2.jsonl		"^\\s*-(?:\\s|$)"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"\\p{Mn}++"	refused	0000000
 pcre2.jsonl		"\\b.(?!\\p{Lu})"	refused	0000000
@@ -719,7 +735,7 @@ pcre2.jsonl		"\\x1B\\][^\\x07\\x1B\\n\\r]*+\\x07"	refused	0000000
 pcre2.jsonl	x	"(?:\\x1B(?:\n                    \\[ [\\x30-\\x3F]*+ [\\x20-\\x2F]*+ [\\x40-\\x7E]\n                    | [P\\]X^_] .*? \\x1B\\\\\n                    | [\\x20-\\x2F]*+ [\\x30-\\x7E]?\n                )|[\\p{Cc}\\x7F]++)"	refused	0000000
 pcre2.jsonl	s	"(?<!\\x{200D})[\\x20-\\x7E]+|."	refused	0000000
 pcre2.jsonl		"[^a-zA-Z0-9\\x7f-\\xff]++"	refused	0000000
-pcre2.jsonl		"^[A-Z]{2}"	Regex unicode-class	0000011
+pcre2.jsonl		"^[A-Z]{2}"	Byte shape:start-classes	0111111
 pcre2.jsonl		"([A-Z])(?=[A-Z][a-z])"	refused	0000000
 pcre2.jsonl		"([a-z\\d])([A-Z])"	Regex unicode-class	0000011
 pcre2.jsonl		"[\\x80-\\xFF]"	Regex unicode-class	0000011
@@ -735,7 +751,7 @@ pcre2.jsonl		"/(\\d+)$"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"[\\r\\n]|\\*/"	LiteralSet literal-only:extracted	0001111
 pcre2.jsonl	x	"\n            \\{\n                (!?)\n                ([\\w\\x80-\\xFF]++)      # The variable name (e.g. \"id\" or \"slug\")\n                (\n                :                      # Match the colon for mapping\n                ([\\w\\x80-\\xFF]++)      # The controller argument mapped to\n                (\\.[\\w\\x80-\\xFF]++)?   # Optional property path\n            )?\n            (<.*?>)?                   # The requirement\n            (\\?[^\\}]*+)?               # The default value\n            \\}\n            "	refused	0000000
 pcre2.jsonl		"\\{(!)?([\\w\\x80-\\xFF]+)\\}"	Regex unbounded-quantifier	0000011
-pcre2.jsonl		"^\\d"	LiteralSet literal-only:extracted	0001111
+pcre2.jsonl		"^\\d"	Byte shape:start-classes	0111111
 pcre2.jsonl		"^\\{[\\w\\x80-\\xFF]+\\}"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"[\\x80-\\xFF]|(?<!\\\\)\\\\(?:\\\\\\\\)*+(?-i:X|[pP][\\{CLMNPSZ]|x\\{[A-Fa-f0-9]{3})"	refused	0000000
 pcre2.jsonl		"\\{[\\w\\x80-\\xFF]+\\}"	Regex unbounded-quantifier	0000011
@@ -838,7 +854,7 @@ pcre2.jsonl		"(_)"	Byte shape:contains-byte	0111111
 pcre2.jsonl		"[^[:alnum:][:space:]_]"	Regex unicode-class	0000011
 pcre2.jsonl		"^\\s|\\s$"	Regex complex-shape	0000011
 pcre2.jsonl		"(And|Or)(?=[A-Z])"	refused	0000000
-pcre2.jsonl	i	"and |or "	LiteralSet literal-only:extracted	0001111
+pcre2.jsonl	i	"and |or "	LiteralSet literal-only:alternation	0001111
 pcre2.jsonl	i	"^select\\b"	Regex unicode-class	0000011
 pcre2.jsonl		"^[a-zA-Z0-9_$]+$"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"\\[(-?[0-9]+)\\]$"	Regex unbounded-quantifier	0000011
@@ -884,7 +900,7 @@ pcre2.jsonl		"^(vfs|phpvfs[a-z0-9]+):"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]|\\r(?!\\n)|\\xC2[\\x80-\\x9F]|\\xE2\\x80[\\xAA-\\xAE]|\\xE2\\x81[\\xA6-\\xA9]"	refused	0000000
 pcre2.jsonl		"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]"	Regex unicode-class	0000011
 pcre2.jsonl		"[;\"=${}|&~!\\[()^\\]]"	LiteralSet literal-only:extracted	0001111
-pcre2.jsonl		"^[A-Za-z]:\\\\"	Regex unicode-class	0000011
+pcre2.jsonl		"^[A-Za-z]:\\\\"	Byte shape:start-classes	0111111
 pcre2.jsonl		"^(.*?)#(\\d+)(?:-(\\d+))?$"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"^(.*?)#(.+)$"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"^(.*?)@(.+)$"	Regex unbounded-quantifier	0000011
@@ -907,12 +923,12 @@ pcre2.jsonl		"[\\x00-\\x1F\\x7F]|\\xC2[\\x80-\\x9F]"	Regex unicode-class	0000011
 pcre2.jsonl		"^[A-Za-z_][A-Za-z0-9_]*$"	Regex unicode-class	0000011
 pcre2.jsonl		"\\\\(['\\\\])"	LiteralSet literal-only:extracted	0001111
 pcre2.jsonl	s	"\\\\(u\\{[0-9a-fA-F]+\\}|x[0-9a-fA-F]{1,2}|[0-7]{1,3}|.)"	Regex unbounded-quantifier	0000011
-pcre2.jsonl		"^[0-7]"	LiteralSet literal-only:extracted	0001111
+pcre2.jsonl		"^[0-7]"	Byte shape:start-classes	0111111
 pcre2.jsonl		"@(phpstan-param|psalm-param|param)(?=\\s)"	refused	0000000
 pcre2.jsonl		"\\R\\h*@"	refused	0000000
 pcre2.jsonl		"@(phpstan-var|psalm-var|var)(?=\\s)"	refused	0000000
 pcre2.jsonl		"\\$([A-Za-z_\\x80-\\xFF][A-Za-z0-9_\\x80-\\xFF]*)"	Regex unicode-class	0000011
-pcre2.jsonl		"%[aA]"	LiteralSet literal-only:extracted	0001111
+pcre2.jsonl		"%[aA]"	LiteralSet literal-only:case-insensitive	0001111
 pcre2.jsonl	s	"\\*[ \\t]*+@deprecated[ \\t]*+(.*?)\\r?+\\n[ \\t]*+\\*(?:[ \\t]*+@|/$)"	refused	0000000
 pcre2.jsonl		"[ \\t]*\\r?\\n[ \\t]*+\\*[ \\t]*+"	refused	0000000
 pcre2.jsonl		"\\A[a-zA-Z_\\x7f-\\xff][a-zA-Z0-9_\\x7f-\\xff]*\\z"	Regex unicode-class	0000011
@@ -1553,7 +1569,7 @@ python.jsonl	x	"^\n\\#([0-9a-f]{6})$|\ncolor\\(([0-9]{1,3})\\)$|\nrgb\\(([\\d\\s
 python.jsonl	x	"((\\\\*)\\[([a-z#/@][^[]*?)])"	Regex unbounded-quantifier	0000011
 python.jsonl		"^([\\w.]*?)(\\(.*?\\))?$"	refused	0000000
 python.jsonl		"(\\\\*)(\\[[a-z#/@][^[]*?])"	Regex unbounded-quantifier	0000011
-python.jsonl	m	"^( *)(.*)$"	refused	0000000
+python.jsonl	m	"^( *)(.*)$"	Regex multiline-anchor	0000011
 python.jsonl		"^( *)(.*)$"	Regex unbounded-quantifier	0000011
 python.jsonl		"\\s+$"	Regex unbounded-quantifier	0000011
 python.jsonl	x	"\n0\n(?:\n    x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*   # hex\n    |\n    b[01](?:_?[01])*                 # bin\n    |\n    o[0-7](?:_?[0-7])*               # oct\n)\n|\n[+-]?(?:0|[1-9](?:_?[0-9])*)         # dec, integer part\n(?P<floatpart>\n    (?:\\.[0-9](?:_?[0-9])*)?         # optional fractional part\n    (?:[eE][+-]?[0-9](?:_?[0-9])*)?  # optional exponent part\n)\n"	Regex unicode-class	0000011
@@ -1610,7 +1626,7 @@ python.jsonl	i	"[^a-z0-9]+"	Regex unbounded-quantifier	0000011
 python.jsonl		"foo-0.0.0-py[23].\\d+.egg$"	Regex unicode-class	0000011
 python.jsonl	im	"invalid version"	Regex unicode-class	0000011
 python.jsonl	x	"^(?P<project_name>.+?)-(?P<version>\\d.*?)\n    ((-(?P<build>\\d.*?))?-(?P<py_version>.+?)-(?P<abi>.+?)-(?P<platform>.+?)\n    )\\.whl$"	Regex unbounded-quantifier	0000011
-python.jsonl	m	"[ \\t]+$"	refused	0000000
+python.jsonl	m	"[ \\t]+$"	Regex unbounded-quantifier	0000011
 python.jsonl		"^([-*+]|\\(?\\d+[.)])\\s+"	Regex unbounded-quantifier	0000011
 python.jsonl		"(\\W|^)[bB]([rR]?[\\'\\\"])"	Regex unicode-class	0000011
 python.jsonl	x	"\n            (?P<number>\n              (?P<mantissa>\n                (?P<integer1> [+-]?\\d*)\\.(?P<fraction>\\d+)\n                |\n                (?P<integer2> [+-]?\\d+)\\.\n              )\n              (?:\n                [Ee]\n                (?P<exponent1> [+-]?\\d+)\n              )?\n              |\n              (?P<integer3> [+-]?\\d+)\n              (?:\n                [Ee]\n                (?P<exponent2> [+-]?\\d+)\n              )\n            )\n            "	Regex unbounded-quantifier	0000011
@@ -1658,7 +1674,7 @@ python.jsonl	x	"\n[ ]* , [ ]*\n"	Regex unbounded-quantifier	0000011
 python.jsonl	i	"(?:CONSTRAINT\\s+(?:\"(.+?)\"|(\\w+))\\s+)?FOREIGN\\s+KEY\\s*\\(\\s*(.+?)\\s*\\)\\s+REFERENCES\\s+(?:(?:\"(.+?)\")|([a-z0-9_]+))\\s*\\(\\s*((?:\"[^\"]+\"|[a-z0-9_]+)(?:(?:\\s*,\\s*|\\s+)(?:\"[^\"]+\"|[a-z0-9_]+))*\\s*)\\)\\s*((?:ON\\s+(?:DELETE|UPDATE)\\s+(?:SET\\s+NULL|SET\\s+DEFAULT|CASCADE|RESTRICT|NO\\s+ACTION)\\s*)*)((?:NOT\\s+)?DEFERRABLE)?(?:\\s+INITIALLY\\s+(DEFERRED|IMMEDIATE))?"	Regex unbounded-quantifier	0000011
 python.jsonl	i	"\\)(?:\\s*,?\\s*(?:(?P<without_rowid>WITHOUT\\s+ROWID)|(?P<strict>STRICT)))*\\s*$"	Regex unbounded-quantifier	0000011
 python.jsonl	is	"create table .*?\\((.*)\\)(?:\\s*,?\\s*(?:WITHOUT\\s+ROWID|STRICT))*$"	Regex unbounded-quantifier	0000011
-python.jsonl	i	"generated"	LiteralSet literal-only:extracted	0001111
+python.jsonl	i	"generated"	LiteralSet literal-only:case-insensitive	0001111
 python.jsonl	i	"always"	Regex unicode-class	0000011
 python.jsonl		"([\\w ]+)(\\(.*?\\))?"	Regex unbounded-quantifier	0000011
 python.jsonl		"^[\\\"\\[`\\']|[\\\"\\]`\\']$"	Regex complex-shape	0000011
@@ -1811,3 +1827,17 @@ python.jsonl		"[^\\r\\n]+(?:\\r\\n|[\\r\\n])?"	Regex unbounded-quantifier	000001
 python.jsonl		"(?x)\n    (?:([0-9]{1,}):)?\n    ([0-9]{2}):\n    ([0-9]{2})\\.\n    ([0-9]{3})?\n"	Regex unbounded-quantifier	0000011
 python.jsonl		"(?:\\r\\n|[\\r\\n]|$)"	Regex complex-shape	0000011
 python.jsonl		"(?:\\r\\n|[\\r\\n])+"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl		"^( *)(.*)$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl	m	"[ \\t]+$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl		"(?m)#EXT-X-MEDIA-SEQUENCE:(?!0$)"	refused	0000000
+python_multiline.jsonl	m	"$"	Regex multiline-anchor	0000011
+python_multiline.jsonl	m	"^$"	Regex multiline-anchor	0000011
+python_multiline.jsonl	m	"\\d+$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl	m	"port \\d+$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl	m	"\\s*$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl	m	"(\\S+)$\\n?"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl	m	".$"	Regex unicode-class	0000011
+python_multiline.jsonl	m	"\"$"	Regex multiline-anchor	0000011
+python_multiline.jsonl		"\\d+$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl		".$"	Regex unicode-class	0000011
+python_multiline.jsonl		"\\s*$"	Regex unbounded-quantifier	0000011
