@@ -1385,9 +1385,11 @@ impl Scrubber {
     /// `--key=value` or `-key:value` is read as that pair, its whole value one
     /// value, and names nothing after it. A credential name ending in `=` or
     /// `:`, as sc.exe's `password=` is, holds no value: it names the next
-    /// argument, and only the text rules read it. Anything else goes to
-    /// [`Scrubber::scrub_text_with`]. The flag and the argument are the unit a
-    /// [`LogFp`] exemption reads.
+    /// argument, and only the text rules read it. An argument closing a
+    /// typographic quote the flag opens and leaves open, as `2”` after
+    /// `“hunter`, is masked whole whatever named the flag. Anything else goes
+    /// to [`Scrubber::scrub_text_with`]. The flag and the argument are the
+    /// unit a [`LogFp`] exemption reads.
     pub fn scrub_argument_with(
         &self,
         flag: Option<&str>,
@@ -1400,6 +1402,11 @@ impl Scrubber {
             && self.credentials.matches(name, "")
         {
             return self.scrub_field_with(&[name], value, scratch, report);
+        }
+        if flag.is_some_and(|f| closes_split_quote(f, value))
+            && let Some(term) = self.credentials.any_term()
+        {
+            return self.scrub_field_with(&[term], value, scratch, report);
         }
         if let Some(&sep) = value.last().filter(|&&b| b == b'=' || b == b':')
             && std::str::from_utf8(value).is_ok_and(|v| {
@@ -2629,6 +2636,15 @@ impl Scrubber {
 const FLAG_DASHES: [char; 9] = [
     '-', '/', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{fe63}', '\u{ff0d}', '\u{ff0f}',
 ];
+
+/// Whether `value` holds a closer of the typographic quote `flag` opens and
+/// leaves open, by PowerShell's quote sets, as the C runtime splits
+/// `“hunter 2”` into `“hunter` and `2”`.
+fn closes_split_quote(flag: &str, value: &[u8]) -> bool {
+    field::unclosed_quote(flag).is_some_and(|closers| {
+        std::str::from_utf8(value).is_ok_and(|v| field::closer_end(v, closers).is_some())
+    })
+}
 
 /// The name the item before an argument gives it, in
 /// [`Scrubber::scrub_argument_with`] and in a record's lists. A switch gives
