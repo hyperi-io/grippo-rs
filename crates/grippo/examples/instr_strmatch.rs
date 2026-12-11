@@ -28,9 +28,19 @@
 //!   the other in both orders, 2-byte literals, and 17 words.
 //! - `find-iter-set-17-hit` to `-64-miss`: every match of 17, 32 or 64 words in
 //!   the first 4 KiB of the sshd log, sshd words that hit on most lines or
-//!   firewall-log words that never hit.
-//! - `find-iter-set-32-miss-reversed`, `-sorted`: the 32 firewall words in
-//!   two more orders, for what word order costs Teddy on the same misses.
+//!   firewall-log words that never hit. Each also runs `-reversed`, `-sorted`
+//!   and `-shuffle1` to `-shuffle3`: the same words in other orders, which
+//!   move only which words share a Teddy bucket.
+//! - `find-iter-set-17-miss-nginx` to `-64-miss-fwline`: the firewall words on
+//!   the head of a real nginx access log and on the firewall line.
+//! - `find-iter-ci-set-*`: folded sets in `find_iter` on the sshd head.
+//! - `find-iter-merged-32-given` to `-64-sorted`: a `StrMatcherSet` of one
+//!   firewall word a pattern, as given and sorted.
+//! - `find-iter-set-32-regex-tier`: the 32 firewall words then `=\d+`, a
+//!   Regex-tier pattern whose prefixes reach Teddy.
+//! - `find-iter-set-32-2byte`: 31 firewall words and `OK`, so Teddy reads two
+//!   bytes.
+//! - `build-set-17` to `-64`: `StrMatcher::new` of the firewall words.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -85,7 +95,7 @@ mod instr;
 
 use std::process::ExitCode;
 
-use grippo::strmatch::{Dialect, ReplaceSyntax, StrMatcher, Tier};
+use grippo::strmatch::{Dialect, ReplaceSyntax, StrMatcher, StrMatcherSet, Tier};
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
 
@@ -538,22 +548,16 @@ fn sshd_head() -> &'static [u8] {
     Vec::leak(log[..end].to_vec())
 }
 
-/// `n` words of the sshd log as one alternation: most lines of
-/// [`sshd_head`] hold one.
-fn sshd_set(n: usize) -> &'static str {
+/// `n` words of the sshd log: most lines of [`sshd_head`] hold one.
+fn sshd_words(n: usize) -> Vec<String> {
     let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
     let words = corpus::words(&log, n);
     assert_eq!(words.len(), n);
-    String::leak(words.join("|"))
+    words
 }
 
-/// `n` words of a web firewall log that [`sshd_head`] never holds, as one
-/// alternation: every hit Teddy reports there is false.
-fn firewall_set(n: usize) -> &'static str {
-    String::leak(firewall_words(n).join("|"))
-}
-
-/// The words of [`firewall_set`] in a list.
+/// `n` words of a web firewall log that [`sshd_head`] never holds: every
+/// hit Teddy reports there is false.
 fn firewall_words(n: usize) -> Vec<String> {
     let head = sshd_head();
     let log = corpus::file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
@@ -566,27 +570,107 @@ fn firewall_words(n: usize) -> Vec<String> {
     words
 }
 
-/// The 32 words of [`firewall_set`] reversed, and sorted: with no match to
-/// find, the order moves only which words share a Teddy bucket.
-fn firewall_orders() -> [(&'static str, &'static str); 2] {
-    let mut words = firewall_words(32);
-    words.reverse();
-    let reversed = String::leak(words.join("|"));
-    words.sort_unstable();
-    let sorted = String::leak(words.join("|"));
-    [
-        ("find-iter-set-32-miss-reversed", reversed),
-        ("find-iter-set-32-miss-sorted", sorted),
-    ]
+/// The first 4 KiB of a real nginx access log, cut at a line end.
+fn nginx_head() -> &'static [u8] {
+    let log = corpus::file_bytes("own-nginx", "access.log");
+    let end = log[..log.len().min(4096)]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(log.len(), |i| i + 1);
+    Vec::leak(log[..end].to_vec())
 }
 
-/// The `find-iter-set-*` arms: 17, 32 and 64 words that hit or miss, each
-/// with its regex arm, and the 32 missing words in two more orders.
+/// `words` in an order that moves only which words share a Teddy bucket:
+/// as given, reversed, sorted, and three shuffles with fixed seeds.
+fn orders(words: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    let mut reversed = words.to_vec();
+    reversed.reverse();
+    let mut sorted = words.to_vec();
+    sorted.sort_unstable();
+    let mut out = vec![
+        ("given", words.to_vec()),
+        ("reversed", reversed),
+        ("sorted", sorted),
+    ];
+    for (name, seed) in [("shuffle1", 1_u64), ("shuffle2", 2), ("shuffle3", 3)] {
+        let mut shuffled = words.to_vec();
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for i in (1..shuffled.len()).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            #[allow(clippy::cast_possible_truncation, reason = "under 64 words")]
+            shuffled.swap(i, (state % (i as u64 + 1)) as usize);
+        }
+        out.push((name, shuffled));
+    }
+    out
+}
+
+/// The `find-iter-set-*` arms, each with its regex arm: 17, 32 and 64 words
+/// that hit or miss on the sshd head in every order of [`orders`], and the
+/// missing words as given on two more haystacks.
 fn push_set_arms(arms: &mut Vec<Arm>) {
     for n in [17, 32, 64] {
-        for (hits, pattern) in [("hit", sshd_set(n)), ("miss", firewall_set(n))] {
-            let name = format!("find-iter-set-{n}-{hits}");
-            arms.push(ours(&name, pattern, sshd_head, Op::FindIter));
+        for (hits, words) in [("hit", sshd_words(n)), ("miss", firewall_words(n))] {
+            for (order, words) in orders(&words) {
+                let pattern: &'static str = String::leak(words.join("|"));
+                let name = if order == "given" {
+                    format!("find-iter-set-{n}-{hits}")
+                } else {
+                    format!("find-iter-set-{n}-{hits}-{order}")
+                };
+                arms.push(ours(&name, pattern, sshd_head, Op::FindIter));
+                arms.push(theirs(
+                    &format!("{name}-regex"),
+                    pattern,
+                    sshd_head,
+                    Op::FindIter,
+                ));
+            }
+        }
+        let pattern: &'static str = String::leak(firewall_words(n).join("|"));
+        for (hay, line) in [
+            ("nginx", nginx_head as fn() -> &'static [u8]),
+            ("fwline", long_line),
+        ] {
+            let name = format!("find-iter-set-{n}-miss-{hay}");
+            arms.push(ours(&name, pattern, line, Op::FindIter));
+            arms.push(theirs(
+                &format!("{name}-regex"),
+                pattern,
+                line,
+                Op::FindIter,
+            ));
+        }
+    }
+    push_planner_arms(arms);
+}
+
+/// Folded sets, a merged set, a Regex-tier set, a 2-byte literal and the
+/// build, the other routes a literal set's Teddy order reaches.
+fn push_planner_arms(arms: &mut Vec<Arm>) {
+    let sshd_8: &'static str = String::leak(sshd_words(8).join("|"));
+    for (name, pattern) in [
+        ("find-iter-ci-set-2-miss", "error|exception"),
+        ("find-iter-ci-set-and-or", "and |or "),
+        ("find-iter-ci-set-8-hit", sshd_8),
+        (
+            "find-iter-ci-set-8-miss",
+            "error|warn|fatal|panic|denied|failed|refused|timeout",
+        ),
+    ] {
+        arms.push(ours_ci_iter(name, pattern, sshd_head));
+        arms.push(theirs_ci_iter(&format!("{name}-regex"), pattern, sshd_head));
+    }
+    for n in [32, 64] {
+        let words = firewall_words(n);
+        let mut sorted = words.clone();
+        sorted.sort_unstable();
+        for (order, words) in [("given", words), ("sorted", sorted)] {
+            let pattern: &'static str = String::leak(words.join("|"));
+            let name = format!("find-iter-merged-{n}-{order}");
+            arms.push(ours_set(&name, words, sshd_head));
             arms.push(theirs(
                 &format!("{name}-regex"),
                 pattern,
@@ -595,9 +679,75 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
             ));
         }
     }
-    for (name, pattern) in firewall_orders() {
-        arms.push(ours(name, pattern, sshd_head, Op::FindIter));
+    let regex_tier: &'static str = String::leak(format!("({})=\\d+", firewall_words(32).join("|")));
+    assert_eq!(StrMatcher::new(regex_tier).unwrap().tier(), Tier::Regex);
+    arms.push(ours(
+        "find-iter-set-32-regex-tier",
+        regex_tier,
+        sshd_head,
+        Op::FindIter,
+    ));
+    arms.push(theirs(
+        "find-iter-set-32-regex-tier-regex",
+        regex_tier,
+        sshd_head,
+        Op::FindIter,
+    ));
+    let mut two_byte = firewall_words(31);
+    two_byte.push("OK".to_owned());
+    let two_byte: &'static str = String::leak(two_byte.join("|"));
+    arms.push(ours(
+        "find-iter-set-32-2byte",
+        two_byte,
+        sshd_head,
+        Op::FindIter,
+    ));
+    arms.push(theirs(
+        "find-iter-set-32-2byte-regex",
+        two_byte,
+        sshd_head,
+        Op::FindIter,
+    ));
+    for n in [17, 32, 64] {
+        let pattern: &'static str = String::leak(firewall_words(n).join("|"));
+        arms.push(Arm::new(format!("build-set-{n}"), move || -> Iteration {
+            Box::new(move |_| StrMatcher::new(pattern).unwrap().pattern().len() as u64)
+        }));
     }
+}
+
+/// Every match of `pattern` built with ASCII case folding.
+fn ours_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let m = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| m.find_iter(hay).count() as u64)
+    })
+}
+
+/// The regex crate's every match, folding ASCII case only.
+fn theirs_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| re.find_iter(hay).count() as u64)
+    })
+}
+
+/// Every match of a `StrMatcherSet` of `words`, one pattern a word.
+fn ours_set(name: &str, words: Vec<String>, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let set = StrMatcherSet::new(&words).unwrap();
+        let hay = line();
+        Box::new(move |_| set.find_iter(hay).count() as u64)
+    })
 }
 
 const fn short() -> &'static [u8] {
