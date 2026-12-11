@@ -23,6 +23,7 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::{Offset, TimeZone};
 
+use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
 use super::{
     Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, year_for,
@@ -110,6 +111,8 @@ pub struct JavaPattern {
     /// The letters outside every section.
     base: Facts,
     split: Option<Split>,
+    /// The fixed layout the pattern reads as, where it is one.
+    kernel: Option<Kernel>,
 }
 
 /// A letter whose presence changes how another letter reads, such as `h`
@@ -126,6 +129,11 @@ impl JavaPattern {
     #[must_use]
     pub fn pattern(&self) -> &str {
         &self.pattern
+    }
+
+    #[cfg(test)]
+    pub(super) const fn kernel(&self) -> Option<Kernel> {
+        self.kernel
     }
 
     #[cfg(test)]
@@ -183,12 +191,14 @@ impl JavaPattern {
             .iter()
             .zip(&without)
             .any(|(op, other)| matches!(op, Op::Step(step) if step != other));
+        let split = differs.then_some(Split { letter, without });
         Ok(Self {
             pattern: pattern.to_owned(),
+            kernel: kernel_of(&ops, base, split.is_some()),
             ops,
             print: fullest,
             base,
-            split: differs.then_some(Split { letter, without }),
+            split,
         })
     }
 
@@ -212,6 +222,12 @@ impl JavaPattern {
 
     /// The fullest reading that takes the whole of `input`.
     pub(super) fn parse(&self, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
+        if let Some(answer) = self
+            .kernel
+            .and_then(|kernel| kernel.read(input, d).answer())
+        {
+            return answer;
+        }
         let start = Path::default();
         self.split.as_ref().map_or_else(
             || self.walk(input, d, 0, start, self.base),
@@ -293,6 +309,37 @@ impl JavaPattern {
             .ok_or_else(miss)?
             .finish(input, d, seen)
     }
+}
+
+/// The kernel for a pattern whose whole reading is a fixed layout: no sections, no split letter,
+/// a plain year and a clock that is kept.
+fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
+    if split
+        || !matches!(base.year(), Year::Plain | Year::Wide)
+        || !matches!(base.clock(), Clock::Kept)
+    {
+        return None;
+    }
+    let elems: Option<Vec<Elem>> = ops
+        .iter()
+        .map(|op| match op {
+            Op::Step(Step::Year) => Some(Elem::Year),
+            Op::Step(Step::Month) => Some(Elem::Month),
+            Op::Step(Step::Day) => Some(Elem::Day),
+            Op::Step(Step::Hour) => Some(Elem::Hour),
+            Op::Step(Step::Minute) => Some(Elem::Minute),
+            Op::Step(Step::Second) => Some(Elem::Second),
+            Op::Step(Step::Space) => Some(Elem::Space),
+            Op::Step(Step::Byte(b)) => Some(Elem::Lit(*b)),
+            Op::Step(Step::Fraction(digits)) => {
+                Some(Elem::Fraction(digits.map_or(Digits::Any, |n| {
+                    Digits::Exact(u8::try_from(n).unwrap_or(0))
+                })))
+            }
+            _ => None,
+        })
+        .collect();
+    Kernel::for_elems(&elems?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

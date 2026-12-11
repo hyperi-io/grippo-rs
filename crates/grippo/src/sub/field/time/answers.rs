@@ -25,7 +25,7 @@ use super::{
 use crate::sub::core::Value;
 
 #[path = "../../../../benches/common/time_samples.rs"]
-mod samples;
+pub(super) mod samples;
 
 /// Samples of each set that get byte mutations. The rest are read as they are.
 const MUTATED: usize = 3;
@@ -400,7 +400,7 @@ fn answer(read: Result<Stamp, TimeError>) -> String {
     }
 }
 
-const fn kind(e: &TimeError) -> &'static str {
+pub(super) const fn kind(e: &TimeError) -> &'static str {
     match e {
         TimeError::Shape(_) => "Shape",
         TimeError::NoYear => "NoYear",
@@ -497,6 +497,37 @@ fn typed_rows(d: &TimeDefaults, out: &mut String) {
     }
 }
 
+/// The rows an ISO reader answers `Range` where it answered `Shape`: its head holds the date to
+/// its range before it reads a tail it can't read, and these texts have both faults.
+const RANGE_AHEAD_OF_SHAPE: &[&str] = &["2026-02-30T12:00:99Z"];
+
+/// `was`, a held row, against `is`, the same row now. `kernels` lets the listed difference by.
+fn moved(was: &str, is: &str, kernels: bool) -> bool {
+    was != is
+        && !(kernels
+            && was.starts_with("iso_")
+            && was.ends_with("!Shape")
+            && is.ends_with("!Range")
+            && RANGE_AHEAD_OF_SHAPE
+                .iter()
+                .any(|text| was.contains(&format!("\t{text}\t"))))
+}
+
+/// The rows of `now` that differ from `held`, and a count that differs.
+fn changes(held: &str, now: &str, kernels: bool) -> Vec<String> {
+    let mut changed: Vec<String> = held
+        .lines()
+        .zip(now.lines())
+        .filter(|(was, is)| moved(was, is, kernels))
+        .take(20)
+        .map(|(was, is)| format!("was {was}\n is {is}"))
+        .collect();
+    if held.lines().count() != now.lines().count() {
+        changed.push("row count changed".to_owned());
+    }
+    changed
+}
+
 #[test]
 fn every_reader_keeps_its_answers() {
     let now = rows();
@@ -510,21 +541,18 @@ fn every_reader_keeps_its_answers() {
         );
     }
     let held = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let changed: Vec<String> = held
-        .lines()
-        .zip(now.lines())
-        .filter(|(was, is)| was != is)
-        .take(20)
-        .map(|(was, is)| format!("was {was}\n is {is}"))
-        .collect();
+    let changed = changes(&held, &now, true);
     assert!(
         changed.is_empty(),
         "answers changed:\n{}",
         changed.join("\n")
     );
-    assert_eq!(
-        held.lines().count(),
-        now.lines().count(),
-        "row count changed"
+    // The general readers alone, with no kernel, give the held answers as they are.
+    let general = super::kernel::probe::without_kernels(rows);
+    let changed = changes(&held, &general, false);
+    assert!(
+        changed.is_empty(),
+        "general answers changed:\n{}",
+        changed.join("\n")
     );
 }

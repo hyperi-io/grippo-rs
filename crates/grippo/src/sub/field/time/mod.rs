@@ -26,6 +26,7 @@ use jiff::tz::{Offset, TimeZone};
 use thiserror::Error;
 
 use crate::sub::field::field::{Scan, field};
+use kernel::Kernel;
 
 #[cfg(test)]
 mod answers;
@@ -34,6 +35,7 @@ mod chrono_format;
 mod dialect;
 mod iso;
 mod java;
+mod kernel;
 mod layout;
 mod render;
 pub use cache::FormatCache;
@@ -278,8 +280,12 @@ pub fn parse(
 ) -> Result<Stamp, TimeError> {
     match format {
         TimeFormat::Iso(profile) => iso::parse(input, defaults, *profile),
-        TimeFormat::HttpDate => httpdate(input, defaults),
-        TimeFormat::Syslog => syslog(input, defaults),
+        TimeFormat::HttpDate => Kernel::Clf26
+            .read(input, defaults)
+            .or_else(|| httpdate(input, defaults)),
+        TimeFormat::Syslog => Kernel::Syslog15
+            .read(input, defaults)
+            .or_else(|| syslog(input, defaults)),
         TimeFormat::Epoch(EpochUnit::FileTime) => Ok(Stamp::zoned(filetime(input)?, Offset::UTC)),
         TimeFormat::Epoch(EpochUnit::DotNetTicks) => dotnet_ticks(input, defaults),
         TimeFormat::Epoch(unit) => Ok(Stamp::zoned(epoch(input, *unit)?, Offset::UTC)),
@@ -288,12 +294,20 @@ pub fn parse(
         TimeFormat::Java(pattern) => pattern.parse(input, defaults),
         TimeFormat::Chrono(format) => format.parse(input, defaults),
         TimeFormat::Rfc2822 => {
-            let s = std::str::from_utf8(input)
-                .map_err(|_| TimeError::Shape("an RFC 2822 timestamp"))?;
-            let zoned = jiff::fmt::rfc2822::parse(s).map_err(TimeError::read)?;
-            Ok(Stamp::zoned(zoned.timestamp(), zoned.offset()))
+            if kernel::imf_zone_fits(input)
+                && let Some(answer) = Kernel::Rfc2822Fixed.read(input, defaults).answer()
+            {
+                return answer;
+            }
+            rfc2822(input)
         }
         TimeFormat::Strptime(fmt) => {
+            if let Some(answer) = fmt
+                .kernel()
+                .and_then(|kernel| kernel.read(input, defaults).answer())
+            {
+                return answer;
+            }
             let fmt = fmt.as_str();
             let mut tm =
                 jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?;
@@ -392,6 +406,13 @@ pub fn parse_any(
         }
     }
     Err(last)
+}
+
+/// RFC 2822 as jiff reads it, obsolete zone names and military letters included.
+fn rfc2822(input: &[u8]) -> Result<Stamp, TimeError> {
+    let s = std::str::from_utf8(input).map_err(|_| TimeError::Shape("an RFC 2822 timestamp"))?;
+    let zoned = jiff::fmt::rfc2822::parse(s).map_err(TimeError::read)?;
+    Ok(Stamp::zoned(zoned.timestamp(), zoned.offset()))
 }
 
 /// `input` is the whole of what the grok field `name` matches.
@@ -926,5 +947,7 @@ fn tai64n(h: &[u8]) -> Result<Timestamp, TimeError> {
     }
 }
 
+#[cfg(test)]
+mod kernel_tests;
 #[cfg(test)]
 mod tests;
