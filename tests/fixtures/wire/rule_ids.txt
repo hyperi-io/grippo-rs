@@ -220,6 +220,10 @@ yandex-access-token secret
 yandex-api-key secret
 yandex-aws-access-token secret
 zendesk-secret-key secret
+grippo-private-key-unterminated secret
+grippo-github-app-installation-token secret
+grippo-slack-rotated-access-token secret
+grippo-slack-refresh-token secret
 credit-card pii
 iban pii
 email pii

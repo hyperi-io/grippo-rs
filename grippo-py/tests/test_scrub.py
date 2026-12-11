@@ -334,7 +334,7 @@ def test_rules_are_kept_or_left_out_by_id() -> None:
 def test_known_rules_list_every_id_a_build_accepts() -> None:
     known = grippo.known_rules()
     secret = [rule for rule, layer in known if layer == "secret"]
-    assert len(secret) == 222
+    assert len(secret) == 226
     assert "github-pat" in secret
     assert ("email", "pii") in known
     assert ("credential-field", "field") in known
@@ -367,7 +367,7 @@ def test_a_scrubber_lists_the_rules_it_runs() -> None:
     rules = scrubber.rules()
     known = grippo.known_rules()
     assert all(row in known for row in rules)
-    assert len([rule for rule, layer in rules if layer == "secret"]) == 217
+    assert len([rule for rule, layer in rules if layer == "secret"]) == 221
     # What it doesn't run is what the build skipped and the regions it wasn't given.
     not_run = {rule for rule, _ in known} - {rule for rule, _ in rules}
     assert not_run == {name for name, _, _ in scrubber.skipped()} | set(REGIONAL)
@@ -435,7 +435,7 @@ def test_rules_are_compiled_once_and_policies_over_them_are_cheap() -> None:
     policy_time = (perf_counter() - start) / runs
     assert policy_time * 20 < compile_time, (compile_time, policy_time)
     assert len(rules) == len(rules.rules())
-    assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 217
+    assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 221
     compiled = dict(rules.rules())
     assert {name for name, _, _ in rules.skipped()} | set(REGIONAL) == {
         rule for rule, _ in grippo.known_rules() if rule not in compiled
