@@ -1073,6 +1073,18 @@ impl Scanner {
             }
             PackStep::Bad { at, reason } => self.spend(buf, at, reason),
             PackStep::More(at) => {
+                // `buf` is all one value, so the input ending in it past the cap is
+                // that value's oversize event, a header cut at `at` included.
+                if eof && buf.len() > self.max {
+                    self.seen = 0;
+                    self.pack.reset();
+                    return ScanStep::Oversize {
+                        consume: buf.len(),
+                        len: wide(buf.len()),
+                        cut: true,
+                        head: self.head_of(buf),
+                    };
+                }
                 if at > self.max {
                     return self.overflow(Skip::Pack, at, wide(at), false, buf);
                 }

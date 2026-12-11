@@ -1825,6 +1825,7 @@ mod msgpack {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one table, a case a frame")]
     fn a_msgpack_scanner_reports_each_frame_as_its_spec_says() {
         let (a, b, nil) = (entry("a"), entry("bb"), vec![0xc0]);
         assert_eq!((a.len(), b.len()), (18, 19));
@@ -1912,6 +1913,42 @@ mod msgpack {
                 conf(PACK, 2),
                 vec![0x93, 0x01, 0x01, 0xcd, 0x01],
                 vec![over_cut(5)],
+            ),
+            (
+                "the end of input inside a numeric header that crosses the cap",
+                conf(PACK, 1),
+                vec![0xcd, 0x00],
+                vec![over_cut(2)],
+            ),
+            (
+                "the end of input inside a length header that crosses the cap",
+                conf(PACK, 1),
+                vec![0xda, 0x00],
+                vec![over_cut(2)],
+            ),
+            (
+                "the end of input inside an extension header that crosses the cap",
+                conf(PACK, 1),
+                vec![0xc7, 0x05],
+                vec![over_cut(2)],
+            ),
+            (
+                "the end of input inside a header after items under the cap",
+                conf(PACK, 2),
+                vec![0x92, 0xcd, 0x01],
+                vec![over_cut(3)],
+            ),
+            (
+                "the end of input inside a header that fits the cap is a cut",
+                conf(PACK, 2),
+                vec![0xcd, 0x00],
+                vec![Ev::Cut(2)],
+            ),
+            (
+                "the head of a header cut over the cap",
+                conf_head(PACK, 1, 4),
+                vec![0xcd, 0x00],
+                vec![over_head(2, true, &[0xcd])],
             ),
             (
                 "a count of 2^32 - 1 items counts down and holds nothing",
