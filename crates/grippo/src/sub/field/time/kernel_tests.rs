@@ -1206,7 +1206,7 @@ proptest! {
         let off = Offset::from_seconds(off_seconds).unwrap();
         let got = instant(w, Zone::Text(off));
         prop_assert_eq!(got.map(|s| s.timestamp), instant_by_jiff(w, off));
-        prop_assert!(got.is_none_or(|s| s.offset == Some(off)));
+        prop_assert!(got.is_none_or(|s| s.stamp().offset == Some(off)));
     }
 
     /// The same over the years where jiff's range ends, whose instants sit at the edge of

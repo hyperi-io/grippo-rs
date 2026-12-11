@@ -1,13 +1,13 @@
 check	value	method	basis	wrong	counted	corpus	date	definition	note
-parser.cef	35	labelled	format	0	41	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
-parser.cri	85	labelled	format	0	17	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
+parser.cef	35	labelled	format	0	41	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
+parser.cri	85	labelled	format	0	17	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
 parser.gelf	5	judged	format	0	0	-	2026-12-11	-	any JSON object with `version`, `short_message` and a `host` string with something in it
-parser.kv	81	labelled	format	10411	10514	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 78, most wrong on `xml` lines
+parser.kv	81	labelled	format	10423	10526	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 78, most wrong on `xml` lines
 parser.leef	1	judged	format	0	0	-	2026-12-11	-	a line starting `LEEF:` with five `|`-ended header fields, and at version 2.0, attributes or a separator field after them
-parser.ndjson	32	labelled	format	0	104	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
-parser.syslog	37	labelled	format	2	1125	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 4, most wrong on `cef` lines
-parser.syslog_nopri	49	labelled	format	35	1182	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 24, most wrong on `cri` lines
-parser.xml	34	labelled	format	0	4010	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
+parser.ndjson	32	labelled	format	0	104	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
+parser.syslog	37	labelled	format	2	1125	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 4, most wrong on `cef` lines
+parser.syslog_nopri	49	labelled	format	35	1182	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 24, most wrong on `cri` lines
+parser.xml	34	labelled	format	0	4022	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
 parser.base64	100	judged	format	0	0	-	2026-12-11	-	decodes the base64 alphabet, so a match says nothing of what the bytes were, with padding optional or partial, but not a lone trailing symbol, or bits left over in the last symbol
 parser.base64url	100	judged	format	0	0	-	2026-12-11	-	decodes the URL-safe base64 alphabet
 parser.hex	100	judged	format	0	0	-	2026-12-11	-	decodes any even run of hex digits
@@ -21,8 +21,8 @@ parser.utf16le	100	judged	format	0	0	-	2026-12-11	-	takes any run of bytes, an o
 parser.utf16be	100	judged	format	0	0	-	2026-12-11	-	takes any run of bytes, an odd one included, up to a cap on the decoded output
 parser.charset:windows-1252	100	judged	format	0	0	-	2026-12-11	-	takes any bytes of the code page up to a cap on the decoded output
 parser.rsyslog	100	judged	format	0	0	-	2026-12-11	-	unescapes any text up to a cap on the decoded output
-auto.cef	35	labelled	format	0	41	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
-auto.cri	85	labelled	format	0	17	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
-auto.ndjson	32	labelled	format	0	104	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
-auto.syslog	37	labelled	format	2	1125	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 4, most wrong on `cef` lines
-auto.xml	34	labelled	format	0	4010	t1@c89fc732ecbb3d5c7c0425a1170f298aaef617b6af6fb3174c32eb230797085c	2026-12-11	-	point 0
+auto.cef	35	labelled	format	0	41	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
+auto.cri	85	labelled	format	0	17	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
+auto.ndjson	32	labelled	format	0	104	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
+auto.syslog	37	labelled	format	2	1125	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 4, most wrong on `cef` lines
+auto.xml	34	labelled	format	0	4022	t1@019a0775c3c2436e8f501bb1eeac4561584883f6b9f4b0b4fe734fa5f4f09d93	2026-12-11	-	point 0
