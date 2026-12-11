@@ -374,7 +374,8 @@ fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
 ///
 /// Committed files always are, local ones when the cache holds them. Each is
 /// read as the iterator reaches it, so only one is held at a time. Prints one
-/// line naming what the cache lacks.
+/// line naming what the cache lacks, and one for each file gone by the time it
+/// is read.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
@@ -399,9 +400,17 @@ pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File,
             missing.len()
         );
     }
-    tagged
-        .into_iter()
-        .filter_map(|(source, file)| load(source, file).map(|bytes| (source, file, bytes)))
+    let tag = tag.to_owned();
+    tagged.into_iter().filter_map(move |(source, file)| {
+        let Some(bytes) = load(source, file) else {
+            let name = format!("{}/{}", source.id, file.stored());
+            if !missing.contains(&name) {
+                println!("corpus {tag}: {name} went missing after the check, skipped");
+            }
+            return None;
+        };
+        Some((source, file, bytes))
+    })
 }
 
 /// The bytes of the file `path` of source `id`.
