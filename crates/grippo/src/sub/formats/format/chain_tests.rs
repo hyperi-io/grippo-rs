@@ -359,14 +359,17 @@ fn auto_picks_each_stock_parser_on_its_own_line() {
         let (o, steps) = traced(&top, line);
         assert_eq!(o.status, ParseStatus::Parsed, "{line}");
         assert_eq!(steps, [format!("0 record {parser} Parsed")], "{line}");
+        assert_eq!((o.format(), o.missed()), (Some(parser), false), "{line}");
 
         let framed = format!("<134>Oct 30 16:05:54 fw01 {line}");
         let (o, steps) = traced(&under, &framed);
         assert_eq!((o.status, o.layers), (ParseStatus::Parsed, 2), "{framed}");
         assert_eq!(steps[1], format!("1 body<0 {parser} Parsed"), "{framed}");
+        assert_eq!(o.format(), Some("syslog"), "{framed}");
     }
     let (o, steps) = traced(&top, "action=allow src=10.0.0.1");
     assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 0));
+    assert_eq!((o.format(), o.missed()), (None, true));
     assert_eq!(
         steps,
         ["0 record - Unparsed"],
@@ -447,6 +450,7 @@ fn a_message_no_parser_takes_falls_back_with_its_span() {
     ] {
         let (o, out) = run(&plan, line);
         assert_eq!((o.status, o.layers), (ParseStatus::Fallback, 1), "{line}");
+        assert!(!o.missed(), "{line}: syslog took the header");
         let rest = o.rest.unwrap();
         assert_eq!(&line[rest], message);
         assert_eq!(text(&out, "hostname"), "fw01");
@@ -550,6 +554,11 @@ fn the_fallback_is_raw_a_reject_or_one_parser_per_hop_or_per_plan() {
         let plan = config(reject.clone());
         let (o, out) = run(&plan, BSD_TEXT);
         assert_eq!((o.status, o.layers), (ParseStatus::Rejected, 0), "{reject}");
+        assert_eq!(
+            (o.format(), o.instance(&plan), o.missed()),
+            (None, None, false),
+            "{reject}"
+        );
         assert!(out.is_empty(), "a rejected record keeps nothing");
         assert_eq!(&BSD_TEXT[o.rest.unwrap()], "link up on port 3");
         let (o, _) = run(&plan, BSD_CEF);
