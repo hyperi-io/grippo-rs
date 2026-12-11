@@ -53,10 +53,12 @@ const ALB: &str = "^%{ALB_ACCESS_LOG}$";
 const KLOG: &str = "^%{KLOG}$";
 const NGINX: &str = "^%{NGINX_ERROR}$";
 const OPT: &str = "^%{WORD:a}(?: %{INT:n})? %{WORD:b}$";
+const QUOTED: &str =
+    r#"^\[%{WORD:id}(?<params>(?: [a-z]+="(?:\\.|[^"\\])*")*)\] %{GREEDYDATA:rest}$"#;
 const DATED: &str = "^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2}) (?<lvl>[A-Z]{4,5}) %{GREEDYDATA:msg}$";
 
 /// Each pattern beside the parser `grok!` built for it.
-fn compiled() -> [(&'static str, &'static Compiled); 10] {
+fn compiled() -> [(&'static str, &'static Compiled); 11] {
     [
         (NGINX, grippo_macros::grok!("^%{NGINX_ERROR}$")),
         (
@@ -95,6 +97,12 @@ fn compiled() -> [(&'static str, &'static Compiled); 10] {
             grippo_macros::grok!("^(?:%{INT:n}|%{WORD:w})-%{WORD:x}$"),
         ),
         (ALB, grippo_macros::grok!("^%{ALB_ACCESS_LOG}$")),
+        (
+            QUOTED,
+            grippo_macros::grok!(
+                r#"^\[%{WORD:id}(?<params>(?: [a-z]+="(?:\\.|[^"\\])*")*)\] %{GREEDYDATA:rest}$"#
+            ),
+        ),
     ]
 }
 
@@ -153,7 +161,7 @@ fn compiled_patterns_give_the_regex_fields() {
     ];
     let all = compiled();
     // These lines the code settles alone, with no regex.
-    for which in [0, 1, 2, 3, 8, 9] {
+    for which in [0, 1, 2, 3, 8, 9, 10] {
         assert_eq!(
             all[which].1.steps(HITS[which].as_bytes()),
             Steps::Matched,
@@ -364,11 +372,15 @@ fn pieces() -> Vec<&'static str> {
         "\n",
         "{",
         "\"",
+        "\\",
+        "\\\"",
+        "]",
+        "[a ",
     ]
 }
 
 /// A line each pattern matches, to edit.
-const HITS: [&str; 10] = [
+const HITS: [&str; 11] = [
     "2026/11/27 13:55:36 [error] 1234#0: *5 open() failed",
     "up 7 down",
     "I1103 11:57:31.739339   24395 google.cc:2341] Command line: ./some_prog",
@@ -387,6 +399,7 @@ const HITS: [&str; 10] = [
         "0 2018-07-02T22:22:48.364000Z \"forward\" \"-\" \"-\" \"10.0.0.1:80\" \"200\" \"-\" \"-\" ",
         "TID_1234abcd5678ef90 \"-\" \"-\" \"-\""
     ),
+    r#"[a key="say \"hi\" \] C:\\" x="1"] rest"#,
 ];
 
 /// `line` with each edit applied: a piece put in, or a char taken out, at a
@@ -417,7 +430,7 @@ proptest! {
 
     #[test]
     fn edited_hits_agree_with_the_regex(
-        which in 0..10usize,
+        which in 0..11usize,
         edits in prop::collection::vec((0.0..1.0f64, 0..64usize, any::<bool>()), 0..3),
     ) {
         let (pattern, parser) = compiled()[which];
@@ -427,7 +440,7 @@ proptest! {
 
     #[test]
     fn compiled_code_agrees_with_the_regex(
-        which in 0..10usize,
+        which in 0..11usize,
         body in prop::collection::vec(prop::sample::select(pieces()), 0..12),
     ) {
         let (pattern, parser) = compiled()[which];

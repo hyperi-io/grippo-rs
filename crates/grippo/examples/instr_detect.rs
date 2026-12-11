@@ -24,17 +24,27 @@
 //! - `<format>-auto` and `<format>-named`: the lines of that format's corpus
 //!   files that its named chain parses, through `auto` and through the named
 //!   chain. The gap is what detection costs on a hit.
+//! - `json-miss-gelf`: plain JSON lines GELF doesn't claim, through `auto` over
+//!   the formats a log loader lists, GELF among them and plain NDJSON not.
+//!   Each ends `Fallback` with nothing written.
+//! - `json-miss-dialects`: the same lines, with `hec` and `beats` listed too.
+//!   The gap to `json-miss-gelf` is what a plan pays to have them.
+//! - `hec-auto`, `hec-named`, `beats-auto` and `beats-named`: as the
+//!   `<format>` arms, with `auto` listing the dialects.
 //!
-//! The CEF lines also run without a chain, so the parser's own cost shows
-//! against the loop a developer writes:
+//! The CEF and LEEF lines also run without a chain, so a parser's own cost
+//! shows against the loop a developer writes:
 //!
-//! - `cef-parser`: `Cef::parse` on each line, into a sink that sums value bytes.
-//! - `cef-split`: the header split on `|` and the extension split on the space
-//!   before each `key=`, each value unescaped, into the same sink. Before any
-//!   arm runs it is held to `cef-parser`'s names and values on every line.
+//! - `<format>-parser`: the format's parser on each line, into a sink that sums
+//!   value bytes.
+//! - `<format>-split`: for CEF, the header split on `|` and the extension split
+//!   on the space before each `key=`, each value unescaped. For LEEF, the header
+//!   split on `|`, the attributes split on the separator and each at its first
+//!   `=`. Both go into the same sink. Before any arm runs the split is held to
+//!   the parser's names and values on every line.
 //!
 //! Run `instr_detect miss 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_detect --features format-syslog,format-cef,format-leef,format-ndjson,format-gelf,format-xml`.
+//! `scripts/bench_optimised.py --instructions instr_detect --features format-syslog,format-cef,format-leef,format-ndjson,format-gelf,format-hec,format-beats,format-xml`.
 
 #![allow(
     clippy::unwrap_used,
@@ -52,7 +62,8 @@ use std::process::ExitCode;
 
 use count::{Collect, Count};
 use grippo::format;
-use grippo::format::cef::{Cef, HEADER};
+use grippo::format::cef::{self, Cef};
+use grippo::format::leef::{self, Leef};
 use grippo::parse::{FieldSink, Fields, Hint, ParseConfig, ParsePlan, ParseStatus, Parser};
 use grippo::path::key_part;
 use instr::{Arm, Iteration};
@@ -71,6 +82,17 @@ const CANDIDATES: [(&str, &[&str]); 6] = [
 /// The corpus tags read for misses.
 const MISS_TAGS: [&str; 3] = ["text", "mixed", "syslog"];
 
+/// The formats a log loader lists for `auto`: the machine formats and GELF,
+/// with no plain NDJSON.
+const LOADER: [&str; 5] = ["syslog", "cef", "leef", "gelf", "xml"];
+
+/// The JSON dialects a plan lists for `auto` to take, and the corpus tags
+/// their hits come from.
+const DIALECTS: [(&str, &[&str]); 2] = [("hec", &["hec"]), ("beats", &["beats"])];
+
+/// The corpus sources whose JSON lines are HEC or beats events.
+const DIALECT_SOURCES: [&str; 3] = ["lab-hec", "lab-beats", "otel-hec-events"];
+
 fn compile(config: &ParseConfig) -> ParsePlan {
     ParsePlan::compile(config, &format::Formats::stock()).unwrap()
 }
@@ -84,6 +106,24 @@ fn syslog(detect_bodies: bool) -> ParsePlan {
 fn auto() -> ParsePlan {
     let mut config = ParseConfig::from_chain("auto").unwrap();
     config.candidates = Some(CANDIDATES.iter().map(|(f, _)| (*f).to_owned()).collect());
+    compile(&config)
+}
+
+fn loader() -> ParsePlan {
+    let mut config = ParseConfig::from_chain("auto").unwrap();
+    config.candidates = Some(LOADER.iter().map(|f| (*f).to_owned()).collect());
+    compile(&config)
+}
+
+/// `auto` over `names` and the JSON dialects.
+fn listing_dialects(names: impl Iterator<Item = &'static str>) -> ParsePlan {
+    let mut config = ParseConfig::from_chain("auto").unwrap();
+    config.candidates = Some(
+        names
+            .chain(DIALECTS.iter().map(|(f, _)| *f))
+            .map(str::to_owned)
+            .collect(),
+    );
     compile(&config)
 }
 
@@ -122,6 +162,25 @@ fn misses() -> Vec<Vec<u8>> {
     })
 }
 
+/// The corpus `json` and `ndjson` lines outside the HEC and beats sources that
+/// no format of [`LOADER`] takes.
+fn json_misses() -> Vec<Vec<u8>> {
+    let plan = loader();
+    let mut out = Vec::new();
+    for tag in ["json", "ndjson"] {
+        corpus::for_each_record(tag, |r| {
+            if DIALECT_SOURCES.contains(&r.source) {
+                return;
+            }
+            let outcome = plan.parse(r.bytes, &mut Fields::new());
+            if outcome.status == ParseStatus::Fallback && outcome.layers() == 0 {
+                out.push(r.bytes.to_vec());
+            }
+        });
+    }
+    out
+}
+
 /// The lines of `tags` that the chain `format` parses. The corpus LEEF lines
 /// open with a syslog header that has no `<PRI>`, so each is read from `LEEF:`.
 fn hits(format: &str, tags: &[&str]) -> Vec<Vec<u8>> {
@@ -149,6 +208,7 @@ fn arm(
     Arm::new(name.clone(), move || {
         let recs = recs();
         assert!(!recs.is_empty(), "{name}: the corpus has no line for it");
+        eprintln!("{name} reads {} records", recs.len());
         let plan = plan();
         let mut scratch = plan.scratch();
         let iteration: Iteration = Box::new(move |i: usize| {
@@ -190,19 +250,17 @@ const fn key_byte(b: u8) -> bool {
 /// The fields of the CEF `line` as a developer splits it: the header on
 /// unescaped `|`, then each `key=` that starts the extension or follows a
 /// space opens a value that runs to the space before the next key.
-fn split_cef(line: &[u8], mut field: impl FnMut(&str, Cow<'_, [u8]>)) {
+fn split_cef(line: &[u8], out: &mut dyn FieldSink<'_>) {
     let line = line.trim_ascii_end();
     let mut at = 4;
-    for name in HEADER {
+    for name in cef::HEADER {
         let mut end = at;
         while end < line.len() && line[end] != b'|' {
             end += if line[end] == b'\\' { 2 } else { 1 };
         }
         let end = end.min(line.len());
-        field(
-            name,
-            undo(&line[at..end], |b| matches!(b, b'|' | b'\\').then_some(b)),
-        );
+        let value = undo(&line[at..end], |b| matches!(b, b'|' | b'\\').then_some(b));
+        out.field_copy(name, &value, Hint::Text);
         at = end + 1;
     }
     let ext = &line[at.min(line.len())..];
@@ -218,7 +276,7 @@ fn split_cef(line: &[u8], mut field: impl FnMut(&str, Cow<'_, [u8]>)) {
             b'r' => Some(b'\r'),
             _ => None,
         });
-        field(&key_part(Cow::Borrowed(name)), unescaped);
+        out.field_copy(&key_part(Cow::Borrowed(name)), &unescaped, Hint::Text);
     };
     let mut open: Option<(usize, usize)> = None;
     let mut i = 0;
@@ -246,51 +304,104 @@ fn split_cef(line: &[u8], mut field: impl FnMut(&str, Cow<'_, [u8]>)) {
     }
 }
 
-/// The lines both CEF arms read: those the named chain parses.
-fn cef_lines() -> Vec<Vec<u8>> {
-    let lines = hits("cef", &["cef"]);
-    assert!(!lines.is_empty(), "cef: the corpus has no line for it");
-    lines
-}
-
-/// Holds [`split_cef`] to `Cef::parse`'s names and values on every line.
-fn same_cef_fields(lines: &[Vec<u8>]) {
-    let cef = Cef::new();
-    for line in lines {
-        let mut ours = Collect::default();
-        cef.parse(line, &mut ours).unwrap();
-        let mut split = Vec::new();
-        split_cef(line, |name, value| {
-            split.push((name.to_owned(), value.into_owned(), Hint::Text));
-        });
-        assert_eq!(ours.0, split, "{}", String::from_utf8_lossy(line));
+/// The fields of the LEEF `line` as a developer splits it: the header on
+/// unescaped `|`, a 2.0 header's separator field read as a character or a code
+/// point, then the attributes split on that separator, each at its first `=`.
+fn split_leef(line: &[u8], out: &mut dyn FieldSink<'_>) {
+    let mut ends = [0; 6];
+    let (mut n, mut i, mut want) = (0, 5, 5);
+    while n < want && i < line.len() {
+        match line[i] {
+            b'\\' => i += 2,
+            b'|' => {
+                ends[n] = i;
+                n += 1;
+                i += 1;
+                if n == 5 && line[5..ends[0]].starts_with(b"2") {
+                    want = 6;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    let mut start = 5;
+    for (name, &end) in leef::HEADER.iter().zip(&ends) {
+        out.field_copy(name, &line[start..end], Hint::Text);
+        start = end + 1;
+    }
+    let (mut sep, mut from) = ('\t', ends[4] + 1);
+    if line[5..ends[0]].starts_with(b"2") {
+        let field = &line[from..ends[5]];
+        if !field.contains(&b'=') {
+            let text = std::str::from_utf8(field).unwrap();
+            let code = text
+                .strip_prefix("0x")
+                .or_else(|| text.strip_prefix('x'))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok());
+            sep = code
+                .and_then(char::from_u32)
+                .or_else(|| text.chars().next())
+                .unwrap_or('\t');
+            from = ends[5] + 1;
+        }
+    }
+    let end = line
+        .iter()
+        .rposition(|&b| !matches!(b, b'\n' | b'\r'))
+        .map_or(0, |p| p + 1);
+    let attrs = std::str::from_utf8(&line[from.min(end)..end]).unwrap();
+    for pair in attrs.split(sep) {
+        if let Some((key, value)) = pair.split_once('=')
+            && !key.is_empty()
+        {
+            out.field_copy(&key_part(Cow::Borrowed(key)), value.as_bytes(), Hint::Text);
+        }
     }
 }
 
-/// `Cef::parse` over [`cef_lines`], a line an iteration.
-fn cef_parser() -> Arm {
-    Arm::new("cef-parser", || {
-        let (lines, cef) = (cef_lines(), Cef::new());
+/// A hand split: a line's fields written to a sink.
+type Split = fn(&[u8], &mut dyn FieldSink<'_>);
+
+/// The lines the parser and split arms of `format` read: those its named chain
+/// parses.
+fn lines_of(format: &str) -> Vec<Vec<u8>> {
+    let tags = CANDIDATES.iter().find(|(f, _)| *f == format).unwrap().1;
+    let lines = hits(format, tags);
+    assert!(!lines.is_empty(), "{format}: the corpus has no line for it");
+    lines
+}
+
+/// Holds `split` to `parser`'s names and values on every line.
+fn same_fields(parser: &impl Parser, split: Split, lines: &[Vec<u8>]) {
+    for line in lines {
+        let (mut ours, mut theirs) = (Collect::default(), Collect::default());
+        parser.parse(line, &mut ours).unwrap();
+        split(line, &mut theirs);
+        assert_eq!(ours.0, theirs.0, "{}", String::from_utf8_lossy(line));
+    }
+}
+
+/// `format`'s parser over its lines, a line an iteration.
+fn parser_arm<P: Parser + 'static>(format: &'static str, parser: fn() -> P) -> Arm {
+    Arm::new(format!("{format}-parser"), move || {
+        let (lines, parser) = (lines_of(format), parser());
         let iteration: Iteration = Box::new(move |i: usize| {
             let mut sink = Count::default();
-            cef.parse(&lines[i % lines.len()], &mut sink).unwrap();
+            parser.parse(&lines[i % lines.len()], &mut sink).unwrap();
             sink.0
         });
         iteration
     })
 }
 
-/// [`split_cef`] over [`cef_lines`], a line an iteration.
-fn cef_split() -> Arm {
-    Arm::new("cef-split", || {
-        let lines = cef_lines();
-        same_cef_fields(&lines);
+/// `split` over `format`'s lines, a line an iteration.
+fn split_arm<P: Parser + 'static>(format: &'static str, parser: fn() -> P, split: Split) -> Arm {
+    Arm::new(format!("{format}-split"), move || {
+        let lines = lines_of(format);
+        same_fields(&parser(), split, &lines);
         let iteration: Iteration = Box::new(move |i: usize| {
             let mut sink = Count::default();
-            let out: &mut dyn FieldSink<'_> = &mut sink;
-            split_cef(&lines[i % lines.len()], |name, value| {
-                out.field_copy(name, &value, Hint::Text);
-            });
+            split(&lines[i % lines.len()], &mut sink);
             sink.0
         });
         iteration
@@ -302,7 +413,25 @@ fn main() -> ExitCode {
         arm("off".to_owned(), || syslog(false), plain_syslog),
         arm("on".to_owned(), || syslog(true), plain_syslog),
         arm("miss".to_owned(), auto, misses),
+        arm("json-miss-gelf".to_owned(), loader, json_misses),
+        arm(
+            "json-miss-dialects".to_owned(),
+            || listing_dialects(LOADER.into_iter()),
+            json_misses,
+        ),
     ];
+    for (format, tags) in DIALECTS {
+        arms.push(arm(
+            format!("{format}-auto"),
+            || listing_dialects(CANDIDATES.into_iter().map(|(f, _)| f)),
+            move || hits(format, tags),
+        ));
+        arms.push(arm(
+            format!("{format}-named"),
+            move || named(format),
+            move || hits(format, tags),
+        ));
+    }
     for (format, tags) in CANDIDATES {
         if hits(format, tags).is_empty() {
             eprintln!("instr_detect: the corpus has no {format} line, so no {format} arms");
@@ -316,9 +445,16 @@ fn main() -> ExitCode {
             move || named(format),
             move || hits(format, tags),
         ));
-        if format == "cef" {
-            arms.push(cef_parser());
-            arms.push(cef_split());
+        match format {
+            "cef" => {
+                arms.push(parser_arm("cef", Cef::new));
+                arms.push(split_arm("cef", Cef::new, split_cef));
+            }
+            "leef" => {
+                arms.push(parser_arm("leef", Leef::new));
+                arms.push(split_arm("leef", Leef::new, split_leef));
+            }
+            _ => {}
         }
     }
     instr::run("instr_detect", &arms)

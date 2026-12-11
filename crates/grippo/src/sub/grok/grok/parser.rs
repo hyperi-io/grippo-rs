@@ -1634,7 +1634,7 @@ impl Grok {
 
     /// The regex's answer, the one the native steps are held to.
     #[cfg(test)]
-    pub(super) fn parse_regex<'a>(
+    pub(in crate::sub::grok) fn parse_regex<'a>(
         &self,
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,

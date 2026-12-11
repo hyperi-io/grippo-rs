@@ -28,7 +28,7 @@ use std::sync::Arc;
 use memchr::memmem::{self, Finder};
 use serde::{Deserialize, Serialize};
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::{KeyRun, key_part};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldBuffers, FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, quoted_span,
@@ -1037,6 +1037,7 @@ impl Kv {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
+        let keys = KeyRun::new(input);
         let mut i = 0;
         let mut any = false;
         while i < input.len() {
@@ -1055,7 +1056,7 @@ impl Kv {
             if n == 0 {
                 if self.standalone
                     && i > start
-                    && let Ok(name) = std::str::from_utf8(&input[start..i])
+                    && let Some(name) = keys.key(start..i)
                 {
                     out.field(
                         &key_part(Cow::Borrowed(name)),
@@ -1065,7 +1066,7 @@ impl Kv {
                 }
                 continue;
             }
-            let key = &input[start..i];
+            let key = start..i;
             i += n;
             let value = if let Some(&quote) = input.get(i).filter(|&&b| self.is_quote(b)) {
                 let open = i;
@@ -1101,7 +1102,7 @@ impl Kv {
                 }
                 FieldValue::borrowed(&input[v0..i], Hint::Text)
             };
-            if let Ok(name) = std::str::from_utf8(key)
+            if let Some(name) = keys.key(key)
                 && !name.is_empty()
             {
                 out.field(&key_part(Cow::Borrowed(name)), value);
@@ -1124,6 +1125,7 @@ impl Kv {
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
         let mut search = Searches::new(p, input);
+        let keys = KeyRun::new(input);
         let len = input.len();
         let mut i = 0;
         let mut any = false;
@@ -1151,7 +1153,7 @@ impl Kv {
             let separator = separator.filter(|s| s.start < ends);
             let Some(separator) = separator else {
                 if self.standalone
-                    && let Ok(name) = std::str::from_utf8(&input[start..ends])
+                    && let Some(name) = keys.key(start..ends)
                     && !name.is_empty()
                 {
                     out.field(
@@ -1163,7 +1165,7 @@ impl Kv {
                 i = ends;
                 continue;
             };
-            let key = &input[start..separator.start];
+            let key = start..separator.start;
             i = separator.end;
             let value = if let Some(&quote) = input.get(i).filter(|&&b| self.is_quote(b)) {
                 let (value, end) = quoted_value(input, i, quote)?;
@@ -1175,7 +1177,7 @@ impl Kv {
                 i = end;
                 value
             };
-            if let Ok(name) = std::str::from_utf8(key)
+            if let Some(name) = keys.key(key)
                 && !name.is_empty()
             {
                 out.field(&key_part(Cow::Borrowed(name)), value);
@@ -1754,6 +1756,38 @@ fn quote_end(input: &[u8], mut i: usize, quote: u8) -> (usize, bool) {
     }
 }
 
+/// What `p` makes of `line`: its outcome and the fields written, as key text and
+/// value bytes.
+#[cfg(test)]
+fn read_bytes(p: &Kv, line: &[u8]) -> (String, Vec<(String, Vec<u8>)>) {
+    let mut out = crate::sub::parser::parse::Fields::new();
+    let outcome = p.parse(line, &mut out);
+    let fields = out.iter().map(|(n, v)| (n.to_owned(), v.bytes.to_vec()));
+    (format!("{outcome:?}"), fields.collect())
+}
+
+/// A pair ahead of `line` whose key isn't UTF-8 writes nothing and leaves the rest as it
+/// was. A pair with a non-ASCII key is written, and so is one whose value isn't UTF-8.
+#[cfg(test)]
+fn assert_keys_read_beside_broken_utf8(p: &Kv, line: &[u8]) {
+    let shown = String::from_utf8_lossy(line);
+    let (outcome, fields) = read_bytes(p, line);
+    if outcome.starts_with("Err") {
+        return;
+    }
+    let ahead = |pair: &[u8]| read_bytes(p, &[pair, b" ", line].concat());
+    assert_eq!(ahead(b"\xff=0"), (outcome, fields.clone()), "{shown}");
+    for (pair, key, value) in [
+        (&b"\xc3\xa9=0"[..], "\u{e9}", &b"0"[..]),
+        (b"k=\xff", "k", b"\xff"),
+    ] {
+        let (outcome, got) = ahead(pair);
+        let mut want = vec![(key.to_owned(), value.to_vec())];
+        want.extend(fields.iter().cloned());
+        assert_eq!((outcome.as_str(), got), ("Ok(Done)", want), "{shown}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -1779,6 +1813,15 @@ mod tests {
     /// A line a Windows PowerShell `Set-Content` wrote, split at `\n`: the
     /// third line of the lab VMs' `ps_setcontent_default.txt`.
     const POWERSHELL_LINE: &[u8] = b"user=svc_backup host=WS01.example.com result=ok\r";
+
+    #[test]
+    fn corpus_keys_read_beside_broken_utf8() {
+        let kv = Kv::default();
+        let lines = grippo_testkit::corpus::for_each_record("logfmt", |r| {
+            assert_keys_read_beside_broken_utf8(&kv, r.bytes);
+        });
+        assert!(lines > 0);
+    }
 
     #[test]
     fn trim_cr_reads_a_split_windows_line_as_its_lf_twin() {
@@ -3246,7 +3289,7 @@ mod patterns {
     use crate::sub::strmatch::strmatch::StrMatcher;
     use grippo_testkit::corpus::{file_bytes, lines};
 
-    use super::{Kv, KvConfig, KvConfigError, KvReading};
+    use super::{Kv, KvConfig, KvConfigError, KvReading, assert_keys_read_beside_broken_utf8};
 
     fn kv(pair: &str) -> Kv {
         Kv::new(&KvConfig {
@@ -3336,6 +3379,18 @@ mod patterns {
             ..KvConfig::default()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn real_mail_log_keys_read_beside_broken_utf8() {
+        let p = kv(" ");
+        let file = file_bytes("own-syslog", "file/postfix.log");
+        let mut read_lines = 0;
+        for (_, line) in lines(&file) {
+            assert_keys_read_beside_broken_utf8(&p, line);
+            read_lines += 1;
+        }
+        assert!(read_lines > 20, "{read_lines} lines");
     }
 
     fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
