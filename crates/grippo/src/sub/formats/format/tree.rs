@@ -14,33 +14,20 @@
 //! and the name bytes a record writes. A document that fails anywhere leaves
 //! the sink as it was.
 
-use std::borrow::Cow;
-
 use super::NameBudget;
-use crate::sub::core::path::key_part;
 use crate::sub::parser::parse::{FieldSink, FieldValue, ParseError, SinkMark};
 
 /// Containers a document may nest, the root counted as the first.
 pub const MAX_DEPTH: usize = 64;
 
-/// One open container.
-#[derive(Debug)]
-enum Open {
-    /// A map, the key its next value goes under once that key is read, and
-    /// the bytes of the prefix it pushed, if it pushed one.
-    Map {
-        key: Option<String>,
-        pushed: Option<usize>,
-    },
-    /// A list, whose elements go under `key`, or under no name at the root.
-    List { key: Option<String> },
-}
-
-/// A document's walk into a sink.
+/// A document's walk into a sink. Each value call takes the name part its
+/// value goes under, from `path::key_part`, or `None` for an element of a
+/// list at the root, which writes no field.
 pub struct Tree<'s, 'a> {
     out: &'s mut dyn FieldSink<'a>,
     mark: SinkMark,
-    open: Vec<Open>,
+    /// Containers open, the root counted.
+    depth: usize,
     /// Bytes of the prefixes this walk has pushed.
     prefix: usize,
     names: NameBudget,
@@ -53,55 +40,35 @@ impl<'s, 'a> Tree<'s, 'a> {
         Self {
             out,
             mark,
-            open: Vec::new(),
+            depth: 0,
             prefix: 0,
             names: NameBudget::new(len),
         }
     }
 
-    /// The next value's key, in the map that is open.
-    pub fn key(&mut self, key: Cow<'_, str>) {
-        if let Some(Open::Map { key: slot, .. }) = self.open.last_mut() {
-            *slot = Some(key_part(key).into_owned());
-        }
-    }
-
-    /// The name part the next value goes under, taken from its map.
-    fn take_name(&mut self) -> Option<String> {
-        match self.open.last_mut() {
-            Some(Open::Map { key, .. }) => key.take(),
-            Some(Open::List { key }) => key.clone(),
-            None => None,
-        }
-    }
-
-    /// The name of the next value, charged to the name budget. `None` when it
-    /// has none, such as an element of a list at the root.
-    fn named(&mut self) -> Result<Option<String>, ParseError> {
-        let Some(name) = self.take_name() else {
-            return Ok(None);
-        };
-        if !self.names.charge(self.prefix + name.len()) {
-            return Err(ParseError::Limit {
+    /// `name`, charged to the name budget with the prefix it sits under.
+    const fn charged<'n>(&mut self, name: Option<&'n str>) -> Result<Option<&'n str>, ParseError> {
+        match name {
+            Some(name) if !self.names.charge(self.prefix + name.len()) => Err(ParseError::Limit {
                 what: "field names longer in total than the document allows",
-            });
+            }),
+            _ => Ok(name),
         }
-        Ok(Some(name))
     }
 
-    /// Write `value` as the next value.
+    /// Write `value` under `name`.
     ///
     /// # Errors
     ///
     /// [`ParseError::Limit`] past the name budget.
-    pub fn scalar(&mut self, value: FieldValue<'a>) -> Result<(), ParseError> {
-        if let Some(name) = self.named()? {
-            self.out.field(&name, value);
+    pub fn scalar(&mut self, name: Option<&str>, value: FieldValue<'a>) -> Result<(), ParseError> {
+        if let Some(name) = self.charged(name)? {
+            self.out.field(name, value);
         }
         Ok(())
     }
 
-    /// Write `number` as the next value, held as a number.
+    /// Write `number` under `name`, held as a number.
     ///
     /// # Errors
     ///
@@ -112,14 +79,18 @@ impl<'s, 'a> Tree<'s, 'a> {
         feature = "format-toml",
         feature = "format-protobuf"
     ))]
-    pub fn number(&mut self, number: crate::sub::core::number::Number) -> Result<(), ParseError> {
-        if let Some(name) = self.named()? {
-            self.out.number(&name, number);
+    pub fn number(
+        &mut self,
+        name: Option<&str>,
+        number: crate::sub::core::number::Number,
+    ) -> Result<(), ParseError> {
+        if let Some(name) = self.charged(name)? {
+            self.out.number(name, number);
         }
         Ok(())
     }
 
-    /// Write `bytes` as the next value, which the sink copies if it keeps it.
+    /// Write `bytes` under `name`, which the sink copies if it keeps it.
     ///
     /// # Errors
     ///
@@ -127,88 +98,77 @@ impl<'s, 'a> Tree<'s, 'a> {
     #[cfg(any(feature = "format-toml", feature = "format-protobuf"))]
     pub fn copy(
         &mut self,
+        name: Option<&str>,
         bytes: &[u8],
         hint: crate::sub::parser::parse::Hint,
     ) -> Result<(), ParseError> {
-        if let Some(name) = self.named()? {
-            self.out.field_copy(&name, bytes, hint);
+        if let Some(name) = self.charged(name)? {
+            self.out.field_copy(name, bytes, hint);
         }
         Ok(())
     }
 
-    /// Skip the next value, such as a null.
-    #[cfg(any(feature = "format-yaml", feature = "format-msgpack"))]
-    pub fn skip(&mut self) {
-        self.take_name();
-    }
-
-    const fn deeper(&self) -> Result<(), ParseError> {
-        if self.open.len() >= MAX_DEPTH {
+    /// Run `body` one container deeper.
+    fn deeper(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<(), ParseError>,
+    ) -> Result<(), ParseError> {
+        if self.depth >= MAX_DEPTH {
             return Err(ParseError::Limit {
                 what: "a document nested deeper than 64 levels",
             });
         }
-        Ok(())
+        self.depth += 1;
+        let result = body(self);
+        self.depth -= 1;
+        result
     }
 
-    /// Open a map as the next value.
+    /// Run `body` for a map under `name`: its entries' names join `name` with
+    /// `.`. Every prefix it pushes is popped whatever `body` returns.
     ///
     /// # Errors
     ///
-    /// [`ParseError::Limit`] past [`MAX_DEPTH`].
-    pub fn open_map(&mut self) -> Result<(), ParseError> {
-        self.deeper()?;
-        let pushed = self.take_name().map(|name| {
-            self.out.push_prefix(&name);
-            self.out.push_prefix(".");
-            self.prefix += name.len() + 1;
-            name.len() + 1
-        });
-        self.open.push(Open::Map { key: None, pushed });
-        Ok(())
+    /// [`ParseError::Limit`] past [`MAX_DEPTH`], or `body`'s error.
+    pub fn map(
+        &mut self,
+        name: Option<&str>,
+        body: impl FnOnce(&mut Self) -> Result<(), ParseError>,
+    ) -> Result<(), ParseError> {
+        self.deeper(|tree| {
+            let Some(name) = name else {
+                return body(tree);
+            };
+            tree.out.push_prefix(name);
+            tree.out.push_prefix(".");
+            tree.prefix += name.len() + 1;
+            let result = body(tree);
+            tree.out.pop_prefix();
+            tree.out.pop_prefix();
+            tree.prefix -= name.len() + 1;
+            result
+        })
     }
 
-    /// Open a list as the next value. At the root its elements have no name
-    /// and write nothing.
+    /// Run `body` for a list, which writes each element under the list's own
+    /// name.
     ///
     /// # Errors
     ///
-    /// [`ParseError::Limit`] past [`MAX_DEPTH`].
-    pub fn open_list(&mut self) -> Result<(), ParseError> {
-        self.deeper()?;
-        let key = self.take_name();
-        self.open.push(Open::List { key });
-        Ok(())
+    /// [`ParseError::Limit`] past [`MAX_DEPTH`], or `body`'s error.
+    pub fn list(
+        &mut self,
+        body: impl FnOnce(&mut Self) -> Result<(), ParseError>,
+    ) -> Result<(), ParseError> {
+        self.deeper(body)
     }
 
-    /// Close the container opened last.
-    pub fn close(&mut self) {
-        if let Some(Open::Map {
-            pushed: Some(len), ..
-        }) = self.open.pop()
-        {
-            self.out.pop_prefix();
-            self.out.pop_prefix();
-            self.prefix -= len;
-        }
-    }
-
-    /// The walk's outcome: on an error every prefix it pushed is popped and
-    /// the sink rolled back.
+    /// The walk's outcome: on an error the sink is rolled back.
     ///
     /// # Errors
     ///
     /// `result`'s error.
-    pub fn finish(mut self, result: Result<(), ParseError>) -> Result<(), ParseError> {
-        while let Some(open) = self.open.pop() {
-            if let Open::Map {
-                pushed: Some(_), ..
-            } = open
-            {
-                self.out.pop_prefix();
-                self.out.pop_prefix();
-            }
-        }
+    pub fn finish(self, result: Result<(), ParseError>) -> Result<(), ParseError> {
         if result.is_err() {
             self.out.rollback(self.mark);
         }

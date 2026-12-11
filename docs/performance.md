@@ -804,13 +804,15 @@ Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --ins
 | | | csv crate 570,756 (159,041) | 0.12x |
 | HTTP, 3 corpus header blocks, no body | 16,291 (6,273) | httparse 14,768 (5,992) | +10.3% |
 | INI, 4 corpus files | 1,312,736 (574,176) | configparser 1,318,653 (571,162) | -0.4% |
-| TOML, 266 toml-test valid files | 4,504,330 (2,971,735) | toml 4,163,021 (2,843,310) | +8.2% |
-| MessagePack, 162 maps | 4,612,228 (2,434,037) | rmpv 3,942,291 (1,993,329) | +17.0% |
-| OTLP protobuf, 226 `LogRecord`s from 178 files | 20,514,719 (11,263,158) | prost-reflect 17,443,233 (9,863,356) | +17.6% |
+| TOML, 266 toml-test valid files | 4,137,805 (2,777,053) | toml 4,126,184 (2,689,387) | +0.3% |
+| MessagePack, 162 maps | 3,771,814 (2,135,229) | rmpv 3,939,914 (2,062,664) | -4.3% |
+| OTLP protobuf, 226 `LogRecord`s from 178 files | 17,357,260 (9,902,710) | prost-reflect 17,479,065 (9,610,093) | -0.7% |
 
 INI costs what configparser costs. The protobuf row reads the OpenTelemetry logs example and the 177 OTLP log files the OpenTelemetry Collector Contrib tests expect as output.
 
-Five rows are losses on the books. W3C runs 8.4x under the csv crate but 1.7x over the split, because it splits each line twice (once to count its columns) and scans each field name for characters to quote on every line, where the split quotes them once at `#Fields`. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case. TOML, MessagePack and protobuf write through the tree walker, which allocates a string for every key. In a run of the `decode` arm beside the other two, prost-reflect's decode alone takes 13,011,251 of prost-reflect's 17,451,053, so grippo's walk costs 7,440,841 to prost-reflect's 4,439,802.
+Two rows are losses on the books. W3C runs 8.4x under the csv crate but 1.7x over the split, because it splits each line twice (once to count its columns) and scans each field name for characters to quote on every line, where the split quotes them once at `#Fields`. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case.
+
+TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put TOML at par with the toml crate and MessagePack and protobuf under the crates they wrap. Beside the protobuf row, prost-reflect's decode alone takes 13,039,251, so grippo's walk costs 4,318,009 to prost-reflect's 4,439,814. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
 
 ## Against ripgrep
 

@@ -24,6 +24,7 @@ use ::toml::de::{DeInteger, DeTable, DeValue};
 
 use super::tree::Tree;
 use crate::sub::core::number::Number;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -61,25 +62,33 @@ fn text(s: Cow<'_, str>, hint: Hint) -> FieldValue<'_> {
 }
 
 /// An integer as a number, or its digits as text when it doesn't fit `i64`.
-fn integer(tree: &mut Tree<'_, '_>, n: &DeInteger<'_>) -> Result<(), ParseError> {
+fn integer(
+    tree: &mut Tree<'_, '_>,
+    name: Option<&str>,
+    n: &DeInteger<'_>,
+) -> Result<(), ParseError> {
     match i64::from_str_radix(n.as_str(), n.radix()) {
-        Ok(i) => tree.number(Number::Int(i)),
-        Err(_) => tree.copy(n.to_string().as_bytes(), Hint::Text),
+        Ok(i) => tree.number(name, Number::Int(i)),
+        Err(_) => tree.copy(name, n.to_string().as_bytes(), Hint::Text),
     }
 }
 
-fn walk<'a>(tree: &mut Tree<'_, 'a>, value: DeValue<'a>) -> Result<(), ParseError> {
+fn walk<'a>(
+    tree: &mut Tree<'_, 'a>,
+    name: Option<&str>,
+    value: DeValue<'a>,
+) -> Result<(), ParseError> {
     match value {
-        DeValue::String(s) => tree.scalar(text(s, Hint::Text))?,
+        DeValue::String(s) => tree.scalar(name, text(s, Hint::Text))?,
         DeValue::Integer(n) if n.radix() == 10 => {
             let digits = n.as_str();
             if digits.parse::<i64>().is_ok() {
-                tree.copy(digits.as_bytes(), Hint::Int)?;
+                tree.copy(name, digits.as_bytes(), Hint::Int)?;
             } else {
-                integer(tree, &n)?;
+                integer(tree, name, &n)?;
             }
         }
-        DeValue::Integer(n) => integer(tree, &n)?,
+        DeValue::Integer(n) => integer(tree, name, &n)?,
         DeValue::Float(f) => {
             let digits = f.as_str();
             let hint = if digits.ends_with("inf") || digits.ends_with("nan") {
@@ -87,29 +96,27 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: DeValue<'a>) -> Result<(), ParseErro
             } else {
                 Hint::Float
             };
-            tree.copy(digits.as_bytes(), hint)?;
+            tree.copy(name, digits.as_bytes(), hint)?;
         }
         DeValue::Boolean(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
         DeValue::Datetime(d) => {
-            tree.scalar(FieldValue::owned(
-                d.to_string().into_bytes(),
-                Hint::Timestamp,
-            ))?;
+            tree.scalar(
+                name,
+                FieldValue::owned(d.to_string().into_bytes(), Hint::Timestamp),
+            )?;
         }
         DeValue::Array(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item.into_inner())?;
-            }
-            tree.close();
+            tree.list(|tree| {
+                items
+                    .into_iter()
+                    .try_for_each(|item| walk(tree, name, item.into_inner()))
+            })?;
         }
         DeValue::Table(table) => {
-            tree.open_map()?;
-            entries(tree, table)?;
-            tree.close();
+            tree.map(name, |tree| entries(tree, table))?;
         }
     }
     Ok(())
@@ -117,8 +124,8 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: DeValue<'a>) -> Result<(), ParseErro
 
 fn entries<'a>(tree: &mut Tree<'_, 'a>, table: DeTable<'a>) -> Result<(), ParseError> {
     for (key, value) in table {
-        tree.key(key.into_inner());
-        walk(tree, value.into_inner())?;
+        let key = key_part(key.into_inner());
+        walk(tree, Some(&key), value.into_inner())?;
     }
     Ok(())
 }
@@ -154,9 +161,7 @@ impl Parser for Toml {
             reason: "TOML that doesn't parse",
         })?;
         let mut tree = Tree::new(out, input.len());
-        let walked = tree
-            .open_map()
-            .and_then(|()| entries(&mut tree, table.into_inner()));
+        let walked = tree.map(None, |tree| entries(tree, table.into_inner()));
         tree.finish(walked)?;
         Ok(Parsed::Done)
     }

@@ -56,8 +56,8 @@ NOISE_FLOOR = 0.01
 # Percent. The change an always-on edit may add to an arm, which `--against` checks.
 GATE = 2.0
 # glibc's per-thread malloc cache. Its state differs between processes and moves
-# instruction counts by about 3%, so every measured run raises it.
-TCACHE = "glibc.malloc.tcache_count=4096"
+# instruction counts by about 3%, so every measured run raises it unless `--tcache` says.
+TCACHE = 4096
 # What `--side` counts beside instructions, for the first build only.
 SIDE_EVENTS = ("cycles:u", "branch-misses:u")
 # Later flags win, so these undo the repo's own target flags.
@@ -74,14 +74,15 @@ BOLT_FLAGS = [
 ]
 
 
-def measured_env() -> dict[str, str]:
-    """The environment for a measured run: GLIBC_TUNABLES with the malloc cache raised.
+def measured_env(tcache: int) -> dict[str, str]:
+    """The environment for a measured run: GLIBC_TUNABLES with the malloc cache at `tcache`.
 
     Any GLIBC_TUNABLES already set is kept, and the cache setting goes last.
     """
     env = dict(os.environ)
     existing = env.get("GLIBC_TUNABLES", "")
-    env["GLIBC_TUNABLES"] = f"{existing}:{TCACHE}" if existing else TCACHE
+    setting = f"glibc.malloc.tcache_count={tcache}"
+    env["GLIBC_TUNABLES"] = f"{existing}:{setting}" if existing else setting
     return env
 
 
@@ -233,7 +234,7 @@ def build_pair(name: str, features: str, rev: str) -> Iterator[tuple[Path, Path]
 
 
 def counts(
-    exe: Path, mode: str, n: int, pin: str, events: tuple[str, ...]
+    exe: Path, mode: str, n: int, pin: str, events: tuple[str, ...], *, tcache: int
 ) -> dict[str, int]:
     """The `events` that `exe MODE N` counts, from one `perf stat` run."""
     cmd = ["perf", "stat", "-x,", "-e", ",".join(events), "--", str(exe), mode, str(n)]
@@ -245,7 +246,7 @@ def counts(
         capture_output=True,
         encoding="utf-8",
         errors="replace",
-        env=measured_env(),
+        env=measured_env(tcache),
     )
     if done.returncode:
         sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
@@ -267,9 +268,11 @@ def counts(
     return total
 
 
-def instructions(exe: Path, mode: str, n: int, pin: str) -> int:
+def instructions(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
     """The user instructions `exe MODE N` retires, from `perf stat`."""
-    return counts(exe, mode, n, pin, ("instructions:u",))["instructions:u"]
+    return counts(exe, mode, n, pin, ("instructions:u",), tcache=tcache)[
+        "instructions:u"
+    ]
 
 
 def side_events(
@@ -286,8 +289,8 @@ def side_events(
     n = iterations(exe, mode, timed)
     found: dict[str, list[float]] = {event: [] for event in SIDE_EVENTS}
     for _ in range(args.repeats):
-        base = counts(exe, mode, 0, args.pin, SIDE_EVENTS)
-        full = counts(exe, mode, n, args.pin, SIDE_EVENTS)
+        base = counts(exe, mode, 0, args.pin, SIDE_EVENTS, tcache=args.tcache)
+        full = counts(exe, mode, n, args.pin, SIDE_EVENTS, tcache=args.tcache)
         for event in SIDE_EVENTS:
             found[event].append((full[event] - base[event]) / n)
     return {
@@ -296,13 +299,13 @@ def side_events(
     }
 
 
-def elapsed(exe: Path, mode: str, n: int, pin: str) -> float:
+def elapsed(exe: Path, mode: str, n: int, pin: str, tcache: int) -> float:
     """Seconds `exe MODE N` takes, for the elapsed-time pass."""
     cmd = [str(exe), mode, str(n)]
     if pin:
         cmd = ["taskset", "-c", pin, *cmd]
     start = time.perf_counter()
-    subprocess.run(cmd, check=True, capture_output=True, env=measured_env())
+    subprocess.run(cmd, check=True, capture_output=True, env=measured_env(tcache))
     return time.perf_counter() - start
 
 
@@ -310,17 +313,21 @@ def warm(exe: Path, mode: str, args: argparse.Namespace) -> None:
     """Keep the pinned core busy for `--warmup` seconds, so it reaches its steady clock."""
     end = time.monotonic() + args.warmup
     while time.monotonic() < end:
-        elapsed(exe, mode, args.n, args.pin)
+        elapsed(exe, mode, args.n, args.pin, args.tcache)
 
 
 def iterations(exe: Path, mode: str, args: argparse.Namespace) -> int:
     """`N` for an arm: `--n`, or in elapsed mode enough to run for `--seconds`."""
     if not args.elapsed:
         return args.n
-    setup = statistics.median(elapsed(exe, mode, 0, args.pin) for _ in range(3))
+    setup = statistics.median(
+        elapsed(exe, mode, 0, args.pin, args.tcache) for _ in range(3)
+    )
     probe = 2000
     while True:
-        took = statistics.median(elapsed(exe, mode, probe, args.pin) for _ in range(3))
+        took = statistics.median(
+            elapsed(exe, mode, probe, args.pin, args.tcache) for _ in range(3)
+        )
         # A probe has to dwarf the start of a process, or it sizes N from noise.
         if took - setup >= 0.25 or probe >= 100_000_000:
             break
@@ -346,10 +353,10 @@ def per_iteration(
     runs: list[list[float]] = [[] for _ in exes]
     for r in range(args.repeats):
         for i in turns(len(exes), r):
-            setups[i].append(measure(exes[i], mode, 0, args.pin))
+            setups[i].append(measure(exes[i], mode, 0, args.pin, args.tcache))
     for r in range(args.repeats):
         for i in turns(len(exes), r):
-            total = measure(exes[i], mode, n, args.pin)
+            total = measure(exes[i], mode, n, args.pin, args.tcache)
             runs[i].append((total - centre(setups[i])) / n)
     return n, runs
 
@@ -543,7 +550,7 @@ def main() -> None:
         action="store_true",
         help=(
             "count the user instructions of each arm of an example workload, with "
-            "GLIBC_TUNABLES raising glibc's malloc cache to 4096 for every run"
+            "GLIBC_TUNABLES setting glibc's malloc cache to --tcache for every run"
         ),
     )
     parser.add_argument(
@@ -553,6 +560,12 @@ def main() -> None:
     )
     parser.add_argument("--arms", default="", help="arms to run, comma separated")
     parser.add_argument("--n", type=int, default=100_000, help="iterations an arm runs")
+    parser.add_argument(
+        "--tcache",
+        type=int,
+        default=TCACHE,
+        help="glibc's malloc cache count for every run",
+    )
     parser.add_argument("--repeats", type=int, default=3, help="runs for each count")
     parser.add_argument("--control", action="store_true", help="build twice, compare")
     parser.add_argument("--elapsed", action="store_true", help="time, not instructions")

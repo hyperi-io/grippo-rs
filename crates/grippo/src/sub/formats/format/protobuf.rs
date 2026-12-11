@@ -28,12 +28,15 @@
 
 use std::borrow::Cow;
 
-use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MapKey, MessageDescriptor, Value};
+use prost_reflect::{
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor, Value,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::tree::Tree;
 use crate::sub::core::number::Number;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 #[cfg(feature = "format-otlp")]
 use crate::sub::framing::frame::otlp_pool;
@@ -184,22 +187,22 @@ const fn owned(text: String, hint: Hint) -> FieldValue<'static> {
 }
 
 /// A float as a number, or an infinity or NaN as text.
-fn float(tree: &mut Tree<'_, '_>, f: f64) -> Result<(), ParseError> {
+fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
     if f.is_finite() {
-        tree.number(Number::Float(f))
+        tree.number(name, Number::Float(f))
     } else {
-        tree.scalar(owned(f.to_string(), Hint::Text))
+        tree.scalar(name, owned(f.to_string(), Hint::Text))
     }
 }
 
-fn map_key(key: &MapKey) -> String {
+fn map_key(key: &MapKey) -> Cow<'_, str> {
     match key {
-        MapKey::Bool(b) => b.to_string(),
-        MapKey::I32(n) => n.to_string(),
-        MapKey::I64(n) => n.to_string(),
-        MapKey::U32(n) => n.to_string(),
-        MapKey::U64(n) => n.to_string(),
-        MapKey::String(s) => s.clone(),
+        MapKey::Bool(b) => Cow::Owned(b.to_string()),
+        MapKey::I32(n) => Cow::Owned(n.to_string()),
+        MapKey::I64(n) => Cow::Owned(n.to_string()),
+        MapKey::U32(n) => Cow::Owned(n.to_string()),
+        MapKey::U64(n) => Cow::Owned(n.to_string()),
+        MapKey::String(s) => Cow::Borrowed(s),
     }
 }
 
@@ -226,87 +229,77 @@ fn is_id(name: &str) -> bool {
     matches!(name, "trace_id" | "span_id" | "parent_span_id")
 }
 
-/// Write `value`, of a field of kind `kind`, as the next value. `id` when the
-/// field is one of the ids OTLP/JSON writes as hex.
+/// Write `value`, of `field`, under `name`. `in_map` when `value` is a value
+/// of the map `field`, and `id` when `field` is one of the ids OTLP/JSON
+/// writes as hex.
 fn walk(
     tree: &mut Tree<'_, '_>,
+    name: Option<&str>,
     value: &Value,
-    kind: &Kind,
+    field: &FieldDescriptor,
+    in_map: bool,
     naming: Naming,
     id: bool,
 ) -> Result<(), ParseError> {
     match value {
         Value::Bool(b) => {
             let text: &'static [u8] = if *b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
-        Value::I32(n) => tree.number(Number::Int(i64::from(*n)))?,
-        Value::I64(n) => tree.number(Number::Int(*n))?,
-        Value::U32(n) => tree.number(Number::Int(i64::from(*n)))?,
-        Value::U64(n) => tree.number(Number::from_u64(*n))?,
-        Value::F32(f) => float(tree, f64::from(*f))?,
-        Value::F64(f) => float(tree, *f)?,
-        Value::String(s) => tree.copy(s.as_bytes(), Hint::Text)?,
+        Value::EnumNumber(n) if naming == Naming::Declared => {
+            let kind = match field.kind() {
+                Kind::Message(entry) if in_map => entry.map_entry_value_field().kind(),
+                kind => kind,
+            };
+            match kind.as_enum().and_then(|e| e.get_value(*n)) {
+                Some(v) => tree.scalar(name, owned(v.name().to_owned(), Hint::Text))?,
+                None => tree.number(name, Number::Int(i64::from(*n)))?,
+            }
+        }
+        Value::I32(n) | Value::EnumNumber(n) => tree.number(name, Number::Int(i64::from(*n)))?,
+        Value::I64(n) => tree.number(name, Number::Int(*n))?,
+        Value::U32(n) => tree.number(name, Number::Int(i64::from(*n)))?,
+        Value::U64(n) => tree.number(name, Number::from_u64(*n))?,
+        Value::F32(f) => float(tree, name, f64::from(*f))?,
+        Value::F64(f) => float(tree, name, *f)?,
+        Value::String(s) => tree.copy(name, s.as_bytes(), Hint::Text)?,
         Value::Bytes(b) if naming == Naming::OtlpJson && id => {
-            tree.scalar(FieldValue::owned(hex(b), Hint::Text))?;
+            tree.scalar(name, FieldValue::owned(hex(b), Hint::Text))?;
         }
         Value::Bytes(b) if naming == Naming::OtlpJson => {
-            tree.scalar(FieldValue::owned(base64_text(b), Hint::Text))?;
+            tree.scalar(name, FieldValue::owned(base64_text(b), Hint::Text))?;
         }
-        Value::Bytes(b) => tree.copy(b, Hint::Text)?,
-        Value::EnumNumber(n) => {
-            let name = match kind {
-                Kind::Enum(e) if naming == Naming::Declared => {
-                    e.get_value(*n).map(|v| v.name().to_owned())
-                }
-                _ => None,
-            };
-            match name {
-                Some(name) => tree.scalar(owned(name, Hint::Text))?,
-                None => tree.number(Number::Int(i64::from(*n)))?,
-            }
-        }
-        Value::Message(m) => {
-            tree.open_map()?;
-            message(tree, m, naming)?;
-            tree.close();
-        }
-        Value::List(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item, kind, naming, id)?;
-            }
-            tree.close();
-        }
+        Value::Bytes(b) => tree.copy(name, b, Hint::Text)?,
+        Value::Message(m) => tree.map(name, |tree| message(tree, m, naming))?,
+        Value::List(items) => tree.list(|tree| {
+            items
+                .iter()
+                .try_for_each(|item| walk(tree, name, item, field, in_map, naming, id))
+        })?,
         Value::Map(entries) => {
-            let value_kind = match kind {
-                Kind::Message(entry) => entry.map_entry_value_field().kind(),
-                other => other.clone(),
-            };
             let mut sorted: Vec<(&MapKey, &Value)> = entries.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
-            tree.open_map()?;
-            for (key, item) in sorted {
-                tree.key(Cow::Owned(map_key(key)));
-                walk(tree, item, &value_kind, naming, false)?;
-            }
-            tree.close();
+            tree.map(name, |tree| {
+                sorted.into_iter().try_for_each(|(key, item)| {
+                    let key = key_part(map_key(key));
+                    walk(tree, Some(&key), item, field, true, naming, false)
+                })
+            })?;
         }
     }
     Ok(())
 }
 
 fn message(tree: &mut Tree<'_, '_>, m: &DynamicMessage, naming: Naming) -> Result<(), ParseError> {
-    for (field, value) in m.fields() {
+    m.fields().try_for_each(|(field, value)| {
         let name = match naming {
             Naming::Declared => field.name(),
             Naming::OtlpJson => field.json_name(),
         };
-        tree.key(Cow::Borrowed(name));
         let id = naming == Naming::OtlpJson && is_id(field.name());
-        walk(tree, value, &field.kind(), naming, id)?;
-    }
-    Ok(())
+        let name = key_part(Cow::Borrowed(name));
+        walk(tree, Some(&name), value, &field, false, naming, id)
+    })
 }
 
 impl Parser for Protobuf {
@@ -341,9 +334,7 @@ impl Parser for Protobuf {
             }
         })?;
         let mut tree = Tree::new(out, input.len());
-        let walked = tree
-            .open_map()
-            .and_then(|()| message(&mut tree, &m, self.naming));
+        let walked = tree.map(None, |tree| message(tree, &m, self.naming));
         tree.finish(walked)?;
         Ok(Parsed::Done)
     }

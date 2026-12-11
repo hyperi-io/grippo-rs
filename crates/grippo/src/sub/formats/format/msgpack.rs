@@ -25,6 +25,7 @@ use rmpv::{Integer, ValueRef};
 
 use super::tree::{MAX_DEPTH, Tree};
 use crate::sub::core::number::Number;
+use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -55,11 +56,14 @@ impl Msgpack {
 }
 
 /// A float as a number, or an infinity or NaN as text.
-fn float(tree: &mut Tree<'_, '_>, f: f64) -> Result<(), ParseError> {
+fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
     if f.is_finite() {
-        tree.number(Number::Float(f))
+        tree.number(name, Number::Float(f))
     } else {
-        tree.scalar(FieldValue::owned(f.to_string().into_bytes(), Hint::Text))
+        tree.scalar(
+            name,
+            FieldValue::owned(f.to_string().into_bytes(), Hint::Text),
+        )
     }
 }
 
@@ -97,40 +101,44 @@ fn key<'a>(k: &ValueRef<'a>) -> Result<Cow<'a, str>, ParseError> {
     Ok(Cow::Owned(text))
 }
 
-fn walk<'a>(tree: &mut Tree<'_, 'a>, value: ValueRef<'a>) -> Result<(), ParseError> {
+fn walk<'a>(
+    tree: &mut Tree<'_, 'a>,
+    name: Option<&str>,
+    value: ValueRef<'a>,
+) -> Result<(), ParseError> {
     match value {
-        ValueRef::Nil => tree.skip(),
+        ValueRef::Nil => {}
         ValueRef::Boolean(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
-            tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
+            tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
-        ValueRef::Integer(n) => tree.number(integer(n))?,
-        ValueRef::F32(f) => float(tree, f64::from(f))?,
-        ValueRef::F64(f) => float(tree, f)?,
+        ValueRef::Integer(n) => tree.number(name, integer(n))?,
+        ValueRef::F32(f) => float(tree, name, f64::from(f))?,
+        ValueRef::F64(f) => float(tree, name, f)?,
         ValueRef::String(s) => {
             let value = s.into_str().map_or_else(
                 || FieldValue::owned(s.into_bytes(), Hint::Text),
                 |text| FieldValue::borrowed(text.as_bytes(), Hint::Text),
             );
-            tree.scalar(value)?;
+            tree.scalar(name, value)?;
         }
         ValueRef::Binary(b) | ValueRef::Ext(_, b) => {
-            tree.scalar(FieldValue::borrowed(b, Hint::Text))?;
+            tree.scalar(name, FieldValue::borrowed(b, Hint::Text))?;
         }
         ValueRef::Array(items) => {
-            tree.open_list()?;
-            for item in items {
-                walk(tree, item)?;
-            }
-            tree.close();
+            tree.list(|tree| {
+                items
+                    .into_iter()
+                    .try_for_each(|item| walk(tree, name, item))
+            })?;
         }
         ValueRef::Map(entries) => {
-            tree.open_map()?;
-            for (k, v) in entries {
-                tree.key(key(&k)?);
-                walk(tree, v)?;
-            }
-            tree.close();
+            tree.map(name, |tree| {
+                entries.into_iter().try_for_each(|(k, v)| {
+                    let key = key_part(key(&k)?);
+                    walk(tree, Some(&key), v)
+                })
+            })?;
         }
     }
     Ok(())
@@ -179,7 +187,7 @@ impl Parser for Msgpack {
             });
         }
         let mut tree = Tree::new(out, input.len());
-        let walked = walk(&mut tree, value);
+        let walked = walk(&mut tree, None, value);
         tree.finish(walked)?;
         Ok(Parsed::Done)
     }
