@@ -50,7 +50,7 @@ fn nested(depth: usize) -> String {
 }
 
 fn cases() -> Vec<Case> {
-    [names(), values(), clashes(), bad_values()]
+    [names(), values(), shared_keys(), bad_values()]
         .into_iter()
         .flatten()
         .collect()
@@ -242,40 +242,87 @@ fn values() -> Vec<Case> {
     ]
 }
 
-fn clashes() -> Vec<Case> {
-    use Hint::{Json, Text};
+fn shared_keys() -> Vec<Case> {
+    use Hint::{Int, Json, Text};
     let clash = |field| Want::Error(FieldsJsonError::Clash { field });
     vec![
         case(
-            "a name below a value that precedes it",
+            "a name below a value that precedes it is written beside it",
             EXACT,
             |f| {
-                put(f, "a", "1", Text);
-                put(f, "a.b", "2", Text);
+                put(f, "x", "v", Text);
+                put(f, "x.@a", "1", Text);
             },
-            clash(0),
+            Want::Json(r##"{"x":{"#text":"v","@a":"1"}}"##),
         ),
         case(
-            "a name below a value that follows it",
+            "a name below a value that follows it is written beside it",
             EXACT,
             |f| {
-                put(f, "a.b", "2", Text);
-                put(f, "a", "1", Text);
+                put(f, "x.@a", "1", Text);
+                put(f, "x", "v", Text);
             },
-            clash(1),
+            Want::Json(r##"{"x":{"@a":"1","#text":"v"}}"##),
         ),
         case(
-            "a clash inside an object",
+            "the value goes between the keys written before and after it",
             EXACT,
             |f| {
-                put(f, "x.y", "1", Text);
-                put(f, "x.a", "1", Text);
-                put(f, "x.a.b", "2", Text);
+                put(f, "x.@a", "1", Text);
+                put(f, "x", "v", Text);
+                put(f, "x.@b", "2", Text);
             },
-            clash(1),
+            Want::Json(r##"{"x":{"@a":"1","#text":"v","@b":"2"}}"##),
         ),
         case(
-            "a list and an object of one key",
+            "a value and names below it inside an object",
+            EXACT,
+            |f| {
+                put(f, "a.x", "v", Text);
+                put(f, "a.x.@id", "1", Text);
+                put(f, "a.y", "2", Text);
+            },
+            Want::Json(r##"{"a":{"x":{"#text":"v","@id":"1"},"y":"2"}}"##),
+        ),
+        case(
+            "a Json value beside names below it",
+            EXACT,
+            |f| {
+                put(f, "x", r#"{"k":1}"#, Json);
+                put(f, "x.@a", "1", Text);
+            },
+            Want::Json(r##"{"x":{"#text":{"k":1},"@a":"1"}}"##),
+        ),
+        case(
+            "an Int beside names below it",
+            EXACT,
+            |f| {
+                put(f, "x", "5", Int);
+                put(f, "x.@a", "1", Text);
+            },
+            Want::Json(r##"{"x":{"#text":5,"@a":"1"}}"##),
+        ),
+        case(
+            "a value beside names below it, two levels down",
+            EXACT,
+            |f| {
+                put(f, "x", "v", Text);
+                put(f, "x.@a", "1", Text);
+                put(f, "x.@a.b", "2", Text);
+            },
+            Want::Json(r##"{"x":{"#text":"v","@a":{"#text":"1","b":"2"}}}"##),
+        ),
+        case(
+            "a value and names below it spelled two ways",
+            EXACT,
+            |f| {
+                put(f, r#"["x"]"#, "v", Text);
+                put(f, "x.@a", "1", Text);
+            },
+            Want::Json(r##"{"x":{"#text":"v","@a":"1"}}"##),
+        ),
+        case(
+            "a name written twice with names below it",
             EXACT,
             |f| {
                 put(f, "a", "1", Text);
@@ -285,22 +332,40 @@ fn clashes() -> Vec<Case> {
             clash(0),
         ),
         case(
-            "a Json value and an object of one key",
+            "a name below a value that is itself #text",
             EXACT,
             |f| {
-                put(f, "a", "{}", Json);
-                put(f, "a.b", "3", Text);
+                put(f, "x", "v", Text);
+                put(f, "x.#text", "w", Text);
             },
             clash(0),
         ),
         case(
-            "a value and an object of one key spelled two ways",
+            "a value and #text below it, the value second",
             EXACT,
             |f| {
-                put(f, r#"["a"]"#, "1", Text);
-                put(f, "a.b", "2", Text);
+                put(f, "x.#text", "w", Text);
+                put(f, "x", "v", Text);
             },
-            clash(0),
+            clash(1),
+        ),
+        case(
+            "a name 63 keys deep with a name below it",
+            EXACT,
+            |f| {
+                put(f, &["k"; 63].join("."), "v", Text);
+                put(f, &format!("{}.@a", ["k"; 63].join(".")), "1", Text);
+            },
+            Want::Object,
+        ),
+        case(
+            "a name 64 keys deep with a name below it",
+            EXACT,
+            |f| {
+                put(f, &["k"; 64].join("."), "v", Text);
+                put(f, &format!("{}.@a", ["k"; 64].join(".")), "1", Text);
+            },
+            Want::Error(FieldsJsonError::TooDeep),
         ),
         case(
             "a name 64 keys deep",
@@ -526,20 +591,22 @@ fn reads_back(fields: &Fields<'_>, reading: NumberReading) -> Result<(), String>
     let root = doc
         .as_object()
         .ok_or_else(|| format!("not an object: {json}"))?;
+    let paths: Vec<Vec<String>> = (0..fields.len()).map(|i| path_of(fields, i)).collect();
     let mut firsts = Vec::new();
-    for i in 0..fields.len() {
+    for (i, path) in paths.iter().enumerate() {
         let name = fields.name_at(i).unwrap_or_default();
-        let path: Vec<String> = keys(name).map(Cow::into_owned).collect();
         firsts.extend(path.first().cloned());
-        let at = fields
-            .find(&path)
-            .map_err(|e| format!("find {name}: {e}"))?;
+        let at = fields.find(path).map_err(|e| format!("find {name}: {e}"))?;
         let read = match reading {
             NumberReading::Cel => fields.value(at),
             _ => fields.value_exact(at),
         };
         let read = as_serde(read.map_err(|e| format!("read {name}: {e}"))?)?;
-        let written = descend(&doc, &path).ok_or_else(|| format!("{name} is not in {json}"))?;
+        let mut at = path.clone();
+        if paths.iter().any(|other| below(other, path)) {
+            at.push("#text".to_owned());
+        }
+        let written = descend(&doc, &at).ok_or_else(|| format!("{name} is not in {json}"))?;
         if !same(&read, written) {
             return Err(format!("{name} reads {read} and is written {written}"));
         }
@@ -556,17 +623,28 @@ fn reads_back(fields: &Fields<'_>, reading: NumberReading) -> Result<(), String>
     Ok(())
 }
 
+/// The keys of field `i`'s name.
+fn path_of(fields: &Fields<'_>, i: usize) -> Vec<String> {
+    keys(fields.name_at(i).unwrap_or_default())
+        .map(Cow::into_owned)
+        .collect()
+}
+
+/// Whether `name` is below `own`: it starts with its keys and has more.
+fn below(name: &[String], own: &[String]) -> bool {
+    name.len() > own.len() && name.starts_with(own)
+}
+
 /// Whether `error` holds of `fields`, found without the writer.
 fn explained(fields: &Fields<'_>, error: FieldsJsonError) -> bool {
-    let path = |i: usize| -> Vec<String> {
-        keys(fields.name_at(i).unwrap_or_default())
-            .map(Cow::into_owned)
-            .collect()
-    };
+    let path = |i: usize| path_of(fields, i);
     match error {
         FieldsJsonError::Clash { field } => {
             let own = path(field);
-            (0..fields.len()).any(|i| path(i).len() > own.len() && path(i).starts_with(&own))
+            let below_own = |i: usize| below(&path(i), &own);
+            let twice = (0..fields.len()).any(|i| i != field && path(i) == own);
+            let text = (0..fields.len()).any(|i| below_own(i) && path(i)[own.len()] == "#text");
+            (0..fields.len()).any(below_own) && (twice || text)
         }
         FieldsJsonError::RawJson { field } => {
             fields.hint_at(field) == Some(Hint::Json)
@@ -715,7 +793,11 @@ proptest! {
     fn whatever_the_names_it_writes_an_object_or_names_why_not(
         rows in prop::collection::vec(
             (
-                "[a-c.\\[\\]\"]{1,6}",
+                prop_oneof![
+                    "[a-c.\\[\\]\"]{1,6}",
+                    prop::sample::select(vec!["a.#text", "a.b.#text", "#text"])
+                        .prop_map(str::to_owned),
+                ],
                 prop_oneof![
                     (".{0,6}", Just(Hint::Text)),
                     ("[-+]?[0-9]{1,30}", Just(Hint::Int)),

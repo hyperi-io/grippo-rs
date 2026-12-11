@@ -1053,8 +1053,8 @@ enum Form {
     /// A value's JSON, its numbers under the reading. A name below a name that
     /// holds a value is left out.
     Value(NumberReading),
-    /// A whole record's JSON. As [`Form::Value`], and a name below a name that
-    /// holds a value is a [`FieldsJsonError::Clash`].
+    /// A whole record's JSON. As [`Form::Value`], except that a name below a
+    /// name that holds a value is written beside it, the value under `#text`.
     Record(NumberReading),
 }
 
@@ -1075,10 +1075,10 @@ pub enum FieldsJsonError {
     /// Names or `Hint::Json` values nest more than 64 containers deep.
     #[error("the record nests more than {max} containers deep", max = MAX_NESTING)]
     TooDeep,
-    /// A name sits below the name of a field that holds a value, as `a.b`
-    /// does below `a`, or below a name written more than once. One key can't
-    /// hold the value and an object.
-    #[error("the name of field {field} also has names below it")]
+    /// One key can't hold what the names ask of it. Either a name written
+    /// more than once has names below it, or a name below a value is `#text`,
+    /// the key the value is written under.
+    #[error("field {field} can't share its key with the names below it")]
     Clash {
         /// The position of the field that holds the value, as
         /// [`Fields::name_at`] takes it.
@@ -1120,6 +1120,10 @@ impl Fields<'_> {
     /// is written as its JSON. Keys come in first-written order. An empty
     /// record is `{}`.
     ///
+    /// Where a name holds a value and names sit below it, as XML's `x` and
+    /// `x.@attr` do, the value is written in the object of the names below
+    /// under `#text`, as xmltodict writes it.
+    ///
     /// A number is written under `reading`. `NumberReading::Exact` writes a
     /// `Float` field as spelled where the text is a JSON number, so a long
     /// integer and `-0` keep their text. `NumberReading::Cel` writes the double
@@ -1144,8 +1148,8 @@ impl Fields<'_> {
     ///
     /// # Errors
     ///
-    /// [`FieldsJsonError::Clash`] where one key would hold a value and an
-    /// object, [`FieldsJsonError::TooDeep`] past 64 containers,
+    /// [`FieldsJsonError::Clash`] where one key can't hold what the names ask
+    /// of it, [`FieldsJsonError::TooDeep`] past 64 containers,
     /// [`FieldsJsonError::RawJson`] for a `Hint::Json` field that isn't JSON
     /// and [`FieldsJsonError::NotUtf8`] for any other field that isn't text.
     /// `out` is left as it was.
@@ -1155,7 +1159,8 @@ impl Fields<'_> {
         out: &mut String,
     ) -> Result<(), FieldsJsonError> {
         let start = out.len();
-        let written = write_object(self, Within::All, None, 0, Form::Record(reading), out);
+        let form = Form::Record(reading);
+        let written = write_object(self, Within::All, None, 0, form, None, out);
         if written.is_err() {
             out.truncate(start);
         }
@@ -1204,27 +1209,45 @@ fn write_json(
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
-            write_object(fields, within, Some(prefix), depth, form, out)
+            write_object(fields, within, Some(prefix), depth, form, None, out)
         }
     }
 }
 
+/// The key a value is written under when names sit below its name.
+const TEXT_KEY: &str = "#text";
+
 /// Appends the object of the fields in `within` below `prefix`, `None` for the
-/// record's root, inside `depth` containers.
+/// record's root, inside `depth` containers. The value of field `text`, where
+/// there is one, is a member of it under [`TEXT_KEY`], in first-written order.
 fn write_object(
     fields: &Fields<'_>,
     within: Within<'_>,
     prefix: Option<&str>,
     depth: usize,
     form: Form,
+    text: Option<usize>,
     out: &mut String,
 ) -> Result<(), FieldsJsonError> {
+    if depth > MAX_NESTING {
+        return Err(FieldsJsonError::TooDeep);
+    }
     let level = Level::new(fields, within, prefix);
+    let mut pending = text;
+    let mut written = 0_usize;
     out.push('{');
-    for (k, (key, run)) in level.keys.iter().enumerate() {
-        if k > 0 {
-            out.push(',');
+    for (key, run) in &level.keys {
+        if let Some(field) = text
+            && &**key == TEXT_KEY
+        {
+            return Err(FieldsJsonError::Clash { field });
         }
+        if let Some(field) = pending.filter(|&field| field < level.order[run.start]) {
+            separate(&mut written, out);
+            write_text(fields, field, depth, form, out)?;
+            pending = None;
+        }
+        separate(&mut written, out);
         write_string(key, out);
         out.push(':');
         let group = &level.order[run.clone()];
@@ -1238,36 +1261,80 @@ fn write_object(
                 let below = below_in(fields, group, prefix_of(fields, witness, len)?);
                 write_json(fields, child, Within::Group(&below), depth + 1, form, out)?;
             }
-            child => {
-                if matches!(form, Form::Record(_)) {
-                    refuse_names_below(fields, group, child)?;
+            child => match leaf_beside_names(fields, group, child, form)? {
+                Some(field) => {
+                    let name = name_at(fields, field);
+                    let below = below_in(fields, group, name);
+                    let within = Within::Group(&below);
+                    write_object(
+                        fields,
+                        within,
+                        Some(name),
+                        depth + 1,
+                        form,
+                        Some(field),
+                        out,
+                    )?;
                 }
-                write_json(fields, child, Within::Group(group), depth + 1, form, out)?;
-            }
+                None => write_json(fields, child, Within::Group(group), depth + 1, form, out)?,
+            },
         }
+    }
+    if let Some(field) = pending {
+        separate(&mut written, out);
+        write_text(fields, field, depth, form, out)?;
     }
     out.push('}');
     Ok(())
 }
 
-/// `Clash` where `group`, the fields that share a first key, holds a name
-/// other than the one `place` is the value of, so it sits below that name.
-fn refuse_names_below(
+/// Appends a `,` where a member was written before, and counts this one.
+fn separate(written: &mut usize, out: &mut String) {
+    if *written > 0 {
+        out.push(',');
+    }
+    *written += 1;
+}
+
+/// Appends `"#text":` and the value of field `field`, inside `depth` containers.
+fn write_text(
+    fields: &Fields<'_>,
+    field: usize,
+    depth: usize,
+    form: Form,
+    out: &mut String,
+) -> Result<(), FieldsJsonError> {
+    write_string(TEXT_KEY, out);
+    out.push(':');
+    write_value(value(fields, field)?, depth + 1, form.reading(), out)
+}
+
+/// The field whose value `place` is, where a record is written whole and the
+/// names in `group`, the fields that share a first key, sit below it. Such a
+/// value is written beside them. `Clash` where the name is written more than
+/// once, since the names below can't be told apart by which one they follow.
+fn leaf_beside_names(
     fields: &Fields<'_>,
     group: &[usize],
     place: Place<'_>,
-) -> Result<(), FieldsJsonError> {
-    let field = match place {
+    form: Form,
+) -> Result<Option<usize>, FieldsJsonError> {
+    if !matches!(form, Form::Record(_)) {
+        return Ok(None);
+    }
+    match place {
         // One field has this name, so any other in the group is below it.
-        Place::One(i) => (group.len() > 1).then_some(i),
+        Place::One(i) => Ok((group.len() > 1).then_some(i)),
         Place::Many(first) => {
             let name = name_at(fields, first);
             let other = |&i: &usize| !same_name(name_at(fields, i), name);
-            group.iter().any(other).then_some(first)
+            if group.iter().any(other) {
+                return Err(FieldsJsonError::Clash { field: first });
+            }
+            Ok(None)
         }
-        Place::Object { .. } | Place::Json(..) => None,
-    };
-    field.map_or(Ok(()), |field| Err(FieldsJsonError::Clash { field }))
+        Place::Object { .. } | Place::Json(..) => Ok(None),
+    }
 }
 
 /// The digits of an `Int` field's whole number past `u64`, or `None` when the
