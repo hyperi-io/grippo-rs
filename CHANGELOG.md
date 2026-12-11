@@ -3,6 +3,20 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.5](https://github.com/hyperi-io/grippo-rs/compare/v0.4.4...v0.4.5) (2026-12-11)
+
+### Bug Fixes
+
+* fetch gitleaks rules only from GitHub over https ([#131](https://github.com/hyperi-io/grippo-rs/issues/131)) ([0fe595b](https://github.com/hyperi-io/grippo-rs/commit/0fe595b6e0a2b6582fc340611eb13de220d9ae8a))
+* mask after --dbpass and -rootpw in text and fields ([#125](https://github.com/hyperi-io/grippo-rs/issues/125)) ([ba11cca](https://github.com/hyperi-io/grippo-rs/commit/ba11cca1e684f11b6fafeebb3b2b089d912e686d)), closes [#19](https://github.com/hyperi-io/grippo-rs/issues/19) [#19](https://github.com/hyperi-io/grippo-rs/issues/19)
+
+### Performance Improvements
+
+* lowercase ASCII runs without decoding them ([#133](https://github.com/hyperi-io/grippo-rs/issues/133)) ([80fd5b4](https://github.com/hyperi-io/grippo-rs/commit/80fd5b4e99733cc6fc7a8fe55614560d2d98c3e2))
+* match each argument's flag name once ([db5a7de](https://github.com/hyperi-io/grippo-rs/commit/db5a7de1e85db7a3f43d7095c71d97c10d0ec633))
+* treat $ after a greedy class repeat as end of input ([#126](https://github.com/hyperi-io/grippo-rs/issues/126)) ([cdb11cc](https://github.com/hyperi-io/grippo-rs/commit/cdb11cc07ee68041e5272421dea342189d03c97e))
+* use one look search for PCRE2 and Python $ ([56b219b](https://github.com/hyperi-io/grippo-rs/commit/56b219b06b260122ec14752e3646f65c4a446b9a))
+
 ## [0.4.4](https://github.com/hyperi-io/grippo-rs/compare/v0.4.3...v0.4.4) (2026-12-11)
 
 ### Bug Fixes
