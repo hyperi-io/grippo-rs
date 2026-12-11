@@ -542,3 +542,106 @@ mod hex_steps {
         }
     }
 }
+
+mod word_steps {
+    //! The word scan against the byte loop, at every length up to 40 and every
+    //! place of a stop byte.
+
+    use proptest::prelude::*;
+
+    use crate::sub::kernel::kernel::word::{equal, low, until};
+
+    /// A class of stop bytes as a caller gives it: what marks a word, the exact
+    /// test, and the bytes that pass it.
+    struct Case {
+        name: &'static str,
+        near: fn(u64) -> u64,
+        stop: fn(u8) -> bool,
+        stops: &'static [u8],
+    }
+
+    const CASES: [Case; 3] = [
+        Case {
+            name: "ascii whitespace",
+            near: low,
+            stop: |b| b.is_ascii_whitespace(),
+            stops: b" \t\n\x0c\r",
+        },
+        Case {
+            name: "space or ]",
+            near: |w| low(w) | equal(w, b']'),
+            stop: |b| b == b' ' || b == b']',
+            stops: b" ]",
+        },
+        Case {
+            name: "equals",
+            near: |w| equal(w, b'='),
+            stop: |b| b == b'=',
+            stops: b"=",
+        },
+    ];
+
+    fn agrees(case: &Case, h: &[u8]) -> Result<(), TestCaseError> {
+        let want = h.iter().position(|&b| (case.stop)(b)).unwrap_or(h.len());
+        prop_assert_eq!(
+            until(h, case.near, case.stop),
+            want,
+            "{} on {:?}",
+            case.name,
+            h
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_byte_at_every_place_of_a_word_and_its_tail() {
+        for case in &CASES {
+            for len in 0..=40 {
+                for at in 0..len {
+                    for byte in 0..=u8::MAX {
+                        let mut h = vec![b'x'; len];
+                        h[at] = byte;
+                        assert!(
+                            agrees(case, &h).is_ok(),
+                            "{} {byte:#x} at {at} of {len}",
+                            case.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn a_stop_is_the_byte_loops_wherever_it_sits(
+            fill in proptest::collection::vec(any::<u8>(), 41),
+        ) {
+            for case in &CASES {
+                // Random bytes as they come, and with none that stops.
+                let clear: Vec<u8> = fill
+                    .iter()
+                    .map(|&b| if (case.stop)(b) { b'x' } else { b })
+                    .collect();
+                for len in 0..=40 {
+                    agrees(case, &fill[..len])?;
+                    agrees(case, &clear[..len])?;
+                    for at in 0..len {
+                        for &stop in case.stops {
+                            let mut h = clear[..len].to_vec();
+                            h[at] = stop;
+                            agrees(case, &h)?;
+                            // A second stop after the first changes nothing.
+                            if let Some(later) = h.get_mut(at + 1) {
+                                *later = stop;
+                                agrees(case, &h)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
