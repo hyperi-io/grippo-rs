@@ -213,6 +213,14 @@ fn the_otlp_logs_example_reads_the_same_as_json_and_protobuf() {
         let wire = logs_wire(std::str::from_utf8(r.bytes).unwrap());
         let from_json = frames(&FramingConfig::OtlpJson, r.bytes).unwrap();
         let from_wire = frames(&FramingConfig::OtlpProtobuf, &wire).unwrap();
+        let from_auto = frames(&FramingConfig::Auto, r.bytes).unwrap();
+        if from_auto
+            .iter()
+            .map(|f| &f.bytes)
+            .ne(from_json.iter().map(|f| &f.bytes))
+        {
+            tally.problem("otlp", r, "auto frames it otherwise than otlp_json");
+        }
         tally.count("otlp", r, !from_wire.is_empty());
         if from_json.len() != from_wire.len() {
             tally.problem("otlp", r, "the two forms frame to other counts");
