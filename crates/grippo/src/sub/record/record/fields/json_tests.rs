@@ -803,7 +803,14 @@ fn every_corpus_record_a_stock_chain_parses_writes_and_reads_back() {
     faults.truncate(8);
     assert!(faults.is_empty(), "{faults:#?}");
     eprintln!("written and read back {written}, refused {refused:#?}");
-    assert!(written > 16_000, "{written} records written");
+    // The checked-in corpus alone writes 14,542, so the floor holds in CI.
+    let refusals: usize = refused.values().sum();
+    assert!(written > 14_000, "{written} records written");
+    assert!(
+        refusals * 100 < written,
+        "{refusals} refused of {written}: a few are expected, such as a repeated name with names \
+         below it (XML repeats, EventData.Data), which write_json refuses rather than group"
+    );
 }
 
 /// A string as `string_pieces` writes it, the escapes that a scan for them
