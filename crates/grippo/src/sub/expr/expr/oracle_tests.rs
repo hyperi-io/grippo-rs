@@ -632,6 +632,62 @@ fn size_and_int_edges_agree_with_cel() {
     }
 }
 
+/// `int()` of text: the digits it sums in line, the sign it reads and the text it
+/// refuses, each against cel.
+#[test]
+fn int_of_text_agrees_with_cel() {
+    use super::EvalError;
+
+    let read: &[(&str, &str)] = &[
+        ("-7", "int(s) == -7"),
+        ("007", "int(s) == 7"),
+        ("-0", "int(s) == 0"),
+        ("999999999999999999", "int(s) == 999999999999999999"),
+        ("-999999999999999999", "int(s) == -999999999999999999"),
+        ("9223372036854775807", "int(s) == 9223372036854775807"),
+        ("-9223372036854775808", "int(s) < 0"),
+        ("1234567", "int(s) == 1234567"),
+        ("12345678", "int(s) == 12345678"),
+        ("123456789", "int(s) == 123456789"),
+        ("1234567890123456", "int(s) == 1234567890123456"),
+        ("-12345678901234567", "int(s) == -12345678901234567"),
+        ("00000000", "int(s) == 0"),
+        ("99999999", "int(s) == 99999999"),
+    ];
+    let refused = [
+        "+",
+        "-",
+        "12a",
+        "1_0",
+        "\u{663}",
+        "--1",
+        "1234567:",
+        "/2345678",
+        "12345678a",
+        "1234567890123456/",
+        "1234567\u{e9}",
+        "\u{e9}2345678",
+    ];
+    let cases = read
+        .iter()
+        .map(|&(s, text)| (text, s, Outcome::True))
+        .chain(refused.map(|s| ("int(s) > 0", s, Outcome::Error(EvalError::Conversion))));
+    for (text, s, want) in cases {
+        let record = json!({ "s": s });
+        let program = Program::compile(text).expect(text);
+        let bytes = serde_json::to_vec(&record).expect("serialises");
+        assert_eq!(program.eval(&bytes), want, "{text} on {record}");
+        assert_eq!(
+            cel_says(text, &record),
+            want_cel(want),
+            "cel: {text} on {record}"
+        );
+        if let Err(e) = agree(text, &record) {
+            panic!("{e}");
+        }
+    }
+}
+
 /// cel's value, or `None` for an error.
 fn cel_value(text: &str, record: &Json) -> Option<cel::Value> {
     let program = cel::Program::compile(text).unwrap_or_else(|e| panic!("cel rejects {text}: {e}"));
