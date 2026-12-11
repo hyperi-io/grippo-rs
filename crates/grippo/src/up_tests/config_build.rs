@@ -1157,6 +1157,8 @@ fn an_aliased_candidate_takes_the_name_the_config_gave_it() {
         let mut trace = crate::parse::Trace::new();
         let outcome = plan.parse_traced(line, &mut Fields::new(), &mut trace);
         assert_eq!(outcome.status, ParseStatus::Parsed, "{config}");
+        let named = (outcome.format(), outcome.instance(&plan));
+        assert_eq!(named, (Some("cef"), Some(want)), "{config}");
         let ran: Vec<_> = trace
             .steps()
             .iter()
