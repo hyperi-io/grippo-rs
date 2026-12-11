@@ -4,6 +4,7 @@
 
 - `Refusal`'s `span` and `why` are methods: `span()` returns a `Range<usize>` and `why()` a `&str`.
 - `ParseOutcome`'s `layers` and `rest` are methods: `layers()` returns a `usize` and `rest()` an `Option<Range<usize>>`.
+- `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
 
 ## To 0.4
 

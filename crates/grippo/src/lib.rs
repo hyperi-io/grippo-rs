@@ -338,8 +338,8 @@ pub mod record {
     pub use crate::sub::record::record::ReadPlan;
     #[cfg(feature = "parse")]
     pub use crate::sub::record::record::{
-        FieldsAt, LayerCache, LayerError, LayerPlan, Layered, LayeredAt, MAX_LAYERS, Source,
-        SourceAt,
+        FieldsAt, FieldsJsonError, LayerCache, LayerError, LayerPlan, Layered, LayeredAt,
+        MAX_LAYERS, Source, SourceAt,
     };
     pub use crate::sub::record::record::{
         Found, Json, Kind, Line, LiteralRows, Miss, Node, Reads, ReadsBuilder, Record, Slot, Stage,
