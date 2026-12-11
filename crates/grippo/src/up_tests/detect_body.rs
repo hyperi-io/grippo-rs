@@ -6,6 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::format::Formats;
@@ -28,13 +29,18 @@ fn plan(chain: &str, detect_bodies: bool) -> ParsePlan {
 }
 
 fn read(plan: &ParsePlan, line: &str) -> Readout {
+    read_record(plan, line.as_bytes()).0
+}
+
+/// What the plan read of `record`, and the format that took its first hop.
+fn read_record(plan: &ParsePlan, record: &[u8]) -> (Readout, Option<&'static str>) {
     let mut out = Fields::new();
-    let outcome = plan.parse(line.as_bytes(), &mut out);
+    let outcome = plan.parse(record, &mut out);
     let fields = out
         .iter()
         .map(|(name, value)| (name.to_owned(), value.bytes.to_vec()))
         .collect();
-    (outcome.status, outcome.layers(), fields)
+    ((outcome.status, outcome.layers(), fields), outcome.format())
 }
 
 fn names(readout: &Readout) -> Vec<&str> {
@@ -132,12 +138,13 @@ fn a_fallback_that_hands_on_a_body_has_it_detected() {
     }
     // The JSON message is ndjson's, so the auto chain reads it as a second layer.
     assert_eq!(read(&compile(auto, true), JSON).1, 2);
-    // `auto` that takes the record itself reads one level, as before.
+    // `auto` that takes the record itself reads the body it hands on.
     let one = serde_json::json!({
         "chain": [{"format": "auto", "fallback": "syslog"}],
         "candidates": ["ndjson", "syslog"],
     });
-    assert_eq!(read(&compile(one, true), JSON).1, 1);
+    assert_eq!(read(&compile(one.clone(), true), JSON).1, 2);
+    assert_eq!(read(&compile(one, false), JSON).1, 1);
 }
 
 #[test]
@@ -148,6 +155,88 @@ fn detect_bodies_off_leaves_a_bare_chain_one_layer() {
         !names(&off).iter().any(|n| n.starts_with("cef.")),
         "{off:?}"
     );
+}
+
+#[test]
+fn auto_reads_the_body_a_syslog_record_hands_on_as_a_named_syslog_does() {
+    use grippo_testkit::corpus;
+
+    let (auto, off, named) = (
+        plan("auto", true),
+        plan("auto", false),
+        plan("syslog", true),
+    );
+    let mut read_as: BTreeMap<String, usize> = BTreeMap::new();
+    let n = corpus::for_each_record_of(&["syslog", "cef", "leef", "kv"], |r| {
+        let (got, winner) = read_record(&auto, r.bytes);
+        if winner != Some("syslog") {
+            return;
+        }
+        let at = r.at();
+        assert_eq!(got, read_record(&named, r.bytes).0, "{at}");
+        keeps_off(&got, &read_record(&off, r.bytes).0, &at);
+        // The last field written belongs to the body's layer, when there is one.
+        let body = match (got.1, got.2.last()) {
+            (2, Some((name, _))) => name.split_once('.').map_or("", |(format, _)| format),
+            _ => "",
+        };
+        *read_as.entry(body.to_owned()).or_default() += 1;
+    });
+    assert!(n > 1, "{n} records");
+    // A body no format takes, as kv never is, stays a field of its record.
+    for body in ["cef", "leef", ""] {
+        assert!(read_as.get(body).is_some_and(|&n| n > 0), "{read_as:?}");
+    }
+}
+
+#[test]
+fn a_winner_that_hands_on_no_body_reads_as_it_did_before() {
+    use grippo_testkit::corpus;
+
+    let (on, off) = (plan("auto", true), plan("auto", false));
+    let mut kept: BTreeMap<&str, usize> = BTreeMap::new();
+    corpus::for_each_record_of(&["cef", "ndjson", "json"], |r| {
+        let (got, winner) = read_record(&on, r.bytes);
+        let Some(winner @ ("cef" | "leef" | "ndjson" | "gelf" | "xml")) = winner else {
+            return;
+        };
+        assert_eq!(got, read_record(&off, r.bytes).0, "{}", r.at());
+        *kept.entry(winner).or_default() += 1;
+    });
+    for format in ["cef", "ndjson"] {
+        assert!(kept.get(format).is_some_and(|&n| n > 0), "{kept:?}");
+    }
+}
+
+#[test]
+fn auto_reads_a_body_only_with_detect_bodies_on_and_a_level_to_spare() {
+    use grippo_testkit::corpus;
+
+    let wide = plan("auto", true);
+    let mut record: Option<Vec<u8>> = None;
+    corpus::for_each_record("cef", |r| {
+        if record.is_none() && read_record(&wide, r.bytes).0.1 == 2 {
+            record = Some(r.bytes.to_vec());
+        }
+    });
+    let record = record.expect("a CEF record behind a syslog header in the corpus");
+    for (max_depth, detect_bodies, layers) in
+        [(4, true, 2), (4, false, 1), (2, true, 2), (1, true, 1)]
+    {
+        let mut config = ParseConfig::from_chain("auto").unwrap();
+        config.max_depth = max_depth;
+        config.detect_bodies = detect_bodies;
+        let plan = ParsePlan::compile(&config, &Formats::stock()).unwrap();
+        let got = read_record(&plan, &record).0;
+        assert_eq!(
+            got.1, layers,
+            "max_depth {max_depth}, detect_bodies {detect_bodies}"
+        );
+    }
+    // `auto*` reads every body already, so the switch changes nothing there.
+    let star = |detect_bodies| read_record(&plan("auto*", detect_bodies), &record).0;
+    assert_eq!(star(true), star(false));
+    assert_eq!(star(true).1, 2);
 }
 
 #[test]

@@ -272,7 +272,7 @@ fn reference_json(
                 if k > 0 {
                     out.push(',');
                 }
-                super::write_value(value(fields, i)?, 0, None, out)?;
+                super::write_value(value(fields, i)?, 0, None, out).map_err(super::miss)?;
             }
             out.push(']');
             Ok(())
@@ -300,7 +300,9 @@ fn reference_json(
             out.push('}');
             Ok(())
         }
-        place => write_json(fields, place, Within::All, 0, None, out),
+        place => {
+            write_json(fields, place, Within::All, 0, super::Form::Text, out).map_err(super::miss)
+        }
     }
 }
 

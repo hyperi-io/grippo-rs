@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field, ipv6_valid};
+use crate::sub::kernel::kernel::word::{equal, low, until};
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
 };
@@ -474,7 +475,11 @@ fn sd_value(raw: &[u8]) -> FieldValue<'_> {
 /// returns where the closing `]` should be.
 fn sd_params<'a>(h: &'a [u8], mut j: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
     while h.get(j) == Some(&b' ') {
-        let eq = j + 1 + h[j + 1..].iter().position(|&b| b == b'=')?;
+        let name_len = until(&h[j + 1..], |w| equal(w, b'='), |b| b == b'=');
+        let eq = j + 1 + name_len;
+        if eq == h.len() {
+            return None;
+        }
         let name = std::str::from_utf8(&h[j + 1..eq]).ok()?;
         if h.get(eq + 1) != Some(&b'"') {
             return None;
@@ -499,7 +504,15 @@ fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -
     let mut seen = false;
     while h.get(i) == Some(&b'[') {
         seen = true;
-        let id_end = i + 1 + h[i + 1..].iter().position(|&b| b == b' ' || b == b']')?;
+        let id_len = until(
+            &h[i + 1..],
+            |w| low(w) | equal(w, b']'),
+            |b| b == b' ' || b == b']',
+        );
+        let id_end = i + 1 + id_len;
+        if id_end == h.len() {
+            return None;
+        }
         let id = std::str::from_utf8(&h[i + 1..id_end]).ok()?;
         out.push_prefix("structured_data.");
         out.push_prefix(&key_part(Cow::Borrowed(id)));

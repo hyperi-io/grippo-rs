@@ -216,8 +216,16 @@ fn one_parser_a_chain_and_auto_each_do_what_they_say() {
             "",
             "ndjson.",
         ),
-        ("auto", BSD_CEF, ParseStatus::Parsed, 1, "hostname", "cef."),
+        ("auto", BSD_CEF, ParseStatus::Parsed, 2, "cef.name", "leef."),
         ("auto", CEF, ParseStatus::Parsed, 1, "name", "cef."),
+        (
+            "auto",
+            CRI_JSON,
+            ParseStatus::Parsed,
+            2,
+            "ndjson.level",
+            "cef.",
+        ),
         (
             "auto*",
             BSD_CEF,
@@ -356,14 +364,22 @@ fn auto_picks_each_stock_parser_on_its_own_line() {
         ("syslog", BSD_TEXT),
     ];
     for (parser, line) in lines {
+        // `cri` hands its JSON message on, and `auto` reads that too.
+        let mut want = vec![format!("0 record {parser} Parsed")];
+        want.extend((parser == "cri").then(|| "1 body<0 ndjson Parsed".to_owned()));
         let (o, steps) = traced(&top, line);
         assert_eq!(o.status, ParseStatus::Parsed, "{line}");
-        assert_eq!(steps, [format!("0 record {parser} Parsed")], "{line}");
+        assert_eq!(steps, want, "{line}");
         assert_eq!((o.format(), o.missed()), (Some(parser), false), "{line}");
 
         let framed = format!("<134>Oct 30 16:05:54 fw01 {line}");
         let (o, steps) = traced(&under, &framed);
-        assert_eq!((o.status, o.layers()), (ParseStatus::Parsed, 2), "{framed}");
+        let layers = 1 + want.len();
+        assert_eq!(
+            (o.status, o.layers()),
+            (ParseStatus::Parsed, layers),
+            "{framed}"
+        );
         assert_eq!(steps[1], format!("1 body<0 {parser} Parsed"), "{framed}");
         assert_eq!(o.format(), Some("syslog"), "{framed}");
     }

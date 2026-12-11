@@ -2193,28 +2193,44 @@ fn long_lines(k: usize) -> Vec<String> {
     ]
 }
 
-/// The user-space instructions `scan` runs on `line`.
-fn instructions(scan: fn(&str), line: &str) -> u64 {
+/// The user-space instructions `scan` runs on `line`, or why none were counted.
+fn instructions(scan: fn(&str), line: &str) -> Result<u64, String> {
     grippo_testkit::instructions::user_instructions(|| scan(std::hint::black_box(line)))
-        .expect("counted once already")
 }
 
-/// `Err` naming the first row where `scan` on four times the line runs more
-/// than five times the instructions it runs on the line, each net of the
-/// row's empty form: linear work takes four times, quadratic sixteen.
-fn scales_linearly(scan: fn(&str), rows: &[(String, String, String)]) -> Result<(), String> {
-    for (empty, once, four) in rows {
-        // The first call builds the lazy statics, which no count should hold.
-        scan(empty);
-        let base = instructions(scan, empty);
-        let once_net = instructions(scan, once).saturating_sub(base);
-        let four_net = instructions(scan, four).saturating_sub(base);
-        if four_net > 5 * once_net + 10_000 {
-            let head = &once[..once.len().min(20)];
-            return Err(format!("{head}: {once_net} instructions, 4x {four_net}"));
+/// How a scan's instructions grow from a line to four times the line.
+enum Growth {
+    Linear,
+    /// The first row past five times, net of the row's empty form.
+    Faster(String),
+    /// No full count: the kernel refused the counter or it ran part-time.
+    Uncounted(String),
+}
+
+/// Linear work takes four times the instructions on four times the line,
+/// quadratic sixteen, so past five is [`Growth::Faster`].
+fn growth(scan: fn(&str), rows: &[(String, String, String)]) -> Growth {
+    let counted = || -> Result<Option<String>, String> {
+        for (empty, once, four) in rows {
+            // The first call builds the lazy statics, which no count should hold.
+            scan(empty);
+            let base = instructions(scan, empty)?;
+            let once_net = instructions(scan, once)?.saturating_sub(base);
+            let four_net = instructions(scan, four)?.saturating_sub(base);
+            if four_net > 5 * once_net + 10_000 {
+                let head = &once[..once.len().min(20)];
+                return Ok(Some(format!(
+                    "{head}: {once_net} instructions, 4x {four_net}"
+                )));
+            }
         }
+        Ok(None)
+    };
+    match counted() {
+        Ok(None) => Growth::Linear,
+        Ok(Some(row)) => Growth::Faster(row),
+        Err(why) => Growth::Uncounted(why),
     }
-    Ok(())
 }
 
 /// Reads the rest of the line from every 64th byte: quadratic work.
@@ -2245,17 +2261,24 @@ fn a_long_line_is_masked_in_linear_time() {
         .zip(long_lines(4))
         .map(|((empty, once), four)| (empty, once, four))
         .collect();
-    match grippo_testkit::instructions::user_instructions(|| {}) {
-        Ok(_) => {
-            assert!(scales_linearly(rescans, &rows[..1]).is_err());
-            for (i, &scan) in scans.iter().enumerate() {
-                if let Err(row) = scales_linearly(scan, &rows) {
-                    panic!("scan {i} isn't linear on {row}");
-                }
-            }
-            eprintln!("checked linearity by user-space instruction count");
+    // A quadratic scan still passes the time ceiling below on these lengths,
+    // so an uncounted run skips only the linearity check.
+    let checked = match growth(rescans, &rows[..1]) {
+        Growth::Linear => panic!("the quadratic control read as linear"),
+        Growth::Uncounted(why) => Err(why),
+        Growth::Faster(_) => {
+            scans
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, &scan)| match growth(scan, &rows) {
+                    Growth::Linear => Ok(()),
+                    Growth::Faster(row) => panic!("scan {i} isn't linear on {row}"),
+                    Growth::Uncounted(why) => Err(why),
+                })
         }
-        // A quadratic scan still passes the ceiling below on these lengths.
+    };
+    match checked {
+        Ok(()) => eprintln!("checked linearity by user-space instruction count"),
         Err(why) => eprintln!("skipped the linearity check: {why}"),
     }
     let ceiling = Duration::from_secs(60);

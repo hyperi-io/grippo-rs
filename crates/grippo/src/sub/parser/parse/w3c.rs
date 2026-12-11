@@ -19,6 +19,8 @@
 
 use std::borrow::Cow;
 
+use crate::sub::kernel::kernel::word::{low, until};
+
 /// The names a `#Fields:` directive gives, from the bytes after its colon.
 #[must_use]
 pub fn names(fields: &[u8]) -> Vec<String> {
@@ -71,30 +73,10 @@ impl<'a> Iterator for Row<'a> {
     }
 }
 
-/// Bytes at the start of `h` before its first ASCII whitespace byte, eight at
-/// a time: a word holds a byte at or below a space when its bytes, each less
-/// 0x21, borrow into a set top bit that the byte itself didn't have.
+/// Bytes at the start of `h` before its first ASCII whitespace byte. Every
+/// other control byte is part of the value.
 fn until_whitespace(h: &[u8]) -> usize {
-    let mut at = 0;
-    while let Some(chunk) = h[at..].first_chunk::<8>() {
-        let word = u64::from_le_bytes(*chunk);
-        let low = word.wrapping_sub(0x2121_2121_2121_2121) & !word & 0x8080_8080_8080_8080;
-        if low == 0 {
-            at += 8;
-            continue;
-        }
-        // The lowest set bit is the first such byte. Every other control byte
-        // is part of the value.
-        at += (low.trailing_zeros() / 8) as usize;
-        if h[at].is_ascii_whitespace() {
-            return at;
-        }
-        at += 1;
-    }
-    at + h[at..]
-        .iter()
-        .position(u8::is_ascii_whitespace)
-        .unwrap_or(h.len() - at)
+    until(h, low, |b| b.is_ascii_whitespace())
 }
 
 /// The quoted value `rest` opens with, and what follows it. `None` for a

@@ -1094,42 +1094,59 @@ fn shadowed_fallbacks_switch_to_the_regex_first_past_twice_its_time() {
     }
 }
 
-/// The lenient engine's `SYSLOG5424PRI` takes up to five digits and its
-/// `PROG` takes a `:`. The stock definitions stop at 191 and before a `:`, and
-/// a caller that wants the other reading defines it.
+/// The stock `SYSLOG5424PRI`, `PROG` and `MONGO3_SEVERITY` read as the legacy
+/// files of logstash-patterns-core v4.3.4 (Apache-2.0,
+/// <https://github.com/logstash-plugins/logstash-patterns-core/tree/v4.3.4/patterns/legacy>)
+/// define them: `<%{NONNEGINT}>`, `[\x21-\x5a\x5c\x5e-\x7e]+` and `\w`.
+/// `SYSLOG5424SD` stays the RFC 5424 reading, as their `\[%{DATA}\]+` ends at
+/// an escaped `]` inside a value.
 #[test]
-fn stock_pri_and_prog_read_narrower_than_the_lenient_engine() {
-    let build = |p: &str, lib: Library| {
+fn four_stock_patterns_read_as_the_legacy_files_do() {
+    let build = |p: &str| {
         Grok::builder("grok:s")
             .pattern(p)
-            .library(lib)
+            .library(Library::default())
             .dialect(Dialect::Oniguruma)
             .build()
             .unwrap()
     };
-    let pri = "^%{SYSLOG5424PRI}%{GREEDYDATA:rest}$";
-    let stock = build(pri, Library::default());
-    assert_eq!(parse(&stock, "<999>x"), None);
+    let pri = build("^%{SYSLOG5424PRI}%{GREEDYDATA:rest}$");
+    for (line, value) in [("<999>x", "999"), ("<01>x", "01"), ("<123456>x", "123456")] {
+        assert_eq!(
+            parse(&pri, line),
+            text(&[("syslog5424_pri", value), ("rest", "x")]),
+            "{line}"
+        );
+    }
+    assert_eq!(parse(&pri, "<-1>x"), None);
+    let prog = build("^%{PROG:p}%{GREEDYDATA:r}$");
+    assert_eq!(parse(&prog, "a:b c"), text(&[("p", "a:b"), ("r", " c")]));
+    let severity = build("^%{MONGO3_SEVERITY:s} %{GREEDYDATA:r}$");
+    assert_eq!(parse(&severity, "x y"), text(&[("s", "x"), ("r", "y")]));
+    let field = |pattern: &str, line: &str, name: &str| {
+        parse(&build(pattern), line)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, v, _)| v)
+    };
+    let syslog = "Oct 11 22:14:15 host a:b: msg";
     assert_eq!(
-        parse(&stock, "<165>x"),
-        text(&[("syslog5424_pri", "165"), ("rest", "x")])
+        field("^%{SYSLOGLINE}$", syslog, "program").as_deref(),
+        Some("a:b")
     );
-    let mut wide = Library::default();
-    wide.add("SYSLOG5424PRI", r"<(?P<syslog5424_pri>\d{1,5})>");
     assert_eq!(
-        parse(&build(pri, wide), "<999>x"),
-        text(&[("syslog5424_pri", "999"), ("rest", "x")])
+        field("^%{SYSLOGLINE}$", syslog, "message").as_deref(),
+        Some("msg")
     );
-    let prog = "^%{PROG:p}%{GREEDYDATA:r}$";
+    let sd = r#"<34>1 - host app proc msgid [a m="foo\] bar"] message"#;
     assert_eq!(
-        parse(&build(prog, Library::default()), "a:b c"),
-        text(&[("p", "a"), ("r", ":b c")])
+        field("^%{SYSLOG5424LINE}$", sd, "syslog5424_sd").as_deref(),
+        Some(r#"[a m="foo\] bar"]"#)
     );
-    let mut colon = Library::default();
-    colon.add("PROG", r"[\x21-\x5a\x5c\x5e-\x7e]+");
     assert_eq!(
-        parse(&build(prog, colon), "a:b c"),
-        text(&[("p", "a:b"), ("r", " c")])
+        field("^%{SYSLOG5424LINE}$", sd, "syslog5424_msg").as_deref(),
+        Some("message")
     );
 }
 
@@ -2040,9 +2057,9 @@ fn base_definitions_hold_their_lines_and_report_where_the_bundled_ones_differ() 
         ),
         (
             "PROG",
-            &["sshd", "systemd-logind", "CRON", "a/b.c_d"],
-            &["", "a b", "a:b", "a[1]"],
-            &["sshd:"],
+            &["sshd", "systemd-logind", "CRON", "a/b.c_d", "a:b", "sshd:"],
+            &["", "a b", "a[1]"],
+            &[],
         ),
         (
             "SYSLOGPROG",
@@ -2230,9 +2247,11 @@ fn own_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_diffe
         ),
         (
             "SYSLOG5424PRI",
-            vec!["<0>", "<34>", "<191>"],
-            vec!["<192>", "<>", "<034>", "<a>", "34"],
-            vec!["<999>"],
+            vec![
+                "<0>", "<34>", "<191>", "<192>", "<034>", "<999>", "<123456>",
+            ],
+            vec!["<>", "<a>", "34", "<-1>"],
+            vec![],
         ),
         (
             "SYSLOG5424SD",
@@ -3523,7 +3542,11 @@ fn product_file_definitions_hold_their_lines_and_report_where_the_bundled_ones_d
                 "query foo query: { a: 1 } ntoreturn:0 ntoskip:0 nscanned:10 nreturned:1 reslen:50 5ms",
             ],
         ),
-        r("MONGO3_SEVERITY", &["I", "F", "D"], &["X", "II", "i"]),
+        r(
+            "MONGO3_SEVERITY",
+            &["I", "F", "D", "X", "i", "_"],
+            &["II", "", "-"],
+        ),
         r(
             "MONGO3_COMPONENT",
             &["NETWORK", "-", "STORAGE"],

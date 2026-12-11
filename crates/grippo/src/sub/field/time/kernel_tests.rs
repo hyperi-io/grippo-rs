@@ -15,11 +15,15 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
+use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
+use proptest::prelude::*;
 
 use super::answers::{kind, samples};
 use super::kernel::probe::{self, Id};
-use super::kernel::{Digits, Kernel, Tail, imf_zone_fits};
+use super::kernel::{
+    Digits, Kernel, Tail, Wall, Zone, epoch_day, imf_zone_fits, instant, iso_head,
+};
 use super::{
     IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, parse,
 };
@@ -213,6 +217,56 @@ fn rfc2822_texts() -> BTreeSet<Vec<u8>> {
     out
 }
 
+/// ISO stamps ending in each form of tail, the usual ones and the ones the tail reader leaves to
+/// the general reader: seconds, fraction and zone, each right and wrong, over dates good and bad.
+fn iso_tail_texts() -> BTreeSet<Vec<u8>> {
+    const SECONDS: [&str; 11] = [
+        "", ":00", ":59", ":60", ":61", ":5", ":05", "05", ":123", ":", ":ab",
+    ];
+    const FRACTIONS: [&str; 12] = [
+        "",
+        ".",
+        ",",
+        ":",
+        ".5",
+        ",5",
+        ":5",
+        ".123456789",
+        ".1234567890123",
+        ",000000001",
+        ".x",
+        ".5x",
+    ];
+    const ZONES: [&str; 23] = [
+        "", "Z", "z", "ZZ", "Z ", "+10", "-10", "+1030", "-10:30", "+10:", "+10:3", "+10:300",
+        "+24", "+2400", "+23:59", "+23:60", "+10 30", " +10:30", " +1030", "+1", "+", "-00:00",
+        "+00",
+    ];
+    let mut out = BTreeSet::new();
+    for head in [
+        "2026-12-09T12:34",
+        "2026-12-09 12:34",
+        "2026-12-09t12:34",
+        "2024-02-29T23:59",
+        "2026-02-30T12:34",
+        "2026-12-09T24:00",
+    ] {
+        for seconds in SECONDS {
+            for fraction in FRACTIONS {
+                for zone in ZONES {
+                    out.insert(format!("{head}{seconds}{fraction}{zone}").into_bytes());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How many kernels took a text: the hits, less the ISO tail read counted beside its head.
+fn kernels_taken(hits: [u32; probe::IDS]) -> u32 {
+    hits.iter().sum::<u32>() - hits[Id::IsoTail as usize]
+}
+
 fn with(bytes: &[u8], at: usize, b: u8) -> Vec<u8> {
     let mut v = bytes.to_vec();
     v[at] = b;
@@ -314,7 +368,7 @@ fn families() -> Vec<Family> {
                 TimeFormat::Iso(IsoProfile::STRICT),
             ],
             &[samples::ISO_OFFSET, samples::ISO_Z, samples::SPLUNK_N],
-            ymd_texts(),
+            ymd_texts().union(&iso_tail_texts()).cloned().collect(),
         ),
         family(
             "ymd",
@@ -426,6 +480,134 @@ fn a_kernel_answers_as_the_general_reader_does() {
     println!("{checked} readings compared, {shifted} ISO texts Range where they were Shape");
     assert!(differ.is_empty(), "{}", differ.join("\n"));
     assert!(shifted > 0, "the listed ISO difference is never exercised");
+}
+
+/// An ISO head read a field at a time: four or two ASCII digits between the literals.
+fn head_by_bytes(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64)> {
+    let b: &[u8; 16] = h.first_chunk()?;
+    let joined = b[10] == b'T' || (loose && matches!(b[10], b't' | b' '));
+    if b[4] != b'-' || b[7] != b'-' || b[13] != b':' || !joined {
+        return None;
+    }
+    let field = |s: &[u8]| {
+        s.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| s.iter().fold(0_i64, |v, &d| v * 10 + i64::from(d - b'0')))
+    };
+    Some((
+        field(&b[0..4])?,
+        field(&b[5..7])?,
+        field(&b[8..10])?,
+        field(&b[11..13])?,
+        field(&b[14..16])?,
+    ))
+}
+
+/// The head read as two words is the head read a field at a time, with each byte in turn at every
+/// value and each pair of bytes at the values that sit next to a digit or a literal.
+#[test]
+fn an_iso_head_read_as_words_is_the_head_read_as_bytes() {
+    let bases: [&[u8]; 5] = [
+        b"2026-12-09T12:34",
+        b"0000-00-00t00:00",
+        b"9999-99-99 99:99",
+        b"1999-01-31T23:59:59Z",
+        b"2026-12-09T12:3",
+    ];
+    let near: [u8; 14] = [
+        0x00, b' ', b'-', b'/', b'0', b'5', b'9', b':', b';', b'T', b't', b'~', 0x80, 0xff,
+    ];
+    let mut checked = 0_usize;
+    for base in bases {
+        for loose in [false, true] {
+            let same = |text: &[u8]| {
+                assert_eq!(
+                    iso_head(text, loose),
+                    head_by_bytes(text, loose),
+                    "{:?} loose {loose}",
+                    String::from_utf8_lossy(text)
+                );
+            };
+            same(base);
+            for at in 0..base.len().min(16) {
+                for b in 0..=u8::MAX {
+                    same(&with(base, at, b));
+                    checked += 1;
+                }
+                for other in at + 1..base.len().min(16) {
+                    for (x, y) in near.iter().flat_map(|&x| near.iter().map(move |&y| (x, y))) {
+                        same(&with(&with(base, at, x), other, y));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100_000, "{checked}");
+}
+
+/// Each byte of a `yyyy-MM-dd HH:mm:ss` text at every value, for the three date marks the kernel
+/// reads, is read as the general reader reads it.
+#[test]
+fn a_fixed_clock_stamp_is_read_as_the_general_reader_reads_each_byte() {
+    let defaults = defaults();
+    for (pattern, sample) in [
+        ("yyyy-MM-dd HH:mm:ss", "2026-12-09 12:34:56"),
+        ("yyyy/MM/dd HH:mm:ss", "2026/12/09 12:34:56"),
+        ("yyyy.MM.dd'T'HH:mm:ss", "2026.12.09T12:34:56"),
+    ] {
+        let format = java(pattern);
+        for (at, d) in (0..sample.len()).flat_map(|at| defaults.iter().map(move |d| (at, d))) {
+            for b in 0..=u8::MAX {
+                let text = with(sample.as_bytes(), at, b);
+                let general = probe::without_kernels(|| parse(&format, &text, d));
+                let kernel = parse(&format, &text, d);
+                assert!(
+                    agree(&format, &general, &kernel),
+                    "{pattern} on {:?}: general {general:?}, kernel {kernel:?}",
+                    String::from_utf8_lossy(&text)
+                );
+            }
+        }
+    }
+}
+
+/// Each byte of an ISO tail at every value, over fractions of 0, 1, 7, 8, 9 and 12 digits and the
+/// zones the tail reader takes, is read as the general reader reads it.
+#[test]
+fn an_iso_tail_is_read_as_the_general_reader_reads_each_byte() {
+    let defaults = [defaults().remove(0), defaults().remove(1)];
+    let samples = [
+        "2026-12-09T12:34:56.123456789+10:30",
+        "2026-12-09T12:34:56,5-0530",
+        "2026-12-09T12:34:56.1Z",
+        "2026-12-09 12:34:56.12345678z",
+        "2026-12-09T12:34:56.1234567+11",
+        "2026-12-09T12:34:56Z",
+        "2026-12-09T12:34:56.123456789012-23:59",
+        "2026-12-09T12:34:56.",
+    ];
+    for profile in [
+        IsoProfile::GROK,
+        IsoProfile::JAVA_STRICT,
+        IsoProfile::STRICT,
+    ] {
+        let format = TimeFormat::Iso(profile);
+        for sample in samples {
+            for (at, d) in (0..sample.len()).flat_map(|at| defaults.iter().map(move |d| (at, d))) {
+                for b in 0..=u8::MAX {
+                    let text = with(sample.as_bytes(), at, b);
+                    let general = probe::without_kernels(|| parse(&format, &text, d));
+                    let kernel = parse(&format, &text, d);
+                    assert!(
+                        agree(&format, &general, &kernel),
+                        "{profile:?} on {:?}: general {general:?}, kernel {kernel:?}",
+                        String::from_utf8_lossy(&text)
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// A clock of `hour`, `minute` and `second` in each layout the field scanners check, over a
@@ -569,8 +751,56 @@ fn an_rfc2822_zone_is_screened_before_the_kernel_runs() {
             "{text}: {general:?} {read:?}"
         );
         if !fits {
-            assert_eq!(probe::hits(), [0; 6], "{text} took a kernel");
+            assert_eq!(probe::hits(), [0; probe::IDS], "{text} took a kernel");
         }
+    }
+}
+
+/// A text with a usual tail takes the tail reader, whatever its profile reads, and any other tail
+/// is left to the general reader.
+#[test]
+fn an_iso_tail_takes_the_tail_reader_in_its_usual_forms() {
+    const GROK: IsoProfile = IsoProfile::GROK;
+    let d = TimeDefaults::default();
+    let at = "2026-12-09T12:34";
+    for (profile, tail, fast) in [
+        (GROK, ":00", true),
+        (GROK, ":59Z", true),
+        (GROK, ":59z", true),
+        (GROK, ":59.5Z", true),
+        (GROK, ":59,5Z", true),
+        (GROK, ":59.123456789012Z", true),
+        (GROK, ":59.000+00:00", true),
+        (GROK, ":59-05:30", true),
+        (GROK, ":59+1030", true),
+        (GROK, ":59+10", true),
+        (GROK, ":59.5-0000", true),
+        (IsoProfile::STRICT, ":59.5z", true),
+        (IsoProfile::STRICT, ":59,5Z", false),
+        (IsoProfile::JAVA_STRICT, ":59,5Z", true),
+        (IsoProfile::JAVA_STRICT, ":59z", false),
+        (GROK, "", false),
+        (GROK, ":60Z", false),
+        (GROK, ":5Z", false),
+        (GROK, "05Z", false),
+        (GROK, ":59:5Z", false),
+        (GROK, ":59.Z", false),
+        (GROK, ":59 +10:30", false),
+        (GROK, ":59+24:00", false),
+        (GROK, ":59+10:60", false),
+        (GROK, ":59+10:3", false),
+        (GROK, ":59+10:300", false),
+        (GROK, ":59ZZ", false),
+        (GROK, ":59.5x", false),
+    ] {
+        let text = format!("{at}{tail}");
+        probe::reset();
+        let read = parse(&TimeFormat::Iso(profile), text.as_bytes(), &d);
+        assert_eq!(
+            probe::hits()[Id::IsoTail as usize],
+            u32::from(fast),
+            "{text} as {profile:?}: {read:?}"
+        );
     }
 }
 
@@ -707,6 +937,7 @@ struct Covered {
 }
 
 const ISO_LAYOUT: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?";
+const ISO_TAIL_LAYOUT: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)?";
 const YMD_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}";
 const YMD_T: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}";
 const FRACTION_SPACE: &str = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{1,9}";
@@ -747,6 +978,13 @@ fn covered() -> Vec<Covered> {
             TimeFormat::Iso(IsoProfile::STRICT),
             ISO_LAYOUT,
             Id::IsoHead,
+            iso,
+        ),
+        case(
+            "iso grok tail",
+            TimeFormat::Iso(IsoProfile::GROK),
+            ISO_TAIL_LAYOUT,
+            Id::IsoTail,
             iso,
         ),
         case(
@@ -886,7 +1124,7 @@ fn every_covered_corpus_stamp_takes_its_kernels_hit() {
             assert_eq!(kernel.ok(), general.ok(), "{} on {text}", case.label);
             let hits = probe::hits();
             assert!(
-                hits[case.id as usize] == 1 && hits.iter().sum::<u32>() == 1,
+                hits[case.id as usize] == 1 && kernels_taken(hits) == 1,
                 "{} on {text}: hits {hits:?}, want one {:?}",
                 case.label,
                 case.id
@@ -898,5 +1136,94 @@ fn every_covered_corpus_stamp_takes_its_kernels_hit() {
             case.label, case.id
         );
         assert!(read >= 3, "{} read {read} stamps", case.label);
+    }
+}
+
+/// The days a date is from 1970-01-01 as jiff counts them, or none for a date jiff refuses.
+fn days_by_jiff(year: i64, month: i64, day: i64) -> Option<i64> {
+    let date = jiff_core::civil::Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+    )
+    .ok()?;
+    Some(i64::from(date.to_unix_epoch_day().day()))
+}
+
+/// The instant of `w` at `off` as jiff places it, or none where jiff refuses a field or the instant.
+fn instant_by_jiff(w: Wall, off: Offset) -> Option<Timestamp> {
+    let second = if w.second == 60 { 59 } else { w.second };
+    let dt = DateTime::new(
+        i16::try_from(w.year).ok()?,
+        i8::try_from(w.month).ok()?,
+        i8::try_from(w.day).ok()?,
+        i8::try_from(w.hour).ok()?,
+        i8::try_from(w.minute).ok()?,
+        i8::try_from(second).ok()?,
+        w.nanos,
+    )
+    .ok()?;
+    off.to_timestamp(dt).ok()
+}
+
+/// Every year jiff holds and one either side, every month from 0 to 13 and the days either side
+/// of each month's length: the epoch day is jiff's, and the dates jiff refuses are refused.
+#[test]
+fn the_epoch_day_is_jiffs_for_every_month_of_every_year() {
+    let mut dates = 0_usize;
+    for year in -10_000..=10_000 {
+        for month in 0..=13 {
+            for day in [0, 1, 27, 28, 29, 30, 31, 32] {
+                assert_eq!(
+                    epoch_day(year, month, day),
+                    days_by_jiff(year, month, day),
+                    "{year:04}-{month:02}-{day:02}"
+                );
+                dates += 1;
+            }
+        }
+    }
+    assert!(dates > 2_000_000, "{dates}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+    /// Fields over jiff's whole year range and past each field's range, at any offset an ISO text
+    /// can name, are placed at the instant jiff gives or refused where jiff refuses.
+    #[test]
+    fn an_instant_is_the_one_jiff_places(
+        year in -40_000_i64..=40_000,
+        month in -1_i64..=14,
+        day in -1_i64..=33,
+        hour in -1_i64..=25,
+        minute in -1_i64..=61,
+        second in -1_i64..=61,
+        nanos in 0_i32..=999_999_999,
+        off_seconds in -86_340_i32..=86_340,
+    ) {
+        let w = Wall { year, month, day, hour, minute, second, nanos };
+        let off = Offset::from_seconds(off_seconds).unwrap();
+        let got = instant(w, Zone::Text(off));
+        prop_assert_eq!(got.map(|s| s.timestamp), instant_by_jiff(w, off));
+        prop_assert!(got.is_none_or(|s| s.offset == Some(off)));
+    }
+
+    /// The same over the years where jiff's range ends, whose instants sit at the edge of
+    /// `Timestamp` once an offset moves them.
+    #[test]
+    fn an_instant_at_the_end_of_jiffs_range_is_the_one_jiff_places(
+        year in prop_oneof![Just(-9_999_i64), Just(-9_998), Just(9_998), Just(9_999)],
+        month in prop_oneof![Just(1_i64), Just(2), Just(11), Just(12)],
+        day in 1_i64..=31,
+        hour in 0_i64..=23,
+        off_seconds in -86_340_i32..=86_340,
+    ) {
+        let w = Wall { year, month, day, hour, minute: 59, second: 59, nanos: 999_999_999 };
+        let off = Offset::from_seconds(off_seconds).unwrap();
+        prop_assert_eq!(
+            instant(w, Zone::Text(off)).map(|s| s.timestamp),
+            instant_by_jiff(w, off)
+        );
     }
 }
