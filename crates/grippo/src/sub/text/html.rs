@@ -14,6 +14,8 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
+use crate::sub::core::fold::lower_into;
+
 /// The longest reference body [`entity`] resolves: `#1114111` and `thetasym`.
 const MAX_ENTITY_BODY: usize = 8;
 
@@ -138,13 +140,11 @@ fn tag_end(text: &str, from: usize) -> Option<usize> {
 /// Whether `name` is an inline element, in any ASCII case.
 fn is_inline(name: &str) -> bool {
     let mut folded = [0_u8; 8];
-    let Some(key) = folded.get_mut(..name.len()) else {
+    let Some(key) = lower_into(name.as_bytes(), &mut folded) else {
         return false;
     };
-    key.copy_from_slice(name.as_bytes());
-    key.make_ascii_lowercase();
     matches!(
-        &*key,
+        key,
         b"a" | b"abbr"
             | b"acronym"
             | b"b"

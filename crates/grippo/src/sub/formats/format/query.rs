@@ -16,10 +16,11 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use memchr::memchr;
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::{KeyRun, key_part};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, ParseError, Parsed, Parser, trim_end_by};
 use crate::sub::signature::signature::Signature;
@@ -49,12 +50,13 @@ impl Query {
     }
 }
 
-/// `text` decoded, borrowed from the input where nothing changes. A raw byte
-/// past ASCII in text that isn't UTF-8 decodes as its `%XX` would, so it can
+/// `at` of `input` decoded, borrowed from the input where nothing changes. A raw
+/// byte past ASCII in text that isn't UTF-8 decodes as its `%XX` would, so it can
 /// join an escaped byte into one character.
-fn decode(text: &[u8]) -> Cow<'_, str> {
-    let decoded = std::str::from_utf8(text).map_or_else(
-        |_| {
+fn decode<'a>(input: &'a [u8], keys: &KeyRun<'a>, at: Range<usize>) -> Cow<'a, str> {
+    let decoded = keys.key(at.clone()).map_or_else(
+        || {
+            let text = &input[at];
             let mut ascii = String::with_capacity(text.len() * 3);
             for &b in text {
                 if b.is_ascii() {
@@ -93,19 +95,19 @@ impl Parser for Query {
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
         let input = trim_end_by(input, b"\r\n");
+        let keys = KeyRun::new(input);
         let mut any = false;
         let mut start = 0;
         while start < input.len() {
             let end = memchr(b'&', &input[start..]).map_or(input.len(), |at| start + at);
-            let pair = &input[start..end];
+            let name_end = memchr(b'=', &input[start..end]).map_or(end, |at| start + at);
+            let name = decode(input, &keys, start..name_end);
+            let value_at = (name_end + 1).min(end);
             start = end + 1;
-            let (name, value) = pair.split_at(memchr(b'=', pair).unwrap_or(pair.len()));
-            let value = value.get(1..).unwrap_or_default();
-            let name = decode(name);
             if name.is_empty() {
                 continue;
             }
-            let value = FieldValue::text(decode(value));
+            let value = FieldValue::text(decode(input, &keys, value_at..end));
             out.field(&key_part(name), value);
             any = true;
         }
@@ -180,6 +182,31 @@ mod tests {
             };
             assert_eq!(parsed, done, "{shown}");
         }
+    }
+
+    /// The query strings in the corpus's access logs, each also with `\u{e9}` and a
+    /// lone `\xff` put at its end and in front of its last `=`.
+    #[test]
+    fn corpus_query_strings_read_as_form_urlencoded_does_whatever_their_utf8() {
+        let mut seen = 0;
+        grippo_testkit::corpus::for_each_record("access", |r| {
+            let Some(at) = memchr(b'?', r.bytes) else {
+                return;
+            };
+            let rest = &r.bytes[at + 1..];
+            let end = rest.iter().position(|&b| b == b' ' || b == b'"');
+            let query = &rest[..end.unwrap_or(rest.len())];
+            if !query.contains(&b'=') {
+                return;
+            }
+            let variants = grippo_testkit::corpus::utf8_variants(query);
+            for input in std::iter::once(query.to_vec()).chain(variants) {
+                let shown = String::from_utf8_lossy(&input);
+                assert_eq!(read(&input).1, oracle(&input), "{shown}");
+            }
+            seen += 1;
+        });
+        assert!(seen > 10, "{seen} query strings");
     }
 
     #[test]

@@ -145,7 +145,7 @@ PCRE2-JIT alone is quicker on a hit, but a line that fails late costs it 3.8 us,
 
 ## Formats and nesting
 
-Stock parsers for syslog, CEF, LEEF, NDJSON, GELF, XML, CSV, key=value and logfmt, dissect, CRI, web access logs, URIs, query strings, Prometheus text and AWS load balancer, S3 and VPC flow logs, each behind a `format-*` feature. Each is a layer, and layers nest. A chain is written as `syslog > cef`: the syslog parser hands its message to the CEF parser without copying it, and both write fields to your sink. A value is copied only when it has to be unescaped. INI, YAML, TOML, HTTP, MessagePack, protobuf and OTLP run on maintained crates, because they don't need our speed. `.properties` and `.env` are a short line scan each. Decoders (base64, hex, gzip, zlib, zstd, snappy) are layers that hand on the bytes they decode: `ndjson > field("payload"):base64 > gzip > ndjson`.
+Stock parsers for syslog, CEF, LEEF, NDJSON, GELF, Splunk HEC, Beats, XML, CSV, key=value and logfmt, dissect, CRI, web access logs, URIs, query strings, Prometheus text and AWS load balancer, S3 and VPC flow logs, each behind a `format-*` feature. Each is a layer, and layers nest. A chain is written as `syslog > cef`: the syslog parser hands its message to the CEF parser without copying it, and both write fields to your sink. A value is copied only when it has to be unescaped. INI, YAML, TOML, HTTP, MessagePack, protobuf and OTLP run on maintained crates, because they don't need our speed. `.properties` and `.env` are a short line scan each. Decoders (base64, hex, gzip, zlib, zstd, snappy) are layers that hand on the bytes they decode: `ndjson > field("payload"):base64 > gzip > ndjson`.
 
 ```sh
 cargo add grippo --features format-syslog,format-cef

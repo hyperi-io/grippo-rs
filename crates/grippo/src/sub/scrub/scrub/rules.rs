@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex_automata::PatternID;
 
-use super::config::{GITLEAKS, RuleConfig, RuleSpec};
+use super::config::{RuleConfig, RuleSpec};
 use super::pii::{self, Pii};
 use super::policy::PolicyBuilder;
 use super::prefix::Prefixes;
@@ -28,8 +28,14 @@ use super::{
 use crate::sub::kernel::kernel::pool::Pool;
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
 
-/// Each rule set's id, so a scratch or report from another one is caught.
+/// Each rule set's and policy's id, so a scratch or report from another one
+/// is caught.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A rule set or policy id no other has.
+pub(super) fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// What a build compiled. Shared by every policy over the rules.
 #[derive(Debug)]
@@ -112,13 +118,14 @@ impl ScrubRules {
         Self::builder().build(config)
     }
 
-    /// The gitleaks v8.30.1 default rules with the builder's defaults.
+    /// The [`super::BUNDLED`] rules, gitleaks v8.30.1's default rules then
+    /// grippo's own, with the builder's defaults.
     ///
     /// # Errors
     ///
     /// As [`ScrubRulesBuilder::build`].
-    pub fn gitleaks() -> Result<Self, ScrubError> {
-        Self::new(&RuleConfig::from_toml(GITLEAKS)?)
+    pub fn bundled() -> Result<Self, ScrubError> {
+        Self::new(&RuleConfig::bundled()?)
     }
 
     /// A policy over these rules: mask redaction, the rules' strictness, the
@@ -454,7 +461,7 @@ impl ScrubRulesBuilder {
             layers,
             strictness: self.strictness,
             config_ids: config.rules.iter().map(|r| r.id.as_str().into()).collect(),
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
             pool: Pool::new(),
         })))
     }

@@ -27,7 +27,7 @@ parser.parse(line, &mut out)?;
 | --- | --- | --- |
 | `literal("GET ")` | Those bytes | `"GET "` |
 | `field("IPV4")` | A field scanner from `grippo::field::FIELDS` | `%{IPV4}` |
-| `run(chars)` | The longest run of `chars`, one or more | `[...]+` |
+| `run(chars)` | The longest run of `chars`, one or more, that lets the next part match | `[...]+` |
 | `until(" ")` | The shortest run of anything but a newline, then the literal | `"%{DATA} "` |
 | `until_next()` | The shortest run of anything but a newline that lets the next part match | `%{DATA}` |
 | `one_of(["GET", "POST"])` | The first literal that matches, in the order given | `(?:GET\|POST)` |
@@ -55,7 +55,9 @@ A part with no `start()` matches anywhere in the line, and the earliest match wi
 
 `build` writes the parts as the grok pattern they mean and builds it as a `Grok`. So a composed parser gets everything grok has: the native steps over the field scanners, the regex behind them for a line the steps can't settle, `tier()`, `cost()`, `explain()`, `shadow` and the `grippo_parse_tier_total` counters.
 
-Composed and grok forms give the same fields. The tests hold a hand-composed combined access log and syslog line to `%{COMBINEDAPACHELOG}` and `%{SYSLOGLINE}` on fixed lines and on 1,024 edited lines each, invalid UTF-8 included, and each part to the grok it mirrors.
+Composed and grok forms give the same fields. The tests hold a hand-composed combined access log and syslog line to `%{COMBINEDAPACHELOG}` and `%{SYSLOGLINE}` on fixed lines and on 1,024 edited lines each, invalid UTF-8 included, and each part to the grok it mirrors. The syslog line is also held to the regex over every syslog line of the corpus.
+
+A run gives back what the next part needs, as the regex does. With the stock `PROG` (colon allowed), `host a:b: msg` reads as program `a:b` and message `msg`: the run takes `a:b:`, stops at the space, and steps back to the last `:` the rest can follow.
 
 They cost the same, or less. The cost model prices both from their steps: equal for the access log, and 5 ns less a hit for the syslog line, where the composed form joins `>` and the space after it into one literal. `crates/grippo/benches/compose.rs` runs both on the grok bench's lines (`cargo bench --bench compose --features compose`).
 

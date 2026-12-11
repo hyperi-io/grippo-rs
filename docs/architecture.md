@@ -191,7 +191,7 @@ Formats nest, so one record can pass through several parsers, each reading the b
 | Part | Role | Page |
 | --- | --- | --- |
 | Parse driver | Runs a source's chain of parsers and decoders, and frames records | [parse.md](parse.md) |
-| Formats | Stock parsers: syslog, CEF, LEEF, NDJSON, GELF, XML, CSV, key=value and logfmt, dissect, CRI, access logs, URIs, query strings, Prometheus text, AWS logs, and config and binary formats (INI, YAML, TOML, HTTP, MessagePack, protobuf, OTLP) | [formats.md](formats.md) |
+| Formats | Stock parsers: syslog, CEF, LEEF, NDJSON, GELF, Splunk HEC, Beats, XML, CSV, key=value and logfmt, dissect, CRI, access logs, URIs, query strings, Prometheus text, AWS logs, and config and binary formats (INI, YAML, TOML, HTTP, MessagePack, protobuf, OTLP) | [formats.md](formats.md) |
 | Grok | Expands a grok pattern and runs it as native steps or compiled code, with regex-automata as the exact fallback. Its signatures are Strmatch's | [grok.md](grok.md) |
 | Scrub | Masks secrets, credential fields and personal data, and reports by rule and kind | [scrub.md](scrub.md) |
 | XML | Turns XML documents into JSON records | [xml.md](xml.md) |
@@ -340,7 +340,7 @@ The compiler doesn't check the module rules below, so a review does.
 The code holds four more:
 
 - Every public error type implements `Classify`, in the module that defines it.
-- Only `kernel` has `unsafe`, in four files: `kernel.rs`, `kernel/base64.rs`, `kernel/hex.rs` and `kernel/pool.rs`. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
+- Only `kernel` has `unsafe`, in seven files: `kernel.rs`, `kernel/base64.rs`, `kernel/hex.rs`, `kernel/lower.rs`, `kernel/pool.rs`, `kernel/quoted.rs` and `kernel/word.rs`. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
 - The code the macros write names `::grippo::__private` alone. The crate root defines `__private`, and re-exports into it from the grok module's own `__private`, `strmatch` and `field`.
 - The crate root re-exports items by name, never `*`.
 

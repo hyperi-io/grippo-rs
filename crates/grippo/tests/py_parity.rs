@@ -135,7 +135,7 @@ fn entry(files: usize, digests: BTreeMap<String, (usize, String)>) -> Value {
 }
 
 fn scrub_digests() -> Value {
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let mut scratch = scrubber.scratch();
     let mut report = scrubber.report();
     let all = records(&TEXT_TAGS);

@@ -20,10 +20,11 @@
 //! or a file is read, and writes each sample's `type` from it.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use memchr::memchr2;
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::{KeyRun, key_part};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -273,7 +274,11 @@ const fn malformed(offset: usize, reason: &'static str) -> ParseError {
 
 /// Classifies `line`, reading a directive whole.
 fn read_line(line: &[u8]) -> Result<Read<'_>, ParseError> {
-    let mut c = Cursor { s: line, i: 0 };
+    let mut c = Cursor {
+        s: line,
+        i: 0,
+        keys: None,
+    };
     c.blanks();
     match c.peek() {
         None | Some(b'\r') if c.rest().iter().all(|&b| blank(b) || b == b'\r') => Ok(Read::Comment),
@@ -349,7 +354,11 @@ fn write_sample<'a>(
     at: usize,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<(Cow<'a, str>, usize), ParseError> {
-    let mut c = Cursor { s: line, i: at };
+    let mut c = Cursor {
+        s: line,
+        i: at,
+        keys: Some(KeyRun::new(line)),
+    };
     let mut name = if c.peek() == Some(b'{') {
         None
     } else {
@@ -386,10 +395,11 @@ fn write_sample<'a>(
     Ok((name, written))
 }
 
-/// A position in one line.
+/// A position in one line, with the line's UTF-8 check where a sample's names need it.
 struct Cursor<'a> {
     s: &'a [u8],
     i: usize,
+    keys: Option<KeyRun<'a>>,
 }
 
 impl<'a> Cursor<'a> {
@@ -465,9 +475,15 @@ impl<'a> Cursor<'a> {
             self.i += 1;
         }
         // Only ASCII bytes were taken.
-        Ok(Cow::Borrowed(
-            std::str::from_utf8(&self.s[start..self.i]).unwrap_or_default(),
-        ))
+        Ok(Cow::Borrowed(self.text(start..self.i).unwrap_or_default()))
+    }
+
+    /// `at` of the line as text, from the line's UTF-8 check where it has one.
+    fn text(&self, at: Range<usize>) -> Option<&'a str> {
+        self.keys.as_ref().map_or_else(
+            || std::str::from_utf8(self.s.get(at.clone())?).ok(),
+            |keys| keys.key(at.clone()),
+        )
     }
 
     fn metric_name(&mut self) -> Result<Cow<'a, str>, ParseError> {
@@ -509,16 +525,12 @@ impl<'a> Cursor<'a> {
         }
         let end = self.i;
         self.i += 1;
-        let bytes: Cow<'a, [u8]> = match owned {
-            None => Cow::Borrowed(&self.s[start..end]),
+        match owned {
+            None => self.text(start..end).map(Cow::Borrowed),
             Some(mut buf) => {
                 buf.extend_from_slice(&self.s[copied..end]);
-                Cow::Owned(buf)
+                String::from_utf8(buf).map(Cow::Owned).ok()
             }
-        };
-        match bytes {
-            Cow::Borrowed(b) => std::str::from_utf8(b).map(Cow::Borrowed).ok(),
-            Cow::Owned(b) => String::from_utf8(b).map(Cow::Owned).ok(),
         }
         .ok_or_else(|| malformed(start, "a quoted string that isn't UTF-8"))
     }

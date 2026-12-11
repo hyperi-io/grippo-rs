@@ -35,6 +35,8 @@ pub const UNSET: (usize, usize) = (usize::MAX, usize::MAX);
 /// The most passes of a repeated group open at once, in the steps and in
 /// generated code. Each pass nests the rest of the match inside it, so this
 /// bounds the stack and the record's length doesn't.
+///
+/// A held loop with one end a pass runs its passes in turn, with no bound.
 pub const MAX_PASSES: usize = 128;
 
 /// What a continuation entered or a try that failed costs generated code's
@@ -167,6 +169,20 @@ pub enum Op {
         /// The fewest passes first.
         lazy: bool,
     },
+    /// A group repeated as often as it matches, up to `max`. What follows
+    /// can't start where a pass starts and each pass has one end, so the most
+    /// passes is the only count the regex keeps.
+    Repeat {
+        /// The ops of one pass, each with one end.
+        body: Vec<Self>,
+        /// Fewest passes.
+        min: usize,
+        /// Most passes.
+        max: Option<usize>,
+    },
+    /// Branches no two of which start with one character, each with one
+    /// end: the one that matches is the only one that could.
+    Switch(Vec<Vec<Self>>),
     /// Where this capture starts, for a group of several ops.
     Open(usize),
     /// Where this capture ends.

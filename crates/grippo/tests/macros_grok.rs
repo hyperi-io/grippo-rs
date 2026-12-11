@@ -53,10 +53,12 @@ const ALB: &str = "^%{ALB_ACCESS_LOG}$";
 const KLOG: &str = "^%{KLOG}$";
 const NGINX: &str = "^%{NGINX_ERROR}$";
 const OPT: &str = "^%{WORD:a}(?: %{INT:n})? %{WORD:b}$";
+const QUOTED: &str =
+    r#"^\[%{WORD:id}(?<params>(?: [a-z]+="(?:\\.|[^"\\])*")*)\] %{GREEDYDATA:rest}$"#;
 const DATED: &str = "^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2}) (?<lvl>[A-Z]{4,5}) %{GREEDYDATA:msg}$";
 
 /// Each pattern beside the parser `grok!` built for it.
-fn compiled() -> [(&'static str, &'static Compiled); 10] {
+fn compiled() -> [(&'static str, &'static Compiled); 11] {
     [
         (NGINX, grippo_macros::grok!("^%{NGINX_ERROR}$")),
         (
@@ -95,6 +97,12 @@ fn compiled() -> [(&'static str, &'static Compiled); 10] {
             grippo_macros::grok!("^(?:%{INT:n}|%{WORD:w})-%{WORD:x}$"),
         ),
         (ALB, grippo_macros::grok!("^%{ALB_ACCESS_LOG}$")),
+        (
+            QUOTED,
+            grippo_macros::grok!(
+                r#"^\[%{WORD:id}(?<params>(?: [a-z]+="(?:\\.|[^"\\])*")*)\] %{GREEDYDATA:rest}$"#
+            ),
+        ),
     ]
 }
 
@@ -153,7 +161,7 @@ fn compiled_patterns_give_the_regex_fields() {
     ];
     let all = compiled();
     // These lines the code settles alone, with no regex.
-    for which in [0, 1, 2, 3, 8, 9] {
+    for which in [0, 1, 2, 3, 8, 9, 10] {
         assert_eq!(
             all[which].1.steps(HITS[which].as_bytes()),
             Steps::Matched,
@@ -218,28 +226,34 @@ fn overlapping_runs_on_a_long_failing_line_stay_within_a_work_bound() {
 
 /// Each pass of a repeated group calls the next, so past a fixed number of
 /// passes the code leaves the line to the regex and the stack stays shallow.
+/// A held loop with one end a pass runs its passes in turn, on any length.
 #[test]
 fn a_compiled_loop_over_a_long_line_leaves_the_regex_to_decide() {
-    const LOOP: &str = "^(?:[a-z]+ )+$";
-    let parser = grippo_macros::grok!("^(?:[a-z]+ )+$");
-    assert_eq!(parser.steps(b"ab c d "), Steps::Matched);
-    assert_eq!(parser.steps(b"ab c d"), Steps::NoMatch);
-    let line = "a ".repeat(500_000);
-    let (steps, code, regex) = std::thread::Builder::new()
-        .stack_size(2 << 20)
-        .spawn(move || {
-            (
-                parser.steps(line.as_bytes()),
-                by_code(parser, line.as_bytes()),
-                by_regex(LOOP, line.as_bytes()),
-            )
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(steps, Steps::Unsure);
-    assert_eq!(code, regex);
-    assert!(code.is_some());
+    let nested = grippo_macros::grok!("^(?:[a-z]+ )+[a-z]+$");
+    let held = grippo_macros::grok!("^(?:[a-z]+ )+$");
+    assert_eq!(held.steps(b"ab c d "), Steps::Matched);
+    assert_eq!(held.steps(b"ab c d"), Steps::NoMatch);
+    for (parser, pattern, tail, want) in [
+        (nested, "^(?:[a-z]+ )+[a-z]+$", "a", Steps::Unsure),
+        (held, "^(?:[a-z]+ )+$", "", Steps::Matched),
+    ] {
+        let line = "a ".repeat(500_000) + tail;
+        let (steps, code, regex) = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                (
+                    parser.steps(line.as_bytes()),
+                    by_code(parser, line.as_bytes()),
+                    by_regex(pattern, line.as_bytes()),
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(steps, want, "{pattern}");
+        assert_eq!(code, regex, "{pattern}");
+        assert!(code.is_some(), "{pattern}");
+    }
 }
 
 /// A recorder that sums each counter by name and labels.
@@ -364,11 +378,15 @@ fn pieces() -> Vec<&'static str> {
         "\n",
         "{",
         "\"",
+        "\\",
+        "\\\"",
+        "]",
+        "[a ",
     ]
 }
 
 /// A line each pattern matches, to edit.
-const HITS: [&str; 10] = [
+const HITS: [&str; 11] = [
     "2026/11/27 13:55:36 [error] 1234#0: *5 open() failed",
     "up 7 down",
     "I1103 11:57:31.739339   24395 google.cc:2341] Command line: ./some_prog",
@@ -387,6 +405,7 @@ const HITS: [&str; 10] = [
         "0 2018-07-02T22:22:48.364000Z \"forward\" \"-\" \"-\" \"10.0.0.1:80\" \"200\" \"-\" \"-\" ",
         "TID_1234abcd5678ef90 \"-\" \"-\" \"-\""
     ),
+    r#"[a key="say \"hi\" \] C:\\" x="1"] rest"#,
 ];
 
 /// `line` with each edit applied: a piece put in, or a char taken out, at a
@@ -417,7 +436,7 @@ proptest! {
 
     #[test]
     fn edited_hits_agree_with_the_regex(
-        which in 0..10usize,
+        which in 0..11usize,
         edits in prop::collection::vec((0.0..1.0f64, 0..64usize, any::<bool>()), 0..3),
     ) {
         let (pattern, parser) = compiled()[which];
@@ -427,7 +446,7 @@ proptest! {
 
     #[test]
     fn compiled_code_agrees_with_the_regex(
-        which in 0..10usize,
+        which in 0..11usize,
         body in prop::collection::vec(prop::sample::select(pieces()), 0..12),
     ) {
         let (pattern, parser) = compiled()[which];

@@ -341,8 +341,9 @@ pub struct ParseConfig {
     /// Most parsers one record may nest through on one branch, from 1 to 64.
     #[serde(default = "default_max_depth")]
     pub max_depth: usize,
-    /// Most parser calls the chain's hops may take on one record, misses
-    /// included. Body detection gets as many again of its own, and the byte
+    /// Most parser calls the chain's hops may take on one record. A parser a
+    /// chain names counts when it misses, and an `auto` candidate that takes
+    /// nothing is given back. Body detection gets as many again of its own, and the byte
     /// budget is split the same way, so a record does at most twice this work.
     #[serde(default = "default_max_invocations")]
     pub max_invocations: usize,
