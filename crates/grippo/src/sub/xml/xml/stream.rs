@@ -419,19 +419,29 @@ impl XmlRecords {
         } else {
             Vec::new()
         };
-        let attrs: Vec<(String, String)> = raw
-            .into_iter()
-            .filter(|(k, _)| self.cfg.namespaces != Namespaces::Strip || !is_xmlns(k))
-            .map(|(k, v)| {
-                let (p, l) = split(&k);
-                let shown = if is_xmlns(&k) {
-                    k.clone()
-                } else {
-                    self.display(&k, p, l, false)
-                };
-                (shown, v)
-            })
-            .collect();
+        // Each key becomes its shown key in place: `Strip` drains the prefix
+        // and `Keep` shows the name as written.
+        let mut attrs = raw;
+        match self.cfg.namespaces {
+            Namespaces::Strip => attrs.retain_mut(|(k, _)| {
+                if is_xmlns(k) {
+                    return false;
+                }
+                if let Some(colon) = k.find(':') {
+                    k.drain(..=colon);
+                }
+                true
+            }),
+            Namespaces::Keep => {}
+            Namespaces::Expand => {
+                for (k, _) in &mut attrs {
+                    if !is_xmlns(k) {
+                        let (p, l) = split(k);
+                        *k = self.display(k, p, l, false);
+                    }
+                }
+            }
+        }
         let charged = qname.len()
             + local.len()
             + display.len()
