@@ -34,6 +34,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Read a JSON string 64 bytes a step | Finds the closing quote with block masks in place of stopping at every quote or escape. | PR 90, `json/json/closer.rs` | json-file framing: 14,413.9 to 3,547.5 instructions a record (-75.4%) | A scan that stops at every quote or escape |
 | Pass field names down the walk as `&str` | Borrows each name for the walk in place of owning or cloning a key per value. | PR 105, `formats/format/tree.rs` | TOML -7.4%, MessagePack -19.4%, protobuf -15.1% in instructions. With glibc's malloc cache off: -15.8%, -31.7%, -23.8% | A walker that owns or clones a key per value |
 | Quote header names once | Builds the quoted field names when the header is read and reuses them for every record. | PR 108, `parser/parse/columns.rs` | W3C -27.4% and CSV -52.2% in instructions a record | Names fixed for a stream and quoted per record |
+| Find a value's end a word at a time | Tests eight bytes at once for a byte of 0x20 or less: subtracting 0x21 from each byte borrows into a top bit that was clear. | `parser/parse/w3c.rs` | W3C 50,387 to 39,996 instructions a pass (-20.6%), under the hand split's 41,579 | A loop testing one byte at a time for a space or control byte |
 | A fast parser for the subset it can prove equal | Uses the Pratt parser where it gives ANTLR's tree, ANTLR everywhere else, with a 32-level depth guard. | PR 106, `expr/expr/fallback.rs` | CEL parse -79.3% in instructions by default, -83.0% with `expr-cel-pratt` | A slow general reader with a fast subset that can be proved equal |
 | Native steps for a grok list with unanchored patterns | Runs lowered patterns on native steps when the list was held on the regex for speed alone. | PR 64, `grok/grok/parser.rs` | OpenSSH sample: 4,685 to 1,765 instructions a line. Misses: 712 to 555 | A lowered plan held back by a gate that cost speed and nothing else |
 | Skip the DFA pass on a settled anchored miss | Takes the miss from the first-try steps and skips the lazy DFA pass. | PR 70, `grok/grok/plan.rs` | Anchored misses: 166 to 332 instructions against 335 to 481 for the regex crate's `captures_read` | Two engines rejecting the same input |
@@ -823,8 +824,8 @@ Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --ins
 
 | Format and input | grippo | The alternative | grippo over it |
 | --- | --- | --- | --- |
-| W3C, 2 IIS files of 8 lines | 49,154 (21,386) | hand split 41,388 (15,988) | 1.19x |
-| | | csv crate 570,684 (182,772) | 0.09x |
+| W3C, 2 IIS files of 8 lines | 39,996 (17,301) | hand split 41,579 (18,579) | 0.96x |
+| | | csv crate 571,215 (225,799) | 0.07x |
 | HTTP, 3 corpus header blocks, no body | 16,291 (6,273) | httparse 14,768 (5,992) | +10.3% |
 | INI, 4 corpus files | 1,312,736 (574,176) | configparser 1,318,653 (571,162) | -0.4% |
 | TOML, 266 toml-test valid files | 4,137,805 (2,777,053) | toml 4,126,184 (2,689,387) | +0.3% |
@@ -833,7 +834,7 @@ Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --ins
 
 INI costs what configparser costs. The protobuf row reads the OpenTelemetry logs example and the 177 OTLP log files the OpenTelemetry Collector Contrib tests expect as output.
 
-Two rows are losses on the books. W3C runs 11.6x under the csv crate and 1.19x over the split. It splits each line once and quotes each name once at `#Fields`, as the split does. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case.
+W3C runs 14.3x under the csv crate and 4% under the split, because it finds where each value ends eight bytes at a time. One row is a loss on the books. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case.
 
 TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put TOML at par with the toml crate and MessagePack and protobuf under the crates they wrap. Beside the protobuf row, prost-reflect's decode alone takes 13,039,251, so grippo's walk costs 4,318,009 to prost-reflect's 4,439,814. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
 
