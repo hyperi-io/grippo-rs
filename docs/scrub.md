@@ -563,6 +563,8 @@ The gitleaks v8.30.1 default rules agree with gitleaks on all 6,306 of that rele
 - A find an allowlist or the entropy gate leaves hides nothing. gitleaks reads on past its end, and grippo from a character past its start, so `api_hash=...` inside an allowlisted `token_note=api_hash=...` is found. A match giving the same secret again is passed over. Those reads cover at most four times the text and 1 KiB, and a find past that is masked, so the work stays linear.
 - A config key grippo doesn't know fails the read, so a misspelt `condition` can't widen an allowlist. gitleaks' own `title`, `minVersion`, `description` and `tags` read and do nothing, and `[extend]` isn't supported. An older config's one `[rules.allowlist]` reads as the rule's first allowlist.
 
+The bundled rules are gitleaks v8.30.1, named in the header of `gitleaks.toml`. `scripts/gitleaks_rules.py` fetches a release (the latest, or `--tag`), applies the changes above and prints the rules added, removed and changed, and `.github/workflows/gitleaks-rules.yml` runs it each week and opens a pull request when the file changes. An agent reviews that pull request and it is never merged on green CI alone: it reads the rules diff, runs the scrub parity tests, and reads the fp recount and the corpus FP tables, then holds back any rule that raises false positives. Each release cut refreshes the rules first.
+
 ## Tokens and the report
 
 | `Redaction` | Writes |
