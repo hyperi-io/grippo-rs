@@ -1,0 +1,743 @@
+#!/usr/bin/env python3
+# Project:   grippo
+# File:      scripts/success_table.py
+# Purpose:   Build two revisions the same way and write one TSV of every perf row
+# Language:  Python
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""Write one TSV with every perf row on two revisions, built the same way.
+
+The rows are the instr_* examples, the vs_crates bench and the Gungraun benches
+(the W1 to W7 app group, and the d set where the tree has it). Both revisions are
+built in turn in one directory, release profile, with glibc's malloc cache at 4096,
+and read on one host in one run. A row's figure is the instructions an iteration:
+the count at N less the count at a warm N a fifth the size, so a one-time lazy
+build drops out. The count at N less the count at 0, which bench_optimised.py
+reports, sits beside it. A Gungraun row is its count over the N its bench runs.
+
+    git archive --format=tar.gz -o before.tar.gz bench/v040-ports
+    hyperi-ai remote run -- scripts/success_table.py \\
+        --before before.tar.gz --after HEAD --out success-table
+
+The TSV is written under --out and printed. Tiers come from the benches that report
+one (the vs_crates `check` listing). A row with no figure on a side says why in
+`note`. `--only` takes example names, `vs_crates`, `app` or `dset`.
+
+Elapsed time for the W rows is a second pass on the bench host, under the
+bench-desktop-ubuntu lease, from the Gungraun binaries the first pass saved in
+`OUT/bin`. That host has no toolchain and the build host can't reach it, so
+`OUT/bin`, `OUT/n.json` and `OUT/table.tsv` go across by hand. The pass fills the
+elapsed columns of `table.tsv`. The first pass leaves them empty, because a shared
+build host's task-clock isn't a figure.
+
+    scripts/success_table.py --reuse success-table --elapsed --pin 0 --warmup 45
+"""
+
+import argparse
+import csv
+import dataclasses
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Sequence
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import bench_optimised as bo
+import bench_vs_crates as bv
+
+# Instructions the N-less-a-warm-N window should hold: long enough that the
+# process's own noise falls under 0.1% of it, short enough to run in seconds.
+WINDOW = 1_000_000_000
+# Iterations of the run that sizes N, and the bounds on N.
+PROBE = 200
+N_MIN = 200
+N_MAX = 100_000_000
+# The warm run is a fifth of N.
+WARM = 5
+# Which workload each function of the Gungraun app group belongs to.
+WORKLOADS = {
+    "loader": "W1",
+    "transform": "W2",
+    "receiver": "W3",
+    "agent": "W4",
+    "hostile": "W5",
+    "binary": "W6",
+    "filters": "W7",
+    "compile": "W7",
+}
+# Gungraun benches: group, package, bench, features, and the file that says a tree has it.
+GUNGRAUN = (
+    ("app", "grippo-bench", "app", "", "crates/grippo-bench/benches/app.rs"),
+    ("dset", "grippo", "dset", "backtracking", "crates/grippo/benches/dset.rs"),
+)
+# Arms beside `grippo` that aren't a reader a developer would use instead.
+NOT_ALTERNATIVES = {"instr_protobuf": ("decode",)}
+GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
+# perf names the user-space instruction count `instructions:u`, or
+# `cpu_core/instructions/u` where the CPU mixes core types.
+INSTRUCTIONS = re.compile(r"(?:\w+/)?instructions(?::u|/u)")
+# Nanoseconds in each unit Gungraun gives a perf time metric.
+TO_NS = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
+BENCH_LEASE = "bench-desktop-ubuntu"
+COLUMNS = (
+    "row",
+    "group",
+    "tier_before",
+    "tier_after",
+    "before",
+    "after",
+    "delta_pct",
+    "n",
+    "before_n0",
+    "after_n0",
+    "alt",
+    "alt_after",
+    "vs_alt_pct",
+    "elapsed_before_ns",
+    "elapsed_after_ns",
+    "elapsed_delta_pct",
+    "note",
+)
+
+
+class Unreadable(Exception):
+    """A row gave no figure on one side."""
+
+
+@dataclasses.dataclass(slots=True)
+class Reading:
+    """What one side gave for one row.
+
+    Attributes:
+        warm: Instructions an iteration, N less a warm N.
+        from_zero: Instructions an iteration, N less 0.
+        n: The iterations the run was sized to.
+        tier: The tier the bench says ran, or empty.
+        elapsed_ns: Nanoseconds an iteration, from a pinned Gungraun run.
+        why: Why there is no figure, or empty.
+    """
+
+    warm: float | None = None
+    from_zero: float | None = None
+    n: int = 0
+    tier: str = ""
+    elapsed_ns: float | None = None
+    why: str = ""
+
+
+@dataclasses.dataclass(slots=True)
+class Side:
+    """One revision's built binaries and the Gungraun rows it counted.
+
+    Attributes:
+        name: `before` or `after`.
+        rev: What the tree is called: a short revision, or its archive or directory.
+        exes: The built binary of each source, by source name.
+        arms: The arms of each source's binary.
+        why: Why a source has no binary or rows, by source name.
+        counted: Rows a Gungraun run already read, by row.
+        tiers: The tier of each row the bench reports one for.
+    """
+
+    name: str
+    rev: str
+    exes: dict[str, Path] = dataclasses.field(default_factory=dict)
+    arms: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    why: dict[str, str] = dataclasses.field(default_factory=dict)
+    counted: dict[str, Reading] = dataclasses.field(default_factory=dict)
+    tiers: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+def reason(text: str) -> str:
+    """Return the line of a failure's output that says what went wrong."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for i, line in enumerate(lines):
+        if "panicked at" in line or line.startswith("error"):
+            return " ".join(lines[i : i + 2])[:200]
+    return lines[-1][:200] if lines else "no output"
+
+
+def failure(stop: BaseException) -> str:
+    """Return what a failed command, or an exit, said."""
+    if isinstance(stop, subprocess.CalledProcessError):
+        return reason(f"{stop.stderr or ''}\n{stop.stdout or ''}") or str(stop)
+    if isinstance(stop, SystemExit):
+        return reason(str(stop.code))
+    return reason(str(stop))
+
+
+def git(*args: str, cwd: Path | None = None) -> str:
+    """Run git and return its output."""
+    return bo.run(["git", *args], capture=True, cwd=cwd).strip()
+
+
+def populate(src: Path, spec: str) -> str:
+    """Fill an empty `src` with the tree `spec` names and return what to call it.
+
+    `spec` is a directory, a tar archive (`git archive` writes one), or a revision.
+    Files take the time of extraction: cargo treats a source older than its last
+    build as unchanged, and a commit's date is older than that build.
+    """
+    shutil.rmtree(src, ignore_errors=True)
+    src.mkdir(parents=True)
+    path = Path(spec)
+    if path.is_dir():
+        ignore = shutil.ignore_patterns(".git", "target")
+        shutil.copytree(
+            path, src, dirs_exist_ok=True, ignore=ignore, copy_function=shutil.copyfile
+        )
+        return path.name
+    if path.is_file():
+        subprocess.run(["tar", "-xmf", str(path), "-C", str(src)], check=True)
+        return path.name
+    rev = git("rev-parse", "--verify", f"{spec}^{{commit}}")
+    archive = subprocess.Popen(["git", "archive", rev], stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-xm", "-C", str(src)], stdin=archive.stdout, check=True)
+    if archive.wait():
+        sys.exit(f"git archive {rev} failed")
+    return rev[:9]
+
+
+def counted(exe: Path, arm: str, n: int, args: argparse.Namespace) -> int:
+    """Count the user instructions of `exe ARM N`, or raise Unreadable."""
+    try:
+        return bo.instructions(exe, arm, n, args.pin, args.tcache)
+    except SystemExit as stop:
+        raise Unreadable(failure(stop)) from None
+
+
+def read_arm(
+    exe: Path, arm: str, sizes: dict[str, int], key: str, args: argparse.Namespace
+) -> Reading:
+    """Read one arm: the setup count, then N less a warm N, then N less 0.
+
+    `sizes` holds the N each row was sized to, so the second revision runs the
+    iterations the first did.
+    """
+    zero = counted(exe, arm, 0, args)
+    if key not in sizes:
+        per = max((counted(exe, arm, PROBE, args) - zero) / PROBE, 1.0)
+        sizes[key] = int(min(max(args.window / per, N_MIN), N_MAX))
+    n = sizes[key]
+    warm_n = max(n // WARM, 1)
+    base = counted(exe, arm, warm_n, args)
+    full = counted(exe, arm, n, args)
+    return Reading(warm=(full - base) / (n - warm_n), from_zero=(full - zero) / n, n=n)
+
+
+def examples(tree: Path) -> dict[str, str]:
+    """Return the features of each instr_* example of the tree's grippo crate."""
+    text = bo.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+        capture=True,
+        cwd=tree,
+    )
+    found: dict[str, str] = {}
+    for package in json.loads(text)["packages"]:
+        if package["name"] != "grippo":
+            continue
+        for target in package["targets"]:
+            if "example" in target["kind"] and target["name"].startswith("instr_"):
+                found[target["name"]] = ",".join(target.get("required-features", []))
+    return found
+
+
+def executable(output: str, name: str) -> Path:
+    """Return the executable of target `name` from cargo's JSON messages."""
+    for line in reversed(output.splitlines()):
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("executable") and message["target"]["name"] == name:
+            return Path(message["executable"])
+    raise Unreadable(f"no {name} executable built")
+
+
+def build_bench(tree: Path, package: str, name: str, features: str) -> Path:
+    """Build the release bench `name` of `package` and return its executable."""
+    cmd = ["cargo", "build", "--release", "-p", package, "--bench", name]
+    if features:
+        cmd += ["--features", features]
+    cmd.append("--message-format=json-render-diagnostics")
+    return executable(bo.run(cmd, capture=True, cwd=tree), name)
+
+
+def parse_check(listing: str) -> dict[str, str]:
+    """Return the tier of each vs_crates grippo row, from its `check` listing."""
+    found: dict[str, str] = {}
+    for line in listing.splitlines()[1:]:
+        cells = line.split("\t")
+        if len(cells) >= 8 and cells[1] == "grippo" and cells[7]:
+            found[f"vs_crates/{cells[0]}.grippo.{cells[2]}"] = cells[7]
+    return found
+
+
+def check_listing(exe: Path) -> str:
+    """Run vs_crates `check` and return its listing."""
+    done = subprocess.run(
+        [str(exe), "check"],
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=bo.measured_env(bo.TCACHE),
+    )
+    return done.stdout
+
+
+def bench_n(source: str) -> dict[str, int]:
+    """Return the N each function of a Gungraun bench runs, from its source text."""
+    pattern = r"fn (\w+)\(one: Iteration\)[^{]*\{\s*black_box\(run\(one, ([\d_]+)\)\)"
+    return {f: int(n.replace("_", "")) for f, n in re.findall(pattern, source)}
+
+
+def gungraun_rows(
+    lines: Sequence[str], n_of: dict[str, int], group: str, clock: bool = False
+) -> dict[str, Reading]:
+    """Read one Reading a row from the JSON lines of a Gungraun perf run.
+
+    Elapsed time is read only where `clock` is set, which is the pinned pass on the
+    bench host. Any other host shares its cores, so its task-clock isn't a figure.
+    """
+    out: dict[str, Reading] = {}
+    for line in lines:
+        if not line.startswith("{"):
+            continue
+        summary = json.loads(line)
+        arm = re.search(r'"([^"]+)"', summary.get("description") or "")
+        name = arm.group(1) if arm else summary["id"]
+        function = summary["function_name"]
+        row = f"{WORKLOADS.get(function, group)}/{name}"
+        n = n_of.get(function, 1)
+        metrics: dict[str, float] = {}
+        units: dict[str, str] = {}
+        for profile in summary["profiles"]:
+            if profile["tool"] != "Perf":
+                continue
+            for part in profile["data"]["parts"]:
+                for event, got in part["metrics"].items():
+                    new = got["values"]["new"]
+                    metrics[event] = metrics.get(event, 0.0) + new["value"]
+                    units[event] = new.get("unit", "")
+        counted = [v for e, v in metrics.items() if INSTRUCTIONS.fullmatch(e)]
+        if not counted:
+            seen = ", ".join(sorted(metrics)) or "none"
+            out[row] = Reading(why=f"Gungraun gave no instructions event, only {seen}")
+            continue
+        per = sum(counted) / n
+        elapsed = None
+        if clock and units.get("task-clock:u") in TO_NS:
+            elapsed = metrics["task-clock:u"] * TO_NS[units["task-clock:u"]] / n
+        out[row] = Reading(warm=per, from_zero=per, n=n, elapsed_ns=elapsed)
+    return out
+
+
+def run_gungraun(
+    tree: Path,
+    bench: tuple[str, str, str, str, str],
+    bin_dir: Path,
+    args: argparse.Namespace,
+) -> dict[str, Reading]:
+    """Build a Gungraun bench in the tree, save it, run it pinned and read its rows."""
+    group, package, name, features, source = bench
+    cmd = ["cargo", "bench", "-p", package, "--bench", name]
+    if features:
+        cmd += ["--features", features]
+    built = bo.run(
+        [*cmd, "--no-run", "--message-format=json-render-diagnostics"],
+        capture=True,
+        cwd=tree,
+    )
+    shutil.copy2(executable(built, name), bin_dir / group)
+    run = [*cmd, "--", *GUNGRAUN_ARGS]
+    if args.pin:
+        run = ["taskset", "-c", args.pin, *run]
+    lines = bo.run(run, capture=True, cwd=tree).splitlines()
+    text = (tree / source).read_text(encoding="utf-8", errors="replace")
+    n_of = bench_n(text)
+    args.n_of.setdefault(group, {}).update(n_of)
+    return gungraun_rows(lines, n_of, group)
+
+
+def wants(args: argparse.Namespace, source: str) -> bool:
+    """Return whether `--only` leaves `source` in."""
+    return not args.only or source in args.only
+
+
+def build_side(src: Path, side: Side, out: Path, args: argparse.Namespace) -> None:
+    """Build every row source of the tree at `src`, saving binaries under `out`."""
+    bin_dir = out / "bin" / side.name
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    def keep(source: str, exe: Path, listed: Sequence[str]) -> None:
+        saved = bin_dir / source
+        shutil.copy2(exe, saved)
+        side.exes[source] = saved
+        side.arms[source] = list(listed)
+
+    caught = (subprocess.CalledProcessError, SystemExit, Unreadable, OSError)
+    for name, features in examples(src).items():
+        if not wants(args, name):
+            continue
+        try:
+            exe = bo.build_example(name, features, cwd=src)
+            keep(name, exe, bo.arms(exe, ""))
+        except caught as stop:
+            side.why[name] = f"did not build on {side.name}: {failure(stop)}"
+    if (
+        wants(args, "vs_crates")
+        and (src / "crates/grippo/benches/vs_crates.rs").exists()
+    ):
+        try:
+            exe = build_bench(src, "grippo", "vs_crates", "grok")
+            keep("vs_crates", exe, bv.arms(exe, ""))
+            listing = check_listing(exe)
+            (bin_dir / "vs_crates.check").write_text(listing, encoding="utf-8")
+            side.tiers.update(parse_check(listing))
+        except caught as stop:
+            side.why["vs_crates"] = f"did not build on {side.name}: {failure(stop)}"
+    for bench in GUNGRAUN:
+        group = bench[0]
+        if not wants(args, group):
+            continue
+        if not (src / bench[4]).exists():
+            side.why[group] = f"{bench[2]} is not in the {side.name} tree"
+            continue
+        try:
+            side.counted.update(run_gungraun(src, bench, bin_dir, args))
+        except caught as stop:
+            side.why[group] = f"did not run on {side.name}: {failure(stop)}"
+
+
+def source_of(row: str) -> str:
+    """Return the source a row belongs to: its example, `vs_crates`, or Gungraun's group."""
+    head = row.split("/", 1)[0]
+    return "app" if re.fullmatch(r"W\d", head) else head
+
+
+def measure(
+    sides: Sequence[Side], args: argparse.Namespace
+) -> dict[tuple[str, str], Reading]:
+    """Read every row of every binary on both sides, taking turns row by row."""
+    readings: dict[tuple[str, str], Reading] = {}
+    sizes: dict[str, int] = {}
+    for source in sorted({s for side in sides for s in side.exes}):
+        for arm in sorted({a for side in sides for a in side.arms.get(source, [])}):
+            row = f"{source}/{arm}"
+            for side in sides:
+                exe = side.exes.get(source)
+                if exe is None:
+                    continue
+                if arm not in side.arms[source]:
+                    readings[side.name, row] = Reading(why=f"no arm {arm}")
+                    continue
+                try:
+                    got = read_arm(exe, arm, sizes, row, args)
+                except Unreadable as stop:
+                    got = Reading(why=str(stop))
+                got.tier = side.tiers.get(row, "")
+                readings[side.name, row] = got
+    return readings
+
+
+def figure(got: Reading | None, field: str) -> float | None:
+    """Return a field of a reading, or None where there is no reading."""
+    return None if got is None else getattr(got, field)
+
+
+def delta(before: float | None, after: float | None) -> float | None:
+    """Return the change from `before` to `after` as a percent."""
+    if before is None or after is None or not before:
+        return None
+    return 100 * (after - before) / before
+
+
+def alternatives(rows: dict[str, Reading]) -> dict[str, tuple[str, float]]:
+    """Return, for each grippo row, the cheapest alternative arm and its figure.
+
+    A vs_crates row `rule.grippo.kind` is held against the other engines of its
+    rule and kind. An example with an arm named `grippo` holds it against every
+    arm that doesn't start `grippo`, bar those in `NOT_ALTERNATIVES`.
+    """
+    best: dict[str, tuple[str, float]] = {}
+
+    def offer(key: str, name: str, got: Reading) -> None:
+        if got.warm is not None and (key not in best or got.warm < best[key][1]):
+            best[key] = (name, got.warm)
+
+    for row, got in rows.items():
+        source, arm = row.split("/", 1)
+        if source == "vs_crates":
+            rule, engine, kind = arm.rsplit(".", 2)
+            if engine != "grippo":
+                offer(f"vs_crates/{rule}.grippo.{kind}", engine, got)
+        elif (
+            f"{source}/grippo" in rows
+            and not arm.startswith("grippo")
+            and arm not in NOT_ALTERNATIVES.get(source, ())
+        ):
+            offer(f"{source}/grippo", arm, got)
+    return best
+
+
+def shown(value: float | None, places: int = 1) -> str:
+    """Return a figure as a cell, empty where there is none."""
+    return "" if value is None else f"{value:.{places}f}"
+
+
+def note_for(side: Side, row: str, got: Reading | None) -> str:
+    """Return why a side has no figure for a row, or empty."""
+    if got is None:
+        why = side.why.get(source_of(row)) or "the row is not in that tree"
+        return f"no {side.name}: {why}"
+    if got.warm is None:
+        return f"no {side.name}: {got.why}"
+    return ""
+
+
+def table(
+    sides: Sequence[Side], readings: dict[tuple[str, str], Reading]
+) -> list[dict[str, str]]:
+    """Join the two sides' readings into one dict a row, in row order."""
+    for side in sides:
+        for row, got in side.counted.items():
+            got.tier = side.tiers.get(row, "")
+            readings[side.name, row] = got
+    names = sorted({row for (_, row) in readings})
+    after_rows = {r: readings[("after", r)] for r in names if ("after", r) in readings}
+    best = alternatives(after_rows)
+    rows: list[dict[str, str]] = []
+    for row in names:
+        b = readings.get(("before", row))
+        a = readings.get(("after", row))
+        alt_name, alt_value = best.get(row, ("", None))
+        notes = [
+            note_for(side, row, got) for side, got in zip(sides, (b, a), strict=True)
+        ]
+        rows.append(
+            {
+                "row": row,
+                "group": source_of(row),
+                "tier_before": b.tier if b else "",
+                "tier_after": a.tier if a else "",
+                "before": shown(figure(b, "warm")),
+                "after": shown(figure(a, "warm")),
+                "delta_pct": shown(delta(figure(b, "warm"), figure(a, "warm")), 2),
+                "n": str((a or b).n) if (a or b) else "",
+                "before_n0": shown(figure(b, "from_zero")),
+                "after_n0": shown(figure(a, "from_zero")),
+                "alt": alt_name,
+                "alt_after": shown(alt_value),
+                "vs_alt_pct": shown(delta(alt_value, figure(a, "warm")), 2),
+                "elapsed_before_ns": shown(figure(b, "elapsed_ns")),
+                "elapsed_after_ns": shown(figure(a, "elapsed_ns")),
+                "elapsed_delta_pct": shown(
+                    delta(figure(b, "elapsed_ns"), figure(a, "elapsed_ns")), 2
+                ),
+                "note": "; ".join(n for n in notes if n),
+            }
+        )
+    return rows
+
+
+def write_tsv(rows: Sequence[dict[str, str]], path: Path) -> None:
+    """Write the rows as a TSV with a header."""
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle, fieldnames=COLUMNS, delimiter="\t", lineterminator="\n"
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def summarise(rows: Sequence[dict[str, str]], gate: float) -> str:
+    """Return the counts, and the rows that got slower, lose, or move with the baseline."""
+    both = [r for r in rows if r["before"] and r["after"]]
+    no_before = sum(1 for r in rows if not r["before"] and r["after"])
+    no_after = sum(1 for r in rows if r["before"] and not r["after"])
+    neither = sum(1 for r in rows if not r["before"] and not r["after"])
+    counts = (
+        f"rows {len(rows)}, both sides {len(both)}, no before {no_before}, "
+        f"no after {no_after}, neither {neither}"
+    )
+    lines = [counts]
+    slower = sorted(
+        (r for r in both if float(r["delta_pct"]) > gate),
+        key=lambda r: -float(r["delta_pct"]),
+    )
+    lines.append(f"slower than before by more than {gate}%: {len(slower)}")
+    lines += [f"  {r['row']} {r['delta_pct']}%" for r in slower]
+    losing = [r for r in both if r["vs_alt_pct"] and float(r["vs_alt_pct"]) > 0]
+    lines.append(f"losing to the best alternative on the after side: {len(losing)}")
+    lines += [f"  {r['row']} {r['vs_alt_pct']}% over {r['alt']}" for r in losing]
+    moved = []
+    for r in rows:
+        for side in ("before", "after"):
+            warm, zero = r[side], r[f"{side}_n0"]
+            if warm and zero and abs(float(warm) - float(zero)) > 0.005 * float(warm):
+                moved.append(f"{r['row']} {side} {zero} -> {warm}")
+    lines.append(f"figures the warm baseline moves by more than 0.5%: {len(moved)}")
+    lines += [f"  {m}" for m in moved]
+    return "\n".join(lines)
+
+
+def lease(args: argparse.Namespace, take: bool) -> None:
+    """Take or drop the bench lease, or stop: a pass that can't take it didn't run."""
+    if args.lease_held:
+        return
+    if shutil.which("hyperi-ai") is None:
+        sys.exit(
+            f"hyperi-ai is not on PATH: take {BENCH_LEASE}, then pass --lease-held"
+        )
+    cmd = ["hyperi-ai", "coord", "lease", "take" if take else "drop"]
+    if take:
+        cmd += [BENCH_LEASE, "--mode", "exclusive"]
+    bo.run(cmd, check=take)
+
+
+def warm_core(seconds: int) -> None:
+    """Keep this process busy so the pinned core reaches its steady clock."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        pass
+
+
+def elapsed_pass(reuse: Path, args: argparse.Namespace) -> dict[str, dict[str, float]]:
+    """Run each side's saved Gungraun app bench here, and return nanoseconds a row."""
+    if platform.node() != args.bench_host and not args.any_host:
+        sys.exit(f"elapsed time is read on {args.bench_host}, not {platform.node()}")
+    n_of = json.loads((reuse / "n.json").read_text(encoding="utf-8"))["app"]
+    lease(args, take=True)
+    try:
+        warm_core(args.warmup)
+        found: dict[str, dict[str, float]] = {}
+        for side in ("before", "after"):
+            home = reuse / "gungraun-home" / side
+            home.mkdir(parents=True, exist_ok=True)
+            run = [str(reuse / "bin" / side / "app"), "--bench", *GUNGRAUN_ARGS]
+            run += ["--home", str(home), "--workspace-root", str(reuse)]
+            if args.pin:
+                run = ["taskset", "-c", args.pin, *run]
+            lines = bo.run(run, capture=True).splitlines()
+            rows = gungraun_rows(lines, n_of, "app", clock=True)
+            found[side] = {r: g.elapsed_ns for r, g in rows.items() if g.elapsed_ns}
+        return found
+    finally:
+        lease(args, take=False)
+
+
+def merge_elapsed(
+    rows: Sequence[dict[str, str]], found: dict[str, dict[str, float]]
+) -> list[dict[str, str]]:
+    """Return the rows with the elapsed columns filled from the pinned pass."""
+    merged = []
+    for row in rows:
+        before = found.get("before", {}).get(row["row"])
+        after = found.get("after", {}).get(row["row"])
+        merged.append(
+            row
+            | {
+                "elapsed_before_ns": shown(before),
+                "elapsed_after_ns": shown(after),
+                "elapsed_delta_pct": shown(delta(before, after), 2),
+            }
+        )
+    return merged
+
+
+def read_tsv(path: Path) -> list[dict[str, str]]:
+    """Read a TSV that write_tsv wrote."""
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
+
+
+def parse(argv: Sequence[str] | None) -> argparse.Namespace:
+    """Parse the command line."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    tree = "a revision, a tar archive (git archive -o) or a directory"
+    parser.add_argument("--before", default="bench/v040-ports", help=tree)
+    parser.add_argument("--after", default="HEAD", help=tree)
+    parser.add_argument("--out", type=Path, default=Path("success-table"))
+    parser.add_argument("--only", default="", help="sources to run, comma separated")
+    parser.add_argument("--pin", default="", help="a CPU to pin the runs to")
+    parser.add_argument("--tcache", type=int, default=bo.TCACHE)
+    parser.add_argument("--window", type=float, default=WINDOW, help="instructions")
+    parser.add_argument(
+        "--gate", type=float, default=2.0, help="percent for the summary"
+    )
+    parser.add_argument(
+        "--elapsed", action="store_true", help="the W rows' second pass"
+    )
+    parser.add_argument("--reuse", type=Path, help="an earlier --out, for --elapsed")
+    parser.add_argument("--bench-host", default="desktop-ubuntu")
+    parser.add_argument("--any-host", action="store_true", help="skip the host check")
+    parser.add_argument(
+        "--lease-held", action="store_true", help="skip taking the lease"
+    )
+    parser.add_argument(
+        "--warmup", type=int, default=45, help="seconds, with --elapsed"
+    )
+    args = parser.parse_args(argv)
+    args.only = {s for s in args.only.split(",") if s}
+    args.n_of = {}
+    if args.elapsed and not args.reuse:
+        parser.error("--elapsed reads saved binaries: pass --reuse OUT")
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Build both revisions, read every row and write the TSV."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+    args = parse(argv)
+    if args.elapsed:
+        found = elapsed_pass(args.reuse, args)
+        tsv = args.reuse / "table.tsv"
+        write_tsv(merge_elapsed(read_tsv(tsv), found), tsv)
+        print(tsv.read_text(encoding="utf-8"), end="")
+        return 0
+    args.out.mkdir(parents=True, exist_ok=True)
+    src = args.out.resolve() / "src"
+    # Every build, from either tree, goes to one target directory outside `src`.
+    os.environ.setdefault("CARGO_TARGET_DIR", str(args.out.resolve() / "target"))
+    sides = [Side("before", args.before), Side("after", args.after)]
+    try:
+        for side in sides:
+            side.rev = populate(src, side.rev)
+            build_side(src, side, args.out, args)
+        # The binaries read their corpus from the tree they were built in.
+        populate(src, args.after)
+        rows = table(sides, measure(sides, args))
+    finally:
+        shutil.rmtree(src, ignore_errors=True)
+    (args.out / "n.json").write_text(
+        json.dumps(args.n_of), encoding="utf-8", newline="\n"
+    )
+    tsv = args.out / "table.tsv"
+    write_tsv(rows, tsv)
+    summary = summarise(rows, args.gate)
+    (args.out / "summary.txt").write_text(
+        summary + "\n", encoding="utf-8", newline="\n"
+    )
+    print(
+        f"{platform.node()} before {sides[0].rev} after {sides[1].rev}", file=sys.stderr
+    )
+    print(tsv.read_text(encoding="utf-8"), end="")
+    print(summary, file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
