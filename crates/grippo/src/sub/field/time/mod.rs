@@ -37,6 +37,7 @@ mod answers;
 mod cache;
 mod chrono_format;
 mod dialect;
+mod epoch;
 mod iso;
 mod java;
 mod kernel;
@@ -136,6 +137,27 @@ pub enum EpochUnit {
     /// [`TimeError::Shape`], and 0 (`DateTime.MinValue`) and `i64::MAX` are
     /// [`TimeError::Never`].
     DotNetTicks,
+    /// Microseconds since 1601-01-01 UTC, as Chrome and other `WebKit` browsers write their
+    /// visit and cookie times. A fraction is [`TimeError::Shape`].
+    WebKit,
+    /// Seconds since 2001-01-01 UTC with a fraction, as Cocoa's `NSDate` and Core Data
+    /// write them.
+    Cocoa,
+    /// Whole seconds since 1904-01-01 UTC, as HFS+ and the classic Mac OS write them. A
+    /// fraction is [`TimeError::Shape`].
+    HfsPlus,
+    /// Days since 1904-01-01 with the time of day as a fraction, as Excel's 1904 date
+    /// system writes it. A negative serial is [`TimeError::Shape`].
+    Excel1904,
+    /// Days since -4713-11-24T12:00 UTC (Julian day 0) with a fraction of a day.
+    JulianDay,
+    /// Days since 1858-11-17 UTC with a fraction of a day: the Julian day less 2400000.5.
+    ModifiedJulianDay,
+    /// An OLE Automation date, which Excel's 1900 date system also writes from serial 61
+    /// on: days since 1899-12-30, whose digits after the point are the time of day
+    /// whatever the sign, so `-1.25` is 1899-12-29T06:00. Excel counts a 1900-02-29 that
+    /// never was, so its serials below 61 read one day early.
+    OleDate,
 }
 
 /// What a timestamp leaves out.
@@ -386,7 +408,18 @@ pub fn parse(
             .or_else(|| syslog(input, defaults)),
         TimeFormat::Epoch(EpochUnit::FileTime) => Ok(Stamp::counted(filetime(input)?)),
         TimeFormat::Epoch(EpochUnit::DotNetTicks) => dotnet_ticks(input, defaults),
-        TimeFormat::Epoch(unit) => Ok(Stamp::counted(epoch(input, *unit)?)),
+        TimeFormat::Epoch(
+            unit @ (EpochUnit::Seconds
+            | EpochUnit::Millis
+            | EpochUnit::Micros
+            | EpochUnit::Nanos
+            | EpochUnit::Auto),
+        ) => match epoch(input, *unit) {
+            Ok(at) => Ok(Stamp::counted(at)),
+            Err(err @ TimeError::Shape(_)) => epoch_text(format, input, defaults, err),
+            Err(err) => Err(err),
+        },
+        TimeFormat::Epoch(unit) => Ok(Stamp::counted(epoch::linear(input, *unit)?)),
         TimeFormat::MsJsonDate => ms_json_date(input),
         TimeFormat::Tai64n => Ok(Stamp::counted(tai64n(input)?)),
         TimeFormat::Java(pattern) => pattern.parse(input, defaults),
@@ -1089,6 +1122,23 @@ fn epoch(h: &[u8], unit: EpochUnit) -> Result<Timestamp, TimeError> {
     unix(neg, mag, scale, frac)
 }
 
+/// A count written with a leading `+` or an exponent, read as the plain decimal it stands for.
+/// `err` is what the text read as before the rewrite.
+#[cold]
+#[inline(never)]
+fn epoch_text(
+    format: &TimeFormat,
+    h: &[u8],
+    d: &TimeDefaults,
+    err: TimeError,
+) -> Result<Stamp, TimeError> {
+    let mut buf = [0; epoch::PLAIN_MAX];
+    match epoch::plain(h, &mut buf) {
+        Some(plain) if plain != h => parse(format, plain, d),
+        _ => Err(err),
+    }
+}
+
 /// The typed form of [`epoch`] and the Windows units: an integer count,
 /// its sign apart, read as its printed digits read.
 fn epoch_count(neg: bool, mag: u64, unit: EpochUnit, d: &TimeDefaults) -> Result<Stamp, TimeError> {
@@ -1104,7 +1154,12 @@ fn epoch_count(neg: bool, mag: u64, unit: EpochUnit, d: &TimeDefaults) -> Result
             "a FILETIME tick count",
         )?)?)),
         EpochUnit::DotNetTicks => dotnet_at(ticks("a .NET tick count")?, d),
-        _ => Ok(Stamp::counted(unix(neg, mag, scale(unit, neg, mag)?, 0)?)),
+        EpochUnit::Seconds
+        | EpochUnit::Millis
+        | EpochUnit::Micros
+        | EpochUnit::Nanos
+        | EpochUnit::Auto => Ok(Stamp::counted(unix(neg, mag, scale(unit, neg, mag)?, 0)?)),
+        _ => Ok(Stamp::counted(epoch::linear_count(neg, mag, unit)?)),
     }
 }
 
@@ -1136,9 +1191,15 @@ fn scale(unit: EpochUnit, neg: bool, mag: u64) -> Result<usize, TimeError> {
         }
         EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
         EpochUnit::Nanos | EpochUnit::Auto => 9,
-        EpochUnit::FileTime | EpochUnit::DotNetTicks => {
-            unreachable!("invariant: parse reads the Windows units apart")
-        }
+        EpochUnit::FileTime
+        | EpochUnit::DotNetTicks
+        | EpochUnit::WebKit
+        | EpochUnit::Cocoa
+        | EpochUnit::HfsPlus
+        | EpochUnit::Excel1904
+        | EpochUnit::JulianDay
+        | EpochUnit::ModifiedJulianDay
+        | EpochUnit::OleDate => unreachable!("invariant: parse reads the other units apart"),
     })
 }
 
@@ -1183,9 +1244,15 @@ fn epoch_wide(
         }
         EpochUnit::Auto if whole <= 1_000_000_000_000_000_000 => 3,
         EpochUnit::Nanos | EpochUnit::Auto => 0,
-        EpochUnit::FileTime | EpochUnit::DotNetTicks => {
-            unreachable!("invariant: parse reads the Windows units apart")
-        }
+        EpochUnit::FileTime
+        | EpochUnit::DotNetTicks
+        | EpochUnit::WebKit
+        | EpochUnit::Cocoa
+        | EpochUnit::HfsPlus
+        | EpochUnit::Excel1904
+        | EpochUnit::JulianDay
+        | EpochUnit::ModifiedJulianDay
+        | EpochUnit::OleDate => unreachable!("invariant: parse reads the other units apart"),
     };
     let mut ns = whole.saturating_mul(10_i128.pow(scale));
     let kept = &frac_digits[..frac_digits.len().min(scale as usize)];
@@ -1310,5 +1377,7 @@ mod strptime_oracle;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod epoch_tests;
 #[cfg(test)]
 mod reader_tests;

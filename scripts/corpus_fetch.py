@@ -138,8 +138,68 @@ def ex_json_array(data: bytes) -> list[str]:
     ]
 
 
+def ex_dfdatetime_pairs(data: bytes) -> list[str]:
+    """`class<TAB>count<TAB>text`: each count a dfdatetime test pairs with a
+    date text, from the text to the count or the count to the text. A count
+    that isn't a plain number and a text with an offset are left out."""
+    plain = r"-?\d+(?:\.\d+)?"
+    when = re.compile(r"\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?")
+    out = []
+    name = count = text = None
+    for line in data.decode("utf-8").splitlines():
+        if m := re.match(r"class (\w+)Test\(", line):
+            name = None if m.group(1).endswith("Epoch") else m.group(1)
+        elif re.match(r"\s*def test", line):
+            count = text = None
+        elif "timestamp=" in line and "_timestamp" not in line:
+            m = re.search(rf"(?<![\w.])timestamp=({plain})\)?\s*$", line)
+            count = m.group(1) if m and "time_zone_offset" not in line else None
+        elif m := re.search(r'assertEqual\(date_time_string, "([^"]+)"\)', line):
+            if name and count and when.fullmatch(m.group(1)):
+                out.append(f"{name}\t{count}\t{m.group(1)}")
+        elif m := re.search(r'CopyFromDateTimeString\("([^"]+)"\)', line):
+            text = m.group(1) if when.fullmatch(m.group(1)) else None
+        elif m := re.search(rf"assertEqual\(\w+\._timestamp, ({plain})\)", line):
+            if name and text:
+                out.append(f"{name}\t{m.group(1)}\t{text}")
+    return out
+
+
+def ex_xlrd_serials(data: bytes) -> list[str]:
+    """`system<TAB>serial<TAB>text`: an Excel serial taken from an Excel file,
+    the date system it is in (1900 or 1904) and the date xlrd's test expects."""
+    out = []
+    system = "1900"
+    for line in data.decode("utf-8").splitlines():
+        if re.match(r"\s*def test", line):
+            system = "1904" if "1904" in line else "1900"
+        elif m := re.match(
+            r"\s*\('(\d{4}-\d\d-\d\d(?:T[\d:.]+)?)',\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\)",
+            line,
+        ):
+            out.append(f"{system}\t{m.group(2)}\t{m.group(1)}")
+    return out
+
+
+def ex_jdcal_gcal2jd(data: bytes) -> list[str]:
+    """`date<TAB>JD offset<TAB>MJD`: the day jdcal's test converts with
+    gcal2jd, the Julian day offset and the Modified Julian day it expects."""
+    pat = (
+        r"r = gcal2jd\((\d+), (\d+), (\d+)\)\s+"
+        r"assert round\(r\[0\], 12\) == ([\d.]+)\s+"
+        r"assert round\(r\[1\], 12\) == ([\d.]+)"
+    )
+    return [
+        f"{int(y):04d}-{int(m):02d}-{int(d):02d}\t{jd}\t{mjd}"
+        for y, m, d, jd, mjd in re.findall(pat, data.decode("utf-8"))
+    ]
+
+
 # The `keep = "extract NAME"` rules, one record a line.
 EXTRACT = {
+    "dfdatetime-pairs": ex_dfdatetime_pairs,
+    "xlrd-serials": ex_xlrd_serials,
+    "jdcal-gcal2jd": ex_jdcal_gcal2jd,
     "uap-ua-strings": ex_uap,
     "cri-strings": ex_cri,
     "go-string-list": ex_go_strings,

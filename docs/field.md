@@ -104,7 +104,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 | `Iso(IsoProfile::STRICT)` | `T`, `t` or a space, `:SS` required, a `.` fraction only, and no offset, `Z`, `z`, `+HH`, `+HHMM` or `+HH:MM` |
 | `Iso(profile)` | Any other mix of those rules. See [ISO profiles](#iso-profiles) |
 | `HttpDate`, `Syslog` | What the grok field of that name matched |
-| `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction. `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1 |
+| `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs) |
 | `MsJsonDate` | `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\` |
 | `Tai64n` | A TAI64N label, `@` and 24 hex digits, as daemontools and runit write it |
 | `Rfc2822` | The date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names) |
@@ -174,6 +174,22 @@ Three more fields say how the zone placed it:
 | above | nanoseconds |
 
 `1764460800000` is milliseconds and `1764460800` seconds. Seconds cover 1970 to year 9999, and each finer unit starts at 2001-09-09, where its count passes the bound below it. A finer count from before then reads one unit too coarse: from before 1978 it lands in the wrong year, and from 1978 on it's an error. Name the unit where the data goes back that far. A positive 18-digit count is `TimeError::UnitNeeded`: as microseconds it lands in year 5138 or later, and it is the size of a Windows tick count, which `Auto` never picks. `FileTime` counts 100 ns ticks from 1601 in UTC. `DotNetTicks` counts from year 1 on the writer's clock, which `TimeDefaults::zone` places. 0 and 9223372036854775807 are `TimeError::Never` in both.
+
+### Counts from other epochs
+
+A count is read as decimal digits and never passes through a float, so `43044.480556` is exactly that many days. A leading `+` and an exponent read the same as the digits they stand for: `1.7e9` is `1700000000`. A fraction past nanoseconds is dropped.
+
+| Unit | Counts | From | Rules |
+| --- | --- | --- | --- |
+| `WebKit` | microseconds | 1601-01-01 | whole units, a sign allowed. Chrome's visit and cookie times |
+| `Cocoa` | seconds | 2001-01-01 | sign and fraction. `NSDate` and Core Data |
+| `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed |
+| `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial |
+| `JulianDay` | days | -4713-11-24T12:00 | sign and fraction |
+| `ModifiedJulianDay` | days | 1858-11-17 | sign and fraction |
+| `OleDate` | days | 1899-12-30 | the digits after the point are the time of day whatever the sign: `-1.25` is 1899-12-29T06:00 |
+
+Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day over 5373484, is an error.
 
 ### TAI64N
 
