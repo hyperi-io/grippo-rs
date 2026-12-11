@@ -626,6 +626,13 @@ impl JavaEnds {
     pub(super) fn cuttable(&self) -> bool {
         terminator_free(&self.hir, self.terminators)
     }
+
+    /// Whether each `$` follows a greedy, unbounded repeat of a class holding
+    /// every terminator, as `[^ ]+$` does. The repeat takes a final terminator
+    /// before `$` can stop short of it, so `$` holds at the end alone.
+    pub(super) fn whole(&self) -> bool {
+        ends_whole(&self.hir, self.terminators)
+    }
 }
 
 /// Whether `hir` takes no byte of `terminators` and tests the end only
@@ -647,18 +654,86 @@ fn terminator_free(hir: &Hir, terminators: Terminators) -> bool {
             |_| !lit.0.iter().any(|b| terminators.bytes().contains(b)),
             |text| !text.chars().any(|c| terminators.chars().contains(&c)),
         ),
-        HirKind::Class(Class::Unicode(class)) => !terminators.chars().iter().any(|c| {
-            class
-                .ranges()
+        HirKind::Class(class) => terminators_held(class, terminators).0 == 0,
+    }
+}
+
+/// How many of `terminators`' characters `class` holds, or of their bytes for
+/// a byte class, and how many there are.
+fn terminators_held(class: &Class, terminators: Terminators) -> (usize, usize) {
+    match class {
+        Class::Unicode(class) => {
+            let chars = terminators.chars();
+            let held = chars.iter().filter(|c| {
+                class
+                    .ranges()
+                    .iter()
+                    .any(|r| r.start() <= **c && **c <= r.end())
+            });
+            (held.count(), chars.len())
+        }
+        Class::Bytes(class) => {
+            let bytes = terminators.bytes();
+            let held = bytes.iter().filter(|b| {
+                class
+                    .ranges()
+                    .iter()
+                    .any(|r| r.start() <= **b && **b <= r.end())
+            });
+            (held.count(), bytes.len())
+        }
+    }
+}
+
+/// Whether each marked `$` in `hir` follows a greedy, unbounded repeat of a
+/// class holding every terminator, past only empty parts.
+fn ends_whole(hir: &Hir, terminators: Terminators) -> bool {
+    match hir.kind() {
+        HirKind::Capture(c) => c.index != MARK && ends_whole(&c.sub, terminators),
+        HirKind::Concat(parts) => parts.iter().enumerate().all(|(at, part)| {
+            if !matches!(part.kind(), HirKind::Capture(c) if c.index == MARK) {
+                return ends_whole(part, terminators);
+            }
+            parts[..at]
                 .iter()
-                .any(|r| r.start() <= *c && *c <= r.end())
+                .rev()
+                .find(|p| !matches!(p.kind(), HirKind::Empty))
+                .is_some_and(|p| takes_every_terminator(p, terminators))
         }),
-        HirKind::Class(Class::Bytes(class)) => !terminators.bytes().iter().any(|b| {
-            class
-                .ranges()
-                .iter()
-                .any(|r| r.start() <= *b && *b <= r.end())
-        }),
+        HirKind::Alternation(branches) => branches.iter().all(|b| ends_whole(b, terminators)),
+        HirKind::Repetition(r) => ends_whole(&r.sub, terminators),
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => true,
+    }
+}
+
+/// Whether every way through `hir` ends in a greedy, unbounded repeat of a
+/// class holding every terminator: the repeat itself, or a group, a concat
+/// whose last part, or an alternation each of whose branches, does.
+fn takes_every_terminator(hir: &Hir, terminators: Terminators) -> bool {
+    match hir.kind() {
+        HirKind::Capture(c) => c.index != MARK && takes_every_terminator(&c.sub, terminators),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .rev()
+            .find(|p| !matches!(p.kind(), HirKind::Empty))
+            .is_some_and(|p| takes_every_terminator(p, terminators)),
+        HirKind::Alternation(branches) => branches
+            .iter()
+            .all(|b| takes_every_terminator(b, terminators)),
+        HirKind::Repetition(rep) => {
+            let mut sub = &*rep.sub;
+            while let HirKind::Capture(c) = sub.kind()
+                && c.index != MARK
+            {
+                sub = &c.sub;
+            }
+            let HirKind::Class(class) = sub.kind() else {
+                return false;
+            };
+            let (held, all) = terminators_held(class, terminators);
+            rep.greedy && rep.max.is_none() && held == all
+        }
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) | HirKind::Look(_) => false,
     }
 }
 

@@ -36,6 +36,7 @@
 //! ```
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 
 use crate::sub::core::Value;
 
@@ -323,9 +324,14 @@ pub enum Name<'n> {
     Context(&'n [u8]),
 }
 
-/// Visits the keys of a node's path, root first, as a walk's nodes are keyed.
+/// What a [`KeyPath`] hands each key to: `Break` once it needs no more.
 #[doc(hidden)]
-pub type KeyPath<'k> = &'k dyn Fn(&mut dyn FnMut(&str));
+pub type KeyVisit<'v> = &'v mut dyn FnMut(&str) -> ControlFlow<()>;
+
+/// Visits the keys of a node's path, root first, as a walk's nodes are keyed,
+/// until the visit breaks.
+#[doc(hidden)]
+pub type KeyPath<'k> = &'k dyn Fn(KeyVisit<'_>) -> ControlFlow<()>;
 
 /// The [`KeyPath`] of the value a [`Name`] belongs to: a scrub reads the name
 /// where it reads that value. `None` where the walk can't place the name.

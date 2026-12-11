@@ -30,6 +30,7 @@ use std::fmt::Write as _;
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
 use super::pii::Gate;
+use super::scope::ScopeLevels;
 use super::written::{Held, Written};
 use super::{
     FieldException, FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber,
@@ -496,23 +497,25 @@ impl Scrubber {
         }
     }
 
-    /// Whether each event's key is read as a name, by
-    /// [`Scrubber::reads_name`] on its path. `None` when every key is: no
-    /// scope and no exception.
+    /// Whether each event's key is read as a name, as
+    /// [`Scrubber::reads_name`] would say of its path. `None` when every key
+    /// is: no scope and no exception.
     pub(super) fn events_read<P>(&self, events: &[Event<'_, P>]) -> Option<Vec<bool>> {
         if !self.names_scoped() {
             return None;
         }
         let mut read = vec![false; events.len()];
-        let (mut lens, mut path): (Vec<usize>, Vec<&str>) = (Vec::new(), Vec::new());
+        let mut levels = ScopeLevels::default();
+        self.own_levels(&mut levels);
+        // The levels placed after the event at each depth.
+        let mut lens: Vec<usize> = Vec::new();
         for (e, read) in events.iter().zip(&mut read) {
             lens.truncate(e.depth);
-            path.truncate(lens.last().copied().unwrap_or(0));
+            levels.truncate(lens.last().copied().unwrap_or(0));
             if let Some(key) = e.key.as_deref() {
-                path.push(key);
-                *read = self.reads_name(&path);
+                *read = self.enter(&mut levels, key);
             }
-            lens.push(path.len());
+            lens.push(levels.len());
         }
         Some(read)
     }

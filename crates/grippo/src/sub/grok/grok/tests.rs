@@ -1182,8 +1182,24 @@ fn four_stock_patterns_read_as_the_legacy_files_do() {
             "the compiled code leaves {line} to the regex"
         );
     }
+    // The steps run a held loop's passes in turn, so 200 elements, or a value
+    // of 360 characters, are theirs to settle.
+    for sd in [
+        r#"[a m="1"]"#.repeat(200),
+        format!(r#"[a m="{}"]"#, r#"x\"y"#.repeat(90)),
+    ] {
+        let line = format!("<34>1 - host app proc msgid {sd} message");
+        let want = parse_by_regex(&compiled, &line);
+        assert!(want.is_some(), "{line}");
+        assert_eq!(parse(&steps, &line), want, "steps on {line}");
+        assert_eq!(
+            steps.native_outcome(line.as_bytes()).map(|o| o.0),
+            Some(super::plan::Outcome::Matched),
+            "{line}"
+        );
+    }
     // Every RFC 5424 line of the corpus: the compiled code settles each ASCII
-    // one and writes what the regex does.
+    // one, and it and the steps write what the regex does.
     let files = [
         ("own-syslog", "5424/dovecot.log"),
         ("own-syslog", "5424/named.log"),
@@ -1197,6 +1213,7 @@ fn four_stock_patterns_read_as_the_legacy_files_do() {
             "tests/fixtures/generic/syslog-5424-escaped-backslash.out",
         ),
         ("jc", "tests/fixtures/generic/syslog-5424-long-sd.out"),
+        ("logtriage", "samples/syslog/malicious/syslog_port_scan.log"),
     ];
     let (mut matched, mut with_sd) = (0, 0);
     for (source, path) in files {
@@ -1205,6 +1222,11 @@ fn four_stock_patterns_read_as_the_legacy_files_do() {
             let line = std::str::from_utf8(line).unwrap();
             let want = parse_by_regex(&compiled, line);
             assert_eq!(parse(&compiled, line), want, "{source} {path}: {line}");
+            assert_eq!(
+                parse(&steps, line),
+                want,
+                "steps on {source} {path}: {line}"
+            );
             if line.is_ascii() {
                 assert!(
                     compiled
@@ -1219,7 +1241,7 @@ fn four_stock_patterns_read_as_the_legacy_files_do() {
         }
     }
     assert!(
-        matched > 400 && with_sd >= 4,
+        matched > 400 && with_sd >= 14,
         "{matched} lines, {with_sd} with SD"
     );
 }
@@ -4580,23 +4602,64 @@ fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 }
 
 /// A repeated group nests each pass in the one before it, so the steps give
-/// up past a fixed depth and leave a long record to the regex.
+/// up past a fixed depth and leave a long record to the regex. A held one
+/// with one end a pass runs its passes in turn, on any length.
 #[test]
-fn a_repeated_group_over_a_long_line_leaves_the_regex_to_decide() {
+fn a_long_line_of_passes_goes_to_the_regex_unless_the_loop_is_held() {
     use super::plan::Outcome;
-    let (outcome, parsed, by_regex) = on_small_stack(|| {
-        let g = grok(&["^(?:[a-z]+ )+$"]);
-        assert_eq!(g.blocked(), [None]);
-        let line = "a ".repeat(500_000);
+    for (pattern, tail, want) in [
+        ("^(?:[a-z]+ )+[a-z]+$", "a", Outcome::Unsure),
+        ("^(?:[a-z]+ )+$", "", Outcome::Matched),
+    ] {
+        let (outcome, parsed, by_regex) = on_small_stack(move || {
+            let g = grok(&[pattern]);
+            assert_eq!(g.blocked(), [None]);
+            let line = "a ".repeat(500_000) + tail;
+            (
+                g.native_outcome(line.as_bytes()).unwrap().0,
+                parse(&g, &line),
+                parse_by_regex(&g, &line),
+            )
+        });
+        assert_eq!(outcome, want, "{pattern}");
+        assert_eq!(parsed, by_regex, "{pattern}");
+        assert!(parsed.is_some(), "{pattern}");
+    }
+    // A check or an end after the loop that holds at an earlier pass only:
+    // the loop isn't held where it could, so the steps back off as the regex
+    // does. An end can't hold before a pass, so that loop stays held.
+    for (dialect, pattern, line, held) in [
         (
-            g.native_outcome(line.as_bytes()).unwrap().0,
-            parse(&g, &line),
-            parse_by_regex(&g, &line),
-        )
-    });
-    assert_eq!(outcome, Outcome::Unsure);
-    assert_eq!(parsed, by_regex);
-    assert!(parsed.is_some());
+            Dialect::Rust,
+            r"^(?<x>(?:a)+)\B",
+            "aa",
+            Err("an escape that isn't a literal"),
+        ),
+        (Dialect::Rust, r"^(?<x>(?:a)+)\b", "aa", Ok(false)),
+        (Dialect::Rust, r"^(?<x>(?:a )+)\b", "a a ", Ok(false)),
+        (Dialect::Rust, r"^(?<x>(?:a )+)\b", "a a b", Ok(false)),
+        (Dialect::Oniguruma, r"^(?<x>(?:a )+)\b", "a a ", Ok(false)),
+        (Dialect::Rust, r"^(?<x>(?:a)+)$", "aa", Ok(true)),
+        (Dialect::Rust, r"^(?<x>(?:a)+)$", "aab", Ok(true)),
+        (Dialect::Oniguruma, r"^(?<x>(?:a)+)$", "aa\n", Ok(true)),
+    ] {
+        let at = format!("{pattern} ({dialect:?}) on {line:?}");
+        let plan = super::plan::Plan::lower(pattern, &Library::default(), dialect, Span::Part)
+            .map(|p| format!("{p:?}").contains("held: true"));
+        assert_eq!(plan, held, "{at}");
+        let g = Grok::builder("grok:held")
+            .pattern(pattern)
+            .dialect(dialect)
+            .build()
+            .unwrap();
+        let want = parse_by_regex(&g, line);
+        assert_eq!(parse(&g, line), want, "{at}");
+        match g.native_outcome(line.as_bytes()).map(|o| o.0) {
+            Some(Outcome::Matched) => assert!(want.is_some(), "{at}: the steps match alone"),
+            Some(Outcome::NoMatch) => assert_eq!(want, None, "{at}: the steps miss alone"),
+            Some(Outcome::Unsure) | None => {}
+        }
+    }
 }
 
 /// A flag written inside a definition ends with the definition, as it does in

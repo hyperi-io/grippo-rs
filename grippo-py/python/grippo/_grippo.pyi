@@ -115,7 +115,7 @@ class Scrubber:
         log_fp: Sequence[_LogFpName] | Literal["all"] | None = None,
         skip_log_fp: Sequence[_LogFpName] | Literal["all"] | None = None,
     ) -> Self:
-        """Build from a gitleaks TOML config, gitleaks' own by default.
+        """Build from a gitleaks TOML config, grippo's bundled rules by default.
 
         A rule or field path that can't run raises `ValueError`, and
         `strict=False` leaves it out and lists it in `skipped()` instead. A
@@ -237,7 +237,7 @@ class ScrubRules:
         without_rules: Sequence[str] | None = None,
         regions: Sequence[str] | None = None,
     ) -> Self:
-        """Compile a gitleaks TOML config, gitleaks' own by default.
+        """Compile a gitleaks TOML config, grippo's bundled rules by default.
 
         `layers` are the layers to compile, all by default, and a policy runs
         these or fewer. `only_rules` compiles just those config rules.
@@ -336,7 +336,7 @@ def rule_token(rule: str) -> str:
 def known_rules(config: str | None = None) -> list[tuple[str, str]]:
     """Return `(rule, layer)` for every rule id a `Scrubber` from `config` accepts.
 
-    The config is gitleaks' own by default. Nothing is built.
+    The config is grippo's bundled rules by default. Nothing is built.
 
     Raises:
         ValueError: For a config that doesn't parse.

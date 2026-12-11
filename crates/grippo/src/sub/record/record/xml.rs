@@ -21,13 +21,14 @@
 //! the JSON `{"Password":"x"}` does.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::iter::once;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use memchr::memchr3;
 
-use super::{KeyPath as Path, Kind, Miss, Node, Reads, Record, Walk, Wanted};
+use super::{KeyPath as Path, KeyVisit, Kind, Miss, Node, Reads, Record, Walk, Wanted};
 use crate::sub::record::xml::Keyed;
 use crate::sub::record::xml::paths::{
     Malformed, Passed, TagPart, ascii_label, attribute_special, close_tag, decode_attribute,
@@ -942,6 +943,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
     let doc = text.as_bytes();
     // Each open element: its name, its slot in `parents`, and its `<`.
     let mut open: Vec<(Range<usize>, usize, usize)> = Vec::new();
+    let keys = RefCell::new(OpenKeys::default());
     let mut names = TagNames::default();
     let mut opened = 0;
     // Where the text beside a child element the walk is in began.
@@ -952,11 +954,16 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
     loop {
         let lt = at;
         let qname = lt + 1..name_end(doc, lt + 1)?;
-        let element = |visit: &mut dyn FnMut(&str)| {
-            keys_of(xml, text, &open, visit);
-            visit(&key_of(xml, text, &open, lt, qname.clone()));
+        // Built when a name's path is read, so a walk that reads none builds nothing.
+        let keys_in;
+        let element: Path<'_> = if parts.is_some() {
+            keys_in =
+                |visit: KeyVisit<'_>| keys_of(xml, text, &open, (lt, qname.clone()), &keys, visit);
+            &keys_in
+        } else {
+            &no_keys
         };
-        name_parts(parts, &doc[qname.clone()], &element);
+        name_parts(parts, &doc[qname.clone()], element);
         let slot = opened;
         opened += 1;
         let mut part = qname.end;
@@ -967,7 +974,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                     if names.repeats(name) {
                         return Err(Malformed);
                     }
-                    attribute_parts(doc, (name, a.value), parts, declared, &element)?;
+                    attribute_parts(doc, (name, a.value), parts, declared, element)?;
                 }
                 TagPart::Attribute(_) => {}
                 TagPart::End { after, closed } => break (after, closed),
@@ -1056,13 +1063,16 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                 Some(b'/') => {
                     at = close_tag(doc, next, &doc[qname])?;
                     open.pop();
+                    if parts.is_some() {
+                        keys.borrow_mut().above.truncate(open.len());
+                    }
                 }
                 Some(b'!' | b'?') => {
                     let (after, cdata) = markup(doc, next)?;
                     reserved(doc, next, after, None)?;
-                    let pi = |visit: &mut dyn FnMut(&str)| {
-                        keys_of(xml, text, &open, visit);
-                        visit("#pi");
+                    let pi = |visit: KeyVisit<'_>| {
+                        ancestors_of(xml, text, &open, &keys, visit)?;
+                        visit("#pi")
                     };
                     target_part(parts, doc, (next, after), &pi);
                     if cdata.is_none()
@@ -1137,9 +1147,7 @@ fn outside<'a, F: FnMut(Node<'a, XmlAt>)>(
         }
         let (after, _) = markup(doc, at)?;
         reserved(doc, at, after, declaration)?;
-        target_part(parts, doc, (at, after), &|visit: &mut dyn FnMut(&str)| {
-            visit("#pi");
-        });
+        target_part(parts, doc, (at, after), &|visit: KeyVisit<'_>| visit("#pi"));
         if let Some(visit) = visit.as_deref_mut()
             && let Some((key, place)) = markup_text(doc, at, after)
         {
@@ -1194,11 +1202,13 @@ fn attribute_parts(
         }
     })
     .map_err(|_| Malformed)?;
-    let attribute = |visit: &mut dyn FnMut(&str)| {
-        element(visit);
-        visit(&format!("@{}", String::from_utf8_lossy(local_name(name))));
-    };
-    name_parts(parts, name, &attribute);
+    if parts.is_some() {
+        let attribute = |visit: KeyVisit<'_>| {
+            element(visit)?;
+            attribute_key(name, visit)
+        };
+        name_parts(parts, name, &attribute);
+    }
     if let Some(declared) = declared {
         declared(&decoded, element);
     }
@@ -1220,16 +1230,68 @@ fn name_parts(parts: Option<&dyn Fn(&[u8], Path<'_>)>, qname: &[u8], path: Path<
     }
 }
 
-/// Visits the key of each element in `open`, root first, as [`key_of`] reads it.
-fn keys_of(
-    xml: Xml<'_>,
-    text: &str,
+/// The path of a name nobody reads.
+const fn no_keys(_: KeyVisit<'_>) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+/// The keys [`scan`] read for a name's path, kept while their elements stay open.
+#[derive(Default)]
+struct OpenKeys<'a> {
+    /// The keys of the first open elements, root first.
+    above: Vec<Cow<'a, str>>,
+    /// The key of the element that opens at the offset, once read.
+    own: Option<(usize, Cow<'a, str>)>,
+}
+
+/// Visits the key of each element in `open`, root first, as [`key_of`] reads
+/// it, so each is read once while it stays open.
+fn ancestors_of<'a>(
+    xml: Xml<'a>,
+    text: &'a str,
     open: &[(Range<usize>, usize, usize)],
-    visit: &mut dyn FnMut(&str),
-) {
-    for (i, (qname, _, lt)) in open.iter().enumerate() {
-        visit(&key_of(xml, text, &open[..i], *lt, qname.clone()));
+    read: &RefCell<OpenKeys<'a>>,
+    visit: KeyVisit<'_>,
+) -> ControlFlow<()> {
+    let mut keys = read.borrow_mut();
+    for (i, (qname, _, lt)) in open.iter().enumerate().skip(keys.above.len()) {
+        keys.above
+            .push(key_of(xml, text, &open[..i], *lt, qname.clone()));
     }
+    keys.above.iter().try_for_each(|key| visit(key))
+}
+
+/// [`ancestors_of`] then the key of the element at `lt`, named `qname`.
+fn keys_of<'a>(
+    xml: Xml<'a>,
+    text: &'a str,
+    open: &[(Range<usize>, usize, usize)],
+    (lt, qname): (usize, Range<usize>),
+    read: &RefCell<OpenKeys<'a>>,
+    visit: KeyVisit<'_>,
+) -> ControlFlow<()> {
+    ancestors_of(xml, text, open, read, visit)?;
+    let mut keys = read.borrow_mut();
+    if keys.own.as_ref().is_none_or(|(at, _)| *at != lt) {
+        keys.own = Some((lt, key_of(xml, text, open, lt, qname)));
+    }
+    keys.own
+        .as_ref()
+        .map_or(ControlFlow::Continue(()), |(_, own)| visit(own))
+}
+
+/// Visits the key of the attribute `name`: `@` and its local name, in one
+/// string.
+fn attribute_key(name: &[u8], visit: KeyVisit<'_>) -> ControlFlow<()> {
+    let local = String::from_utf8_lossy(local_name(name));
+    let mut key = [b'@'; 64];
+    if let Some(room) = key.get_mut(1..=local.len()) {
+        room.copy_from_slice(local.as_bytes());
+        if let Some(Ok(joined)) = key.get(..=local.len()).map(std::str::from_utf8) {
+            return visit(joined);
+        }
+    }
+    visit(&format!("@{local}"))
 }
 
 /// The key of the element at `lt` named `qname`, below the elements `above`:

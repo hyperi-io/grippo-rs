@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `Scrubber::gitleaks()` over the lines a log pipeline writes, one arm each:
+//! `Scrubber::bundled()` over the lines a log pipeline writes, one arm each:
 //!
 //! - `json200-clean`, `json1k-clean`: a JSON log line of about 200 B or 1 KB,
 //!   nothing in it to mask, scrubbed in place in a reused buffer.
@@ -14,11 +14,11 @@
 //! - `text-plain`: `scrub_text_with` on a plain log line of about 256 B.
 //! - `text-pooled`: `scrub_text` on the same lines, its buffers from the rules' pool.
 //! - `text-typographic`: `scrub_text_with` on each corpus line holding a
-//!   curly quote or apostrophe, padded to about 256 B as `text-plain` is.
-//!   The corpus holds no curly-quoted prose, so these are the 7 such lines of
+//!   curly quote or apostrophe, padded to about 256 B as `text-plain` is:
+//!   the dialogue of three chapters of a typeset novel, and 7 lines of
 //!   `naughty-strings` and `regex-testdata`.
-//! - `text-typographic-raw`: the same 7 lines as they are, so the share of
-//!   0xE2 bytes is near that of typographic prose.
+//! - `text-typographic-raw`: the same lines as they are, prose paragraphs
+//!   with their share of 0xE2 bytes.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -30,7 +30,7 @@
 //!   command lines in the corpus, each after the argument before it, so bare
 //!   and dashed words name what follows as they do on a real command line.
 //!
-//! It builds against any tree that has `Scrubber::gitleaks`, so one file measures
+//! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
 //! `perf stat -e instructions:u`, or `scripts/bench_optimised.py instr_scrub
 //! --instructions`.
@@ -73,12 +73,18 @@ fn line(n: usize, tail: &str) -> String {
     text
 }
 
+/// The corpus source of typeset prose.
+const PROSE: &str = "standardebooks-pride-and-prejudice";
+
 /// Each corpus line holding a curly quote or apostrophe.
 fn typographic_lines() -> Vec<String> {
     let mut out = Vec::new();
     for (id, path) in [
         ("naughty-strings", "blns.txt"),
         ("regex-testdata", "testdata/regression.toml"),
+        (PROSE, "src/epub/text/chapter-1.xhtml"),
+        (PROSE, "src/epub/text/chapter-2.xhtml"),
+        (PROSE, "src/epub/text/chapter-3.xhtml"),
     ] {
         let bytes = grippo_testkit::corpus::file_bytes(id, path);
         for (_, line) in grippo_testkit::corpus::lines(&bytes) {
@@ -96,7 +102,7 @@ fn typographic_lines() -> Vec<String> {
 fn text_arm(name: &'static str, lines: fn() -> Vec<String>) -> Arm {
     Arm::new(name, move || {
         let lines = lines();
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         Box::new(move |i: usize| {
             report.clear();
@@ -219,7 +225,7 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
     Arm::new(name, move || {
         let tail = if secret { token() } else { String::new() };
         let source = json_line(size, &tail);
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut buffer = JsonBytes(Vec::with_capacity(2 * source.len()));
         let iteration: Iteration = Box::new(move |_: usize| {
@@ -245,7 +251,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("text-pooled", || {
             let lines: Vec<String> = (0..300).map(|n| line(n, "")).collect();
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             Box::new(move |i: usize| {
                 let text = lines[i % lines.len()].as_bytes();
                 scrubber.scrub_text(text).map_or(0, |v| v.len() as u64)
@@ -254,7 +260,7 @@ fn arms() -> Vec<Arm> {
         text_arm("text-typographic-raw", typographic_lines),
         Arm::new("fields-clean", || {
             let mut record = fields("");
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |_: usize| {
                 report.clear();
@@ -264,7 +270,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("fields-secret", || {
             let template = fields(&token());
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |_: usize| {
                 report.clear();
@@ -279,7 +285,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("field-path", || {
             let pairs = corpus_pairs(20_000);
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();
@@ -292,7 +298,7 @@ fn arms() -> Vec<Arm> {
         }),
         Arm::new("argument-words", || {
             let pairs = command_pairs();
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();
@@ -307,7 +313,7 @@ fn arms() -> Vec<Arm> {
                 .into_iter()
                 .map(|(path, value)| (format!("--{}", path.last().unwrap()), value))
                 .collect();
-            let scrubber = Scrubber::gitleaks().unwrap();
+            let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();

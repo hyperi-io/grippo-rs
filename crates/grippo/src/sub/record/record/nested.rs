@@ -25,6 +25,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -36,7 +37,7 @@ use crate::sub::record::parse::{FieldBuffers, Fields, Parsed, Parser, Resolve, R
 use crate::sub::record::path::keys;
 
 use super::fields::json_unread;
-use super::{FieldsAt, Json, KeyPath, Kind, Miss, Name, NameKeys, Node, Record, Walk};
+use super::{FieldsAt, Json, KeyPath, KeyVisit, Kind, Miss, Name, NameKeys, Node, Record, Walk};
 #[cfg(feature = "xml")]
 use super::{Xml, XmlAt};
 
@@ -1217,8 +1218,12 @@ where
                     let key = layer.mount.first().cloned().map(Cow::Owned);
                     let root = root_node(k + 1, offset, key, false, None);
                     let mut push = |n| body_nodes.push(n);
-                    let prefix = |visit: &mut dyn FnMut(&str)| {
-                        layer.mount.first().into_iter().for_each(|key| visit(key));
+                    let prefix = |visit: KeyVisit<'_>| -> ControlFlow<()> {
+                        layer
+                            .mount
+                            .first()
+                            .into_iter()
+                            .try_for_each(|key| visit(key))
                     };
                     let inner = |name: Name<'_>, keys: NameKeys<'_>| {
                         name_under(names, &prefix, name, keys);
@@ -1298,8 +1303,8 @@ where
                     let key = node.key.clone();
                     let depth = offset + node.depth;
                     let root = root_node(k + 1, depth, key, node.key_is_value, key_at);
-                    let prefix = |visit: &mut dyn FnMut(&str)| {
-                        path.iter().flatten().for_each(|key| visit(key));
+                    let prefix = |visit: KeyVisit<'_>| -> ControlFlow<()> {
+                        path.iter().flatten().try_for_each(|key| visit(key))
                     };
                     let inner = |name: Name<'_>, keys: NameKeys<'_>| {
                         name_under(names, &prefix, name, keys);
@@ -1410,9 +1415,9 @@ fn name_under(
     let Some(keys) = keys else {
         return names(name, None);
     };
-    let full = |visit: &mut dyn FnMut(&str)| {
-        prefix(visit);
-        keys(visit);
+    let full = |visit: KeyVisit<'_>| {
+        prefix(visit)?;
+        keys(visit)
     };
     names(name, Some(&full));
 }
