@@ -2191,7 +2191,14 @@ fn mask_flags<'a>(
             from = masked;
             continue;
         }
-        let found = matcher.name_match(&text[name_start..name_end], "", spellings);
+        let name = &text[name_start..name_end];
+        let mut found = matcher.name_match(name, "", spellings);
+        // A word ending in `pass` or `pw` names it, as on the argument path.
+        if found == NameMatch::None
+            && let Some(end) = super::pass_suffix(name)
+        {
+            found = matcher.name_match(end, "", spellings);
+        }
         if found == NameMatch::None {
             continue;
         }

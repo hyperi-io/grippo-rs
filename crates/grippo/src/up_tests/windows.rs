@@ -485,6 +485,27 @@ mod scrubbed {
             let want = format!("tool.exe {word} {mask} -x");
             assert_eq!(scrub_line(&scrubber, &line), want, "{line:?}");
         }
+        // A dash-led one masks on the text path too, in a field and in 4688's message.
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        for word in ["--dbpass", "-rootpw", "--adminpass", "--db_pw"] {
+            let line = format!("tool.exe {word} Tr0ub4dor3 -x");
+            let message = format!("Process Command Line:\t{line}\r\n");
+            let field = format!(r#"{{"CommandLine":"{line}"}}"#);
+            for text in [line.as_str(), message.as_str()] {
+                let out = scrubber.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+                let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+                assert!(
+                    !out.contains("Tr0ub4dor3") && out.contains(word),
+                    "{text:?} -> {out:?}"
+                );
+            }
+            let out = scrubber.scrub_json_with(field.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+            assert!(
+                !out.contains("Tr0ub4dor3") && out.contains(word),
+                "{field:?} -> {out:?}"
+            );
+        }
         for kept in [
             "powershell.exe -ExecutionPolicy Bypass C:\\x.ps1",
             "nav.exe compass north",
