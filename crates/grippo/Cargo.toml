@@ -349,7 +349,7 @@ required-features = ["format-csv"]
 
 [[example]]
 name = "instr_logfmt"
-required-features = ["format-kv"]
+required-features = ["format-kv", "format-query", "format-prometheus"]
 
 [[example]]
 name = "instr_w3c"
