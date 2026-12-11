@@ -15,11 +15,11 @@
 //! it. An element's own text is one value under its path, written when the
 //! element closes. Namespace prefixes and declarations are dropped.
 //!
-//! What that loses: a repeated element's values and attributes are each
-//! written in order, so which attribute went with which value is lost when
-//! one repeat lacks either. Text either side of a child element is joined
-//! into one value. A carriage return, line feed or tab stays as written,
-//! where XML would normalise it.
+//! An element whose name its parent already holds is a repeat, and
+//! [`FieldSink::repeat`] marks where it starts. A sink that drops the mark
+//! loses which attribute went with which value when one repeat lacks either.
+//! Text either side of a child element is joined into one value. A carriage
+//! return, line feed or tab stays as written, where XML would normalise it.
 //!
 //! It reads what a log line or a field holds, and is no validating XML
 //! parser. Checked: UTF-8, matching end tags, comments, one attribute name
@@ -203,6 +203,7 @@ impl Parser for Xml {
             text,
             out,
             stack: Vec::new(),
+            seen: Vec::with_capacity(32),
             path: String::new(),
             pushed: 0,
             names: NameBudget::new(input.len()),
@@ -266,6 +267,11 @@ struct Frame<'a> {
     has_child: bool,
     /// Its text holds more than white space between children.
     counts: bool,
+    /// Where its children's names start in the walk's `seen`.
+    seen: usize,
+    /// Each child name's [`bit`], so a name with its bit clear is new without
+    /// a look through `seen`.
+    children: u64,
 }
 
 struct Walk<'s, 'a, 'o> {
@@ -273,6 +279,9 @@ struct Walk<'s, 'a, 'o> {
     text: &'a str,
     out: &'o mut dyn FieldSink<'a>,
     stack: Vec<Frame<'a>>,
+    /// The names of each open element's children so far, so a repeat is told
+    /// to the sink.
+    seen: Vec<Cow<'a, str>>,
     /// Local names of the open elements as a field name, kept only when
     /// there are keyed rules to match it against.
     path: String,
@@ -291,6 +300,17 @@ const fn malformed(offset: usize, reason: &'static str) -> ParseError {
 fn within<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
     let start = piece.as_ptr().addr().checked_sub(text.as_ptr().addr())?;
     text.get(start..start.checked_add(piece.len())?)
+}
+
+/// One bit of 64 for `name`, from its length and end bytes, which tells most
+/// sibling names apart without comparing them.
+fn bit(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let first = u64::from(bytes.first().copied().unwrap_or(0));
+    let last = u64::from(bytes.last().copied().unwrap_or(0));
+    let mixed =
+        ((bytes.len() as u64) ^ (first << 8) ^ (last << 16)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    1 << (mixed >> 58)
 }
 
 /// `piece` borrowed from `text` when it lies in it, copied when it doesn't.
@@ -411,6 +431,15 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         }
         let name = key_part(name);
         self.push_prefix(&name);
+        if let Some(parent) = self.stack.last_mut() {
+            let bit = bit(&name);
+            if parent.children & bit != 0 && self.seen[parent.seen..].contains(&name) {
+                self.out.repeat();
+            } else {
+                parent.children |= bit;
+                self.seen.push(name.clone());
+            }
+        }
         self.push_prefix(".");
         let mut count = 0;
         for attribute in start.attributes() {
@@ -445,6 +474,8 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             text: Text::None,
             has_child: false,
             counts: false,
+            seen: self.seen.len(),
+            children: 0,
         });
         Ok(())
     }
@@ -456,6 +487,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             .pop()
             .ok_or_else(|| malformed(at, "an end tag with no element open"))?;
         self.path.truncate(self.path.len() - frame.path_len);
+        self.seen.truncate(frame.seen);
         self.pop_prefix(1);
         self.pop_prefix(frame.name.len());
         if frame.has_child && !frame.counts {
@@ -530,6 +562,70 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             }
             first = false;
         }
+    }
+}
+
+/// Whether `written`, the JSON `Fields::write_json` wrote of what this parser
+/// read from `doc`, holds under its one key what `xml::to_json` writes of
+/// `doc` with arrays only for a repeat. A document `to_json` refuses agrees.
+/// An empty `#text`, which this parser writes and `to_json` leaves out, is
+/// left out. Two attributes of one local name, such as `p:name` and `name`,
+/// are a list here and a duplicate key in `to_json`, which reads as the last.
+#[cfg(test)]
+pub(crate) fn agrees_with_to_json(doc: &[u8], written: &str) -> Result<(), String> {
+    use crate::sub::xml::xml::{Arrays, Envelopes, XmlConfig, to_json};
+    let cfg = XmlConfig {
+        arrays: Arrays::Auto,
+        meta_key: None,
+        trim_text: false,
+        dialects: Envelopes::Off,
+        ..XmlConfig::default()
+    };
+    let Ok(theirs) = to_json(doc, &cfg) else {
+        return Ok(());
+    };
+    let theirs: serde_json::Value = serde_json::from_slice(&theirs).map_err(|e| e.to_string())?;
+    let ours: serde_json::Value = serde_json::from_str(written).map_err(|e| e.to_string())?;
+    let ours = match ours
+        .as_object()
+        .map(|root| root.values().collect::<Vec<_>>())
+    {
+        Some(root) if root.len() == 1 => root[0].clone(),
+        _ => return Err(format!("{written} is not one root")),
+    };
+    // A root with no attribute or child is its text, which to_json writes under `#text`.
+    let mut ours = match ours {
+        serde_json::Value::String(text) if text.is_empty() => serde_json::json!({}),
+        serde_json::Value::String(text) => serde_json::json!({ "#text": text }),
+        ours => ours,
+    };
+    as_to_json_reads(&mut ours);
+    if ours == theirs {
+        Ok(())
+    } else {
+        Err(format!("{ours} where xml::to_json writes {theirs}"))
+    }
+}
+
+#[cfg(test)]
+fn as_to_json_reads(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object.get("#text").and_then(serde_json::Value::as_str) == Some("") {
+                object.remove("#text");
+            }
+            for (key, value) in object.iter_mut() {
+                if key.starts_with('@')
+                    && let serde_json::Value::Array(values) = value
+                    && let Some(last) = values.pop()
+                {
+                    *value = last;
+                }
+                as_to_json_reads(value);
+            }
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(as_to_json_reads),
+        _ => {}
     }
 }
 

@@ -363,7 +363,55 @@ fn depth_attributes_and_names_are_bounded() {
     }
 }
 
-fn element(depth: u32) -> BoxedStrategy<String> {
+/// A repeated element starts a new element of its name in the record, and a
+/// document with no repeat marks nothing.
+#[cfg(feature = "record")]
+#[test]
+fn a_repeated_element_is_written_as_one_object_each() {
+    use crate::number::NumberReading;
+    let xml = Xml::new();
+    let cases = [
+        (
+            EVENT,
+            3,
+            concat!(
+                r##"{"Event":{"System":{"EventID":{"@Qualifiers":"0","#text":"4624"},"Computer":"dc01"},"##,
+                r##""EventData":{"Data":[{"@Name":"TargetUserName","#text":"alice"},"##,
+                r##"{"@Name":"LogonType","@x":"1","#text":"3"},"bare",{"@Name":" ","#text":"blank"}]}}}"##,
+            ),
+        ),
+        (
+            "<r><a/><b><a>1</a></b><a x=\"1\"/></r>",
+            1,
+            r##"{"r":{"a":["",{"@x":"1","#text":""}],"b":{"a":"1"}}}"##,
+        ),
+        (
+            "<r><a><b>1</b></a><c/></r>",
+            0,
+            r#"{"r":{"a":{"b":"1"},"c":""}}"#,
+        ),
+    ];
+    for (doc, repeats, want) in cases {
+        let mut fields = Fields::new();
+        assert!(
+            matches!(xml.parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)),
+            "{doc}"
+        );
+        assert_eq!(fields.repeats().len(), repeats, "{doc}");
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        assert_eq!(json, want, "{doc}");
+        assert_eq!(
+            super::agrees_with_to_json(doc.as_bytes(), &json),
+            Ok(()),
+            "{doc}"
+        );
+    }
+}
+
+/// An element `depth` deep at most. `grouped` puts the repeats of a name
+/// next to each other.
+fn element(depth: u32, grouped: bool) -> BoxedStrategy<String> {
     let name = prop::sample::select(vec!["a", "b", "c", "item"]);
     let text = prop::sample::select(vec!["x", "two words", "1 &lt; 2", "\u{e9}t\u{e9}", "42"]);
     let attributes =
@@ -374,12 +422,14 @@ fn element(depth: u32) -> BoxedStrategy<String> {
     if depth == 0 {
         return leaf.boxed();
     }
-    // Children in name order, so repeats of a name sit together.
     let named = |kid: &str| kid[1..].split([' ', '>']).next().map(str::to_owned);
-    let children = prop::collection::vec(element(depth - 1), 1..4).prop_map(move |mut kids| {
-        kids.sort_by_key(|kid| named(kid));
-        kids.join("\n  ")
-    });
+    let children =
+        prop::collection::vec(element(depth - 1, grouped), 1..4).prop_map(move |mut kids| {
+            if grouped {
+                kids.sort_by_key(|kid| named(kid));
+            }
+            kids.join("\n  ")
+        });
     let container =
         (name, attributes, children).prop_map(|(n, a, kids)| format!("<{n}{a}>\n  {kids}\n</{n}>"));
     prop_oneof![leaf, container].boxed()
@@ -416,7 +466,7 @@ fn from_json(path: &str, value: &serde_json::Value, out: &mut Rows) {
 proptest! {
     /// Where `to_json` loses nothing this parser keeps, the two agree.
     #[test]
-    fn the_parser_agrees_with_to_json_where_it_loses_nothing(doc in element(3)) {
+    fn the_parser_agrees_with_to_json_where_it_loses_nothing(doc in element(3, true)) {
         let json = crate::sub::xml::xml::to_json(doc.as_bytes(), &crate::sub::xml::xml::XmlConfig::default()).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
         let root = json["_xml"]["element"].as_str().unwrap().to_owned();
@@ -428,11 +478,23 @@ proptest! {
         prop_assert_eq!(ours, theirs, "{}", doc);
     }
 
+    /// `Fields::write_json` of what the parser reads, repeats anywhere, is
+    /// what `to_json` writes with arrays only for a repeat.
+    #[cfg(feature = "record")]
+    #[test]
+    fn a_record_writes_the_json_to_json_writes(doc in element(3, false)) {
+        let mut fields = Fields::new();
+        prop_assert!(matches!(Xml::new().parse(doc.as_bytes(), &mut fields), Ok(Parsed::Done)));
+        let mut json = String::new();
+        fields.write_json(crate::number::NumberReading::Exact, &mut json).unwrap();
+        prop_assert_eq!(super::agrees_with_to_json(doc.as_bytes(), &json), Ok(()), "{}", doc);
+    }
+
     /// A document with one byte changed never panics, and one that is
     /// refused leaves the sink and its prefixes as they were.
     #[test]
     fn a_damaged_document_is_refused_whole(
-        doc in element(3),
+        doc in element(3, true),
         at in any::<prop::sample::Index>(),
         byte in any::<u8>(),
     ) {

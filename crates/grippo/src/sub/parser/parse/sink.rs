@@ -63,6 +63,11 @@ pub trait FieldSink<'a> {
     /// Undo the last [`Self::push_prefix`].
     fn pop_prefix(&mut self);
 
+    /// The name the prefixes now spell starts again: the fields from here on
+    /// under it are another element of that name, as a repeated XML element
+    /// is, up to its next `repeat`. The default keeps nothing.
+    fn repeat(&mut self) {}
+
     /// The current position, for [`Self::rollback`].
     fn mark(&self) -> SinkMark;
 

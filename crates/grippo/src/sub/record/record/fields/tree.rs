@@ -47,6 +47,8 @@ struct Node<'f> {
     last_field: u32,
     /// The field that made the node, which places a `#text` value among its siblings.
     born: u32,
+    /// The next element of this name below the same parent, after a repeat.
+    again: u32,
 }
 
 impl<'f> Node<'f> {
@@ -60,6 +62,7 @@ impl<'f> Node<'f> {
             field: NONE,
             last_field: NONE,
             born,
+            again: NONE,
         }
     }
 }
@@ -88,17 +91,28 @@ struct Build<'f> {
 }
 
 impl<'f> Build<'f> {
-    /// The node of `key` below `parent`, made by field `born` if it is new.
-    fn child(&mut self, parent: u32, key: Cow<'f, str>, born: u32) -> Result<u32, FieldsJsonError> {
+    /// The node of `key` below `parent`, and the hash it is kept under.
+    #[allow(
+        clippy::inline_always,
+        reason = "called from two places, it isn't inlined, which adds 3% to a small record's write_json"
+    )]
+    #[inline(always)]
+    fn find(&self, parent: u32, key: &str) -> (Option<u32>, u64) {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
-        let hash = self.hasher.hash_one((parent, &*key));
+        let hash = self.hasher.hash_one((parent, key));
         let nodes = &self.nodes;
         let found = self.table.find(hash, |&at| {
             let node = &nodes[at as usize];
             node.parent == parent && node.key == key
         });
-        if let Some(&at) = found {
+        (found.copied(), hash)
+    }
+
+    /// The node of `key` below `parent`, made by field `born` if it is new.
+    fn child(&mut self, parent: u32, key: Cow<'f, str>, born: u32) -> Result<u32, FieldsJsonError> {
+        let (found, hash) = self.find(parent, &key);
+        if let Some(at) = found {
             return Ok(at);
         }
         let at = id(self.nodes.len())?;
@@ -117,16 +131,48 @@ impl<'f> Build<'f> {
         });
         Ok(at)
     }
+
+    /// Starts another element of the name `name`'s first `len` bytes spell,
+    /// made by field `born`, so that name's later keys land in it. `false`
+    /// when the tree holds no such name yet or `len` ends no key.
+    fn again(&mut self, name: &str, len: usize, born: u32) -> Result<bool, FieldsJsonError> {
+        let Some(repeated) = name.get(..len) else {
+            return Ok(false);
+        };
+        if !matches!(name.as_bytes().get(len), None | Some(b'.' | b'[')) {
+            return Ok(false);
+        }
+        let (mut at, mut hash) = (0, 0);
+        for key in keys(repeated) {
+            let (found, kept) = self.find(at, &key);
+            let Some(node) = found else {
+                return Ok(false);
+            };
+            (at, hash) = (node, kept);
+        }
+        let next = id(self.nodes.len())?;
+        let node = &self.nodes[at as usize];
+        let element = Node::new(node.key.clone(), node.parent, born);
+        self.nodes[at as usize].again = next;
+        self.nodes.push(element);
+        if let Some(slot) = self.table.find_mut(hash, |&n| n == at) {
+            *slot = next;
+        }
+        Ok(true)
+    }
 }
 
 impl<'f> NameTree<'f> {
     /// The tree of `names`: each a field's position and its name below the
     /// root, or `None` for a field at the root. `fields` is how many fields the
-    /// record holds, and `nodes` how many nodes to make room for.
+    /// record holds, and `nodes` how many nodes to make room for. Each of
+    /// `repeats`, a field and a length of its name, starts another element of
+    /// that name before the field.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
+        repeats: &[(usize, usize)],
     ) -> Result<Self, FieldsJsonError> {
         let mut build = Build {
             nodes: Vec::with_capacity(nodes + 1),
@@ -138,7 +184,18 @@ impl<'f> NameTree<'f> {
         // The nodes of the name before, each with that name's bytes through its key.
         let mut open: Vec<(u32, usize)> = Vec::new();
         let mut prev: &[u8] = &[];
+        let mut repeat = 0;
         for (i, name) in names {
+            while let Some(&(at, len)) = repeats.get(repeat)
+                && at <= i
+            {
+                repeat += 1;
+                if let Some(name) = name
+                    && build.again(name, len, id(i)?)?
+                {
+                    open.clear();
+                }
+            }
             let i = id(i)?;
             let Some(name) = name else {
                 attach(&mut build.nodes, &mut same, 0, i, fields);
@@ -230,7 +287,11 @@ impl<'f> NameTree<'f> {
             separate(&mut written, out);
             write_string(&node.key, out);
             out.push(':');
-            self.write_child(fields, child, depth + 1, form, out)?;
+            if node.again == NONE {
+                self.write_child(fields, child, depth + 1, form, out)?;
+            } else {
+                self.write_elements(fields, child, depth + 1, form, out)?;
+            }
             child = node.next;
         }
         if let Some(field) = pending {
@@ -241,10 +302,38 @@ impl<'f> NameTree<'f> {
         Ok(())
     }
 
+    /// Appends the elements of node `at`'s repeated name as a list inside
+    /// `depth` containers, one member's value each.
+    #[cold]
+    #[inline(never)]
+    fn write_elements(
+        &self,
+        fields: &Fields<'_>,
+        at: u32,
+        depth: usize,
+        form: Form,
+        out: &mut String,
+    ) -> Result<(), FieldsJsonError> {
+        let (mut each, mut written) = (at, 0_usize);
+        out.push('[');
+        while each != NONE {
+            separate(&mut written, out);
+            self.write_child(fields, each, depth + 1, form, out)?;
+            each = self.nodes[each as usize].again;
+        }
+        out.push(']');
+        Ok(())
+    }
+
     /// Appends node `at` as a member's value, inside `depth` containers: its
     /// one value, a list of its values, or the object of its children. Where it
     /// has both, a record writes the value beside the children and a value
     /// leaves the children out.
+    #[allow(
+        clippy::inline_always,
+        reason = "called from two places, it isn't inlined, which adds 3% to a small record's write_json"
+    )]
+    #[inline(always)]
     fn write_child(
         &self,
         fields: &Fields<'_>,
