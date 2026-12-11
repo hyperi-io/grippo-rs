@@ -260,14 +260,14 @@ pub(super) fn frame<'a>(
 /// One cut short, a counted frame or a JSON value, is dropped. The error is
 /// [`FrameError::Truncated`] when the stream ended inside a frame, over
 /// `max_bytes` or not, and otherwise the first the end of the stream raised,
-/// such as a last record over `max_bytes`. The feed goes with the stream, so
-/// the next input starts one.
+/// such as a last record over `max_bytes`. The feed then starts a new stream
+/// and keeps its buffers.
 pub(super) fn finish(
     c: &StreamConfig,
     joined: &mut Joined,
     out: &mut Vec<Frame<'static>>,
 ) -> Result<(), FrameError> {
-    let Some(mut feed) = joined.0.take() else {
+    let Some(feed) = &mut joined.0 else {
         return Ok(());
     };
     let mut records = Records {
@@ -278,6 +278,7 @@ pub(super) fn finish(
         max: c.max_bytes,
     };
     feed.push(&[], true, &mut records);
+    feed.restart(c);
     let truncated = records.truncated.map(|len| FrameError::Truncated { len });
     truncated.or(records.first).map_or(Ok(()), Err)
 }

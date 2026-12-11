@@ -14,14 +14,38 @@ use crate::sub::framing::frame::{CarriageReturns, StreamEncoding, StreamSplit};
 
 const MB: usize = 1 << 20;
 
-const SPLITS: [StreamSplit; 6] = [
+const SPLITS: &[StreamSplit] = &[
     StreamSplit::Lf,
     StreamSplit::Nul,
     StreamSplit::OctetCounted,
     StreamSplit::JsonConcat,
     StreamSplit::JsonSeq,
     StreamSplit::JsonArray,
+    #[cfg(feature = "format-msgpack")]
+    StreamSplit::Msgpack,
 ];
+
+/// 200 records the writer frames for `split` as they are: syslog lines, JSON
+/// objects, or the same lines as `MessagePack` strings.
+fn written_records(split: StreamSplit) -> Vec<Vec<u8>> {
+    (0..200)
+        .map(|n| match split {
+            StreamSplit::JsonConcat | StreamSplit::JsonSeq | StreamSplit::JsonArray => {
+                format!("{{\"n\":{n},\"s\":\"{}\"}}", "y".repeat(n % 41)).into_bytes()
+            }
+            _ => {
+                let line = format!("<{}>{n} message {}", n % 191, "x".repeat(n % 37));
+                #[cfg(feature = "format-msgpack")]
+                if split.binary() {
+                    let mut value = Vec::new();
+                    rmp::encode::write_str(&mut value, &line).unwrap();
+                    return value;
+                }
+                line.into_bytes()
+            }
+        })
+        .collect()
+}
 
 fn conf(split: StreamSplit, max_bytes: usize) -> StreamConfig {
     StreamConfig {
@@ -842,7 +866,7 @@ fn a_byte_order_mark_at_the_stream_start_is_dropped_for_every_split() {
         nul.extend_from_slice(line);
         nul.push(0);
     }
-    for split in SPLITS {
+    for &split in SPLITS.iter().filter(|split| !split.binary()) {
         let c = conf(split, MB);
         let (records, body): (Vec<&[u8]>, Vec<u8>) = match split {
             StreamSplit::Nul => (lines.clone(), nul.clone()),
@@ -948,6 +972,54 @@ fn a_run_of_junk_between_two_values_is_one_malformed_however_it_is_read() {
         let sevens: Vec<&[u8]> = body.chunks(7).collect();
         for pieces in [vec![&body[..]], singles, sevens] {
             assert_eq!(scan(&c, &pieces).events, want, "{name}");
+        }
+    }
+}
+
+/// An OTLP logs export cut at every byte and read twice before the rest
+/// arrives, the second time with no new bytes, frames as it does read whole:
+/// a search kept at the edge of a 64-byte block, or past an empty tail, goes
+/// on from there.
+#[test]
+fn a_json_value_cut_anywhere_resumes_where_its_search_stopped() {
+    use crate::sub::framing::shared_tests::corpus::file_bytes;
+    let export = file_bytes("otlp-examples", "examples/logs.json");
+    let value = export.trim_ascii();
+    assert!(value.len() > 256, "the export is {} bytes", value.len());
+    for (split, body) in [
+        (StreamSplit::JsonConcat, value.to_vec()),
+        (StreamSplit::JsonSeq, [b"\x1e", value, b"\n"].concat()),
+        (
+            StreamSplit::JsonArray,
+            [b"[", value, b",", value, b"]"].concat(),
+        ),
+    ] {
+        let c = conf(split, MB);
+        let want = scan(&c, &[&body]).events;
+        assert_eq!(
+            want.len(),
+            if split == StreamSplit::JsonArray {
+                2
+            } else {
+                1
+            }
+        );
+        for cut in 0..=body.len() {
+            let mut scanner = Scanner::new(&c);
+            let mut got = Vec::new();
+            let mut buf = body[..cut].to_vec();
+            for (more, eof) in [
+                (&[][..], false),
+                (&[][..], false),
+                (&body[cut..], false),
+                (&[][..], true),
+            ] {
+                buf.extend_from_slice(more);
+                let used = scanner.each(&buf, eof, |f| got.push(ev(f.map(<[u8]>::to_vec))));
+                buf.drain(..used);
+            }
+            assert!(buf.is_empty(), "{split:?} cut at {cut}");
+            assert_eq!(got, want, "{split:?} cut at {cut}");
         }
     }
 }
@@ -1233,18 +1305,9 @@ fn powershell_output_frames_in_each_encoding_it_writes() {
 
 #[test]
 fn frames_and_write_frames_round_trip_through_any_read_size() {
-    let records: Vec<Vec<u8>> = (0..200)
-        .map(|n| format!("<{}>{n} message {}", n % 191, "x".repeat(n % 37)).into_bytes())
-        .collect();
-    let json: Vec<Vec<u8>> = (0..200)
-        .map(|n| format!("{{\"n\":{n},\"s\":\"{}\"}}", "y".repeat(n % 41)).into_bytes())
-        .collect();
-    for split in SPLITS {
+    for &split in SPLITS {
         let c = conf(split, MB);
-        let body = match split {
-            StreamSplit::JsonConcat | StreamSplit::JsonSeq | StreamSplit::JsonArray => &json,
-            _ => &records,
-        };
+        let body = &written_records(split);
         let mut out = Vec::new();
         write_frames(&mut out, &c, body).unwrap();
         let want: Vec<Ev> = body.iter().map(|r| rec(r)).collect();
@@ -1546,14 +1609,22 @@ proptest! {
     }
 
     /// `each` gives the frames `next` gives, a step at a time, with the
-    /// buffer drained between batches at any read size.
+    /// buffer drained between batches at any read size. A `MessagePack`
+    /// stream is drawn from bytes that start every kind of value, and a cap
+    /// of 64 or 1 MB lets most frames through as records.
     #[test]
     fn each_gives_what_next_gives(
-        bytes in prop::collection::vec(prop::sample::select(b"<0123 a{}\"\\[],\n\r\0\x1e".to_vec()), 0..48),
-        max_bytes in 1_usize..10,
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 0..48),
+        max_bytes in prop_oneof![1_usize..10, Just(64), Just(MB)],
         seed in any::<u64>(),
         split in prop::sample::select(SPLITS.to_vec()),
     ) {
+        let text = b"<0123 a{}\"\\[],\n\r\0\x1e";
+        #[cfg(feature = "format-msgpack")]
+        let alphabet: &[u8] = if split.binary() { &msgpack::BYTES } else { text };
+        #[cfg(not(feature = "format-msgpack"))]
+        let alphabet: &[u8] = text;
+        let bytes: Vec<u8> = picks.iter().map(|i| alphabet[i.index(alphabet.len())]).collect();
         let c = conf(split, max_bytes);
         let want = scan(&c, &random_cuts(&bytes, seed)).events;
         let mut scanner = Scanner::new(&c);
@@ -1641,17 +1712,8 @@ mod on_tokio {
 
     #[test]
     fn a_tokio_stream_reads_and_writes_what_the_sync_helpers_do() {
-        let records: Vec<Vec<u8>> = (0..200)
-            .map(|n| format!("<{}>{n} message {}", n % 191, "x".repeat(n % 37)).into_bytes())
-            .collect();
-        let json: Vec<Vec<u8>> = (0..200)
-            .map(|n| format!("{{\"n\":{n},\"s\":\"{}\"}}", "y".repeat(n % 41)).into_bytes())
-            .collect();
-        for split in SPLITS {
-            let body = match split {
-                StreamSplit::JsonConcat | StreamSplit::JsonSeq | StreamSplit::JsonArray => &json,
-                _ => &records,
-            };
+        for &split in SPLITS {
+            let body = &written_records(split);
             for max in [MB, 40] {
                 let c = conf(split, MB);
                 let mut sync = Vec::new();
@@ -2057,7 +2119,7 @@ mod msgpack {
     }
 
     /// Bytes that start every kind of value, and the reserved marker.
-    const BYTES: [u8; 27] = [
+    pub(super) const BYTES: [u8; 27] = [
         0x00, 0x01, 0x7f, 0x80, 0x81, 0x90, 0x91, 0x92, 0xa0, 0xa1, 0xa3, 0xc0, 0xc1, 0xc4, 0xc5,
         0xc7, 0xca, 0xcc, 0xcd, 0xd4, 0xd7, 0xd9, 0xdb, 0xdc, 0xde, 0xe0, 0xff,
     ];

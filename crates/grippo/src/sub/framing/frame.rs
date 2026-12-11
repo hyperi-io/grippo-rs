@@ -133,6 +133,15 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    /// Start a new stream, keeping the buffers. A stream's feed was restarted
+    /// as it ended, and a container's lines were released.
+    fn restart(&mut self) {
+        self.pending.clear();
+        self.lines = 0;
+        self.latest = None;
+        self.names = None;
+    }
+
     /// Bytes held of a stream frame cut across inputs.
     #[cfg(feature = "framing")]
     #[doc(hidden)]
@@ -539,7 +548,7 @@ impl FramingPlan {
         #[cfg(not(feature = "framing"))]
         let result = Ok(());
         self.release_due(state, None, out);
-        *state = FrameState::default();
+        state.restart();
         result
     }
 
