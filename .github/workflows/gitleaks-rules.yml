@@ -1,0 +1,99 @@
+# Project:   grippo
+# File:      .github/workflows/gitleaks-rules.yml
+# Purpose:   Open a pull request when a new gitleaks release changes the bundled rules
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+name: gitleaks-rules
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Branch to refresh and open the pull request against"
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitleaks-rules
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
+    timeout-minutes: 15
+    env:
+      BASE: ${{ inputs.base || 'main' }}
+    steps:
+      # The org's CI app, so the pull request starts the CI workflows. One opened
+      # with GITHUB_TOKEN starts none.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.CI_TOOLS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_TOOLS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.10"
+      - name: Refresh the rules to the latest release
+        run: python3 scripts/gitleaks_rules.py | tee "${RUNNER_TEMP}/report.txt"
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          if git diff --quiet; then
+            echo "The bundled rules already match the latest release."
+            exit 0
+          fi
+          tag="$(git diff -U0 | sed -n 's/^+# Upstream: gitleaks \(v[0-9.]*\) .*/\1/p')"
+          branch="chore/gitleaks-rules-${tag}"
+          if [[ -n "$(gh pr list --state all --head "${branch}" --json number --jq '.[0].number // empty')" ]]; then
+            echo "${branch} already has a pull request."
+            exit 0
+          fi
+          git config user.name "hyperi-ci-tools[bot]"
+          git config user.email "hyperi-ci-tools[bot]@users.noreply.github.com"
+          git switch -c "${branch}"
+          git commit -a -m "fix(scrub): refresh the bundled gitleaks rules to ${tag}"
+          git push origin "${branch}"
+          {
+            echo "The bundled rules are gitleaks ${tag}. \`scripts/gitleaks_rules.py\` wrote them, and this is what changed:"
+            echo
+            echo '```'
+            cat "${RUNNER_TEMP}/report.txt"
+            echo '```'
+            echo
+            echo "An agent reviews this pull request. It is never merged on green CI alone. The reviewer:"
+            echo
+            echo "- reads the rules diff above and \`git diff\` of \`gitleaks.toml\`"
+            echo "- runs the scrub parity tests and the fp recount"
+            echo "- reads the corpus FP tables for each rule that changed or arrived"
+            echo "- holds back any rule that raises false positives, by hand, and notes it here"
+            echo "- updates the release and test-string count in docs/scrub.md and the \`GITLEAKS\` doc comment in config.rs"
+          } > "${RUNNER_TEMP}/body.md"
+          gh pr create --base "${BASE}" --head "${branch}" \
+            --title "fix(scrub): refresh the bundled gitleaks rules to ${tag}" \
+            --body-file "${RUNNER_TEMP}/body.md"
