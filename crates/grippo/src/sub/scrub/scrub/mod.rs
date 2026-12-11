@@ -31,6 +31,7 @@ mod redact;
 mod report;
 mod rule;
 mod rules;
+mod scope;
 mod target;
 mod walk;
 mod written;
@@ -58,7 +59,7 @@ pub use rules::{ScrubRules, ScrubRulesBuilder};
 pub use target::{Scrub, TextBytes};
 
 use crate::sub::scrub::path::keys;
-use crate::sub::scrub::record::{Name, NameKeys};
+use crate::sub::scrub::record::{KeyPath, Name, NameKeys};
 use crate::sub::scrub::strmatch::{SignatureError, SignatureScratch};
 use field::CredentialMatcher;
 use logfp::{Unit, UnitOf};
@@ -67,6 +68,7 @@ use redact::Redactor;
 use report::RuleMeta;
 use rule::{Allow, Allows, Outcome};
 use rules::Compiled;
+use scope::ScopeLevels;
 use written::{Held, Written};
 
 /// Why a scrubber didn't build.
@@ -494,9 +496,15 @@ impl FieldException {
 
 /// Whether `key` matches the scope segment `segment`, whose skeleton is
 /// `skeleton`, by skeleton: only where either is past ASCII.
-#[inline(never)]
+#[inline]
 fn same_skeleton(segment: &str, skeleton: &str, key: &str) -> bool {
-    !(segment.is_ascii() && key.is_ascii()) && skeleton == field::key_skeleton(key)
+    !(segment.is_ascii() && key.is_ascii()) && skeleton_of(key) == skeleton
+}
+
+/// `key`'s skeleton, which allocates for a key past ASCII.
+#[inline(never)]
+fn skeleton_of(key: &str) -> Cow<'_, str> {
+    field::key_skeleton(key)
 }
 
 /// Where a value's path sits against a scrubber's scope.
@@ -548,6 +556,8 @@ pub struct Scrubber {
     tokens_plain: bool,
     /// The rules' skips, then the field paths this policy couldn't read.
     skipped: Vec<Skipped>,
+    /// This policy's id, so levels another placed are read again.
+    policy: u64,
 }
 
 /// A secret found during a scrub: rule index and where.
@@ -916,6 +926,8 @@ struct KeyMemo {
     /// The rules the answers are for.
     owner: u64,
     slots: Option<Box<[KeyFacts; Self::SLOTS]>>,
+    /// Where the last name's path sits against the scope.
+    levels: ScopeLevels,
 }
 
 /// `key`, of up to [`MEMO_KEY`] bytes, as three words that with its length
@@ -1080,22 +1092,33 @@ impl Scrubber {
     }
 
     /// Whether each of the last `n` keys of the path `at` visits is read as
-    /// a name, by [`Scrubber::reads_name`] on the path to it. `None` when
+    /// a name, as [`Scrubber::reads_name`] reads the path to it. `None` when
     /// every name is read: no scope or exception, or a name the walk can't
     /// place.
     #[cold]
     #[inline(never)]
-    fn names_read(&self, at: NameKeys<'_>, n: usize) -> Option<Vec<bool>> {
+    fn names_read(
+        &self,
+        at: NameKeys<'_>,
+        n: usize,
+        levels: &mut ScopeLevels,
+    ) -> Option<Vec<bool>> {
         let keys = at.filter(|_| self.names_scoped())?;
-        let mut owned: Vec<String> = Vec::new();
-        keys(&mut |key| owned.push(key.to_owned()));
-        let path: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let first = path.len().checked_sub(n)?;
-        Some(
-            (first..path.len())
-                .map(|end| self.reads_name(&path[..=end]))
-                .collect(),
-        )
+        let len = self.place(keys, levels, false);
+        let first = len.checked_sub(n)?;
+        Some((first..len).map(|i| levels.reads(i)).collect())
+    }
+
+    /// [`Scrubber::names_read`] for the one key of a name that holds none
+    /// below it, with no list to allocate.
+    #[inline(never)]
+    fn name_read(&self, at: NameKeys<'_>, levels: &mut ScopeLevels) -> bool {
+        let Some(keys) = at.filter(|_| self.names_scoped()) else {
+            return true;
+        };
+        // The path is read only to its first key below a settled level.
+        let len = self.place(keys, levels, true);
+        len == 0 || levels.reads(len - 1)
     }
 
     /// [`Scrubber::names_read`] for each key of `name`, a field's.
@@ -1104,8 +1127,10 @@ impl Scrubber {
         if !self.names_scoped() {
             return None;
         }
-        let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
-        self.names_read(Some(&path), keys(name).count())
+        let path = |visit: crate::sub::scrub::record::KeyVisit<'_>| {
+            keys(name).try_for_each(|key| visit(&key))
+        };
+        self.names_read(Some(&path), keys(name).count(), &mut ScopeLevels::default())
     }
 }
 
@@ -2598,11 +2623,8 @@ impl Scrubber {
             Name::Path(name) => (true, name),
         };
         let text = std::str::from_utf8(name).ok().filter(|_| path);
-        let n = text.map_or(1, |text| keys(text).count());
-        let read = self.names_read(at, n).filter(|read| read.len() == n);
-        let read_at = |i: usize| read.as_ref().is_none_or(|read| read[i]);
         let Some(text) = text else {
-            if read_at(0) {
+            if self.name_read(at, &mut memo.levels) {
                 names.push(name);
                 if self.key_may_mask(name, memo) {
                     names.fixed.push(name);
@@ -2610,6 +2632,11 @@ impl Scrubber {
             }
             return;
         };
+        let n = keys(text).count();
+        let read = self
+            .names_read(at, n, &mut memo.levels)
+            .filter(|read| read.len() == n);
+        let read_at = |i: usize| read.as_ref().is_none_or(|read| read[i]);
         let whole = read.as_ref().is_none_or(|read| !read.contains(&false));
         if whole {
             names.push(name);

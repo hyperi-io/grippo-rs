@@ -28,8 +28,14 @@ use super::{
 use crate::sub::kernel::kernel::pool::Pool;
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
 
-/// Each rule set's id, so a scratch or report from another one is caught.
+/// Each rule set's and policy's id, so a scratch or report from another one
+/// is caught.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A rule set or policy id no other has.
+pub(super) fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// What a build compiled. Shared by every policy over the rules.
 #[derive(Debug)]
@@ -455,7 +461,7 @@ impl ScrubRulesBuilder {
             layers,
             strictness: self.strictness,
             config_ids: config.rules.iter().map(|r| r.id.as_str().into()).collect(),
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
             pool: Pool::new(),
         })))
     }

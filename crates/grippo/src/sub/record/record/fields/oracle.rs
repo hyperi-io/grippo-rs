@@ -249,7 +249,8 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
         names: &dyn Fn(super::super::Name<'_>, super::super::NameKeys<'_>),
     ) -> Result<(), Miss> {
         for (name, _) in self.as_slice() {
-            let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
+            let path =
+                |visit: super::super::KeyVisit<'_>| keys(name).try_for_each(|key| visit(&key));
             names(super::super::Name::Path(name.as_bytes()), Some(&path));
         }
         self.walk(visit)
