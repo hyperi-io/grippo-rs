@@ -652,6 +652,25 @@ impl Parsers {
         }
         Ok(())
     }
+
+    /// Add `parser` under its own name, left out of the candidates `auto`
+    /// chooses from, so a chain names it and a plan's `candidates` lists it.
+    ///
+    /// # Errors
+    ///
+    /// [`ResolveError::BadName`] or [`ResolveError::DottedInstance`] when the
+    /// name breaks [`valid_parser_name`].
+    pub(crate) fn register_unlisted(
+        &mut self,
+        parser: Arc<dyn Parser>,
+    ) -> Result<(), ResolveError> {
+        let name = parser.name().to_owned();
+        if !valid_parser_name(&name) {
+            return Err(ResolveError::bad_name(&name));
+        }
+        self.by_name.insert(name, parser);
+        Ok(())
+    }
 }
 
 /// `true` for `format` or `format:instance`.

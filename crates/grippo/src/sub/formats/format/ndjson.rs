@@ -24,7 +24,9 @@
 //! sonic-rs reads the record on `x86_64` and `aarch64`, `serde_json` elsewhere.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::Range;
 
 use memchr::memchr2;
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -35,7 +37,7 @@ use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::json::json::Brackets;
 use crate::sub::parser::parse::{
-    FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, SinkMark,
+    Decoded, FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, SinkMark,
 };
 use crate::sub::signature::signature::{Signature, Specificity};
 
@@ -66,6 +68,180 @@ const SEEN_SHORT_MESSAGE: u8 = 2;
 const SEEN_HOST: u8 = 4;
 const SEEN_HOST_KEY: u8 = 8;
 
+/// The root keys a HEC read has met: the five of the metadata, `fields`,
+/// `event`, and any other.
+const HEC_TIME: u8 = 1;
+const HEC_HOST: u8 = 2;
+const HEC_SOURCE: u8 = 4;
+const HEC_SOURCETYPE: u8 = 8;
+const HEC_INDEX: u8 = 16;
+const HEC_FIELDS: u8 = 32;
+const HEC_EVENT: u8 = 64;
+const HEC_FOREIGN: u8 = 128;
+
+/// The five metadata keys, and the envelope keys beside `event`.
+const HEC_METADATA: u8 = HEC_TIME | HEC_HOST | HEC_SOURCE | HEC_SOURCETYPE | HEC_INDEX;
+const HEC_ENVELOPE: u8 = HEC_METADATA | HEC_FIELDS;
+
+/// What a one-pass HEC read has written at the root: the five metadata names
+/// by their bits above, `message` by its own, whether the event object
+/// wrote a key, and whether `fields` wrote one before the event.
+const WROTE_MESSAGE: u8 = 32;
+const WROTE_EVENT_KEY: u8 = 64;
+const WROTE_FIELDS_KEY: u8 = 128;
+
+/// The bit of a HEC root key.
+fn hec_bit(name: &str) -> u8 {
+    match name {
+        "time" => HEC_TIME,
+        "host" => HEC_HOST,
+        "source" => HEC_SOURCE,
+        "sourcetype" => HEC_SOURCETYPE,
+        "index" => HEC_INDEX,
+        "fields" => HEC_FIELDS,
+        "event" => HEC_EVENT,
+        _ => HEC_FOREIGN,
+    }
+}
+
+/// The bit of a name a one-pass HEC read tracks as written: the five
+/// metadata names and `message`. Any other name is `0`.
+fn tracked(name: &str) -> u8 {
+    match name {
+        "message" => WROTE_MESSAGE,
+        _ => hec_bit(name) & HEC_METADATA,
+    }
+}
+
+/// What a beats read found: a `beat` key in the root's `@metadata` object.
+const SEEN_BEAT: u8 = 128;
+
+/// A JSON dialect, confirmed by the keys of the record's root once the walk
+/// has read them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    /// Any JSON object.
+    Plain,
+    /// A GELF message: `version` and `short_message`, and a `host` that is a
+    /// string with something in it when `host_required`.
+    #[cfg_attr(
+        not(feature = "format-gelf"),
+        allow(dead_code, reason = "built by `Ndjson::gelf`")
+    )]
+    Gelf { host_required: bool },
+    /// A Splunk HEC event: `event` and at least one more key, every key one
+    /// of the envelope's.
+    #[cfg_attr(
+        not(feature = "format-hec"),
+        allow(dead_code, reason = "built by `Ndjson::hec`")
+    )]
+    Hec,
+    /// A Beats event: an `@metadata` object holding `beat`.
+    #[cfg_attr(
+        not(feature = "format-beats"),
+        allow(dead_code, reason = "built by `Ndjson::beats`")
+    )]
+    Beats,
+}
+
+impl Dialect {
+    /// The walk that reads the record first.
+    const fn first_walk(self) -> Walk {
+        match self {
+            Self::Plain => Walk::Plain,
+            Self::Gelf { .. } => Walk::Gelf,
+            Self::Hec => Walk::Hec,
+            Self::Beats => Walk::Beats,
+        }
+    }
+
+    /// Whether what the walk saw among the root's keys is this dialect.
+    const fn confirmed(self, seen: u8) -> bool {
+        match self {
+            Self::Plain => true,
+            Self::Gelf { host_required } => {
+                let need =
+                    SEEN_VERSION | SEEN_SHORT_MESSAGE | if host_required { SEEN_HOST } else { 0 };
+                seen & need == need
+            }
+            Self::Hec => {
+                seen & HEC_FOREIGN == 0 && seen & HEC_EVENT != 0 && seen & HEC_ENVELOPE != 0
+            }
+            Self::Beats => seen & SEEN_BEAT != 0,
+        }
+    }
+}
+
+/// What one walk of a record writes and notes. A HEC read is one walk, in
+/// the record's order. It falls back to two for a record whose names it can't
+/// settle in one: the event first, so a name it writes is taken before the
+/// envelope's keys are written where the names are free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Every field, as written.
+    Plain,
+    /// Every field, noting the keys of a GELF message.
+    Gelf,
+    /// Every field, noting `@metadata`'s `beat`.
+    Beats,
+    /// The event at the root and the envelope's keys, as the record holds
+    /// them, noting HEC's keys.
+    Hec,
+    /// Only the `event`, at the root, noting HEC's keys.
+    HecEvent,
+    /// Only `time`, `host`, `source`, `sourcetype`, `index` and `fields`, at
+    /// the root, where the event left the name free.
+    HecRest,
+}
+
+/// Which object's keys a walk watches as it reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// None.
+    Plain,
+    /// The root's.
+    Root,
+    /// An object the two-walk HEC read writes at the root, with no prefix of
+    /// its own.
+    Hoisted,
+    /// The `event` object of a one-pass HEC read, written at the root.
+    Event,
+    /// The `fields` object of a one-pass HEC read, written at the root.
+    Fields,
+    /// A beats event's `@metadata`.
+    Meta,
+}
+
+impl Keys {
+    /// Whether the object's keys are written at the root, with no prefix.
+    const fn at_root(self) -> bool {
+        matches!(self, Self::Hoisted | Self::Event | Self::Fields)
+    }
+}
+
+/// The input a read hands on as its body.
+#[derive(Debug)]
+enum Body {
+    /// A range of the record.
+    Span(Range<usize>),
+    /// Bytes unescaped from a string, so no range of the record holds them.
+    Owned(Vec<u8>),
+}
+
+/// What a read carries out of a walk.
+#[derive(Debug, Default)]
+struct Held<'de> {
+    /// The names a two-walk HEC read has written at the root, which no later
+    /// walk writes again.
+    taken: BTreeSet<Cow<'de, str>>,
+    /// The `message` the event wrote as a string or number, as the body it
+    /// hands on.
+    body: Option<Body>,
+    /// Whether a one-pass HEC read met a record whose names it can't settle,
+    /// and wrote nothing.
+    slow: bool,
+}
+
 /// The NDJSON parser, registered as `ndjson`.
 #[derive(Debug, Clone)]
 pub struct Ndjson {
@@ -73,13 +249,8 @@ pub struct Ndjson {
     arrays: Arrays,
     objects: Objects,
     nulls: Nulls,
-    /// Read the root as a GELF message: the keys of its additional fields lose
-    /// their `_`, and it must hold `version` and `short_message`.
-    gelf: bool,
-    /// With `gelf`, whether the message must also hold a `host` that is a
-    /// string with something in it.
-    #[cfg(feature = "format-gelf")]
-    gelf_host: bool,
+    /// What the root must hold, and how its keys are written.
+    dialect: Dialect,
 }
 
 /// An NDJSON parser's settings, as a chain's `settings` holds them:
@@ -177,20 +348,37 @@ impl Ndjson {
             arrays: Arrays::Each,
             objects: Objects::Flatten,
             nulls: Nulls::Skip,
-            gelf: false,
-            #[cfg(feature = "format-gelf")]
-            gelf_host: false,
+            dialect: Dialect::Plain,
         }
     }
 
     /// A reader of GELF messages, which [`crate::sub::formats::format::gelf::Gelf`] drives
-    /// through [`Ndjson::read_gelf`]. `host_required` asks for the `host`
+    /// through [`Ndjson::read_dialect`]. `host_required` asks for the `host`
     /// GELF 1.1 makes mandatory.
     #[cfg(feature = "format-gelf")]
     pub(super) fn gelf(host_required: bool) -> Self {
         Self {
-            gelf: true,
-            gelf_host: host_required,
+            dialect: Dialect::Gelf { host_required },
+            ..Self::new()
+        }
+    }
+
+    /// A reader of Splunk HEC events, which [`crate::sub::formats::format::hec::Hec`]
+    /// drives through [`Ndjson::read_dialect`].
+    #[cfg(feature = "format-hec")]
+    pub(super) fn hec() -> Self {
+        Self {
+            dialect: Dialect::Hec,
+            ..Self::new()
+        }
+    }
+
+    /// A reader of Beats events, which [`crate::sub::formats::format::beats::Beats`]
+    /// drives through [`Ndjson::read_dialect`].
+    #[cfg(feature = "format-beats")]
+    pub(super) fn beats() -> Self {
+        Self {
+            dialect: Dialect::Beats,
             ..Self::new()
         }
     }
@@ -235,11 +423,13 @@ enum Fail {
     Names,
     /// The cursor and the JSON library disagree about the record's structure.
     Desync,
+    /// A one-pass HEC read met names it can't settle without the whole event.
+    Slow,
 }
 
 /// One record's walk: the sink, and a cursor that shadows the JSON library
 /// through the record so number text and literals can be borrowed from it.
-struct Cx<'s, 'de> {
+struct Cx<'s, 'de, const DIALECT: bool> {
     out: &'s mut dyn FieldSink<'de>,
     input: &'de [u8],
     pos: usize,
@@ -254,17 +444,29 @@ struct Cx<'s, 'de> {
     nulls: Nulls,
     /// Open arrays and objects written whole, inside which nothing is written.
     quiet: u8,
-    /// Read the root's keys as a GELF message's, and which of its two
-    /// required keys they have named.
-    gelf: bool,
+    /// What this walk writes, and which keys of the root it notes.
+    walk: Walk,
+    /// The keys of the dialect the walk has named.
     seen: u8,
+    /// What a one-pass HEC read has written at the root.
+    wrote: u8,
     /// Whether the root key being read is the first `host`, the one a
     /// consumer's lookup finds.
     first_host: bool,
+    /// Whether the key being read holds `quiet` up for its value alone.
+    muted: bool,
+    /// What a dialect read keeps from one walk to the next, none for a plain one.
+    held: Option<&'s mut Held<'de>>,
 }
 
-impl<'s, 'de> Cx<'s, 'de> {
-    fn new(input: &'de [u8], out: &'s mut dyn FieldSink<'de>, how: &Ndjson) -> Self {
+impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
+    fn new(
+        input: &'de [u8],
+        out: &'s mut dyn FieldSink<'de>,
+        how: &Ndjson,
+        walk: Walk,
+        held: Option<&'s mut Held<'de>>,
+    ) -> Self {
         let mark = out.mark();
         Self {
             out,
@@ -278,19 +480,221 @@ impl<'s, 'de> Cx<'s, 'de> {
             objects: how.objects,
             nulls: how.nulls,
             quiet: 0,
-            gelf: how.gelf,
+            walk,
             seen: 0,
+            wrote: 0,
             first_host: false,
+            muted: false,
+            held,
         }
     }
 
-    /// A root key as the walk writes it. In a GELF message it notes
-    /// `version` and `short_message`, and drops the `_` of an additional
-    /// field unless the rest is one of GELF's own names.
-    fn root_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
-        if !self.gelf {
-            return name;
+    /// What a dialect walk keeps from one walk to the next.
+    fn held(&mut self) -> &mut Held<'de> {
+        self.held
+            .as_deref_mut()
+            .unwrap_or_else(|| unreachable!("invariant: a dialect walk is given its state"))
+    }
+
+    /// A key of the object `keys` names, as a dialect walk reads it. The walk
+    /// stops when the key leaves a name it can't settle.
+    fn dialect_key<E: Error>(
+        &mut self,
+        keys: Keys,
+        name: Cow<'de, str>,
+    ) -> Result<Cow<'de, str>, E> {
+        let name = match keys {
+            Keys::Plain => name,
+            Keys::Root => self.root_key(name),
+            Keys::Hoisted => self.hoisted_key(name),
+            Keys::Event => self.event_key(name),
+            Keys::Fields => self.fields_key(name),
+            Keys::Meta => {
+                self.meta_key(&name);
+                name
+            }
+        };
+        if keys != Keys::Plain && self.fail.is_some() {
+            return Err(self.stop(Fail::Slow));
         }
+        Ok(name)
+    }
+
+    /// A root key as the walk writes it. Every dialect notes the keys it
+    /// confirms by, and a HEC walk holds `quiet` up over the keys it leaves to
+    /// the other walk. A GELF message loses the `_` of an additional field
+    /// unless the rest is one of GELF's own names.
+    fn root_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+        match self.walk {
+            Walk::Plain | Walk::Beats => name,
+            Walk::Gelf => self.gelf_key(name),
+            Walk::Hec | Walk::HecEvent | Walk::HecRest => self.hec_key(name),
+        }
+    }
+
+    /// Which keys the root's walk watches as it reads them.
+    const fn root_keys(&self) -> Keys {
+        match self.walk {
+            Walk::Plain | Walk::Beats => Keys::Plain,
+            _ => Keys::Root,
+        }
+    }
+
+    /// Hold `quiet` up until [`Cx::unmute`], so the value of the key being read
+    /// writes nothing.
+    const fn mute(&mut self) {
+        self.quiet += 1;
+        self.muted = true;
+    }
+
+    /// Let the next value write again, when the key before it held `quiet` up.
+    const fn unmute(&mut self) {
+        if self.muted {
+            self.quiet -= 1;
+            self.muted = false;
+        }
+    }
+
+    /// Note a HEC root key and mute its value when it isn't written. A one-pass
+    /// read writes the first of a metadata name unless the event or `fields`
+    /// took it. The event walk of a two-walk read writes `event` alone, and
+    /// the other walk the envelope's keys, each while no earlier name has
+    /// taken it.
+    fn hec_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+        let bit = hec_bit(&name);
+        let again = self.seen & bit != 0;
+        self.seen |= bit;
+        let writes = match (self.walk, bit) {
+            (Walk::Hec, HEC_EVENT) => {
+                if again {
+                    self.fail.get_or_insert(Fail::Slow);
+                }
+                true
+            }
+            (Walk::Hec, HEC_FIELDS) => true,
+            (Walk::Hec, HEC_FOREIGN) => false,
+            (Walk::Hec, metadata) => {
+                let free = self.wrote & metadata == 0;
+                self.wrote |= metadata;
+                free
+            }
+            (Walk::HecEvent, bit) => bit == HEC_EVENT,
+            (_, HEC_EVENT | HEC_FOREIGN) => false,
+            (_, HEC_FIELDS) => true,
+            (_, _) => self.held().taken.insert(name.clone()),
+        };
+        if !writes {
+            self.mute();
+        }
+        name
+    }
+
+    /// A key of the `event` object in a one-pass read. The event's names win
+    /// over the envelope's, so one that an earlier key wrote can't be settled
+    /// here.
+    fn event_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+        let bit = tracked(&name);
+        let taken = if bit == 0 {
+            self.wrote & WROTE_FIELDS_KEY != 0
+        } else {
+            self.wrote & bit != 0
+        };
+        if taken {
+            self.fail.get_or_insert(Fail::Slow);
+        }
+        self.wrote |= bit | WROTE_EVENT_KEY;
+        name
+    }
+
+    /// A key of the `fields` object in a one-pass read. One that the event
+    /// or an earlier key wrote is dropped. A name the walk doesn't track can
+    /// only be checked against an event that is a scalar or hasn't come.
+    fn fields_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+        let bit = tracked(&name);
+        if bit != 0 {
+            if self.wrote & bit != 0 {
+                self.mute();
+            }
+            self.wrote |= bit;
+        } else if self.wrote & WROTE_EVENT_KEY != 0 {
+            self.fail.get_or_insert(Fail::Slow);
+        } else if self.seen & HEC_EVENT == 0 {
+            self.wrote |= WROTE_FIELDS_KEY;
+        }
+        name
+    }
+
+    /// A key of an object a two-walk read writes at the root: the event's names
+    /// are taken in the event walk, and the other walk drops the value of one
+    /// that is.
+    fn hoisted_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
+        let fresh = self.held().taken.insert(name.clone());
+        if self.walk == Walk::HecRest && !fresh {
+            self.mute();
+        }
+        name
+    }
+
+    /// A key of a beats event's `@metadata`.
+    fn meta_key(&mut self, name: &str) {
+        if name == "beat" {
+            self.seen |= SEEN_BEAT;
+        }
+    }
+
+    /// Which keys the object under `key` has the walk watch, for an object
+    /// that isn't the root.
+    fn nested_keys(&self, key: &str, lead: Lead, depth: u8) -> Keys {
+        if lead != Lead::Colon || depth != 1 {
+            return Keys::Plain;
+        }
+        match (self.walk, key) {
+            (Walk::Hec, "event") => Keys::Event,
+            (Walk::Hec, "fields") => Keys::Fields,
+            (Walk::HecEvent, "event") | (Walk::HecRest, "fields") => Keys::Hoisted,
+            (Walk::Beats, "@metadata") => Keys::Meta,
+            _ => Keys::Plain,
+        }
+    }
+
+    /// Whether the string or number under the root key `key` is the body the
+    /// read hands on, written as `message`: a HEC `event` of either kind, and a
+    /// beats `message` that is a string.
+    fn hands_on(&self, key: &str, number: bool) -> bool {
+        match self.walk {
+            Walk::Hec | Walk::HecEvent => key == "event",
+            Walk::Beats => !number && key == "message",
+            _ => false,
+        }
+    }
+
+    /// Write the root scalar that is the read's body as `message`, and keep
+    /// where the body is.
+    fn write_body<E: Error>(&mut self, value: FieldValue<'de>, body: Body) -> Result<(), E> {
+        if self.quiet > 0 {
+            return Ok(());
+        }
+        if self.walk == Walk::Hec {
+            if self.wrote & WROTE_MESSAGE != 0 {
+                return Err(self.stop(Fail::Slow));
+            }
+            self.wrote |= WROTE_MESSAGE;
+        }
+        if !self.names.charge(self.prefix + "message".len()) {
+            return Err(self.stop(Fail::Names));
+        }
+        self.out.body_field("message", value);
+        if self.walk == Walk::HecEvent {
+            self.held().taken.insert(Cow::Borrowed("message"));
+        }
+        self.held().body.get_or_insert(body);
+        Ok(())
+    }
+
+    /// A GELF root key: note `version`, `short_message` and `host`, and drop
+    /// the `_` of an additional field unless the rest is one of GELF's own
+    /// names.
+    fn gelf_key(&mut self, name: Cow<'de, str>) -> Cow<'de, str> {
         self.first_host = false;
         match &*name {
             "version" => self.seen |= SEEN_VERSION,
@@ -317,7 +721,7 @@ impl<'s, 'de> Cx<'s, 'de> {
     /// when its reader asks for one. A later `host` doesn't count, because a
     /// lookup finds the first.
     const fn note_host(&mut self) {
-        if self.gelf && self.quiet == 0 && self.first_host {
+        if matches!(self.walk, Walk::Gelf) && self.quiet == 0 && self.first_host {
             self.seen |= SEEN_HOST;
         }
     }
@@ -444,6 +848,11 @@ impl<'s, 'de> Cx<'s, 'de> {
     /// The walk's outcome, with the sink rolled back when it failed. `walked`
     /// carries the JSON library's error offset.
     fn finish(mut self, walked: Result<(), usize>) -> Result<(), ParseError> {
+        if DIALECT && matches!(self.fail, Some(Fail::Slow)) {
+            self.out.rollback(self.mark);
+            self.held().slow = true;
+            return Ok(());
+        }
         let offset = match (self.fail, walked) {
             (Some(limit @ (Fail::Depth | Fail::Names)), _) => {
                 self.out.rollback(self.mark);
@@ -456,7 +865,7 @@ impl<'s, 'de> Cx<'s, 'de> {
             }
             (None, Ok(())) if self.peek().is_none() => return Ok(()),
             (None, Err(offset)) => offset,
-            (Some(Fail::Desync), _) | (None, Ok(())) => self.pos,
+            (Some(Fail::Desync | Fail::Slow), _) | (None, Ok(())) => self.pos,
         };
         self.out.rollback(self.mark);
         Err(ParseError::Malformed {
@@ -467,10 +876,10 @@ impl<'s, 'de> Cx<'s, 'de> {
 }
 
 /// Run `body` with later fields under `key.`, whatever `body` returns.
-fn nested<'s, 'de, R>(
-    cx: &mut Cx<'s, 'de>,
+fn nested<'s, 'de, const DIALECT: bool, R>(
+    cx: &mut Cx<'s, 'de, DIALECT>,
     key: &str,
-    body: impl FnOnce(&mut Cx<'s, 'de>) -> R,
+    body: impl FnOnce(&mut Cx<'s, 'de, DIALECT>) -> R,
 ) -> R {
     if cx.quiet > 0 {
         return body(cx);
@@ -497,18 +906,18 @@ enum Lead {
 }
 
 /// One value, written under `key`, a name part.
-struct Val<'c, 's, 'de> {
-    cx: &'c mut Cx<'s, 'de>,
+struct Val<'c, 's, 'de, const DIALECT: bool> {
+    cx: &'c mut Cx<'s, 'de, DIALECT>,
     key: &'c str,
     lead: Lead,
     /// Containers already open around this value.
     depth: u8,
 }
 
-impl<'de> DeserializeSeed<'de> for Val<'_, '_, 'de> {
+impl<'de, const DIALECT: bool> DeserializeSeed<'de> for Val<'_, '_, 'de, DIALECT> {
     type Value = ();
 
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+    fn deserialize<D: Deserializer<'de>>(mut self, d: D) -> Result<(), D::Error> {
         match self.lead {
             Lead::Top => {}
             Lead::Colon => {
@@ -529,21 +938,47 @@ impl<'de> DeserializeSeed<'de> for Val<'_, '_, 'de> {
         let Some((text, hint)) = self.cx.number() else {
             return Err(self.cx.stop(Fail::Desync));
         };
-        self.cx.write(self.key, FieldValue::borrowed(text, hint))
+        let value = FieldValue::borrowed(text, hint);
+        self.put(value, true, |cx| Body::Span(cx.pos - text.len()..cx.pos))
     }
 }
 
-impl Val<'_, '_, '_> {
+impl<'de, const DIALECT: bool> Val<'_, '_, 'de, DIALECT> {
     /// Note `s` when it is the root's `host`, a string with something in it:
     /// not an array's element, and not under another key.
     fn host(&mut self, s: &str) {
-        if self.lead == Lead::Colon && self.depth == 1 && self.key == "host" && !s.is_empty() {
+        if DIALECT
+            && self.lead == Lead::Colon
+            && self.depth == 1
+            && self.key == "host"
+            && !s.is_empty()
+        {
             self.cx.note_host();
         }
     }
+
+    /// Write a scalar under the value's key, or as the body the read hands
+    /// on when it is the root's `event` or `message` that says so. `body`
+    /// says where the scalar is, and is called only then.
+    fn put<E: Error>(
+        &mut self,
+        value: FieldValue<'de>,
+        number: bool,
+        body: impl FnOnce(&Cx<'_, 'de, DIALECT>) -> Body,
+    ) -> Result<(), E> {
+        if DIALECT
+            && self.lead == Lead::Colon
+            && self.depth == 1
+            && self.cx.hands_on(self.key, number)
+        {
+            let body = body(self.cx);
+            return self.cx.write_body(value, body);
+        }
+        self.cx.write(self.key, value)
+    }
 }
 
-impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
+impl<'s, 'de, const DIALECT: bool> Visitor<'de> for Val<'_, 's, 'de, DIALECT> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -556,7 +991,9 @@ impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
         }
         self.host(s);
         let value = FieldValue::borrowed(s.as_bytes(), Hint::Text);
-        self.cx.write(self.key, value)
+        self.put(value, false, |cx| {
+            Body::Span(cx.pos - 1 - s.len()..cx.pos - 1)
+        })
     }
 
     fn visit_str<E: Error>(mut self, s: &str) -> Result<(), E> {
@@ -565,7 +1002,7 @@ impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
         }
         self.host(s);
         let value = FieldValue::owned(s.as_bytes().to_vec(), Hint::Text);
-        self.cx.write(self.key, value)
+        self.put(value, false, |_| Body::Owned(s.as_bytes().to_vec()))
     }
 
     fn visit_bool<E: Error>(self, v: bool) -> Result<(), E> {
@@ -598,15 +1035,22 @@ impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
             return Err(cx.stop(Fail::Depth));
         }
         let whole = cx.objects != Objects::Flatten && lead != Lead::Top && cx.quiet == 0;
+        let keys = if !DIALECT {
+            Keys::Plain
+        } else if lead == Lead::Top {
+            cx.root_keys()
+        } else {
+            cx.nested_keys(key, lead, depth)
+        };
         let start = cx.peek().map(|_| cx.pos);
         if !cx.eat(b'{') {
             return Err(cx.stop(Fail::Desync));
         }
         cx.quiet += u8::from(whole);
-        let mut entries = |cx: &mut Cx<'s, 'de>| -> Result<(), A::Error> {
+        let mut entries = |cx: &mut Cx<'s, 'de, DIALECT>| -> Result<(), A::Error> {
             while let Some(name) = map.next_key_seed(KeySeed { cx: &mut *cx })? {
-                let name = if lead == Lead::Top {
-                    cx.root_key(name)
+                let name = if DIALECT {
+                    cx.dialect_key(keys, name)?
                 } else {
                     name
                 };
@@ -617,10 +1061,13 @@ impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
                     lead: Lead::Colon,
                     depth: depth + 1,
                 })?;
+                if DIALECT && keys != Keys::Plain {
+                    cx.unmute();
+                }
             }
             Ok(())
         };
-        let walked = if lead == Lead::Top {
+        let walked = if lead == Lead::Top || (DIALECT && keys.at_root()) {
             entries(cx)
         } else {
             nested(cx, key, entries)
@@ -688,11 +1135,11 @@ fn compact(text: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// An object key, borrowed when it holds no escape.
-struct KeySeed<'c, 's, 'de> {
-    cx: &'c mut Cx<'s, 'de>,
+struct KeySeed<'c, 's, 'de, const DIALECT: bool> {
+    cx: &'c mut Cx<'s, 'de, DIALECT>,
 }
 
-impl<'de> DeserializeSeed<'de> for KeySeed<'_, '_, 'de> {
+impl<'de, const DIALECT: bool> DeserializeSeed<'de> for KeySeed<'_, '_, 'de, DIALECT> {
     type Value = Cow<'de, str>;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
@@ -701,7 +1148,7 @@ impl<'de> DeserializeSeed<'de> for KeySeed<'_, '_, 'de> {
     }
 }
 
-impl<'de> Visitor<'de> for KeySeed<'_, '_, 'de> {
+impl<'de, const DIALECT: bool> Visitor<'de> for KeySeed<'_, '_, 'de, DIALECT> {
     type Value = Cow<'de, str>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -726,7 +1173,9 @@ impl<'de> Visitor<'de> for KeySeed<'_, '_, 'de> {
 }
 
 /// The root seed for a record's walk.
-const fn root<'c, 's, 'de>(cx: &'c mut Cx<'s, 'de>) -> Val<'c, 's, 'de> {
+const fn root<'c, 's, 'de, const DIALECT: bool>(
+    cx: &'c mut Cx<'s, 'de, DIALECT>,
+) -> Val<'c, 's, 'de, DIALECT> {
     Val {
         cx,
         key: "",
@@ -735,14 +1184,34 @@ const fn root<'c, 's, 'de>(cx: &'c mut Cx<'s, 'de>) -> Val<'c, 's, 'de> {
     }
 }
 
-/// Walk `record` on sonic-rs, returning which GELF keys it held.
+/// Walk `record` on sonic-rs as `how` reads it, returning which keys of its
+/// dialect it held. A plain reader's walk has no dialect to note.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn parse_sonic<'a>(
     record: &'a [u8],
     out: &mut dyn FieldSink<'a>,
     how: &Ndjson,
 ) -> Result<u8, ParseError> {
-    let mut cx = Cx::new(record, out, how);
+    if how.dialect == Dialect::Plain {
+        walk_sonic::<false>(record, out, how, Walk::Plain, None)
+    } else {
+        let walk = how.dialect.first_walk();
+        walk_sonic::<true>(record, out, how, walk, Some(&mut Held::default()))
+    }
+}
+
+/// Walk `record` on sonic-rs as `walk` says, returning which keys of its
+/// dialect it held. `DIALECT` is whether the walk is a dialect's, which is the only
+/// walk that notes keys and keeps state.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn walk_sonic<'a, const DIALECT: bool>(
+    record: &'a [u8],
+    out: &mut dyn FieldSink<'a>,
+    how: &Ndjson,
+    walk: Walk,
+    held: Option<&mut Held<'a>>,
+) -> Result<u8, ParseError> {
+    let mut cx: Cx<'_, '_, DIALECT> = Cx::new(record, out, how, walk, held);
     let mut de = sonic_rs::Deserializer::from_slice(record);
     let walked = root(&mut cx)
         .deserialize(&mut de)
@@ -752,14 +1221,33 @@ fn parse_sonic<'a>(
     cx.finish(walked).map(|()| seen)
 }
 
-/// Walk `record` on `serde_json`, returning which GELF keys it held.
+/// Walk `record` on `serde_json` as `how` reads it, returning which keys of
+/// its dialect it held.
 #[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn parse_serde<'a>(
     record: &'a [u8],
     out: &mut dyn FieldSink<'a>,
     how: &Ndjson,
 ) -> Result<u8, ParseError> {
-    let mut cx = Cx::new(record, out, how);
+    if how.dialect == Dialect::Plain {
+        walk_serde::<false>(record, out, how, Walk::Plain, None)
+    } else {
+        let walk = how.dialect.first_walk();
+        walk_serde::<true>(record, out, how, walk, Some(&mut Held::default()))
+    }
+}
+
+/// Walk `record` on `serde_json` as `walk` says, returning which keys of its
+/// dialect it held. `DIALECT` is whether the walk is a dialect's.
+#[cfg(any(test, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn walk_serde<'a, const DIALECT: bool>(
+    record: &'a [u8],
+    out: &mut dyn FieldSink<'a>,
+    how: &Ndjson,
+    walk: Walk,
+    held: Option<&mut Held<'a>>,
+) -> Result<u8, ParseError> {
+    let mut cx: Cx<'_, '_, DIALECT> = Cx::new(record, out, how, walk, held);
     let mut de = serde_json::Deserializer::from_slice(record);
     let walked = root(&mut cx)
         .deserialize(&mut de)
@@ -778,6 +1266,22 @@ fn parse_serde<'a>(
     cx.finish(walked).map(|()| seen)
 }
 
+/// Walk `record` as a dialect reads it, on the JSON library this target reads
+/// records with.
+#[allow(dead_code, reason = "a build with no dialect reads a record this way")]
+fn walk_dialect<'a>(
+    record: &'a [u8],
+    out: &mut dyn FieldSink<'a>,
+    how: &Ndjson,
+    walk: Walk,
+    held: &mut Held<'a>,
+) -> Result<u8, ParseError> {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    return walk_sonic::<true>(record, out, how, walk, Some(held));
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return walk_serde::<true>(record, out, how, walk, Some(held));
+}
+
 impl Parser for Ndjson {
     fn name(&self) -> &'static str {
         "ndjson"
@@ -785,7 +1289,7 @@ impl Parser for Ndjson {
 
     /// The stock settings: arrays element by element, nulls skipped.
     fn is_stock(&self) -> bool {
-        self.arrays == Arrays::Each && self.nulls == Nulls::Skip && !self.gelf
+        self.arrays == Arrays::Each && self.nulls == Nulls::Skip && self.dialect == Dialect::Plain
     }
 
     fn tier(&self) -> Tier {
@@ -898,14 +1402,28 @@ impl Ndjson {
         }
     }
 
-    /// Read `record` as a GELF message: a JSON object that holds `version`
-    /// and `short_message`, and a `host` that is a string with something in
-    /// it when the reader asks for one. Anything else, JSON that doesn't
-    /// parse included,
-    /// is [`Parsed::NoMatch`] with nothing written, and a record nested past
-    /// the bounds is the limit error.
-    #[cfg(feature = "format-gelf")]
-    pub(super) fn read_gelf<'a>(
+    /// Read `record` as the dialect this reader is for: a JSON object whose
+    /// root keys the dialect confirms, a GELF message with `version` and
+    /// `short_message` and a `host` that is a string with something in it
+    /// when the reader asks for one, a HEC event, or a Beats event. Anything
+    /// else, JSON that doesn't parse included, is [`Parsed::NoMatch`] with
+    /// nothing written, and a record nested past the bounds is the limit error.
+    ///
+    /// A HEC event writes the fields of its `event` object at the root, a
+    /// string or number `event` as `message`, then `time`, `host`, `source`,
+    /// `sourcetype`, `index` and the fields of `fields` where no earlier name
+    /// has taken theirs. A beats event writes as `ndjson` does. A `message`
+    /// that is the HEC event's string or number, or a beats event's string,
+    /// is the body the read hands on.
+    #[cfg_attr(
+        not(any(
+            feature = "format-gelf",
+            feature = "format-hec",
+            feature = "format-beats"
+        )),
+        allow(dead_code, reason = "a build with no dialect")
+    )]
+    pub(super) fn read_dialect<'a>(
         &self,
         record: &'a [u8],
         out: &mut dyn FieldSink<'a>,
@@ -919,22 +1437,71 @@ impl Ndjson {
             return Ok(Parsed::NoMatch);
         }
         let mark = out.mark();
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        let walked = parse_sonic(record, out, self);
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-        let walked = parse_serde(record, out, self);
-        let need = SEEN_VERSION | SEEN_SHORT_MESSAGE | if self.gelf_host { SEEN_HOST } else { 0 };
-        match walked {
-            Ok(seen) if seen & need == need => Ok(Parsed::Done),
-            Ok(_) => {
-                out.rollback(mark);
-                Ok(Parsed::NoMatch)
-            }
-            Err(error @ ParseError::Malformed { .. }) => match reclassify(record, error) {
-                limit @ ParseError::Limit { .. } => Err(limit),
-                _ => Ok(Parsed::NoMatch),
-            },
-            Err(other) => Err(other),
+        let mut held = Held::default();
+        let seen = match walk_dialect(record, out, self, self.dialect.first_walk(), &mut held) {
+            Ok(seen) => seen,
+            Err(error) => return unreadable(record, error),
+        };
+        if held.slow {
+            return self.read_hec_exact(record, out);
+        }
+        if !self.dialect.confirmed(seen) {
+            out.rollback(mark);
+            return Ok(Parsed::NoMatch);
+        }
+        Ok(held.body.map_or(Parsed::Done, Body::handed_on))
+    }
+
+    /// Read `record` as a HEC event in two walks: the event, then the envelope's
+    /// keys where the event left the names free. The one-pass read hands over
+    /// a record whose names it can't settle: the event writes a name that
+    /// `fields` or an earlier key wrote, or `fields` writes a name beside an
+    /// event that is an object.
+    #[cfg_attr(
+        not(feature = "format-hec"),
+        allow(dead_code, reason = "read by the HEC dialect")
+    )]
+    pub(super) fn read_hec_exact<'a>(
+        &self,
+        record: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        let mark = out.mark();
+        let mut held = Held::default();
+        let seen = match walk_dialect(record, out, self, Walk::HecEvent, &mut held) {
+            Ok(seen) => seen,
+            Err(error) => return unreadable(record, error),
+        };
+        if !self.dialect.confirmed(seen) {
+            out.rollback(mark);
+            return Ok(Parsed::NoMatch);
+        }
+        if let Err(error) = walk_dialect(record, out, self, Walk::HecRest, &mut held) {
+            out.rollback(mark);
+            return unreadable(record, error);
+        }
+        Ok(held.body.map_or(Parsed::Done, Body::handed_on))
+    }
+}
+
+/// What a dialect read makes of a walk's error: the limit error, and no match
+/// for a record the JSON library can't read.
+fn unreadable(record: &[u8], error: ParseError) -> Result<Parsed, ParseError> {
+    match error {
+        error @ ParseError::Malformed { .. } => match reclassify(record, error) {
+            limit @ ParseError::Limit { .. } => Err(limit),
+            _ => Ok(Parsed::NoMatch),
+        },
+        other => Err(other),
+    }
+}
+
+impl Body {
+    /// The result of a read that hands this body on.
+    fn handed_on(self) -> Parsed {
+        match self {
+            Self::Span(span) => Parsed::Body { span, hint: None },
+            Self::Owned(bytes) => Parsed::Decoded(Decoded::new(bytes)),
         }
     }
 }
@@ -1589,7 +2156,7 @@ mod tests {
                 #[cfg(feature = "format-gelf")]
                 {
                     let mut out = Fields::new();
-                    let got = Ndjson::gelf(true).read_gelf(record.as_bytes(), &mut out);
+                    let got = Ndjson::gelf(true).read_dialect(record.as_bytes(), &mut out);
                     let gelf_limit = matches!(got, Err(ParseError::Limit { .. }));
                     assert_eq!(gelf_limit, *limit, "gelf {shown}: {got:?}");
                     if !limit {
@@ -1635,7 +2202,7 @@ mod tests {
             #[cfg(feature = "format-gelf")]
             {
                 let mut out = Fields::new();
-                let got = Ndjson::gelf(true).read_gelf(record, &mut out);
+                let got = Ndjson::gelf(true).read_dialect(record, &mut out);
                 assert!(matches!(got, Ok(Parsed::NoMatch)), "gelf {shown}: {got:?}");
                 assert!(out.is_empty(), "gelf {shown}");
             }
@@ -1664,7 +2231,7 @@ mod tests {
                 #[cfg(feature = "format-gelf")]
                 {
                     let mut out = Fields::new();
-                    let got = Ndjson::gelf(true).read_gelf(record, &mut out);
+                    let got = Ndjson::gelf(true).read_dialect(record, &mut out);
                     if !matches!(got, Err(ParseError::Limit { .. })) || !out.is_empty() {
                         wrong.push(format!("gelf {shown}: {got:?}"));
                     }
@@ -2142,7 +2709,7 @@ mod tests {
         fn read(record: &[u8], mode: Mode) -> Outcome {
             let mut out = Fields::new();
             let got = if mode.is_some() {
-                reader(mode).read_gelf(record, &mut out)
+                reader(mode).read_dialect(record, &mut out)
             } else {
                 reader(mode).parse(record, &mut out)
             };

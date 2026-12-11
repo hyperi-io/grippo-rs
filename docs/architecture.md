@@ -191,7 +191,7 @@ Formats nest, so one record can pass through several parsers, each reading the b
 | Part | Role | Page |
 | --- | --- | --- |
 | Parse driver | Runs a source's chain of parsers and decoders, and frames records | [parse.md](parse.md) |
-| Formats | Stock parsers: syslog, CEF, LEEF, NDJSON, GELF, XML, CSV, key=value and logfmt, dissect, CRI, access logs, URIs, query strings, Prometheus text, AWS logs, and config and binary formats (INI, YAML, TOML, HTTP, MessagePack, protobuf, OTLP) | [formats.md](formats.md) |
+| Formats | Stock parsers: syslog, CEF, LEEF, NDJSON, GELF, Splunk HEC, Beats, XML, CSV, key=value and logfmt, dissect, CRI, access logs, URIs, query strings, Prometheus text, AWS logs, and config and binary formats (INI, YAML, TOML, HTTP, MessagePack, protobuf, OTLP) | [formats.md](formats.md) |
 | Grok | Expands a grok pattern and runs it as native steps or compiled code, with regex-automata as the exact fallback. Its signatures are Strmatch's | [grok.md](grok.md) |
 | Scrub | Masks secrets, credential fields and personal data, and reports by rule and kind | [scrub.md](scrub.md) |
 | XML | Turns XML documents into JSON records | [xml.md](xml.md) |

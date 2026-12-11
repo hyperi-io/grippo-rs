@@ -145,7 +145,7 @@ impl Parser for Gelf {
             .rev()
             .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
             .count();
-        self.reader.read_gelf(&input[..input.len() - trail], out)
+        self.reader.read_dialect(&input[..input.len() - trail], out)
     }
 }
 

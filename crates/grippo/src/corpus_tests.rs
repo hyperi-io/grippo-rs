@@ -239,6 +239,196 @@ mod parsers {
         check("gelf", &Gelf::new(), &["json", "ndjson", "json-suite"]);
     }
 
+    #[cfg(feature = "format-hec")]
+    #[test]
+    fn hec_reads_real_events() {
+        use crate::format::hec::Hec;
+        check("hec", &Hec::new(), &["hec"]);
+    }
+
+    /// The exporter's log event, as the receiver reads it: the envelope's
+    /// keys at the root, a dotted name in `fields` quoted, the string event
+    /// `message` and the body `auto*` reads next.
+    #[cfg(feature = "format-hec")]
+    #[test]
+    fn a_real_hec_event_is_written_as_the_record_it_carries() {
+        use crate::format::hec::Hec;
+        let bytes = crate::shared_tests::corpus::file_bytes(
+            "otel-hec-events",
+            "exporter/splunkhecexporter/testdata/hec_log_event.json",
+        );
+        let seen = read(&Hec::new(), &bytes);
+        assert!(seen.parsed);
+        let written: Vec<(&str, &[u8])> = seen
+            .fields
+            .iter()
+            .map(|(n, v, _)| (n.as_str(), v.as_slice()))
+            .collect();
+        let want: [(&str, &[u8]); 7] = [
+            ("host", b"myhost"),
+            ("source", b"myapp"),
+            ("sourcetype", b"myapp-type"),
+            ("index", b"myindex"),
+            ("message", b"mylog"),
+            (r#"["otel.log.name"]"#, b"0_0_0"),
+            ("custom", b"custom"),
+        ];
+        assert_eq!(written, want, "the record's keys in its order");
+        let body = seen.body.expect("a string event is the body");
+        assert_eq!(&bytes[body], b"mylog");
+    }
+
+    /// Every line the exporter posted, one event a request: the event first,
+    /// then the envelope as the record holds it with `fields` at the root,
+    /// and the event is the `message` the parser hands on.
+    #[cfg(feature = "format-hec")]
+    #[test]
+    fn every_real_hec_line_is_written_as_the_record_it_carries() {
+        use crate::format::hec::Hec;
+        use crate::shared_tests::corpus::{file_bytes, lines};
+        let quoted = |name: &str| format!(r#"["{name}"]"#);
+        let rows: [(&str, Vec<String>); 2] = [
+            (
+                "hec-a-bare-single.ndjson",
+                vec![
+                    "message".into(),
+                    quoted("log.file.name"),
+                    "host".into(),
+                    "time".into(),
+                ],
+            ),
+            (
+                "hec-b-fields-single.ndjson",
+                vec![
+                    "message".into(),
+                    quoted("lab.capture"),
+                    quoted("log.file.name"),
+                    "host".into(),
+                    "source".into(),
+                    "sourcetype".into(),
+                    "index".into(),
+                    "time".into(),
+                ],
+            ),
+        ];
+        for (file, names) in rows {
+            let bytes = file_bytes("lab-hec", file);
+            let mut events = 0;
+            let mut borrowed = 0;
+            for (at, line) in lines(&bytes) {
+                let seen = read(&Hec::new(), line);
+                assert!(seen.parsed, "{file}:{at}");
+                let got: Vec<&str> = seen.fields.iter().map(|(n, ..)| n.as_str()).collect();
+                assert_eq!(got, names, "{file}:{at}");
+                if let Some(body) = seen.body {
+                    assert_eq!(&line[body], seen.fields[0].1.as_slice(), "{file}:{at}");
+                    borrowed += 1;
+                }
+                events += 1;
+            }
+            assert_eq!(events, 385, "{file}");
+            assert!(
+                0 < borrowed && borrowed < events,
+                "{file}: {borrowed} of {events} events borrowed"
+            );
+        }
+    }
+
+    /// A batched body is one event a line, so the `lf` and `json_concat`
+    /// splits cut it into the events the exporter sent, and each is a `hec`
+    /// record. The body whole is several objects, which is not one record.
+    #[cfg(all(feature = "format-hec", feature = "framing"))]
+    #[test]
+    fn a_batched_hec_body_splits_into_hec_events() {
+        use crate::format::hec::Hec;
+        use crate::framing::{ScanStep, Scanner, StreamConfig, StreamSplit};
+
+        fn split(body: &[u8], split: StreamSplit) -> Vec<Vec<u8>> {
+            let config = StreamConfig {
+                split,
+                ..StreamConfig::default()
+            };
+            let mut scanner = Scanner::new(&config);
+            let mut buf = body.to_vec();
+            let mut records = Vec::new();
+            loop {
+                let step = scanner.next(&buf, true);
+                if let ScanStep::Record { record, .. } = &step {
+                    records.push(buf[record.clone()].to_vec());
+                }
+                let consumed = step.consume(&buf);
+                if consumed == 0 {
+                    break;
+                }
+                buf.drain(..consumed);
+            }
+            records
+        }
+
+        let mut events = 0;
+        let bodies = for_each_record_of(&["hec-batch"], |r| {
+            let by_line = split(r.bytes, StreamSplit::Lf);
+            assert_eq!(
+                by_line,
+                split(r.bytes, StreamSplit::JsonConcat),
+                "{}",
+                r.file
+            );
+            for event in &by_line {
+                assert!(read(&Hec::new(), event).parsed, "{}", r.file);
+            }
+            if by_line.len() > 1 {
+                assert!(!read(&Hec::new(), r.bytes).parsed, "{}", r.file);
+            }
+            events += by_line.len();
+        });
+        assert_eq!((bodies, events), (14, 770));
+    }
+
+    #[cfg(feature = "format-beats")]
+    #[test]
+    fn beats_reads_real_events() {
+        use crate::format::beats::Beats;
+        check("beats", &Beats::new(), &["beats"]);
+    }
+
+    /// Every line Filebeat wrote as JSON is a beats event with `@metadata`
+    /// kept and a `message`, and none of the lines of the text codec's
+    /// output is one.
+    #[cfg(feature = "format-beats")]
+    #[test]
+    fn every_real_beats_line_reads_and_no_text_line_does() {
+        use crate::format::beats::Beats;
+        use crate::shared_tests::corpus::{file_bytes, lines};
+        for (file, want) in [
+            ("filebeat-run1-default.ndjson", 547),
+            ("filebeat-run2-multiline-fields.ndjson", 385),
+        ] {
+            let bytes = file_bytes("lab-beats", file);
+            let mut events = 0;
+            for (at, line) in lines(&bytes) {
+                let seen = read(&Beats::new(), line);
+                assert!(seen.parsed, "{file}:{at}");
+                let beat = seen.fields.iter().find(|(n, ..)| n == "@metadata.beat");
+                assert_eq!(beat.map(|(_, v, _)| v.as_slice()), Some(&b"filebeat"[..]));
+                assert!(
+                    seen.fields.iter().any(|(n, ..)| n == "message"),
+                    "{file}:{at}"
+                );
+                events += 1;
+            }
+            assert_eq!(events, want, "{file}");
+        }
+        let text = file_bytes("lab-beats", "filebeat-run3-codec-format.txt");
+        let mut text_lines = 0;
+        for (at, line) in lines(&text) {
+            assert!(!Beats::new().signature().may_match(line), "text line {at}");
+            assert!(!read(&Beats::new(), line).parsed, "text line {at}");
+            text_lines += 1;
+        }
+        assert_eq!(text_lines, 547);
+    }
+
     #[cfg(feature = "format-xml")]
     #[test]
     fn xml_reads_real_documents() {

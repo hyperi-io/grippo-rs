@@ -10,6 +10,8 @@
     feature = "format-syslog",
     feature = "format-ndjson",
     feature = "format-gelf",
+    feature = "format-hec",
+    feature = "format-beats",
     feature = "format-cef",
     feature = "format-leef",
     feature = "format-cri",
@@ -45,17 +47,21 @@ const FORMATS: &[&str] = &[
     "cri",
     "xml",
     "ndjson",
+    "hec",
+    "beats",
 ];
 
 /// The formats each stock parser names. A parser takes a line right when its
 /// format is one of these.
 const NAMES: &[(&str, &[&str])] = &[
+    ("beats", &["beats"]),
     ("cef", &["cef"]),
     ("cri", &["cri"]),
     ("gelf", &["gelf"]),
+    ("hec", &["hec"]),
     ("kv", &["kv"]),
     ("leef", &["leef"]),
-    ("ndjson", &["ndjson"]),
+    ("ndjson", &["ndjson", "hec", "beats"]),
     ("syslog", &["syslog"]),
     ("syslog_nopri", &["syslog"]),
     ("xml", &["xml"]),
