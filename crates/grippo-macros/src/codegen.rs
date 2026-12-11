@@ -61,8 +61,12 @@ pub fn steps_fn(name: &Ident, ops: &[Op]) -> Tokens {
 fn size(ops: &[Op]) -> usize {
     ops.iter()
         .map(|op| match op {
-            Op::Optional(inner) | Op::Loop { body: inner, .. } => 1 + size(inner),
-            Op::Choice(branches) => 1 + branches.iter().map(|b| size(b)).sum::<usize>(),
+            Op::Optional(inner) | Op::Loop { body: inner, .. } | Op::Repeat { body: inner, .. } => {
+                1 + size(inner)
+            }
+            Op::Choice(branches) | Op::Switch(branches) => {
+                1 + branches.iter().map(|b| size(b)).sum::<usize>()
+            }
             _ => 1,
         })
         .sum()
@@ -555,6 +559,8 @@ fn op_code(op: &Op, fail: &Tokens) -> Tokens {
             literal,
         } => until_code(*c, *class, *min, literal, fail),
         Op::End => quote! { if i != h.len() { #fail; } },
+        Op::Repeat { body, min, max } => repeat_code(body, *min, *max, fail),
+        Op::Switch(branches) => switch_code(branches, fail),
         Op::Optional(_) | Op::Choice(_) | Op::GiveBack { .. } | Op::Loop { .. } => {
             unreachable!("invariant: seq_code writes groups, choices and give-back runs")
         }
@@ -565,6 +571,74 @@ fn op_code(op: &Op, fail: &Tokens) -> Tokens {
             "grippo: an op this macro doesn't know",
         )
         .to_compile_error(),
+    }
+}
+
+/// A label for a block in the code, unique within one steps function.
+fn label(base: &str) -> Lifetime {
+    let n = NAMES.get();
+    NAMES.set(n + 1);
+    Lifetime::new(&format!("'{base}{n}"), proc_macro2::Span::call_site())
+}
+
+/// A held loop: passes run until one misses or `max` is reached, and the
+/// count is checked once, as no other count could let the rest match.
+fn repeat_code(body: &[Op], min: usize, max: Option<usize>, fail: &Tokens) -> Tokens {
+    let pass = label("held");
+    let miss = quote! { { w.far = w.far.max(i); break #pass false } };
+    let ops: Vec<Tokens> = body.iter().map(|o| op_code(o, &miss)).collect();
+    let stop = max.map_or_else(Tokens::new, |m| quote! { if count == #m { break; } });
+    let short = if min == 0 {
+        Tokens::new()
+    } else {
+        quote! { if count < #min { #fail; } }
+    };
+    quote! {
+        {
+            let mut count: usize = 0;
+            loop {
+                #stop
+                let start = i;
+                let passed: bool = #pass: {
+                    #(#ops)*
+                    break #pass true;
+                };
+                if !passed || i == start {
+                    i = start;
+                    break;
+                }
+                count += 1;
+            }
+            #short
+        }
+    }
+}
+
+/// Branches that start with different characters, tried in turn from one
+/// place: the first that matches is the only one that could.
+fn switch_code(branches: &[Vec<Op>], fail: &Tokens) -> Tokens {
+    let done = label("switch");
+    let tries: Vec<Tokens> = branches
+        .iter()
+        .map(|ops| {
+            let branch = label("branch");
+            let miss = quote! { { w.far = w.far.max(i); break #branch } };
+            let code: Vec<Tokens> = ops.iter().map(|o| op_code(o, &miss)).collect();
+            quote! {
+                #branch: {
+                    #(#code)*
+                    break #done;
+                }
+                i = at;
+            }
+        })
+        .collect();
+    quote! {
+        #done: {
+            let at = i;
+            #(#tries)*
+            #fail;
+        }
     }
 }
 
@@ -755,8 +829,14 @@ fn captures_in(ops: &[Op], out: &mut Vec<usize>) {
             | Op::GiveBack { capture, .. }
             | Op::Until { capture, .. } => out.extend(*capture),
             Op::Open(c) => out.push(*c),
-            Op::Optional(inner) | Op::Loop { body: inner, .. } => captures_in(inner, out),
-            Op::Choice(branches) => branches.iter().for_each(|b| captures_in(b, out)),
+            Op::Optional(inner) | Op::Loop { body: inner, .. } | Op::Repeat { body: inner, .. } => {
+                captures_in(inner, out);
+            }
+            Op::Choice(branches) | Op::Switch(branches) => {
+                for b in branches {
+                    captures_in(b, out);
+                }
+            }
             _ => {}
         }
     }
