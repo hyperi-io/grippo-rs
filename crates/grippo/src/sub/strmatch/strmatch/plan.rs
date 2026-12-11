@@ -14,6 +14,8 @@
 //! to read `$` as Java's. Match-time dispatch is a single `match` per call.
 //! Each arm is one or two instructions for the literal and shape tiers.
 
+use std::ops::ControlFlow;
+
 use aho_corasick::AhoCorasick;
 use regex_automata::Input;
 use regex_automata::util::captures::GroupInfo;
@@ -198,10 +200,15 @@ pub(super) enum JavaEnd {
     /// and marks the terminator a `$` stepped over in group 1. `groups` keeps
     /// them and marks it in a last group the user never sees, `None` when
     /// `find` has the same layout. `layout` is the room a `Captures` needs.
+    /// `eol`, under [`Terminators::Lf`] for a plan that isn't cut and that
+    /// meta can't search back from the end, reads each `$` as `Look::EndLF`:
+    /// one search settles every match but one that ends before an interior
+    /// `\n`.
     Regex {
         find: Box<CachedRegex>,
         groups: Option<Box<CachedRegex>>,
         layout: GroupInfo,
+        eol: Option<Box<CachedRegex>>,
     },
 }
 
@@ -1197,8 +1204,14 @@ impl LineEnd {
                 case_insensitive,
                 exact,
             } => end_literal(literals, *case_insensitive, *exact, hay, t, from),
-            JavaEnd::Regex { find, .. } => {
-                java_end(|slots| find.search_slots(&Input::new(hay).span(from..hay.len()), slots))
+            JavaEnd::Regex { find, eol, .. } => {
+                let input = Input::new(hay).span(from..hay.len());
+                if let Some(eol) = eol
+                    && let ControlFlow::Break(answer) = settled(eol.search(&input), hay, t)
+                {
+                    return answer;
+                }
+                java_end(|slots| find.search_slots(&input, slots))
             }
         }
     }
@@ -1206,16 +1219,22 @@ impl LineEnd {
     /// Every non-overlapping match in `hay`, whose final line terminator
     /// starts at `t`, with the regex crate's rule for empty matches.
     pub(super) fn each_at(&self, hay: &[u8], t: usize, f: &mut impl FnMut(Match) -> bool) {
-        let mut lease = match &self.java {
-            JavaEnd::Regex { find, .. } => Some(find.lease()),
-            JavaEnd::Literals { .. } => None,
+        let (mut lease, mut eol) = match &self.java {
+            JavaEnd::Regex { find, eol, .. } => {
+                (Some(find.lease()), eol.as_ref().map(|eol| eol.lease()))
+            }
+            JavaEnd::Literals { .. } => (None, None),
         };
         let mut it = Searcher::new(Input::new(hay));
         while let Some(m) = it.advance(|input| {
-            let found = lease.as_mut().map_or_else(
-                || self.find_at(hay, t, input.start()),
-                |lease| java_end(|slots| lease.search_slots(input, slots)),
-            );
+            let answer = eol.as_mut().map(|eol| settled(eol.search(input), hay, t));
+            let found = match answer {
+                Some(ControlFlow::Break(found)) => found,
+                _ => lease.as_mut().map_or_else(
+                    || self.find_at(hay, t, input.start()),
+                    |lease| java_end(|slots| lease.search_slots(input, slots)),
+                ),
+            };
             Ok(found.map(|m| regex_automata::Match::new(PatternID::ZERO, m.start..m.end)))
         }) {
             if !f(Match {
@@ -1248,6 +1267,27 @@ fn each_java(
         at = resume(hay, m);
     }
     true
+}
+
+/// `Break` with the answer a search on a [`JavaEnd::Regex`] `eol` gives
+/// alone, its best match `found` in `hay` whose final `\n` starts at `t`: no
+/// match, or one that ends at `t` or later or before no `\n`. `Continue` for
+/// one that ends before an interior `\n`, which only the slot search settles.
+fn settled(
+    found: Option<regex_automata::Match>,
+    hay: &[u8],
+    t: usize,
+) -> ControlFlow<Option<Match>> {
+    let Some(m) = found else {
+        return ControlFlow::Break(None);
+    };
+    if m.end() < t && hay.get(m.end()) == Some(&b'\n') {
+        return ControlFlow::Continue(());
+    }
+    ControlFlow::Break(Some(Match {
+        start: m.start(),
+        end: m.end(),
+    }))
 }
 
 /// The match a search on a [`JavaEnd::Regex`] `find` writes with `search`:

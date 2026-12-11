@@ -41,6 +41,10 @@
 //! - `x-line-end-class-for`: Java's `$` after a class that takes the
 //!   terminator, against the regex crate's `captures_iter` on the pattern
 //!   rewritten to mark the terminator in group 1.
+//! - `x-pcre-line-end-for`, `x-pcre-line-end-3-for`: PCRE2's `$` after a
+//!   class that takes the terminator, on the firewall line and on three of
+//!   it, each ending in `\n`, against the regex crate on the haystack
+//!   stripped by hand.
 //! - `x-once-end-for`, `x-once-start-for`: an end- and a start-anchored
 //!   pattern, which match once at most, in a `for` loop.
 //! - `x-start-digit-find`, `x-start-class-find`: `^\d` and `^[0-7]` on the
@@ -62,7 +66,7 @@ mod instr;
 
 use std::process::ExitCode;
 
-use grippo::strmatch::{ReplaceSyntax, StrMatcher, Tier};
+use grippo::strmatch::{Dialect, ReplaceSyntax, StrMatcher, Tier};
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
 
@@ -175,6 +179,25 @@ fn strip_terminator(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r\n")
         .or_else(|| line.strip_suffix(b"\n"))
         .unwrap_or(line)
+}
+
+/// [`ours`] built in the PCRE dialect, whose `$` also holds before a final
+/// `\n`.
+fn ours_pcre(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(pattern)
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| {
+            let mut sum = 0;
+            for f in m.find_iter(hay) {
+                sum += f.end as u64;
+            }
+            sum
+        })
+    })
 }
 
 /// One `find` under Java's `$` on the line with its `\n`.
@@ -337,6 +360,11 @@ fn long_line_nl() -> &'static [u8] {
     Vec::leak(line)
 }
 
+/// Three firewall lines, each ending in `\n`.
+fn three_lines_nl() -> &'static [u8] {
+    Vec::leak(long_line_nl().repeat(3))
+}
+
 /// The firewall line with a `\r\n`.
 fn long_line_crlf() -> &'static [u8] {
     let mut line = long_line().to_vec();
@@ -476,6 +504,13 @@ fn main() -> ExitCode {
         LAST_FIELD_REWRITTEN,
         long_line_nl,
     ));
+    for (name, line) in [
+        ("x-pcre-line-end-for", long_line_nl as fn() -> &'static [u8]),
+        ("x-pcre-line-end-3-for", three_lines_nl),
+    ] {
+        arms.push(ours_pcre(name, LAST_FIELD, line));
+        arms.push(theirs_java(&format!("{name}-regex"), LAST_FIELD, line));
+    }
     arms.push(Arm::new("x-floor", || -> Iteration {
         let hay = short();
         Box::new(move |_| hay.len() as u64)
