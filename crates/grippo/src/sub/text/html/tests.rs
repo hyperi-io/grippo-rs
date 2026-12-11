@@ -108,3 +108,27 @@ fn worst_cases_stay_linear() {
     let amps = "&".repeat(100_000);
     assert_eq!(strip_html(&format!("<i>{amps}</i>")), amps);
 }
+
+/// An inline element writes no break in any ASCII case, and one that is
+/// longer than the longest inline name, or only folds to a short one under
+/// Unicode rules, writes one.
+#[test]
+fn inline_names_are_read_in_ascii_case_up_to_their_longest() {
+    let cases: &[(&str, &str)] = &[
+        ("<b>x</b>", "x"),
+        ("<StRoNg>x</sTrOnG>", "x"),
+        ("<TEXTAREA>x</TEXTAREA>", "x"),
+        ("<textareas>x</textareas>", "\nx\n"),
+        ("<DIV>x</DIV>", "\nx\n"),
+        ("<sp\u{e4}n>x</sp\u{e4}n>", "\nx\n"),
+        ("<\u{212a}bd>x</\u{212a}bd>", "\nx\n"),
+        ("<\u{17f}pan>x</\u{17f}pan>", "\nx\n"),
+    ];
+    for &(input, want) in cases {
+        assert_eq!(strip_html(input), want, "{input:?}");
+    }
+    for len in [63, 64, 65, 200] {
+        let name = "S".repeat(len);
+        assert_eq!(strip_html(&format!("<{name}>x</{name}>")), "\nx\n", "{len}");
+    }
+}
