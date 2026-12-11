@@ -107,7 +107,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 | `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction. `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1 |
 | `MsJsonDate` | `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\` |
 | `Tai64n` | A TAI64N label, `@` and 24 hex digits, as daemontools and runit write it |
-| `Rfc2822` | The date form mail and HTTP headers write |
+| `Rfc2822` | The date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names) |
 | `Strptime(format)` | A strptime format in jiff's dialect, from `TimeFormat::strptime` |
 | `Java(pattern)` | A Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` |
 | `Chrono(format)` | A strptime format read exactly as chrono 0.4.45 reads it, `%f` and `%s` and all. See [Chrono formats](#chrono-formats) |
@@ -125,6 +125,17 @@ Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where j
 `time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. With none read, the error is the last format's.
 
 `time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under a date pattern is refused. A bool, a null, a list or a map is `TimeError::Shape`.
+
+### Zone names
+
+`time::ZoneNames` is one table of names with two lookups, chosen by where the text sits.
+
+- `zone(text)` reads a setting or a record field as `ZoneId.of` does: an alias, `Z`, `UTC`, `GMT`, `UT` or an offset (`+h`, `+hh`, `+hhmm`, `+hh:mm`, `+hhmmss`, `+hh:mm:ss`, up to 18:00, after an optional `UTC`, `GMT` or `UT`), a tz database id or link such as `CET`, `EST` or `US/Eastern`, then a POSIX TZ string. `CET` is the zone with its daylight saving. `EDT`, `PST` and `AEST` fail.
+- `abbreviation(text)` reads zone text inside a stamp: an alias, then the abbreviation table as a fixed offset, then the same `Z`, offset and id forms. `CET` is +01:00 and `EDT` is -04:00. `EST`, `EDT`, `CST`, `CDT`, `MST`, `MDT`, `PST` and `PDT` keep the US offsets RFC 5322 gives them. `IST` and `AST` are `ZoneError::Ambiguous`, naming India, Israel and Ireland, and Atlantic and Arabia.
+- `alias(name, zone)` wins over every built-in name in both lookups, whatever its ASCII case. `PST` as `America/Los_Angeles` is one.
+- Ids come from jiff's tz database, the host's with `time-tz`, and match exactly, as Java reads them, so `cet` is unknown. Text over 64 bytes is `ZoneError::Unknown`.
+
+`Rfc2822` reads a name of three or more letters through `abbreviation`. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Syntax`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
 
 ### The offset the text named
 

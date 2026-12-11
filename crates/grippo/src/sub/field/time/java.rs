@@ -25,6 +25,7 @@ use jiff::tz::{Offset, TimeZone};
 
 use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
+use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
     Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, year_for,
 };
@@ -38,41 +39,9 @@ pub(super) mod oracle;
 /// try every one.
 const MAX_READINGS: usize = 1024;
 
-/// Zone abbreviations with one offset, in minutes east of UTC.
-const FIXED_ZONES: &[(&str, i32)] = &[
-    ("ACDT", 630),
-    ("ACST", 570),
-    ("AEDT", 660),
-    ("AEST", 600),
-    ("AKDT", -480),
-    ("AKST", -540),
-    ("AWST", 480),
-    ("BST", 60),
-    ("CDT", -300),
-    ("CEST", 120),
-    ("CET", 60),
-    ("EDT", -240),
-    ("EEST", 180),
-    ("EET", 120),
-    ("EST", -300),
-    ("HKT", 480),
-    ("HST", -600),
-    ("JST", 540),
-    ("KST", 540),
-    ("MDT", -360),
-    ("MSK", 180),
-    ("MST", -420),
-    ("NZDT", 780),
-    ("NZST", 720),
-    ("PDT", -420),
-    ("PST", -480),
-    ("SGT", 480),
-    ("WEST", 60),
-    ("WET", 0),
-];
-
-/// The rest of Java's short zone ids, `ZoneId.SHORT_IDS`, each naming a zone
-/// rather than an offset. They need the `time-tz` feature's database.
+/// Java's short zone ids, `ZoneId.SHORT_IDS`, that name a zone rather than an offset.
+/// They need the `time-tz` feature's database, and they read ahead of the
+/// abbreviation table, so `CST` is `America/Chicago` here.
 const SHARED_ZONES: &[(&str, &str)] = &[
     ("ACT", "Australia/Darwin"),
     ("AET", "Australia/Sydney"),
@@ -924,39 +893,38 @@ fn zone_id_len(b: &[u8]) -> usize {
 fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
     let neg = *b.first()? == b'-';
     let two = |at: usize| (run(b, at) >= 2).then(|| num(&b[at..at + 2]));
-    let mut secs = two(1)? * 3600;
+    let hours = two(1)?;
+    let mut rest = [0, 0];
     let mut end = 3;
-    for unit in [60, 1] {
+    for part in &mut rest {
         let at = if b.get(end) == Some(&b':') {
             end + 1
         } else {
             end
         };
         let Some(v) = two(at) else { break };
-        if v > 59 {
-            return None;
-        }
-        secs += v * unit;
+        *part = v;
         end = at + 2;
     }
-    if secs > 18 * 3600 {
-        return None;
-    }
-    let secs = i32::try_from(if neg { -secs } else { secs }).ok()?;
-    Some((Offset::from_seconds(secs).ok()?, end))
+    let [minutes, seconds] = rest;
+    Some((
+        checked_offset(neg, hours, minutes, seconds, JAVA_OFFSET_LIMIT)?,
+        end,
+    ))
 }
 
 fn named_zone(name: &str) -> Option<ZoneRead<'_>> {
+    // No short id or abbreviation has a `/`, so a region id skips both tables.
+    if name.contains('/') {
+        return Some(ZoneRead::Named(name));
+    }
     if matches!(name, "UTC" | "GMT" | "UT" | "Z" | "Zulu") {
         return Some(ZoneRead::Fixed(Offset::UTC));
-    }
-    if let Some(&(_, minutes)) = FIXED_ZONES.iter().find(|(n, _)| *n == name) {
-        return Offset::from_seconds(minutes * 60).ok().map(ZoneRead::Fixed);
     }
     if let Some(&(_, zone)) = SHARED_ZONES.iter().find(|(n, _)| *n == name) {
         return Some(ZoneRead::Named(zone));
     }
-    name.contains('/').then_some(ZoneRead::Named(name))
+    fixed_abbreviation(name).map(ZoneRead::Fixed)
 }
 
 /// An instant in a zone, as the printer reads its fields.

@@ -98,7 +98,8 @@ pub mod time {
     pub use crate::sub::field::time::{
         ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
         Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
-        TimeFormat, YearRule, parse, parse_any, parse_value, render, render_into,
+        TimeFormat, YearRule, ZoneError, ZoneNames, parse, parse_any, parse_value, render,
+        render_into,
     };
 }
 

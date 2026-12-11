@@ -4235,3 +4235,354 @@ fn place_keeps_the_offset_its_zone_source_gives() {
         .is_err()
     );
 }
+
+/// `zone`'s offset in seconds at `at`.
+fn offset_at(zone: &TimeZone, at: &str) -> i32 {
+    zone.to_offset(utc(at)).seconds()
+}
+
+const JANUARY: &str = "2026-01-15T00:00:00Z";
+const JULY: &str = "2026-07-15T00:00:00Z";
+
+#[test]
+fn zone_reads_each_setting_form_and_refuses_the_rest() {
+    let names = ZoneNames::new();
+    let read: &[(&str, i32)] = &[
+        ("Z", 0),
+        ("UTC", 0),
+        ("GMT", 0),
+        ("UT", 0),
+        ("+1", 3600),
+        ("+01", 3600),
+        ("-0530", -19_800),
+        ("+01:30", 5400),
+        ("+013015", 5415),
+        ("+01:30:15", 5415),
+        ("UTC+01:00", 3600),
+        ("GMT-3", -10_800),
+        ("UT+0530", 19_800),
+        ("+18:00", 64_800),
+        ("-18:00", -64_800),
+    ];
+    for &(text, secs) in read {
+        let zone = names
+            .zone(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (secs, secs),
+            "{text}"
+        );
+    }
+    let long = "x".repeat(65);
+    for text in [
+        "",
+        "+",
+        "+1:30",
+        "+01:99",
+        "+01:30:60",
+        "+18:01",
+        "+19",
+        "+001",
+        "01:00",
+        "UTC+",
+        "UTX",
+        "utc",
+        "z",
+        "EDT",
+        "PST",
+        "AEST",
+        "IST",
+        "Nowhere/Atlantis",
+        &long,
+    ] {
+        assert_eq!(
+            names.zone(text.as_bytes()),
+            Err(ZoneError::Unknown),
+            "{text:?}"
+        );
+    }
+    assert_eq!(names.zone(&[0xff, 0xfe]), Err(ZoneError::Unknown));
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn zone_reads_tz_database_ids_and_posix_strings() {
+    let names = ZoneNames::new();
+    // text, offset in January, offset in July
+    let read: &[(&str, i32, i32)] = &[
+        ("America/New_York", -18_000, -14_400),
+        ("Australia/Sydney", 39_600, 36_000),
+        ("Etc/GMT+5", -18_000, -18_000),
+        ("EST5EDT,M3.2.0,M11.1.0", -18_000, -14_400),
+        ("PST8", -28_800, -28_800),
+    ];
+    for &(text, jan, jul) in read {
+        let zone = names
+            .zone(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (jan, jul),
+            "{text}"
+        );
+    }
+    for text in ["europe/paris", "Etc/Unknown", "Europe/Atlantis"] {
+        assert_eq!(
+            names.zone(text.as_bytes()),
+            Err(ZoneError::Unknown),
+            "{text}"
+        );
+    }
+    let empty = ZoneNames::with_database(jiff::tz::TimeZoneDatabase::none());
+    assert_eq!(empty.zone(b"America/New_York"), Err(ZoneError::Unknown));
+    assert_eq!(empty.zone(b"+01:00").map(|z| offset_at(&z, JULY)), Ok(3600));
+}
+
+#[test]
+fn abbreviation_reads_the_table_then_the_offset_forms() {
+    let names = ZoneNames::new();
+    let read: &[(&str, i32)] = &[
+        ("CET", 3600),
+        ("cet", 3600),
+        ("AEDT", 39_600),
+        ("NZDT", 46_800),
+        ("SAST", 7200),
+        ("WAT", 3600),
+        ("PKT", 18_000),
+        ("WET", 0),
+        ("EST", -18_000),
+        ("EDT", -14_400),
+        ("CST", -21_600),
+        ("CDT", -18_000),
+        ("PST", -28_800),
+        ("gmt", 0),
+        ("Z", 0),
+        ("+0530", 19_800),
+        ("utc+01:00", 3600),
+    ];
+    for &(text, secs) in read {
+        let zone = names
+            .abbreviation(text.as_bytes())
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (secs, secs),
+            "{text}"
+        );
+    }
+    for text in ["QQQ", "A", "", "+01:99"] {
+        assert_eq!(
+            names.abbreviation(text.as_bytes()),
+            Err(ZoneError::Unknown),
+            "{text:?}"
+        );
+    }
+    for (text, name, count, naming) in [
+        ("ist", "IST", 3, "Asia/Kolkata +05:30"),
+        ("Ast", "AST", 2, "America/Halifax -04:00"),
+    ] {
+        let err = names.abbreviation(text.as_bytes()).unwrap_err();
+        assert!(
+            matches!(err, ZoneError::Ambiguous { name: n, meanings } if n == name && meanings.len() == count),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains(naming), "{err}");
+    }
+}
+
+#[test]
+fn an_alias_wins_in_both_lookups_whatever_its_case() {
+    fn is_send_sync<T: Send + Sync>() {}
+
+    let fixed = |hours: i8| TimeZone::fixed(Offset::from_hours(hours).unwrap());
+    let names = ZoneNames::new()
+        .alias("zz", fixed(5))
+        .alias("Aa", fixed(1))
+        .alias("mm", fixed(2))
+        .alias("CET", fixed(3))
+        .alias("pst", fixed(-8))
+        .alias("MM", fixed(4));
+    for (text, secs) in [
+        ("ZZ", 5 * 3600),
+        ("aa", 3600),
+        ("Mm", 4 * 3600),
+        ("cet", 3 * 3600),
+        ("PST", -8 * 3600),
+    ] {
+        for lookup in [ZoneNames::zone, ZoneNames::abbreviation] {
+            let zone = lookup(&names, text.as_bytes()).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(offset_at(&zone, JULY), secs, "{text}");
+        }
+    }
+    // An alias settles an ambiguous name, and a name no alias holds reads as before.
+    let base = ZoneNames::new().alias("IST", fixed(5));
+    let settled = base.clone();
+    for names in [&base, &settled] {
+        assert_eq!(
+            offset_at(&names.abbreviation(b"IST").unwrap(), JULY),
+            5 * 3600
+        );
+    }
+    assert_eq!(
+        offset_at(&ZoneNames::new().abbreviation(b"AEST").unwrap(), JULY),
+        10 * 3600
+    );
+    is_send_sync::<ZoneNames>();
+}
+
+/// The table is sorted for binary search, upper case, and each row reads back.
+#[test]
+fn the_abbreviation_table_is_sorted_and_every_row_reads() {
+    use zone::{ABBREVIATIONS, Meaning};
+
+    assert!(ABBREVIATIONS.windows(2).all(|w| w[0].0 < w[1].0));
+    let longest = ABBREVIATIONS.iter().map(|(name, _)| name.len()).max();
+    assert_eq!(longest, Some(zone::LONGEST_ABBREVIATION));
+    assert!(zone::KEYS.windows(2).all(|w| w[0] < w[1]));
+    let names = ZoneNames::new();
+    for (name, meaning) in ABBREVIATIONS {
+        assert_eq!(*name, name.to_ascii_uppercase());
+        match meaning {
+            Meaning::Fixed(minutes) | Meaning::Us(minutes) => {
+                let zone = names.abbreviation(name.as_bytes()).unwrap();
+                assert_eq!(offset_at(&zone, JULY), minutes * 60, "{name}");
+            }
+            Meaning::Ambiguous(meanings) => {
+                assert!(meanings.len() >= 2, "{name}");
+                assert!(matches!(
+                    names.abbreviation(name.as_bytes()),
+                    Err(ZoneError::Ambiguous { .. })
+                ));
+            }
+        }
+    }
+}
+
+/// An offset's parts each stop at 59 and the whole at the dialect's own bound.
+#[test]
+fn a_checked_offset_stops_each_part_and_the_whole() {
+    use zone::{JAVA_OFFSET_LIMIT, checked_offset};
+
+    let rows: &[(bool, i64, i64, i64, i64, Option<i32>)] = &[
+        (false, 17, 59, 59, JAVA_OFFSET_LIMIT, Some(64_799)),
+        (false, 1, 60, 0, JAVA_OFFSET_LIMIT, None),
+        (false, 1, 0, 60, JAVA_OFFSET_LIMIT, None),
+        (true, 18, 0, 0, JAVA_OFFSET_LIMIT, Some(-64_800)),
+        (false, 18, 0, 1, JAVA_OFFSET_LIMIT, None),
+        (false, 0, 0, 0, JAVA_OFFSET_LIMIT, Some(0)),
+    ];
+    for &(negative, h, m, s, limit, want) in rows {
+        let got = checked_offset(negative, h, m, s, limit).map(Offset::seconds);
+        assert_eq!(got, want, "{negative} {h}:{m}:{s} within {limit}");
+    }
+}
+
+/// A zone name closing an RFC 2822 stamp reads through the abbreviation table.
+#[test]
+fn rfc2822_reads_a_zone_name_through_the_abbreviation_table() {
+    const DEC9: &str = "Wed, 09 Dec 2026 12:00:00";
+    let rows: &[(&str, Option<(&str, i32)>)] = &[
+        (" CET", Some(("11:00:00Z", 3600))),
+        (" cet", Some(("11:00:00Z", 3600))),
+        (" AEDT", Some(("01:00:00Z", 39_600))),
+        (" WEST\r\n", Some(("11:00:00Z", 3600))),
+        (" SAST", Some(("10:00:00Z", 7200))),
+        (" WAT", Some(("11:00:00Z", 3600))),
+        (" PKT", Some(("07:00:00Z", 18_000))),
+        (" CET (Central European Time)", Some(("11:00:00Z", 3600))),
+        (" CET (a (nested) note)", Some(("11:00:00Z", 3600))),
+        // Names jiff reads itself keep their readings.
+        (" EST", Some(("17:00:00Z", -18_000))),
+        (" pdt", Some(("19:00:00Z", -25_200))),
+        (" GMT", Some(("12:00:00Z", 0))),
+        (" UT", Some(("12:00:00Z", 0))),
+        (" A", Some(("12:00:00Z", 0))),
+        (" +1100 (Sydney)", Some(("01:00:00Z", 39_600))),
+        (" +0000 (UTC)", Some(("12:00:00Z", 0))),
+        (" -0000", Some(("12:00:00Z", 0))),
+        // A name the table lacks is RFC 5322's "-0000", and an ambiguous one is refused.
+        (" QQQ", Some(("12:00:00Z", 0))),
+        (" QQQ\t", Some(("12:00:00Z", 0))),
+        (" CET\n", Some(("11:00:00Z", 3600))),
+        (" gmt", Some(("12:00:00Z", 0))),
+        (" UTC", Some(("12:00:00Z", 0))),
+        (" utc", Some(("12:00:00Z", 0))),
+        (" IST", None),
+        (" AST", None),
+        (" IST (India)", None),
+    ];
+    for &(zone, want) in rows {
+        let input = format!("{DEC9}{zone}");
+        let got = parse(
+            &TimeFormat::Rfc2822,
+            input.as_bytes(),
+            &TimeDefaults::default(),
+        );
+        match (got, want) {
+            (Ok(stamp), Some((clock, secs))) => {
+                assert_eq!(
+                    stamp.timestamp,
+                    utc(&format!("2026-12-09T{clock}")),
+                    "{input:?}"
+                );
+                assert_eq!(stamp.offset.map(Offset::seconds), Some(secs), "{input:?}");
+            }
+            (Err(TimeError::Syntax(e)), None) => {
+                assert!(e.to_string().contains("ambiguous"), "{input:?}: {e}");
+            }
+            (got, want) => panic!("{input:?}: {got:?}, wanted {want:?}"),
+        }
+    }
+    // The clock may leave out its seconds, and a name can move the day.
+    let got = parse(
+        &TimeFormat::Rfc2822,
+        b"Wed, 09 Dec 2026 12:00 NZDT",
+        &TimeDefaults::default(),
+    )
+    .unwrap();
+    assert_eq!(got.timestamp, utc("2026-12-08T23:00:00Z"));
+    // The text must be UTF-8, a comment's included.
+    let got = parse(
+        &TimeFormat::Rfc2822,
+        b"Wed, 09 Dec 2026 12:00:00 +0000 (\xff)",
+        &TimeDefaults::default(),
+    );
+    assert!(matches!(got, Err(TimeError::Shape(_))), "{got:?}");
+}
+
+/// A Java pattern's `z` reads each abbreviation the table has at its offset, and the short ids
+/// that name a zone ahead of the table.
+#[test]
+fn a_java_zone_abbreviation_reads_as_the_table_does() {
+    use zone::{ABBREVIATIONS, Meaning};
+
+    let pattern = java("yyyy-MM-dd HH:mm z");
+    for (name, meaning) in ABBREVIATIONS {
+        let input = format!("2026-07-15 12:00 {name}");
+        let got = parse(&pattern, input.as_bytes(), &TimeDefaults::default());
+        match meaning {
+            Meaning::Fixed(minutes) | Meaning::Us(minutes) if *name != "CST" => {
+                let offset = got.unwrap_or_else(|e| panic!("{input}: {e}")).offset;
+                assert_eq!(offset.map(Offset::seconds), Some(minutes * 60), "{input}");
+            }
+            // The short ids name Chicago and Kolkata, which need the database.
+            _ => assert_eq!(got.is_ok(), cfg!(feature = "time-tz"), "{input}: {got:?}"),
+        }
+    }
+    assert!(parse(&pattern, b"2026-07-15 12:00 cet", &TimeDefaults::default()).is_err());
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn a_java_short_id_that_names_a_zone_beats_the_table() {
+    let pattern = java("yyyy-MM-dd HH:mm z");
+    for (input, secs) in [
+        ("2026-01-15 12:00 CST", -21_600),
+        ("2026-07-15 12:00 CST", -18_000),
+        ("2026-07-15 12:00 IST", 19_800),
+    ] {
+        let got = parse(&pattern, input.as_bytes(), &TimeDefaults::default()).unwrap();
+        assert_eq!(got.offset.map(Offset::seconds), Some(secs), "{input}");
+    }
+}

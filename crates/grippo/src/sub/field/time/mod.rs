@@ -40,6 +40,7 @@ mod kernel;
 mod layout;
 mod render;
 mod strptime;
+mod zone;
 pub use cache::FormatCache;
 pub use chrono_format::ChronoFormat;
 #[doc(hidden)]
@@ -49,6 +50,7 @@ pub use iso::IsoProfile;
 pub use java::JavaPattern;
 pub use layout::{StrftimeFormat, StrptimeFormat};
 pub use render::{Fraction, RenderFormat, render, render_into};
+pub use zone::{ZoneError, ZoneNames};
 
 /// How a timestamp is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +75,10 @@ pub enum TimeFormat {
     /// may be negative and take no fraction. The offset, `+hhmm` or `-hhmm`,
     /// is the zone the writer was in, and moves no instant.
     MsJsonDate,
-    /// RFC 2822, as mail and HTTP headers write it.
+    /// RFC 2822, as mail and HTTP headers write it. A zone name is read through
+    /// [`ZoneNames::abbreviation`]: `CET` is +01:00 and an ambiguous name such as `IST`
+    /// is [`TimeError::Syntax`]. A name the table lacks reads as UTC, as RFC 5322
+    /// section 4.3 says of a zone whose meaning isn't known.
     Rfc2822,
     /// A strptime-style format in jiff's dialect, such as
     /// `%d/%b/%Y:%H:%M:%S %z`, from [`TimeFormat::strptime`], which
@@ -415,11 +420,36 @@ pub fn parse_any(
     Err(last)
 }
 
-/// RFC 2822 as jiff reads it, obsolete zone names and military letters included.
+/// RFC 2822, with a zone name jiff reads as UTC read through [`ZoneNames::abbreviation`]
+/// instead. RFC 5322 section 4.3 reads an alphabetic zone as -0000, which is UTC, unless
+/// something outside the text says what it means, and the table is that. A name it lacks
+/// stays UTC.
 fn rfc2822(input: &[u8]) -> Result<Stamp, TimeError> {
-    let s = std::str::from_utf8(input).map_err(|_| TimeError::Shape("an RFC 2822 timestamp"))?;
-    let zoned = jiff::fmt::rfc2822::parse(s).map_err(TimeError::read)?;
+    static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
+    // jiff reads bytes, so the check that the text is UTF-8 is this function's.
+    let parsed = PARSER.parse_zoned_datetime(input);
+    if !input.is_ascii() && std::str::from_utf8(input).is_err() {
+        return Err(TimeError::Shape("an RFC 2822 timestamp"));
+    }
+    let zoned = parsed.map_err(TimeError::read)?;
+    if zoned.offset() == Offset::UTC && zone::may_end_in_zone_name(input) {
+        return rfc2822_named(&zoned, input);
+    }
     Ok(Stamp::zoned(zoned.timestamp(), zoned.offset()))
+}
+
+/// `zoned`, which jiff read as UTC from the text `input`, in the zone `input` names, if it names one.
+#[inline(never)]
+fn rfc2822_named(zoned: &jiff::ZonedDateTime, input: &[u8]) -> Result<Stamp, TimeError> {
+    let s = std::str::from_utf8(input).map_err(|_| TimeError::Shape("an RFC 2822 timestamp"))?;
+    let Some(name) = zone::rfc2822_zone_name(s) else {
+        return Ok(Stamp::zoned(zoned.timestamp(), Offset::UTC));
+    };
+    match zone::default_names().abbreviation(name.as_bytes()) {
+        Ok(zone) => in_zone(zoned.datetime(), &zone),
+        Err(ZoneError::Unknown) => Ok(Stamp::zoned(zoned.timestamp(), Offset::UTC)),
+        Err(error) => Err(TimeError::Syntax(Box::new(error))),
+    }
 }
 
 /// `input` is the whole of what the grok field `name` matches.

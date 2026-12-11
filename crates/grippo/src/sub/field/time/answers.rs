@@ -190,6 +190,10 @@ const RFC2822_EDGES: &[&str] = &[
     "Thu, 09 Dec 2026 12:00:00 GMT",
     "Mon, 31 Nov 2026 12:00:00 GMT",
     "09 Dec 2026 12:00 +0000",
+    "Wed, 09 Dec 2026 12:00:00 SAST",
+    "Wed, 09 Dec 2026 12:00:00 WAT",
+    "Wed, 09 Dec 2026 12:00:00 PKT",
+    "Wed, 09 Dec 2026 12:00:00 AST",
 ];
 
 const EPOCH_EDGES: &[&str] = &[
