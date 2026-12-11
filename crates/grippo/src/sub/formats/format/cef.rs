@@ -18,7 +18,7 @@ use std::ops::Range;
 
 use memchr::memchr2;
 
-use crate::sub::core::path::key_part_flagged;
+use crate::sub::core::path::{KeyRun, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
@@ -322,8 +322,9 @@ impl Parser for Cef {
         }
         let (from, tail) = extension(input, &ends);
         let ext = &input[from..tail];
+        let keys = KeyRun::new(ext);
         for pair in Pairs::new(ext) {
-            let name = std::str::from_utf8(&ext[pair.key]).unwrap_or_default();
+            let name = keys.key(pair.key).unwrap_or_default();
             let name = key_part_flagged(name, pair.quoted);
             let value = &ext[pair.value];
             let value = if pair.escaped {
@@ -613,6 +614,17 @@ mod tests {
             assert_eq!(read(r.bytes), byte_walk(r.bytes), "{}:{}", r.file, r.line);
         });
         assert!(lines > 0);
+    }
+
+    /// A record whose extension isn't UTF-8, or holds a non-ASCII character in a
+    /// value or beside a key, still has the keys the byte walk finds.
+    #[test]
+    fn every_corpus_line_keeps_its_keys_when_its_utf8_is_broken() {
+        grippo_testkit::corpus::for_each_record("cef", |r| {
+            for line in grippo_testkit::corpus::utf8_variants(r.bytes) {
+                assert_eq!(read(&line), byte_walk(&line), "{}:{}", r.file, r.line);
+            }
+        });
     }
 
     proptest::proptest! {

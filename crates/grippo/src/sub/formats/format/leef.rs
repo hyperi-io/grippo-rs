@@ -487,6 +487,9 @@ mod tests {
                     continue;
                 };
                 assert_eq!(read(&line[at..]), by_search(&line[at..]));
+                for broken in corpus::utf8_variants(&line[at..]) {
+                    assert_eq!(read(&broken), by_search(&broken));
+                }
                 let mut out = Fields::new();
                 let got = Leef::new().parse(&line[at..], &mut out);
                 assert!(matches!(got, Ok(Parsed::Done)), "{got:?}");

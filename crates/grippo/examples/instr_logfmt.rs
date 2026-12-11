@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/examples/instr_logfmt.rs
-// Purpose:   The logfmt parser against a hand-written split and a regex, a line a call
+// Purpose:   The logfmt parser against a hand-written split and a regex, and the query and Prometheus parsers, a line a call
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -10,6 +10,7 @@
 //! its values:
 //!
 //! - `grippo`: `Kv::logfmt`, quotes undone.
+//! - `pairs`: the default `Kv`, which reads each pair where it sits.
 //! - `split`: the byte loop a developer writes: pairs on spaces, a key or
 //!   value in `"` or `'` ending at the same quote no backslash escapes, quotes
 //!   kept out, escapes left in.
@@ -18,11 +19,21 @@
 //! - `regex`: the regex crate's `captures_iter` over `key=value` pairs, bare
 //!   keys skipped and escapes left in.
 //!
+//! Two more arms read other lines through their parser, one a call, and sum
+//! the bytes of the values it writes:
+//!
+//! - `query`: `Query` on each query string in the WPT URL data and in the
+//!   corpus's access logs.
+//! - `prometheus`: `Prometheus` on each line of the corpus's Prometheus and
+//!   `OpenMetrics` files.
+//!
 //! Before any arm runs, `split-sink` is held to grippo's names and values on
-//! every line, and on five written for both quotes, quoted keys and tabs. Setup
+//! every line, and on five written for both quotes, quoted keys and tabs. The
+//! `pairs`, `query` and `prometheus` arms are held to the lines their parser
+//! read, refused and wrote at 6452a276. Setup
 //! prints the value bytes each arm reads. Run `instr_logfmt grippo 200000`
 //! under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_logfmt --features format-kv`.
+//! `scripts/bench_optimised.py --instructions instr_logfmt --features format-kv,format-query,format-prometheus`.
 
 #![allow(
     clippy::unwrap_used,
@@ -39,7 +50,9 @@ use std::process::ExitCode;
 
 use count::{Collect, Count};
 use grippo::format::kv::Kv;
-use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
+use grippo::format::prometheus::Prometheus;
+use grippo::format::query::Query;
+use grippo::parse::{FieldSink, FieldValue, Hint, Parsed, Parser};
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
 use regex::bytes::Regex;
@@ -48,6 +61,44 @@ fn lines() -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
     corpus::for_each_record("logfmt", |r| lines.push(r.bytes.to_vec()));
     lines
+}
+
+/// The query strings, `name=value` pairs after a `?`, of the WPT URL data and
+/// of the corpus's access logs.
+fn queries() -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    let wpt = corpus::file_bytes("wpt-url", "url/resources/urltestdata.json");
+    let cases: serde_json::Value = serde_json::from_slice(&wpt).unwrap();
+    for case in cases.as_array().unwrap() {
+        if let Some(query) = case
+            .get("search")
+            .and_then(|s| s.as_str())
+            .and_then(|s| s.strip_prefix('?'))
+            && query.contains('=')
+        {
+            all.push(query.as_bytes().to_vec());
+        }
+    }
+    corpus::for_each_record("access", |r| {
+        let Some(at) = r.bytes.iter().position(|&b| b == b'?') else {
+            return;
+        };
+        let rest = &r.bytes[at + 1..];
+        let end = rest.iter().position(|&b| b == b' ' || b == b'"');
+        let query = &rest[..end.unwrap_or(rest.len())];
+        if query.contains(&b'=') {
+            all.push(query.to_vec());
+        }
+    });
+    all
+}
+
+fn prometheus_lines() -> Vec<Vec<u8>> {
+    let mut all = Vec::new();
+    corpus::for_each_record("prometheus", |r| {
+        all.extend(corpus::lines(r.bytes).map(|(_, line)| line.to_vec()));
+    });
+    all
 }
 
 /// A key or value as written, and whether it was quoted.
@@ -156,7 +207,25 @@ fn by_regex(re: &Regex, line: &[u8]) -> u64 {
         .sum()
 }
 
+/// What `parser` writes from a line, counted: a line it refuses counts what it wrote first.
+fn counted(parser: impl Parser + 'static) -> Box<dyn Fn(&[u8]) -> u64> {
+    Box::new(move |line| {
+        let mut out = Count::default();
+        let _ = parser.parse(line, &mut out);
+        out.0
+    })
+}
+
 fn arm(name: &'static str, read: impl Fn() -> Box<dyn Fn(&[u8]) -> u64> + 'static) -> Arm {
+    arm_on(name, lines, read)
+}
+
+/// An arm reading the lines `lines` gives, one an iteration.
+fn arm_on(
+    name: &'static str,
+    lines: fn() -> Vec<Vec<u8>>,
+    read: impl Fn() -> Box<dyn Fn(&[u8]) -> u64> + 'static,
+) -> Arm {
     Arm::new(name, move || {
         let (lines, read) = (lines(), read());
         let total: u64 = lines.iter().map(|line| read(line)).sum();
@@ -188,8 +257,44 @@ fn same_fields() {
     }
 }
 
+/// Lines `parser` reads, lines that aren't its input, lines it refuses, and the
+/// value bytes it writes.
+fn tally(parser: &impl Parser, lines: &[Vec<u8>]) -> [u64; 4] {
+    let mut seen = [0; 4];
+    for line in lines {
+        let mut out = Count::default();
+        match parser.parse(line, &mut out) {
+            Ok(Parsed::NoMatch) => seen[1] += 1,
+            Ok(_) => seen[0] += 1,
+            Err(_) => seen[2] += 1,
+        }
+        seen[3] += out.0;
+    }
+    seen
+}
+
+/// [`tally`] of the `pairs`, `query` and `prometheus` arms as the parsers at
+/// 6452a276 gave it on the same lines.
+const OUTCOMES: [[u64; 4]; 3] = [
+    [25, 0, 0, 3_001],
+    [3_922, 0, 0, 167_377],
+    [2_613, 218, 59, 133_240],
+];
+
+/// Holds the arms that count a refused line's partial fields to [`OUTCOMES`], so
+/// a parse that stops early can't read as fewer instructions.
+fn same_outcomes() {
+    let seen = [
+        tally(&Kv::default(), &lines()),
+        tally(&Query::new(), &queries()),
+        tally(&Prometheus::new(), &prometheus_lines()),
+    ];
+    assert_eq!(seen, OUTCOMES, "pairs, query and prometheus moved");
+}
+
 fn main() -> ExitCode {
     same_fields();
+    same_outcomes();
     let arms = vec![
         arm("grippo", || {
             let kv = Kv::logfmt();
@@ -199,6 +304,7 @@ fn main() -> ExitCode {
                 out.0
             })
         }),
+        arm("pairs", || counted(Kv::default())),
         arm("split", || Box::new(split)),
         arm("split-sink", || {
             Box::new(|line| {
@@ -211,6 +317,12 @@ fn main() -> ExitCode {
             let re = Regex::new(r#"([^\s=]+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))"#).unwrap();
             Box::new(move |line| by_regex(&re, line))
         }),
+        arm_on("query", queries, || counted(Query::new())),
+        arm_on(
+            "prometheus",
+            prometheus_lines,
+            || counted(Prometheus::new()),
+        ),
     ];
     instr::run("instr_logfmt", &arms)
 }
