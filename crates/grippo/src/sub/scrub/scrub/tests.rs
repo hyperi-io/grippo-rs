@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use super::rule::{entropy, from_re2};
 use super::*;
+use crate::sub::scrub::record::KeyVisit;
 
 /// Each field's name, bytes and hint, in write order.
 #[cfg(feature = "parse")]
@@ -1083,6 +1084,83 @@ fn a_key_memo_answers_only_for_the_key_it_read() {
             let key = format!("key_{n}");
             let got = memo.answer(3, key.as_bytes(), KeyMemo::RULED_OUT, || even(n));
             assert_eq!(got, even(n), "{key}, round {round}");
+        }
+    }
+}
+
+/// Placing a path, or entering it a key at a time, reads each of its names
+/// as `reads_name` reads the whole path to it, whatever the last path shared
+/// and whichever policy placed it.
+#[test]
+fn scope_levels_read_each_name_as_its_whole_path_does() {
+    let many: Vec<String> = (0..70).map(|i| format!("w{i}.k{i}")).collect();
+    let many_below: Vec<String> = many.iter().map(|p| format!("{p}.*")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let many_below: Vec<&str> = many_below.iter().map(String::as_str).collect();
+    let policies: [(&[&str], &[&str]); 6] = [
+        (&[], &["a.b", "a.c.*"]),
+        (&["a.b"], &[]),
+        (&["a.*", "x.y.z"], &["a.b.c", "a.d.*"]),
+        (&["caf\u{e9}.k"], &["caf\u{e9}.k.z"]),
+        (&many, &many_below[..66]),
+        (&many_below, &many),
+    ];
+    let scrubbers: Vec<Scrubber> = policies
+        .iter()
+        .map(|(only, except)| {
+            let b = ScrubRules::builder()
+                .build(&RuleConfig::default())
+                .unwrap()
+                .policy();
+            let b = if only.is_empty() {
+                b
+            } else {
+                b.only_fields(*only)
+            };
+            b.except_fields(*except).build().unwrap()
+        })
+        .collect();
+    let deep = |n: usize| (0..n).map(|i| ["a", "b", "c", "d"][i % 4]).collect();
+    let paths: Vec<Vec<&str>> = vec![
+        vec![],
+        vec!["a"],
+        vec!["a", "b"],
+        vec!["a", "b", "c"],
+        vec!["a", "b", "c", "d"],
+        vec!["a", "c"],
+        vec!["a", "c", "x"],
+        vec!["a", "d", "e"],
+        vec!["x", "y", "z", "q"],
+        vec!["x", "y"],
+        vec!["cafe\u{301}", "k"],
+        vec!["caf\u{e9}", "k", "z"],
+        vec!["w65", "k65"],
+        vec!["w65", "k64", "q"],
+        vec!["w3", "k3", "q", "r"],
+        deep(17),
+        deep(40),
+        deep(2),
+        vec![],
+    ];
+    let (mut levels, mut stopped) = (ScopeLevels::default(), ScopeLevels::default());
+    for round in 0..2 {
+        for (p, s) in scrubbers.iter().enumerate() {
+            for path in &paths {
+                let at = |visit: KeyVisit<'_>| path.iter().try_for_each(|key| visit(key));
+                assert_eq!(s.place(&at, &mut levels, false), path.len(), "{path:?}");
+                let len = s.place(&at, &mut stopped, true);
+                let read = len == 0 || stopped.reads(len - 1);
+                let want = path.is_empty() || s.reads_name(path);
+                assert_eq!(read, want, "stopped, policy {p}, round {round}, {path:?}");
+                let mut entered = ScopeLevels::default();
+                s.own_levels(&mut entered);
+                for (i, key) in path.iter().enumerate() {
+                    let want = s.reads_name(&path[..=i]);
+                    let at = format!("policy {p}, round {round}, {path:?} to {i}");
+                    assert_eq!(levels.reads(i), want, "{at}");
+                    assert_eq!(s.enter(&mut entered, key), want, "entered, {at}");
+                }
+            }
         }
     }
 }
@@ -8533,10 +8611,11 @@ mod names {
             format!(r#"<r><msg>{msg}</msg><headers {tok}="1"><{tok}>1</{tok}></headers></r>"#);
         let rules = ScrubRules::gitleaks().unwrap();
         // Scope, exceptions, and whether they read the token's names.
-        let cases: [(&[&str], &[&str], bool); 3] = [
+        let cases: [(&[&str], &[&str], bool); 4] = [
             (&["r.msg"], &[], false),
             (&[], &excepted, false),
             (&["r.headers"], &[], true),
+            (&["r.headers.*"], &[], true),
         ];
         for (only, except, read) in cases {
             let name = format!("only {only:?} except {except:?}");

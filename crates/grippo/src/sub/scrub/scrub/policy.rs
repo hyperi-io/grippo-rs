@@ -163,6 +163,7 @@ impl Spec {
             pair_keyed,
             tokens_plain,
             skipped,
+            policy: super::rules::next_id(),
         })
     }
 }
