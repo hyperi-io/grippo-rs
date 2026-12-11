@@ -25,7 +25,6 @@ use super::{
     ZoneFrom, ZoneNames, first_reading, parse, read_value, rfc2822_with,
 };
 use crate::sub::core::Value;
-use crate::sub::tzdb::RecentZones;
 
 /// The zone a stamp takes where its text and no scope names one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -259,8 +258,7 @@ impl TimeReader {
         })
     }
 
-    /// `input` read under `record`. A record zone resolves each time, and a
-    /// [`BatchReader`] keeps the recent ones.
+    /// `input` read under `record`.
     ///
     /// # Errors
     ///
@@ -269,7 +267,7 @@ impl TimeReader {
     /// else the last format's error, and [`TimeError::Shape`] for no formats. A record zone
     /// that names none is [`TimeError::Zone`] where the text names no zone itself.
     pub fn read(&self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        self.inner.read(&self.inner.base, None, input, record)
+        self.inner.read(&self.inner.base, input, record)
     }
 
     /// [`TimeReader::read`] of a [`Value`], which reads as the text it prints.
@@ -282,7 +280,7 @@ impl TimeReader {
         value: &Value<'_>,
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
-        self.inner.read_value(&self.inner.base, None, value, record)
+        self.inner.read_value(&self.inner.base, value, record)
     }
 
     /// A reader for one batch on one worker, which ends with the batch.
@@ -305,18 +303,15 @@ impl TimeReader {
                 from,
                 date: batch.date,
             },
-            zones: RecentZones::new(),
         }
     }
 }
 
-/// A [`TimeReader`] for one batch: its zone, time, year and date, and the record zones the
-/// last records named.
+/// A [`TimeReader`] for one batch: its zone, time, year and date.
 #[derive(Debug)]
 pub struct BatchReader<'r> {
     reader: &'r TimeReader,
     chain: Chain,
-    zones: RecentZones,
 }
 
 impl BatchReader<'_> {
@@ -325,10 +320,8 @@ impl BatchReader<'_> {
     /// # Errors
     ///
     /// As [`TimeReader::read`].
-    pub fn read(&mut self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        self.reader
-            .inner
-            .read(&self.chain, Some(&mut self.zones), input, record)
+    pub fn read(&self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        self.reader.inner.read(&self.chain, input, record)
     }
 
     /// [`TimeReader::read_value`] in this batch.
@@ -337,13 +330,11 @@ impl BatchReader<'_> {
     ///
     /// As [`TimeReader::read`].
     pub fn read_value(
-        &mut self,
+        &self,
         value: &Value<'_>,
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
-        self.reader
-            .inner
-            .read_value(&self.chain, Some(&mut self.zones), value, record)
+        self.reader.inner.read_value(&self.chain, value, record)
     }
 }
 
@@ -351,11 +342,10 @@ impl Inner {
     fn read(
         &self,
         chain: &Chain,
-        zones: Option<&mut RecentZones>,
         input: &[u8],
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
-        self.run(chain, zones, record, |format, defaults| {
+        self.run(chain, record, |format, defaults| {
             self.parse_one(format, input, defaults)
         })
     }
@@ -363,11 +353,10 @@ impl Inner {
     fn read_value(
         &self,
         chain: &Chain,
-        zones: Option<&mut RecentZones>,
         value: &Value<'_>,
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
-        self.run(chain, zones, record, |format, defaults| {
+        self.run(chain, record, |format, defaults| {
             read_value(format, value, defaults, |text| {
                 self.parse_one(format, text, defaults)
             })
@@ -391,7 +380,6 @@ impl Inner {
     fn run(
         &self,
         chain: &Chain,
-        zones: Option<&mut RecentZones>,
         record: &RecordContext<'_>,
         mut read: impl FnMut(&TimeFormat, &TimeDefaults) -> Result<Stamp, TimeError>,
     ) -> Result<Stamp, TimeError> {
@@ -399,7 +387,7 @@ impl Inner {
             rule: self.options.dst,
             date: record.date.or(chain.date),
         });
-        let (zone, bad) = record_zone_of(zones, record, &self.options.names);
+        let (zone, bad) = record_zone_of(record, &self.options.names);
         let from = if zone.is_some() {
             ZoneFrom::Record
         } else {
@@ -432,34 +420,16 @@ impl Inner {
 /// that zone: it has no gap or fold, so only what the stamp's text says can fail the read, and
 /// the error is reported where the text names no zone.
 fn record_zone_of(
-    zones: Option<&mut RecentZones>,
     record: &RecordContext<'_>,
     names: &ZoneNames,
 ) -> (Option<TimeZone>, Option<ZoneError>) {
     let Some(text) = record.zone.filter(|text| !text.is_empty()) else {
         return (None, None);
     };
-    match record_zone(zones, text, names) {
+    match names.zone(text) {
         Ok(zone) => (Some(zone), None),
         Err(error) => (Some(TimeZone::UTC), Some(error)),
     }
-}
-
-/// `text` read as a record's zone, kept in `zones` where there are some.
-fn record_zone(
-    zones: Option<&mut RecentZones>,
-    text: &[u8],
-    names: &ZoneNames,
-) -> Result<TimeZone, ZoneError> {
-    let Some(zones) = zones else {
-        return names.zone(text);
-    };
-    if let Some(zone) = zones.find(text) {
-        return Ok(zone);
-    }
-    let zone = names.zone(text)?;
-    zones.keep(text, &zone);
-    Ok(zone)
 }
 
 fn system_zone() -> Result<TimeZone, ZoneError> {

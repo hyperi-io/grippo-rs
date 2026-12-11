@@ -47,7 +47,7 @@ both-paths = ["parse"]
 glob = ["strmatch", "dep:globset"]
 # The grok field scanners and their checks, with no parser.
 field = ["dep:regex-syntax"]
-time = ["field", "dep:jiff", "dep:jiff-core"]
+time = ["field", "dep:jiff", "dep:jiff-core", "dep:ahash"]
 # grippo reads a zone name from jiff's bundled tz database, never the host's, so every host
 # agrees. jiff's own global lookup keeps the host's zoneinfo ahead of the bundle, which a
 # TimeZone::get on every record needs: the bundle's cache costs about four times as much.

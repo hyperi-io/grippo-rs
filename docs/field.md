@@ -158,7 +158,7 @@ Three more fields say how the zone placed it:
 `time::TimeReader::new(formats, options)` holds a list of formats and a `ReadOptions` once, and is `Send + Sync`. A stamp whose text names no zone takes the record's, else the batch's, else the reader's `ReadOptions::zone`, else `ZoneFallback`: `Utc`, or `System` for the host's zone, read once by `new`. Epoch counts, TAI64N labels and FILETIMEs are UTC and skip the chain.
 
 - `read(bytes, &record)` and `read_value(&value, &record)` read one record. `RecordContext::zone` is the text of a zone field, read through `ReadOptions::names` and only where the stamp's text names none. Empty is unset. Text that names no zone is `TimeError::Zone`, and never a step down the chain.
-- `batch(&BatchContext)` gives a `BatchReader` for one batch on one worker, which keeps the last 16 record zones. `BatchContext` and `RecordContext` carry a `year` and a `date`. A time of day with no date takes the record's date, then the batch's. With neither, a Java pattern reads 1 January and strptime fails.
+- `batch(&BatchContext)` gives a `BatchReader` for one batch on one worker. `BatchContext` and `RecordContext` carry a `year` and a `date`. A time of day with no date takes the record's date, then the batch's. With neither, a Java pattern reads 1 January and strptime fails.
 - `ReadOptions::dst` is the `DstRule` for a local time in a gap or fold. `now` and `year_rule` give a year-less stamp its year in the zone that places it, and a batch's `now` wins.
 - A `ReadOptions::names` alias settles an ambiguous name such as `IST` for a record zone and an `Rfc2822` stamp.
 

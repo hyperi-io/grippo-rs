@@ -131,7 +131,7 @@ fn a_stamp_takes_the_first_zone_of_the_chain_that_names_one() {
         }
         let input = format!("2026-12-09T12:00:00{text}");
         let reader = make([iso()], options);
-        let mut batch_reader = reader.batch(&context);
+        let batch_reader = reader.batch(&context);
         let mut got = vec![
             batch_reader.read(input.as_bytes(), &rec),
             batch_reader.read(input.as_bytes(), &rec),
@@ -161,8 +161,8 @@ fn a_batch_ends_with_its_batch_and_a_count_skips_the_chain() {
     );
     let tokyo = BatchContext::default().with_zone(zone("Asia/Tokyo"));
     let local = b"2026-12-09T12:00:00";
-    let mut first = reader.batch(&tokyo);
-    let mut second = reader.batch(&BatchContext::default());
+    let first = reader.batch(&tokyo);
+    let second = reader.batch(&BatchContext::default());
     assert_eq!(
         first.read(local, &NONE).unwrap().timestamp,
         utc("2026-12-09T03:00:00Z")
@@ -258,12 +258,12 @@ fn a_stamp_with_no_year_takes_it_from_the_chain() {
     );
     let year_of = |stamp: Stamp| TimeZone::UTC.to_datetime(stamp.timestamp).year();
     let new_year_eve = utc("2026-12-31T18:00:00Z");
-    let mut a = reader.batch(&BatchContext::default().with_now(utc("2026-06-01T00:00:00Z")));
-    let mut b = reader.batch(&BatchContext::default().with_now(utc("2027-06-01T00:00:00Z")));
+    let a = reader.batch(&BatchContext::default().with_now(utc("2026-06-01T00:00:00Z")));
+    let b = reader.batch(&BatchContext::default().with_now(utc("2027-06-01T00:00:00Z")));
     assert_eq!(year_of(a.read(b"Jan 01 00:30:00", &NONE).unwrap()), 2026);
     assert_eq!(year_of(b.read(b"Jan 01 00:30:00", &NONE).unwrap()), 2027);
     // A year the batch or the record gives wins over `now`.
-    let mut year = reader.batch(
+    let year = reader.batch(
         &BatchContext::default()
             .with_year(2020)
             .with_now(new_year_eve),
@@ -275,7 +275,7 @@ fn a_stamp_with_no_year_takes_it_from_the_chain() {
         2021
     );
     // At 18:00 UTC on 31 December it is already 2027 at +11:00, where the text was written.
-    let mut eve = reader.batch(&BatchContext::default().with_now(new_year_eve));
+    let eve = reader.batch(&BatchContext::default().with_now(new_year_eve));
     let stamp = eve.read(b"Jan 01 00:30:00 +1100", &NONE).unwrap();
     assert_eq!(stamp.timestamp, utc("2026-12-31T13:30:00Z"));
 }

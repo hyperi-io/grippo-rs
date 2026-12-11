@@ -18,6 +18,8 @@ use std::sync::{Arc, LazyLock};
 use jiff::tz::{Offset, TimeZone, TimeZoneDatabase};
 use thiserror::Error;
 
+use crate::sub::tzdb;
+
 /// Zone text past this many bytes is [`ZoneError::Unknown`] before any lookup.
 const MAX_ZONE_TEXT: usize = 64;
 
@@ -173,13 +175,16 @@ pub enum ZoneError {
 /// needs the `time-tz` feature: with only `time` it is empty and ids don't resolve.
 #[derive(Debug, Clone)]
 pub struct ZoneNames {
-    database: TimeZoneDatabase,
+    /// The host's own database for [`ZoneNames::with_database`], else the bundle's shared table.
+    database: Option<TimeZoneDatabase>,
     /// Upper-case names, sorted.
     aliases: Arc<[(Box<str>, TimeZone)]>,
 }
 
-static DEFAULT: LazyLock<ZoneNames> =
-    LazyLock::new(|| ZoneNames::with_database(crate::sub::tzdb::database().clone()));
+static DEFAULT: LazyLock<ZoneNames> = LazyLock::new(|| ZoneNames {
+    database: None,
+    aliases: Arc::from([]),
+});
 
 /// The names [`ZoneNames::new`] gives, built once.
 pub(super) fn default_names() -> &'static ZoneNames {
@@ -203,7 +208,7 @@ impl ZoneNames {
     #[must_use]
     pub fn with_database(database: TimeZoneDatabase) -> Self {
         Self {
-            database,
+            database: Some(database),
             aliases: Arc::from([]),
         }
     }
@@ -280,8 +285,14 @@ impl ZoneNames {
 
     /// The database's zone or link spelled exactly `name`, as Java reads ids.
     fn database_zone(&self, name: &str) -> Option<TimeZone> {
-        let zone = self.database.get(name).ok()?;
-        (zone.iana_name() == Some(name) && !zone.is_unknown()).then_some(zone)
+        let zone = match &self.database {
+            None => tzdb::exact(name)?,
+            Some(database) => database
+                .get(name)
+                .ok()
+                .filter(|zone| zone.iana_name() == Some(name))?,
+        };
+        (!zone.is_unknown()).then_some(zone)
     }
 }
 

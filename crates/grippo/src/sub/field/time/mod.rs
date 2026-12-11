@@ -452,7 +452,7 @@ pub fn parse(
             } else {
                 // An unknown zone name outranks a bad date, as jiff ranks them.
                 if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
-                    let tz = tzdb::recent_zone(name, Spelling::AnyCase)
+                    let tz = tzdb::named_zone(name, Spelling::AnyCase)
                         .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
                     return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
                 }
@@ -864,8 +864,8 @@ fn place_with(
 /// stays small enough to inline.
 #[inline(never)]
 fn in_named(dt: DateTime, name: &str, rule: Option<DstRule>) -> Result<Stamp, TimeError> {
-    let tz = tzdb::recent_zone(name, Spelling::Exact)
-        .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
+    let tz =
+        tzdb::named_zone(name, Spelling::Exact).map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
     in_zone_with(dt, &tz, rule.unwrap_or_else(DstRule::scoped))
 }
 
@@ -1035,7 +1035,7 @@ fn today(
     Ok(match zone {
         None => d.zone.to_datetime(now).date(),
         Some(ZoneRead::Fixed(offset)) => offset.to_datetime(now).date(),
-        Some(ZoneRead::Named(name)) => tzdb::recent_zone(name, Spelling::AnyCase)
+        Some(ZoneRead::Named(name)) => tzdb::named_zone(name, Spelling::AnyCase)
             .map_err(TimeError::read)?
             .to_datetime(now)
             .date(),
