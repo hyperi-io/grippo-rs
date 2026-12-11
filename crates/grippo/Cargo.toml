@@ -307,7 +307,9 @@ required-features = ["framing", "format-ndjson"]
 
 [[example]]
 name = "instr_detect"
-required-features = ["format-syslog"]
+required-features = [
+    "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf", "format-xml",
+]
 
 [[example]]
 name = "instr_lines"
