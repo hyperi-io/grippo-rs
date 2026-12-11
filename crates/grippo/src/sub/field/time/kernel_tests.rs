@@ -572,6 +572,44 @@ fn a_fixed_clock_stamp_is_read_as_the_general_reader_reads_each_byte() {
     }
 }
 
+/// Each byte of an ISO tail at every value, over fractions of 0, 1, 7, 8, 9 and 12 digits and the
+/// zones the tail reader takes, is read as the general reader reads it.
+#[test]
+fn an_iso_tail_is_read_as_the_general_reader_reads_each_byte() {
+    let defaults = [defaults().remove(0), defaults().remove(1)];
+    let samples = [
+        "2026-12-09T12:34:56.123456789+10:30",
+        "2026-12-09T12:34:56,5-0530",
+        "2026-12-09T12:34:56.1Z",
+        "2026-12-09 12:34:56.12345678z",
+        "2026-12-09T12:34:56.1234567+11",
+        "2026-12-09T12:34:56Z",
+        "2026-12-09T12:34:56.123456789012-23:59",
+        "2026-12-09T12:34:56.",
+    ];
+    for profile in [
+        IsoProfile::GROK,
+        IsoProfile::JAVA_STRICT,
+        IsoProfile::STRICT,
+    ] {
+        let format = TimeFormat::Iso(profile);
+        for sample in samples {
+            for (at, d) in (0..sample.len()).flat_map(|at| defaults.iter().map(move |d| (at, d))) {
+                for b in 0..=u8::MAX {
+                    let text = with(sample.as_bytes(), at, b);
+                    let general = probe::without_kernels(|| parse(&format, &text, d));
+                    let kernel = parse(&format, &text, d);
+                    assert!(
+                        agree(&format, &general, &kernel),
+                        "{profile:?} on {:?}: general {general:?}, kernel {kernel:?}",
+                        String::from_utf8_lossy(&text)
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A clock of `hour`, `minute` and `second` in each layout the field scanners check, over a
 /// date the layout reads.
 type Clocked = fn(i64, i64, i64) -> String;

@@ -470,6 +470,12 @@ fn head19(b: &[u8; 19], date: u8, split: u8) -> Option<Wall> {
     })
 }
 
+/// The byte of `word` that starts at bit `at`.
+#[inline(always)]
+fn byte(word: u64, at: u32) -> i64 {
+    i64::try_from((word >> at) & 0xFF).unwrap_or_default()
+}
+
 /// The year, month, day, hour and minute of `YYYY?MM?DD_HH:MM`, with `date` at the two `?` and a
 /// colon after the hour, and the byte at 10 (`_`) left unread. Each half is one word: XOR with the
 /// layout turns a digit into 0 to 9 and a literal into 0, one add and an OR find a byte that is
@@ -493,7 +499,6 @@ fn head16(b: &[u8; 16], date: u8) -> Option<(i64, i64, i64, i64, i64)> {
         lo.wrapping_mul(PAIR),
         (hi & 0xFFFF_FFFF_FF00_FFFF).wrapping_mul(PAIR),
     );
-    let byte = |word: u64, at: u32| i64::try_from((word >> at) & 0xFF).unwrap_or_default();
     Some((
         byte(lo, 8) * 100 + byte(lo, 24),
         byte(lo, 48),
@@ -579,6 +584,24 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
         nanos: 0,
     };
     conclude(w, Zone::Default(d))
+}
+
+/// A `+hh:mm` or `-hh:mm` offset up to 23:59 that ends `h`, read as the last word of it: after the
+/// sign byte, four digit lanes and a colon lane, laid out as `head16` lays out a head.
+#[inline(always)]
+pub(super) fn offset_colon(sign: u8, h: &[u8]) -> Option<Offset> {
+    let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3A30_3000_0000;
+    let bad = (word.wrapping_add(0x0606_0006_0600_0000) | word) & 0xF0F0_FFF0_F000_0000;
+    if bad != 0 {
+        return None;
+    }
+    let pairs = (word & 0xFFFF_FFFF_FF00_0000).wrapping_mul((10 << 8) | 1);
+    let (hh, mm) = (byte(pairs, 32), byte(pairs, 56));
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    let secs = i32::try_from((hh * 60 + mm) * 60).ok()?;
+    Offset::from_seconds(if sign == b'-' { -secs } else { secs }).ok()
 }
 
 /// A `+hhmm` or `-hhmm` offset up to 23:59.

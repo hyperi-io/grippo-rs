@@ -199,14 +199,15 @@ fn tail(h: &[u8], p: IsoProfile) -> Option<(i64, i32, Option<Offset>)> {
     };
     let second = kernel::two(*s0, *s1).filter(|&s| s < 60)?;
     let (nanos, rest) = match rest {
-        [b'.', digits @ ..] => fraction(digits)?,
-        [b',', digits @ ..] if p.any_fraction_mark => fraction(digits)?,
+        [b'.', ..] => fraction(h)?,
+        [b',', ..] if p.any_fraction_mark => fraction(h)?,
         _ => (0, rest),
     };
     let zone = match rest {
         [] => None,
         [b'Z'] => Some(Offset::UTC),
         [b'z'] if p.lower_z => Some(Offset::UTC),
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => Some(kernel::offset_colon(*sign, h)?),
         [sign @ (b'+' | b'-'), h0, h1, minutes @ ..] => {
             let minutes = match minutes {
                 [] => *b"00",
@@ -220,12 +221,53 @@ fn tail(h: &[u8], p: IsoProfile) -> Option<(i64, i32, Option<Offset>)> {
     Some((second, nanos, zone))
 }
 
-/// The nanoseconds of the digits at the head of `digits` and the text after them, or none with no
-/// digit.
+/// The nanoseconds of the digits that follow the mark at 19, a fraction's first nine, and the text
+/// after them, or none with no digit.
+///
+/// The first eight digits are one word read at 20, or the last eight bytes of `h` shifted down
+/// where fewer remain. The first lane that isn't a digit ends them, and the shift fills with
+/// zeros, which aren't digits.
 #[inline]
-fn fraction(digits: &[u8]) -> Option<(i32, &[u8])> {
-    let n = digits.iter().take_while(|b| b.is_ascii_digit()).count();
-    (n > 0).then(|| (nanos(&digits[..n]), &digits[n..]))
+fn fraction(h: &[u8]) -> Option<(i32, &[u8])> {
+    const START: usize = 20;
+    if h.len() <= START {
+        return None;
+    }
+    let from = START.min(h.len() - 8);
+    let word = u64::from_le_bytes(*h[from..].first_chunk::<8>()?) >> (8 * (START - from));
+    let lanes = word ^ 0x3030_3030_3030_3030;
+    let not_digit = (lanes.wrapping_add(0x0606_0606_0606_0606) | lanes) & 0xF0F0_F0F0_F0F0_F0F0;
+    let n = not_digit.trailing_zeros() / 8;
+    if n == 0 {
+        return None;
+    }
+    // Lanes past the digits are cleared, so a short fraction reads as one padded with zeros.
+    let kept = lanes & (u64::MAX >> (64 - 8 * n));
+    let value = eight_digits(kept) * 10;
+    let n = usize::try_from(n).ok()?;
+    if n < 8 {
+        return Some((value, &h[START + n..]));
+    }
+    // A ninth digit counts and the digits after it are dropped.
+    let more = &h[START + 8..];
+    let extra = more.iter().take_while(|b| b.is_ascii_digit()).count();
+    let ninth = more
+        .first()
+        .filter(|_| extra > 0)
+        .map_or(0, |&b| i32::from(b - b'0'));
+    Some((value + ninth, &more[extra..]))
+}
+
+/// Eight digit values, one to a byte with the first in the lowest, as the number they spell.
+#[allow(
+    clippy::inline_always,
+    reason = "a few instructions at its one caller, which a call that stays costs more than"
+)]
+#[inline(always)]
+fn eight_digits(word: u64) -> i32 {
+    let pairs = (word.wrapping_mul((10 << 8) | 1) >> 8) & 0x00FF_00FF_00FF_00FF;
+    let quads = (pairs.wrapping_mul((100 << 16) | 1) >> 16) & 0x0000_FFFF_0000_FFFF;
+    i32::try_from(quads.wrapping_mul((10_000 << 32) | 1) >> 32).unwrap_or_default()
 }
 
 /// A date alone, where the profile reads one, else not a timestamp.
