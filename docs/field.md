@@ -120,7 +120,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 
 Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. The tests hold `STRICT` to a regex of its rules on every ISO-like text in the corpus.
 
-Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822`, `Strptime` and a Java zone id. A date or time that can't be, such as 30 February, is `TimeError::Range`.
+Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822`, `Strptime` and a Java zone id. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
 
 `time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. With none read, the error is the last format's.
 
