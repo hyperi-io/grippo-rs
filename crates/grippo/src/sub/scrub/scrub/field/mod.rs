@@ -1963,6 +1963,62 @@ fn next_flag(bytes: &[u8], from: usize) -> Option<usize> {
         })
 }
 
+/// The verdict on a flag's `name`: the credential rules' own, else theirs on
+/// the `pass` or `pw` it ends with, as on the argument path.
+fn flag_verdict(matcher: &CredentialMatcher, name: &str, spellings: &mut Spellings) -> NameMatch {
+    let found = matcher.name_match(name, "", spellings);
+    match super::pass_suffix(name) {
+        Some(end) if found == NameMatch::None => matcher.name_match(end, "", spellings),
+        _ => found,
+    }
+}
+
+/// The span of the string after a flag that is a whole `"`-quoted element of
+/// a JSON array, as `secret` is in `["mysql","--password","secret"]`: a `[`
+/// or `,` before the flag's string, and a `,` or `]` after the value's, with
+/// JSON white space between. `None` anywhere else, as in an object.
+fn listed_value(bytes: &[u8], name_start: usize, name_end: usize) -> Option<(usize, usize)> {
+    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let open = name_start
+        - bytes[..name_start]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'-')
+            .count();
+    let before = bytes[..open.checked_sub(1)?]
+        .iter()
+        .rev()
+        .find(|b| !space(b));
+    if bytes.get(open.checked_sub(1)?) != Some(&b'"')
+        || !matches!(before, Some(b'[' | b','))
+        || bytes.get(name_end) != Some(&b'"')
+    {
+        return None;
+    }
+    let mut at = name_end + 1;
+    at += bytes.get(at..)?.iter().take_while(|b| space(b)).count();
+    if bytes.get(at) != Some(&b',') {
+        return None;
+    }
+    at += 1;
+    at += bytes.get(at..)?.iter().take_while(|b| space(b)).count();
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    let start = at + 1;
+    let mut end = start;
+    loop {
+        match *bytes.get(end)? {
+            b'"' => break,
+            b'\\' => end += 2,
+            b'\n' | b'\r' => return None,
+            _ => end += 1,
+        }
+    }
+    let after = bytes[end + 1..].iter().find(|b| !space(b));
+    (end > start && matches!(after, Some(b',' | b']'))).then_some((start, end))
+}
+
 /// Whether the character ending at `at` is a blank past ASCII, as a no-break
 /// space is, which the value guard in [`mask_flags`] steps over too.
 fn wide_blank_before(bytes: &[u8], at: usize) -> bool {
@@ -2204,6 +2260,27 @@ fn mask_flags<'a>(
         from = name_start;
         let name_end = scan_until(text, name_start, |c| !is_key_char(c));
         let value_start = scan_until(text, name_end, |c| !is_blank(c));
+        // A flag that is a whole string of a list names the next string.
+        if value_start == name_end
+            && let Some((start, end)) = listed_value(bytes, name_start, name_end)
+            && flag_name_start(bytes, start).is_none()
+        {
+            if flag_verdict(matcher, &text[name_start..name_end], spellings) == NameMatch::None {
+                continue;
+            }
+            let cover = writes.cover(mask, text, start);
+            from = end;
+            if mask_end(text, start, mask, cover, |at| at) == Some(end) {
+                continue;
+            }
+            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            buf.push_str(&text[copied..start]);
+            let to = buf.len();
+            cover.write(buf, mask, &text[start..end]);
+            n.wrote(start..end, to..buf.len());
+            copied = end;
+            continue;
+        }
         if value_start == name_end
             || matches!(bytes.get(value_start), None | Some(b'\n' | b'\r'))
             || flag_name_start(bytes, value_start).is_some()
@@ -2220,7 +2297,7 @@ fn mask_flags<'a>(
             from = masked;
             continue;
         }
-        let found = matcher.name_match(&text[name_start..name_end], "", spellings);
+        let found = flag_verdict(matcher, &text[name_start..name_end], spellings);
         if found == NameMatch::None {
             continue;
         }

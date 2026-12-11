@@ -311,6 +311,13 @@ fn a_text_credential_hashes_as_its_field_does() {
         ("Authorization: Basic dXNlcjpwYXNz", flag(basic)),
         ("sent Bearer abcDEF123456 ok", pair(bearer)),
         ("sent Bearer abcDEF123456 ok", flag(bearer)),
+        (
+            r#"{"argv":["mysql","--password","hunter2"]}"#,
+            (
+                serde_json::json!({"args": ["--password", "hunter2"]}),
+                "/args/1",
+            ),
+        ),
     ] {
         assert!(s.scrub_value_with(&mut value, &mut scratch, &mut report));
         let token = value
