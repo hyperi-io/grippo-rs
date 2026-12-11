@@ -56,6 +56,28 @@ cel's errors map onto `EvalError` as the lowered path names the same failure. An
 
 Text cel's parser rejects is a `Malformed` `Refusal` with cel's messages as `why`, one a line, and its span the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices.
 
+## Parsing
+
+cel has two parsers: ANTLR, which `Env::parser()` returns, and a Pratt parser behind cel's `parser_pratt` feature. The fallback reads each line with the Pratt parser where it gives ANTLR's tree, and with ANTLR otherwise:
+
+- A lex error, `0X`, a raw bytes literal written `rb`, or a NUL byte goes to ANTLR, which refuses what the Pratt parser reads.
+- So does text whose nesting and operators add up past 32, where the two parsers' limits on deep text differ.
+- cel's Pratt parser expands only the standard macros and keeps no offsets. Text calling `optMap`, `optFlatMap`, `existsOne`, a `transform` macro or a three-argument `all`, `exists` or `exists_one`, a name in backticks, and `names()` go to ANTLR.
+- Any Pratt error falls back to ANTLR, so a refusal's message and span are ANTLR's.
+
+With `expr-cel-pratt` the Pratt parser has the environment's macros and offsets, so only the first two rules apply. It needs a cel with `Env::pratt_parser`: the workspace's `[patch.crates-io]` line, or the same line in yours.
+
+A test holds the routed tree to ANTLR's on every CEL conformance line, and the starts of the selections and calls `names()` reads.
+
+`instr_cel_parse` compiles the 2,609 lines once an iteration (build host, 11 Dec 2026):
+
+| Build | Instructions | Against ANTLR |
+| --- | --- | --- |
+| ANTLR only | 516,655,125 | |
+| default | 106,964,363 | -79.3% |
+| `expr-cel-pratt` | 87,885,239 | -83.0% |
+| `cel::Program::compile` | 493,361,304 | -4.5% |
+
 ## Cost
 
 A lowered filter is unchanged. With `expr-cel` on, the expr arms of the instruction workloads moved by +0.61% (W2 `conditions`), +0.18% (W2 `all`), -0.18% (W3 `has`) and +0.06% (W4 `filters`) against main, inside the 2% gate ([performance.md](performance.md#whole-workloads-in-instructions), build host, 4 Dec 2026).

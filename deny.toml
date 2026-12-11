@@ -38,4 +38,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # cel 0.16.1 with its chrono feature, the expr tests' reference, built apart from the cel it ships.
-allow-git = ["https://github.com/cel-rust/cel-rust"]
+# hyperi-io/cel-rust: cel 0.16.1 with the Pratt parser patch, the workspace [patch.crates-io] line.
+allow-git = ["https://github.com/cel-rust/cel-rust", "https://github.com/hyperi-io/cel-rust"]
