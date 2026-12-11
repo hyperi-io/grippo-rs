@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/examples/instr_grok_list.rs
-// Purpose:   An unanchored grok list against the regex crate tried pattern by pattern, on sshd lines
+// Purpose:   Grok against the regex crate: an unanchored list on sshd lines, and the stock RFC 5424 line
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -14,6 +14,13 @@
 //! - `regex`: each pattern's regex in list order until one matches, every line.
 //! - `grippo-miss`, `each-miss` and `regex-miss`: the same over the lines none
 //!   matches.
+//!
+//! And the stock `^%{SYSLOG5424LINE}$`, against its regex:
+//!
+//! - `rfc5424` and `regex-5424`: the own-syslog RFC 5424 lines, every one
+//!   with no structured data.
+//! - `rfc5424-sd` and `regex-5424-sd`: the corpus lines with structured data,
+//!   escapes in values among them.
 //!
 //! Run `instr_grok_list grippo 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_grok_list`.
@@ -140,6 +147,76 @@ fn regex(misses: bool) -> Iteration {
     })
 }
 
+const RFC5424: &str = "^%{SYSLOG5424LINE}$";
+
+/// The corpus RFC 5424 lines `^%{SYSLOG5424LINE}$` matches, those with
+/// structured data when `sd` is set, else the own-syslog ones.
+fn rfc5424_lines(sd: bool) -> &'static [Vec<u8>] {
+    let files: &[(&str, &str)] = if sd {
+        &[
+            ("jc", "tests/fixtures/generic/syslog-5424.out"),
+            (
+                "jc",
+                "tests/fixtures/generic/syslog-5424-escaped-backslash.out",
+            ),
+            ("jc", "tests/fixtures/generic/syslog-5424-long-sd.out"),
+        ]
+    } else {
+        &[
+            ("own-syslog", "5424/dovecot.log"),
+            ("own-syslog", "5424/named.log"),
+            ("own-syslog", "5424/postfix.log"),
+            ("own-syslog", "5424/sshd.log"),
+            ("own-syslog", "5424/system.log"),
+            ("own-syslog", "5424/vsftpd.log"),
+        ]
+    };
+    let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
+    let mut out = Vec::new();
+    for (id, path) in files {
+        let bytes = corpus::file_bytes(id, path);
+        for (_, line) in corpus::lines(&bytes) {
+            let hit = grok
+                .parse_indexed(line, &mut Count::default())
+                .unwrap()
+                .is_some();
+            let has_sd = line.windows(2).any(|w| w == b" [");
+            if hit && (!sd || has_sd) {
+                out.push(line.to_vec());
+            }
+        }
+    }
+    assert!(!out.is_empty(), "no RFC 5424 line to run");
+    Vec::leak(out)
+}
+
+fn rfc5424(sd: bool) -> Iteration {
+    let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
+    let lines = rfc5424_lines(sd);
+    Box::new(move |i| {
+        let mut out = Count::default();
+        let won = grok
+            .parse_indexed(&lines[i % lines.len()], &mut out)
+            .unwrap();
+        out.0 + won.map_or(0, |w| w as u64 + 1)
+    })
+}
+
+fn regex_5424(sd: bool) -> Iteration {
+    let expanded = expand(RFC5424, &Library::default(), Dialect::Rust).unwrap();
+    let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
+    let mut caps = regex.create_captures();
+    let lines = rfc5424_lines(sd);
+    Box::new(move |i| {
+        regex.search_captures(&Input::new(&lines[i % lines.len()]), &mut caps);
+        let bytes: usize = (1..caps.group_len())
+            .filter_map(|g| caps.get_group(g))
+            .map(|s| s.len())
+            .sum();
+        bytes as u64 + u64::from(caps.is_match())
+    })
+}
+
 fn main() -> ExitCode {
     let arms = [
         Arm::new("grippo", || grippo(false)),
@@ -148,6 +225,10 @@ fn main() -> ExitCode {
         Arm::new("grippo-miss", || grippo(true)),
         Arm::new("each-miss", || each(true)),
         Arm::new("regex-miss", || regex(true)),
+        Arm::new("rfc5424", || rfc5424(false)),
+        Arm::new("regex-5424", || regex_5424(false)),
+        Arm::new("rfc5424-sd", || rfc5424(true)),
+        Arm::new("regex-5424-sd", || regex_5424(true)),
     ];
     instr::run("instr_grok_list", &arms)
 }
