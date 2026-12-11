@@ -486,6 +486,51 @@ fn auto_offers_a_record_with_an_escaped_key_to_its_parser() {
     );
 }
 
+/// A candidate that takes nothing spends no parser call, so the next one still
+/// runs under `max_invocations`. An escaped letter in a value, a literal
+/// `event` key beside a foreign one, and a record all three dialects decline
+/// are read by `ndjson`, with one call a record or two, and at one level.
+#[test]
+fn a_candidate_that_takes_nothing_leaves_its_call_to_the_next() {
+    let padded = format!(
+        r#"{{"event":"x","@metadata":{{}},"version":"1.1","short_message":"x","pad":"{}"}}"#,
+        "x".repeat(20_000)
+    );
+    let cases = [
+        (r#"{"message":"\u0065"}"#, &["hec", "ndjson"][..], 1, 4),
+        (
+            r#"{"message":"\u0065"}"#,
+            &["hec", "beats", "ndjson"][..],
+            2,
+            4,
+        ),
+        (r#"{"event":"x","foo":1}"#, &["hec", "ndjson"][..], 1, 4),
+        (
+            padded.as_str(),
+            &["hec", "beats", "gelf", "ndjson"][..],
+            256,
+            1,
+        ),
+    ];
+    let mut stopped = Vec::new();
+    for (record, candidates, calls, depth) in cases {
+        let plan = config(json!({
+            "chain": "auto",
+            "candidates": candidates,
+            "max_invocations": calls,
+            "max_depth": depth,
+        }));
+        let (outcome, steps) = traced(&plan, record);
+        if outcome.status != ParseStatus::Parsed || steps != ["0 record ndjson Parsed"] {
+            let status = outcome.status;
+            stopped.push(format!(
+                "{record:.24} {candidates:?}, {calls} calls: {status:?}"
+            ));
+        }
+    }
+    assert!(stopped.is_empty(), "{stopped:#?}");
+}
+
 /// `auto` takes every line the OpenTelemetry Collector posted to HEC and every
 /// line Filebeat wrote as JSON, and none of the lines Filebeat's text codec
 /// wrote is read as beats or HEC.

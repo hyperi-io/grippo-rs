@@ -1462,7 +1462,10 @@ impl ParsePlan {
                     }
                     return Tried::Won(won);
                 }
-                Attempt::NoMatch => {}
+                // A detected candidate that takes nothing gives its call back, so
+                // a false offer doesn't cost the next candidate its turn. Its
+                // bytes stay charged, which keeps the work proportional to the record.
+                Attempt::NoMatch => cx.calls += usize::from(named.is_none()),
                 Attempt::Error(e) => {
                     first_error.get_or_insert(e);
                 }
