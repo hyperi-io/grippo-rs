@@ -95,8 +95,8 @@ A chain names what to parse, outermost first. Those parsers run and no others.
 | `syslog` | The syslog parser, then its message as whatever it is: a CEF or JSON message is parsed, any other stays a field |
 | `syslog > cef` | syslog, then its message as CEF. `->` reads the same |
 | `syslog > (cef, leef, kv)` | syslog, then the first of the three that takes the message |
-| `syslog > auto` | syslog, then the parser the message's content names. One level |
-| `auto` | Detect the record. What that parser hands on is left alone |
+| `syslog > auto` | syslog, then the parser the message's content names, then the body that one hands on |
+| `auto` | Detect the record, then the body that parser hands on, one level |
 | `auto*` | Detect the record, then every body and value below it |
 | `ndjson > field("event"):cef` | JSON, then the value it wrote as `event`, as CEF |
 | `ndjson > each:(cef, leef)` | JSON, then each value one of the two takes |
@@ -189,14 +189,14 @@ flowchart LR
 
 ## Detection
 
-- A chain whose last parser hands on a body, as `syslog` does its message, detects that body as if the chain ended `> auto`. Only a format that opens with a marker of its own takes a body this way (`CEF:`, `{`, `<`), and syslog only with a `<PRI>`, since a month opens plain text too. Text that opens with none costs one table lookup: on the corpus syslog lines with a plain message, 4,125.2 instructions a record with detection off and 4,211.9 on (+2.1%, `instr_detect`, 11 Dec 2026). A body nothing takes, or one a parser errors on, is left as written and its message field stays. `detect_bodies: false` turns it off, and `candidates` limits what it detects. A value is detected only where a hop says so: `each`, `field` or `auto*`.
+- A chain whose last parser hands on a body, as `syslog` does its message, detects that body as if the chain ended `> auto`. A last `auto` hop counts: the parser it picks, or its fallback, has its body detected the same way. Only a format that opens with a marker of its own takes a body this way (`CEF:`, `{`, `<`), and syslog only with a `<PRI>`, since a month opens plain text too. Text that opens with none costs one table lookup: on the corpus syslog lines with a plain message, 4,125.2 instructions a record with detection off and 4,211.9 on (+2.1%, `instr_detect`, 11 Dec 2026). A body nothing takes, or one a parser errors on, is left as written and its message field stays. `detect_bodies: false` turns it off, and `candidates` limits what it detects. A value is detected only where a hop says so: `each`, `field` or `auto*`.
 - `auto` tries the parsers whose signature fires: Specific before Generic, then priority, then registration order. One with no literal in its signature, such as `kv`, is never detected. Name it.
 - A line none takes costs a few hundred instructions, and a hit about as much over naming the format. Instructions a record over the corpus, `auto` over syslog, cef, leef, gelf, ndjson and xml (`instr_detect`, 11 Dec 2026):
 
   | Record | `auto` | Named chain | Detection |
   | --- | ---: | ---: | ---: |
   | A line none takes | 554 | | 554 |
-  | syslog | 4,561 | 4,296 | +265 (+6.2%) |
+  | syslog | 4,808 | 4,368 | +440 (+10.1%) |
   | CEF | 14,748 | 14,424 | +323 (+2.2%) |
   | LEEF | 10,484 | 10,194 | +289 (+2.8%) |
   | NDJSON | 40,217 | 38,777 | +1,440 (+3.7%) |
@@ -440,7 +440,7 @@ chain:
 
 - Only `chain` is required. A config that names no parser doesn't load.
 - A hop is a string in the chain's grammar, or a table with `format` and any of `field`, `fields`, `each`, `prefix`, `fallback` and `settings`.
-- `detect_bodies` (true) detects the body the chain's last parser hands on. `false` leaves a bare `syslog` to parse its header alone.
+- `detect_bodies` (true) detects the body the chain's last parser hands on, a parser `auto` picked included. `false` leaves a bare `syslog` to parse its header alone.
 - A hop's `settings` entry replaces the plan's for that parser. It applies to the parsers the hop names, its format list and its fallback: an `auto` or `auto*` hop names none, so a key there is stray, and a detected parser's settings go under the plan's `settings`.
 - Unknown keys are rejected. So are settings for a parser the chain never runs, and a `fallback` on an `each` hop or one with a list or glob of fields.
 - Without `candidates`, `auto` detects each detectable parser under `settings` or built by a hop, then every other detectable parser the registry holds, so a configured parser wins a tie with the stock one of its name. A candidate `auto` can't detect fails the compile.

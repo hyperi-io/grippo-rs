@@ -280,9 +280,6 @@ struct Hop {
     /// Added by the plan for the body the last parser hands on, not written
     /// in the chain: a miss leaves the body alone.
     implicit: bool,
-    /// An implicit hop after `auto`, which reads one level: it detects only
-    /// the body that hop's fallback hands on.
-    after_auto: bool,
 }
 
 /// Parsers chosen by signature: set index `i` is parser `ids[i]`.
@@ -411,8 +408,6 @@ pub struct ScanScratch {
         Reverse<u8>,
         usize,
     )>,
-    /// The last `auto` hop missed and its fallback took the input.
-    fell_back: bool,
 }
 
 /// The most entries a scan buffer that grows with the input keeps when it goes
@@ -426,7 +421,6 @@ impl ScanScratch {
             scratch: SignatureScratch::default(),
             body: SignatureScratch::default(),
             ranked: Vec::new(),
-            fell_back: false,
         }
     }
 
@@ -545,6 +539,10 @@ impl<'r> Builder<'r> {
             .filter(named)
             .find(|&id| self.built_with[id].is_some())
             .or_else(|| ids.clone().find(named))
+    }
+
+    fn hands_on(&self, id: usize) -> bool {
+        self.parsers[id].hands_on_body()
     }
 
     fn push(
@@ -764,7 +762,6 @@ impl<'r> Builder<'r> {
             prefix: hop.prefix.clone(),
             fallback,
             implicit: false,
-            after_auto: false,
         })
     }
 }
@@ -1082,42 +1079,37 @@ impl ParsePlan {
             }
             hops.push(b.hop(at, hop, &config.fallback)?);
         }
-        // The body a named last parser or its fallback hands on is detected,
-        // unless the chain has no room for another level. `auto` reads one
-        // level, so only its fallback's body is.
-        let hands_on = |id: usize| b.parsers[id].hands_on_body();
-        let body_after = config.detect_bodies
-            && hops.len() < config.max_depth
-            && hops.last().is_some_and(|h| {
-                let fallback = matches!(h.fallback, Fallback::Parser(id) if hands_on(id));
-                match &h.choice {
-                    Choice::Named(ids) => fallback || ids.iter().any(|&id| hands_on(id)),
-                    Choice::Auto => fallback,
-                    Choice::AutoStar => false,
-                }
-            });
-        let auto = body_after
-            || hops
-                .iter()
-                .any(|h| matches!(h.choice, Choice::Auto | Choice::AutoStar));
-        let detect_ids = if auto {
+        // The body the last parser or its fallback hands on is detected, one
+        // level, unless the chain has no room for another. After `auto` any
+        // candidate may be the parser that took the record.
+        let room = config.detect_bodies && hops.len() < config.max_depth;
+        let named_body = hops.last().is_some_and(|h| {
+            let fallback = matches!(h.fallback, Fallback::Parser(id) if b.hands_on(id));
+            match &h.choice {
+                Choice::Named(ids) => fallback || ids.iter().any(|&id| b.hands_on(id)),
+                Choice::Auto => fallback,
+                Choice::AutoStar => false,
+            }
+        });
+        let auto = hops
+            .iter()
+            .any(|h| matches!(h.choice, Choice::Auto | Choice::AutoStar));
+        let detect_ids = if auto || (room && named_body) {
             b.candidates(config.candidates.as_deref())?
         } else if config.candidates.is_some() {
             return Err(PlanError::StrayCandidates);
         } else {
             Vec::new()
         };
-        if body_after {
-            let after_auto = hops
-                .last()
-                .is_some_and(|h| matches!(h.choice, Choice::Auto));
+        let auto_body = matches!(hops.last().map(|h| &h.choice), Some(Choice::Auto))
+            && detect_ids.iter().any(|&id| b.hands_on(id));
+        if room && (named_body || auto_body) {
             hops.push(Hop {
                 selector: Selector::Body,
                 choice: Choice::Auto,
                 prefix: None,
                 fallback: Fallback::Raw,
                 implicit: true,
-                after_auto,
             });
         }
         if let Some(key) = config
@@ -1185,7 +1177,6 @@ impl ParsePlan {
             scratch: self.detect.set.scratch(),
             body: self.bodies.set.scratch(),
             ranked: Vec::new(),
-            fell_back: false,
         }
     }
 
@@ -1436,7 +1427,6 @@ impl ParsePlan {
         let named = match &hop.choice {
             Choice::Named(ids) => Some(ids),
             Choice::Auto | Choice::AutoStar => {
-                cx.scan.fell_back = false;
                 if !cx.budget.charge(input.len()) {
                     cx.truncate(at, input);
                     return Tried::Stopped;
@@ -1653,7 +1643,6 @@ impl ParsePlan {
                 match self.attempt(id, at, TraceEvent::FallbackParsed, input, out, cx) {
                     Attempt::Won(won) => {
                         cx.raise(ParseStatus::Fallback, None, error);
-                        cx.scan.fell_back = true;
                         Some(won)
                     }
                     Attempt::Stopped => None,
@@ -1741,9 +1730,6 @@ impl ParsePlan {
         out: &mut dyn FieldSink<'i>,
         cx: &mut Run<'_>,
     ) {
-        if self.hops[at.hop].after_auto && !cx.scan.fell_back {
-            return;
-        }
         let (mark, layers) = (out.mark(), cx.layers);
         let steps = cx.trace.as_deref().map_or(0, |t| t.steps.len());
         let outer = std::mem::replace(&mut cx.speculation, Speculation::Running);
