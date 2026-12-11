@@ -40,11 +40,13 @@
 //!   hand.
 //! - `x-line-end-class-for`: Java's `$` after a class that takes the
 //!   terminator, against the regex crate's `captures_iter` on the pattern
-//!   rewritten to mark the terminator in group 1.
+//!   rewritten to mark the terminator in group 1, and `-strip` against the
+//!   regex crate on the line stripped by hand.
 //! - `x-pcre-line-end-for`, `x-pcre-line-end-3-for`: PCRE2's `$` after a
 //!   class that takes the terminator, on the firewall line and on three of
 //!   it, each ending in `\n`, against the regex crate on the haystack
-//!   stripped by hand.
+//!   stripped by hand, which ends its match before the `\n` PCRE2's takes.
+//! - `x-pcre-line-end-lazy-for`: the same with a lazy repeat, `[^ ]+?$`.
 //! - `x-once-end-for`, `x-once-start-for`: an end- and a start-anchored
 //!   pattern, which match once at most, in a `for` loop.
 //! - `x-start-digit-find`, `x-start-class-find`: `^\d` and `^[0-7]` on the
@@ -504,6 +506,11 @@ fn main() -> ExitCode {
         LAST_FIELD_REWRITTEN,
         long_line_nl,
     ));
+    arms.push(theirs_java(
+        "x-line-end-class-for-strip",
+        LAST_FIELD,
+        long_line_nl,
+    ));
     for (name, line) in [
         ("x-pcre-line-end-for", long_line_nl as fn() -> &'static [u8]),
         ("x-pcre-line-end-3-for", three_lines_nl),
@@ -511,6 +518,16 @@ fn main() -> ExitCode {
         arms.push(ours_pcre(name, LAST_FIELD, line));
         arms.push(theirs_java(&format!("{name}-regex"), LAST_FIELD, line));
     }
+    arms.push(ours_pcre(
+        "x-pcre-line-end-lazy-for",
+        r"[^ ]+?$",
+        long_line_nl,
+    ));
+    arms.push(theirs_java(
+        "x-pcre-line-end-lazy-for-regex",
+        r"[^ ]+?$",
+        long_line_nl,
+    ));
     arms.push(Arm::new("x-floor", || -> Iteration {
         let hay = short();
         Box::new(move |_| hay.len() as u64)
