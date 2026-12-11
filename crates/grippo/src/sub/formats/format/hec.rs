@@ -59,7 +59,7 @@ impl Hec {
     #[must_use]
     pub fn new() -> Self {
         let signature = Signature::builder()
-            .anchored(["{"])
+            .anchored(["{", "\u{feff}{"])
             .json_keys(["event"])
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the HEC literals are non-empty"));

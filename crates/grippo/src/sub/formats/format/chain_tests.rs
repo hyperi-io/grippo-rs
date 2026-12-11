@@ -531,6 +531,35 @@ fn a_candidate_that_takes_nothing_leaves_its_call_to_the_next() {
     assert!(stopped.is_empty(), "{stopped:#?}");
 }
 
+/// A record led by a UTF-8 byte order mark reaches its dialect parser and is
+/// read as the record without one: the same fields, and for a HEC or beats
+/// message the body the next hop reads, which a shifted span would mangle.
+#[test]
+fn a_dialect_record_after_a_byte_order_mark_reads_as_without_it() {
+    let auto = chain_listing_dialects("auto");
+    let hec_cef = format!(r#"{{"host":"h","event":"{CEF}"}}"#);
+    let beats_cef = format!(r#"{{"@metadata":{{"beat":"b"}},"message":"{CEF}"}}"#);
+    let cases = [
+        ("gelf", GELF),
+        ("hec", HEC),
+        ("beats", BEATS),
+        ("hec", hec_cef.as_str()),
+        ("beats", beats_cef.as_str()),
+    ];
+    for (parser, record) in cases {
+        let marked = format!("\u{feff}{record}");
+        let (outcome, steps) = traced(&auto, &marked);
+        assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+        assert_eq!(steps[0], format!("0 record {parser} Parsed"), "{record}");
+        let (_, with) = run(&auto, &marked);
+        let (_, without) = run(&auto, record);
+        assert_eq!(rows(&with), rows(&without), "{record}");
+    }
+    let marked = format!("\u{feff}{hec_cef}");
+    let (_, out) = run(&auto, &marked);
+    assert_eq!(text(&out, "cef.name"), "login ok");
+}
+
 /// `auto` takes every line the OpenTelemetry Collector posted to HEC and every
 /// line Filebeat wrote as JSON, and none of the lines Filebeat's text codec
 /// wrote is read as beats or HEC.

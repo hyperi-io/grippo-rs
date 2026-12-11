@@ -79,7 +79,7 @@ impl Gelf {
     #[must_use]
     pub fn from_config(config: &GelfConfig) -> Self {
         let signature = Signature::builder()
-            .anchored(["{"])
+            .anchored(["{", "\u{feff}{"])
             .all_of([r#""short_message""#, r#""version""#])
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the GELF literals are non-empty"));

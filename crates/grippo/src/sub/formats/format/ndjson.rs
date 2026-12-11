@@ -1309,20 +1309,33 @@ impl Parser for Ndjson {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        // A UTF-8 byte order mark before a stream's first record isn't JSON, and a Windows tool often writes one.
-        let mark = if input.starts_with(BOM) { BOM.len() } else { 0 };
-        self.read(&input[mark..], out).map_err(|e| match e {
-            ParseError::Malformed { offset, reason } => ParseError::Malformed {
-                offset: offset + mark,
-                reason,
-            },
-            ParseError::Incomplete { len } => ParseError::Incomplete { len: len + mark },
-            other => other,
-        })
+        past_bom(input, |record| self.read(record, out))
     }
 }
 
 use crate::sub::core::UTF8_BOM as BOM;
+
+/// `read` over `input` without a UTF-8 byte order mark, which isn't JSON and a
+/// Windows tool often writes before a stream's first record. The offsets and
+/// the body span it gives are `input`'s.
+fn past_bom<'a>(
+    input: &'a [u8],
+    read: impl FnOnce(&'a [u8]) -> Result<Parsed, ParseError>,
+) -> Result<Parsed, ParseError> {
+    let mark = if input.starts_with(BOM) { BOM.len() } else { 0 };
+    match read(&input[mark..]) {
+        Ok(Parsed::Body { span, hint }) => Ok(Parsed::Body {
+            span: span.start + mark..span.end + mark,
+            hint,
+        }),
+        Err(ParseError::Malformed { offset, reason }) => Err(ParseError::Malformed {
+            offset: offset + mark,
+            reason,
+        }),
+        Err(ParseError::Incomplete { len }) => Err(ParseError::Incomplete { len: len + mark }),
+        other => other,
+    }
+}
 
 /// Whether `record`, an object opened at its first byte, never closes and
 /// can't pass a limit the walk would report first. A record cut short stops
@@ -1414,7 +1427,8 @@ impl Ndjson {
     /// `sourcetype`, `index` and the fields of `fields` where no earlier name
     /// has taken theirs. A beats event writes as `ndjson` does. A `message`
     /// that is the HEC event's string or number, or a beats event's string,
-    /// is the body the read hands on.
+    /// is the body the read hands on. A byte order mark before the record is
+    /// dropped, as `parse` drops it.
     #[cfg_attr(
         not(any(
             feature = "format-gelf",
@@ -1424,6 +1438,23 @@ impl Ndjson {
         allow(dead_code, reason = "a build with no dialect")
     )]
     pub(super) fn read_dialect<'a>(
+        &self,
+        record: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        past_bom(record, |record| self.read_dialect_record(record, out))
+    }
+
+    /// [`Self::read_dialect`] for a record with no byte order mark before it.
+    #[cfg_attr(
+        not(any(
+            feature = "format-gelf",
+            feature = "format-hec",
+            feature = "format-beats"
+        )),
+        allow(dead_code, reason = "a build with no dialect")
+    )]
+    fn read_dialect_record<'a>(
         &self,
         record: &'a [u8],
         out: &mut dyn FieldSink<'a>,

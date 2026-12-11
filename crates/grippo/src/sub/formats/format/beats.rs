@@ -45,7 +45,7 @@ impl Beats {
     #[must_use]
     pub fn new() -> Self {
         let signature = Signature::builder()
-            .anchored(["{"])
+            .anchored(["{", "\u{feff}{"])
             .json_keys(["@metadata"])
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the beats literals are non-empty"));
