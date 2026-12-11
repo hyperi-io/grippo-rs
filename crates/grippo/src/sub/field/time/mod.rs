@@ -425,14 +425,9 @@ pub fn parse(
         TimeFormat::Tai64n => Ok(Stamp::counted(tai64n(input)?)),
         TimeFormat::Java(pattern) => pattern.parse(input, defaults),
         TimeFormat::Chrono(format) => format.parse(input, defaults),
-        TimeFormat::Rfc2822 => {
-            if kernel::imf_zone_fits(input)
-                && let Some(answer) = Kernel::Rfc2822Fixed.read(input, defaults).answer()
-            {
-                return answer;
-            }
-            rfc2822(input)
-        }
+        TimeFormat::Rfc2822 => Kernel::Rfc2822Fixed
+            .read(input, defaults)
+            .or_else(|| rfc2822(input)),
         TimeFormat::Strptime(fmt) => {
             if let Some(answer) = fmt
                 .kernel()

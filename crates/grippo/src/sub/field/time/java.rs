@@ -286,35 +286,49 @@ impl JavaPattern {
     }
 }
 
-/// The kernel for a pattern whose whole reading is a fixed layout: no sections, no split letter,
-/// a plain year and a clock that is kept.
+/// The kernel for a pattern whose whole reading is a fixed layout: no split letter, a year that
+/// is plain or absent and a clock that is kept. A section of white space after white space reads
+/// the same taken or skipped, so it is no part of the layout.
 fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
     if split
-        || !matches!(base.year(), Year::Plain | Year::Wide)
+        || !matches!(base.year(), Year::Plain | Year::Wide | Year::Absent)
         || !matches!(base.clock(), Clock::Kept)
     {
         return None;
     }
-    let elems: Option<Vec<Elem>> = ops
-        .iter()
-        .map(|op| match op {
-            Op::Step(Step::Year) => Some(Elem::Year),
-            Op::Step(Step::Month) => Some(Elem::Month),
-            Op::Step(Step::Day) => Some(Elem::Day),
-            Op::Step(Step::Hour) => Some(Elem::Hour),
-            Op::Step(Step::Minute) => Some(Elem::Minute),
-            Op::Step(Step::Second) => Some(Elem::Second),
-            Op::Step(Step::Space) => Some(Elem::Space),
-            Op::Step(Step::Byte(b)) => Some(Elem::Lit(*b)),
-            Op::Step(Step::Fraction(digits)) => {
-                Some(Elem::Fraction(digits.map_or(Digits::Any, |n| {
-                    Digits::Exact(u8::try_from(n).unwrap_or(0))
-                })))
+    let mut elems = Vec::with_capacity(ops.len());
+    let mut at = 0;
+    while let Some(op) = ops.get(at) {
+        at += 1;
+        let elem = match op {
+            Op::Step(Step::Year) => Elem::Year,
+            Op::Step(Step::Month) => Elem::Month,
+            Op::Step(Step::MonthAbbrev) => Elem::MonthName,
+            Op::Step(Step::Day) => Elem::Day,
+            Op::Step(Step::Hour) => Elem::Hour,
+            Op::Step(Step::Minute) => Elem::Minute,
+            Op::Step(Step::Second) => Elem::Second,
+            Op::Step(Step::Space) => Elem::Space,
+            Op::Step(Step::Byte(b)) => Elem::Lit(*b),
+            Op::Step(Step::Zone(ZoneText::Name)) => Elem::ZoneName,
+            Op::Step(Step::Fraction(digits)) => Elem::Fraction(
+                digits.map_or(Digits::Any, |n| Digits::Exact(u8::try_from(n).unwrap_or(0))),
+            ),
+            Op::Section { end, .. }
+                if elems.last() == Some(&Elem::Space)
+                    && ops
+                        .get(at..*end)?
+                        .iter()
+                        .all(|op| matches!(op, Op::Step(Step::Space))) =>
+            {
+                at = *end;
+                continue;
             }
-            _ => None,
-        })
-        .collect();
-    Kernel::for_elems(&elems?)
+            _ => return None,
+        };
+        elems.push(elem);
+    }
+    Kernel::for_elems(&elems)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -952,6 +966,14 @@ fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
         checked_offset(neg, hours, minutes, seconds, JAVA_OFFSET_LIMIT)?,
         end,
     ))
+}
+
+/// The offset of the zone `name` names, where it is one offset the whole year.
+pub(super) fn fixed_zone(name: &[u8]) -> Option<Offset> {
+    match named_zone(std::str::from_utf8(name).ok()?)? {
+        ZoneRead::Fixed(off) => Some(off),
+        ZoneRead::Named(_) => None,
+    }
 }
 
 fn named_zone(name: &str) -> Option<ZoneRead<'_>> {
