@@ -36,6 +36,7 @@ use crate::sub::record::parse::{FieldValue, Fields, Hint};
 use crate::sub::record::path::{after_key, below, first_key, keys};
 
 use super::{Kind, Miss, Node, Reads, Record, Walk, Wanted, json, number};
+use tree::NameTree;
 
 /// How deep an object built from dotted names may nest before it's refused
 /// as malformed, so the build's recursion stays bounded.
@@ -160,7 +161,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
             Place::Json(_, raw) => json::text(raw),
             place => {
                 let mut out = String::new();
-                write_json(self, place, Within::All, 0, Form::Text, &mut out).map_err(miss)?;
+                write_place(self, place, Form::Text, &mut out).map_err(miss)?;
                 Ok(Cow::Owned(out))
             }
         }
@@ -369,15 +370,6 @@ impl Within<'_> {
             Self::All => fields.len(),
             Self::Group(group) => group.len(),
         }
-    }
-
-    /// The fields it holds, in order, each with its name.
-    fn named<'f>(self, fields: &'f Fields<'_>) -> impl Iterator<Item = (usize, &'f str)> {
-        let (all, group) = match self {
-            Self::All => (Some(names(fields).enumerate()), None),
-            Self::Group(group) => (None, Some(named(fields, group.iter().copied()))),
-        };
-        all.into_iter().flatten().chain(group.into_iter().flatten())
     }
 }
 
@@ -790,7 +782,13 @@ fn under<'n>(name: &'n str, prefix: Option<&str>) -> Option<&'n str> {
     let Some(p) = prefix else {
         return Some(name);
     };
-    match name.strip_prefix(p).and_then(below) {
+    // An empty prefix is the one key `""` spelled plain, so a quoted part after it is that key.
+    let found = if p.is_empty() {
+        name.strip_prefix('.')
+    } else {
+        name.strip_prefix(p).and_then(below)
+    };
+    match found {
         None if spelled_apart(name, p) => under_keys(name, p),
         found => found,
     }
@@ -809,7 +807,8 @@ fn under_keys<'n>(name: &'n str, prefix: &str) -> Option<&'n str> {
         }
         left = after;
     }
-    below(left)
+    // What follows a key is the next key as `keys` reads it, a bare `[` after a quoted part included.
+    after_key(left)
 }
 
 /// The place `path` names below `prefix`, `None` for the record's root. A
@@ -1001,15 +1000,7 @@ fn container<'a>(
     reading: NumberReading,
 ) -> Result<Value<'a>, Miss> {
     let mut out = String::new();
-    write_json(
-        fields,
-        place,
-        Within::All,
-        0,
-        Form::Value(reading),
-        &mut out,
-    )
-    .map_err(miss)?;
+    write_place(fields, place, Form::Value(reading), &mut out).map_err(miss)?;
     Ok(if matches!(place, Place::Many(_)) {
         Value::List(Cow::Owned(out))
     } else {
@@ -1164,8 +1155,10 @@ impl Fields<'_> {
         out: &mut String,
     ) -> Result<(), FieldsJsonError> {
         let start = out.len();
-        let form = Form::Record(reading);
-        let written = write_object(self, Within::All, None, 0, form, None, out);
+        let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
+        let n = self.len();
+        let written = NameTree::new(n, n + n / 2, all)
+            .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
         if written.is_err() {
             out.truncate(start);
         }
@@ -1173,24 +1166,18 @@ impl Fields<'_> {
     }
 }
 
-/// Appends the JSON for `place`, found among the fields in `within`, inside
-/// `depth` containers, written as `form` says.
-fn write_json(
+/// Appends the JSON for `place`, written as `form` says, from the tree of the
+/// names at or below it.
+fn write_place(
     fields: &Fields<'_>,
     place: Place<'_>,
-    within: Within<'_>,
-    depth: usize,
     form: Form,
     out: &mut String,
 ) -> Result<(), FieldsJsonError> {
-    if depth > MAX_NESTING {
-        return Err(FieldsJsonError::TooDeep);
-    }
-    let reading = form.reading();
     match place {
-        Place::One(i) => write_value(value(fields, i)?, depth, reading, out),
+        Place::One(i) => write_value(value(fields, i)?, 0, form.reading(), out),
         Place::Json(i, raw) => {
-            if reading.is_some() && !json::valid_within(raw, depth) {
+            if form.reading().is_some() && !json::valid_within(raw, 0) {
                 return Err(FieldsJsonError::RawJson { field: i });
             }
             out.push_str(raw);
@@ -1198,100 +1185,24 @@ fn write_json(
         }
         Place::Many(first) => {
             let name = fields.name_at(first).ok_or(Miss::Malformed)?;
-            out.push('[');
-            let same = within
-                .named(fields)
+            let same = names(fields)
+                .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
-                .map(|(i, _)| i);
-            for (k, i) in same.enumerate() {
-                if k > 0 {
-                    out.push(',');
-                }
-                write_value(value(fields, i)?, depth + 1, reading, out)?;
-            }
-            out.push(']');
-            Ok(())
+                .map(|(i, _)| (i, None));
+            NameTree::new(fields.len(), 0, same)?.write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
-            write_object(fields, within, Some(prefix), depth, form, None, out)
+            let below = names(fields)
+                .enumerate()
+                .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
+            NameTree::new(fields.len(), 0, below)?.write_object(fields, 0, 0, form, None, out)
         }
     }
 }
 
 /// The key a value is written under when names sit below its name.
 const TEXT_KEY: &str = "#text";
-
-/// Appends the object of the fields in `within` below `prefix`, `None` for the
-/// record's root, inside `depth` containers. The value of field `text`, where
-/// there is one, is a member of it under [`TEXT_KEY`], in first-written order.
-fn write_object(
-    fields: &Fields<'_>,
-    within: Within<'_>,
-    prefix: Option<&str>,
-    depth: usize,
-    form: Form,
-    text: Option<usize>,
-    out: &mut String,
-) -> Result<(), FieldsJsonError> {
-    if depth > MAX_NESTING {
-        return Err(FieldsJsonError::TooDeep);
-    }
-    let level = Level::new(fields, within, prefix);
-    let mut pending = text;
-    let mut written = 0_usize;
-    out.push('{');
-    for (key, run) in &level.keys {
-        if let Some(field) = text
-            && &**key == TEXT_KEY
-        {
-            return Err(FieldsJsonError::Clash { field });
-        }
-        if let Some(field) = pending.filter(|&field| field < level.order[run.start]) {
-            separate(&mut written, out);
-            write_text(fields, field, depth, form, out)?;
-            pending = None;
-        }
-        separate(&mut written, out);
-        write_string(key, out);
-        out.push(':');
-        let group = &level.order[run.clone()];
-        match locate_in(
-            fields,
-            named(fields, group.iter().copied()),
-            prefix,
-            &[&**key],
-        )? {
-            child @ Place::Object { witness, len } => {
-                let below = below_in(fields, group, prefix_of(fields, witness, len)?);
-                write_json(fields, child, Within::Group(&below), depth + 1, form, out)?;
-            }
-            child => match leaf_beside_names(fields, group, child, form)? {
-                Some(field) => {
-                    let name = name_at(fields, field);
-                    let below = below_in(fields, group, name);
-                    let within = Within::Group(&below);
-                    write_object(
-                        fields,
-                        within,
-                        Some(name),
-                        depth + 1,
-                        form,
-                        Some(field),
-                        out,
-                    )?;
-                }
-                None => write_json(fields, child, Within::Group(group), depth + 1, form, out)?,
-            },
-        }
-    }
-    if let Some(field) = pending {
-        separate(&mut written, out);
-        write_text(fields, field, depth, form, out)?;
-    }
-    out.push('}');
-    Ok(())
-}
 
 /// Appends a `,` where a member was written before, and counts this one.
 fn separate(written: &mut usize, out: &mut String) {
@@ -1312,34 +1223,6 @@ fn write_text(
     write_string(TEXT_KEY, out);
     out.push(':');
     write_value(value(fields, field)?, depth + 1, form.reading(), out)
-}
-
-/// The field whose value `place` is, where a record is written whole and the
-/// names in `group`, the fields that share a first key, sit below it. Such a
-/// value is written beside them. `Clash` where the name is written more than
-/// once, since the names below can't be told apart by which one they follow.
-fn leaf_beside_names(
-    fields: &Fields<'_>,
-    group: &[usize],
-    place: Place<'_>,
-    form: Form,
-) -> Result<Option<usize>, FieldsJsonError> {
-    if !matches!(form, Form::Record(_)) {
-        return Ok(None);
-    }
-    match place {
-        // One field has this name, so any other in the group is below it.
-        Place::One(i) => Ok((group.len() > 1).then_some(i)),
-        Place::Many(first) => {
-            let name = name_at(fields, first);
-            let other = |&i: &usize| !same_name(name_at(fields, i), name);
-            if group.iter().any(other) {
-                return Err(FieldsJsonError::Clash { field: first });
-            }
-            Ok(None)
-        }
-        Place::Object { .. } | Place::Json(..) => Ok(None),
-    }
 }
 
 /// The digits of an `Int` field's whole number past `u64`, or `None` when the
@@ -1488,3 +1371,4 @@ mod oracle;
 mod oracle_tests;
 #[cfg(test)]
 mod tests;
+mod tree;

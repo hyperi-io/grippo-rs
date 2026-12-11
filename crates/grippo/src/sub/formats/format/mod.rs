@@ -12,6 +12,8 @@
 
 #[cfg(feature = "format-access")]
 pub mod access;
+#[cfg(feature = "format-beats")]
+pub mod beats;
 #[cfg(feature = "format-cef")]
 pub mod cef;
 #[cfg(feature = "format-cloud")]
@@ -24,6 +26,8 @@ pub mod csv;
 pub mod dissect;
 #[cfg(feature = "format-gelf")]
 pub mod gelf;
+#[cfg(feature = "format-hec")]
+pub mod hec;
 #[cfg(feature = "format-http")]
 pub mod http;
 #[cfg(feature = "format-ini")]
@@ -119,6 +123,11 @@ impl NameBudget {
     }
 }
 
+/// The stock parsers `auto` takes only where a plan lists them. Their signature
+/// reads every JSON record for a key that few hold, so a plan that doesn't ask
+/// for them doesn't pay it.
+pub(crate) const OPT_IN: [&str; 2] = ["beats", "hec"];
+
 /// Every stock parser this build enables, the decoders of [`crate::sub::formats::decode`]
 /// included, for a registry to hold under each one's `name()`.
 #[must_use]
@@ -129,12 +138,16 @@ impl NameBudget {
 )]
 pub fn stock() -> Vec<Arc<dyn Parser>> {
     let mut all: Vec<Arc<dyn Parser>> = Vec::new();
+    #[cfg(feature = "format-beats")]
+    all.push(Arc::new(beats::Beats::new()));
     #[cfg(feature = "format-cef")]
     all.push(Arc::new(cef::Cef::new()));
     #[cfg(feature = "format-cri")]
     all.push(Arc::new(cri::Cri::new()));
     #[cfg(feature = "format-gelf")]
     all.push(Arc::new(gelf::Gelf::new()));
+    #[cfg(feature = "format-hec")]
+    all.push(Arc::new(hec::Hec::new()));
     #[cfg(feature = "format-kv")]
     all.push(Arc::new(kv::Kv::default()));
     #[cfg(feature = "format-leef")]
@@ -165,14 +178,21 @@ pub fn stock() -> Vec<Arc<dyn Parser>> {
     all
 }
 
-/// Register every parser in [`stock`].
+/// Register every parser in [`stock`]. The ones in [`OPT_IN`] are named by a
+/// chain or a plan's `candidates`, and are none of the `auto` default.
 ///
 /// # Errors
 ///
 /// [`ResolveError::BadName`] only if a stock parser's name broke the name
 /// rule, which a test rules out.
 pub fn register_stock(parsers: &mut Parsers) -> Result<(), ResolveError> {
-    stock().into_iter().try_for_each(|p| parsers.register(p))
+    stock().into_iter().try_for_each(|p| {
+        if OPT_IN.contains(&p.name()) {
+            parsers.register_unlisted(p)
+        } else {
+            parsers.register(p)
+        }
+    })
 }
 
 #[cfg(test)]

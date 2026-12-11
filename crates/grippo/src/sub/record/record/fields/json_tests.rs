@@ -45,12 +45,140 @@ fn case(name: &'static str, reading: NumberReading, build: Build, want: Want) ->
     }
 }
 
+/// Names whose keys come back apart, or are empty, or are spelled two ways.
+fn regrouped() -> Vec<Case> {
+    use Hint::{Int, Text};
+    let clash = |field| Want::Error(FieldsJsonError::Clash { field });
+    vec![
+        case(
+            "a first key that comes back after another",
+            EXACT,
+            |f| {
+                put(f, "a.x", "1", Text);
+                put(f, "b", "2", Text);
+                put(f, "a.y", "3", Text);
+            },
+            Want::Json(r#"{"a":{"x":"1","y":"3"},"b":"2"}"#),
+        ),
+        case(
+            "a deeper name, then a shallower one",
+            EXACT,
+            |f| {
+                put(f, "a.b.c", "1", Text);
+                put(f, "a.d", "2", Text);
+            },
+            Want::Json(r#"{"a":{"b":{"c":"1"},"d":"2"}}"#),
+        ),
+        case(
+            "names that share bytes and not a key",
+            EXACT,
+            |f| {
+                put(f, "ab.c", "1", Text);
+                put(f, "a.c", "2", Text);
+                put(f, "a.bc", "3", Text);
+                put(f, "a.b", "4", Text);
+            },
+            Want::Json(r#"{"ab":{"c":"1"},"a":{"c":"2","bc":"3","b":"4"}}"#),
+        ),
+        case(
+            "a flattened list of objects",
+            EXACT,
+            |f| {
+                put(f, "items.id", "1", Int);
+                put(f, "items.name", "x", Text);
+                put(f, "items.id", "2", Int);
+                put(f, "items.name", "y", Text);
+            },
+            Want::Json(r#"{"items":{"id":[1,2],"name":["x","y"]}}"#),
+        ),
+        case(
+            "a quoted key between plain ones under one parent",
+            EXACT,
+            |f| {
+                put(f, r#"a["b.c"].d"#, "1", Text);
+                put(f, r#"a["b.c"].e"#, "2", Text);
+                put(f, "a.f", "3", Text);
+            },
+            Want::Json(r#"{"a":{"b.c":{"d":"1","e":"2"},"f":"3"}}"#),
+        ),
+        case(
+            "a trailing dot is an empty key",
+            EXACT,
+            |f| put(f, "a.", "1", Text),
+            Want::Json(r#"{"a":{"":"1"}}"#),
+        ),
+        case(
+            "a doubled dot is an empty key between",
+            EXACT,
+            |f| put(f, "a..b", "1", Text),
+            Want::Json(r#"{"a":{"":{"b":"1"}}}"#),
+        ),
+        case(
+            "a leading dot is an empty first key",
+            EXACT,
+            |f| put(f, ".a", "1", Text),
+            Want::Json(r#"{"":{"a":"1"}}"#),
+        ),
+        case(
+            "a lone dot is two empty keys",
+            EXACT,
+            |f| put(f, ".", "1", Text),
+            Want::Json(r#"{"":{"":"1"}}"#),
+        ),
+        case(
+            "two empty keys spelled plain and quoted are one name",
+            EXACT,
+            |f| {
+                put(f, ".", "1", Text);
+                put(f, r#"[""]."#, "2", Text);
+            },
+            Want::Json(r#"{"":{"":["1","2"]}}"#),
+        ),
+        case(
+            "a bare bracket after a quoted key is the next key",
+            EXACT,
+            |f| put(f, r#"[""]["#, "1", Text),
+            Want::Json(r#"{"":{"[":"1"}}"#),
+        ),
+        case(
+            "a value between children made before and after it",
+            EXACT,
+            |f| {
+                put(f, "x.@a", "1", Text);
+                put(f, "y", "2", Text);
+                put(f, "x", "3", Text);
+                put(f, "x.@b", "4", Text);
+            },
+            Want::Json(r##"{"x":{"@a":"1","#text":"3","@b":"4"},"y":"2"}"##),
+        ),
+        case(
+            "an empty first key spelled plain beside a name below it",
+            EXACT,
+            |f| {
+                put(f, "", "1", Text);
+                put(f, r#"[""]."#, "2", Text);
+            },
+            Want::Json(r##"{"":{"#text":"1","":"2"}}"##),
+        ),
+        case(
+            "a name written in two spellings with a name below it",
+            EXACT,
+            |f| {
+                put(f, "a", "1", Text);
+                put(f, r#"["a"]"#, "2", Text);
+                put(f, "a.b", "3", Text);
+            },
+            clash(0),
+        ),
+    ]
+}
+
 fn nested(depth: usize) -> String {
     format!("{}{}", "[".repeat(depth), "]".repeat(depth))
 }
 
 fn cases() -> Vec<Case> {
-    [names(), values(), shared_keys(), bad_values()]
+    [names(), regrouped(), values(), shared_keys(), bad_values()]
         .into_iter()
         .flatten()
         .collect()
@@ -437,6 +565,15 @@ fn shared_keys() -> Vec<Case> {
             |f| put(f, &["k"; 65].join("."), "v", Text),
             Want::Error(FieldsJsonError::TooDeep),
         ),
+        case(
+            "a name 200 keys deep with a name below it",
+            EXACT,
+            |f| {
+                put(f, &["k"; 200].join("."), "v", Text);
+                put(f, &format!("{}.@a", ["k"; 200].join(".")), "1", Text);
+            },
+            Want::Error(FieldsJsonError::TooDeep),
+        ),
     ]
 }
 
@@ -603,6 +740,68 @@ fn an_int_past_f64_is_a_string_of_its_digits() {
     }
 }
 
+#[test]
+fn three_hundred_root_keys_come_in_written_order() {
+    let mut fields = Fields::new();
+    let mut want = Vec::new();
+    for i in 0..300 {
+        put(&mut fields, &format!("k{i}"), i.to_string(), Hint::Int);
+        want.push(format!(r#""k{i}":{i}"#));
+    }
+    let mut out = String::new();
+    fields.write_json(EXACT, &mut out).unwrap();
+    assert_eq!(out, format!("{{{}}}", want.join(",")));
+}
+
+/// Table lookups a write of `fields` makes.
+fn lookups(fields: &Fields<'_>) -> (usize, Result<(), FieldsJsonError>) {
+    let before = super::tree::LOOKUPS.with(std::cell::Cell::get);
+    let written = fields.write_json(EXACT, &mut String::new());
+    (
+        super::tree::LOOKUPS.with(std::cell::Cell::get) - before,
+        written,
+    )
+}
+
+/// A name past the depth a write reaches adds no node past it, however long.
+#[test]
+fn a_name_of_a_hundred_thousand_keys_is_too_deep_and_builds_65_nodes() {
+    let mut fields = Fields::new();
+    put(&mut fields, &vec!["k"; 100_000].join("."), "v", Hint::Text);
+    let (looked, written) = lookups(&fields);
+    assert_eq!(written, Err(FieldsJsonError::TooDeep));
+    assert!(looked <= super::MAX_NESTING + 1, "{looked} lookups");
+}
+
+/// One lookup a key of a new name, and none for the keys a name shares with
+/// the one before it, so the work grows with the names and not their square.
+#[test]
+fn a_write_looks_up_each_key_once() {
+    let layouts: [(&str, fn(usize) -> String, usize); 4] = [
+        ("flat", |i| format!("f{i}"), 1),
+        ("one object", |i| format!("a.f{i}"), 1),
+        ("a quoted key a name", |i| format!(r#"a["k.{i}"]"#), 2),
+        ("one name repeated", |_| "tag".to_owned(), 1),
+    ];
+    for (layout, name, per) in layouts {
+        let mut counts = Vec::new();
+        for n in [1_000, 10_000] {
+            let mut fields = Fields::new();
+            for i in 0..n {
+                put(&mut fields, &name(i), "v", Hint::Text);
+            }
+            let (looked, written) = lookups(&fields);
+            assert!(written.is_ok(), "{layout}");
+            assert!(
+                looked <= per * n + 1,
+                "{layout}: {looked} lookups for {n} names"
+            );
+            counts.push(looked);
+        }
+        assert!(counts[1] <= 10 * counts[0] + 10, "{layout}: {counts:?}");
+    }
+}
+
 /// A leaf as its own read gives it, held as `serde_json` holds a value.
 fn as_serde(value: Value<'_>) -> Result<serde_json::Value, String> {
     Ok(match value {
@@ -622,12 +821,16 @@ fn as_serde(value: Value<'_>) -> Result<serde_json::Value, String> {
 
 /// Whether `read`, a field read alone, is `written`, the same field in the
 /// record. A whole number past `u64` reads alone as its text, and in the record
-/// it is a JSON number that `serde_json` rounds to a double.
+/// it is a JSON number that `serde_json` rounds to a double. A `Float` field
+/// spelled `0` reads as the double and is written as spelled.
 fn same(read: &serde_json::Value, written: &serde_json::Value) -> bool {
     match (read, written) {
         (serde_json::Value::String(text), serde_json::Value::Number(n)) => text
             .parse::<f64>()
             .is_ok_and(|d| d.is_finite() && Some(d) == n.as_f64()),
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
+            a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64())
+        }
         _ => read == written,
     }
 }
@@ -860,6 +1063,8 @@ proptest! {
             (
                 prop_oneof![
                     "[a-c.\\[\\]\"]{1,6}",
+                    "[ab](\\.[ab@]|\\.#text|\\[\"[ab.]\"\\]){0,3}",
+                    "[ab]\\[[01]\\](\\.[ab]){0,2}",
                     prop::sample::select(vec!["a.#text", "a.b.#text", "#text"])
                         .prop_map(str::to_owned),
                 ],
@@ -900,6 +1105,8 @@ proptest! {
                 firsts.sort_unstable();
                 firsts.dedup();
                 prop_assert_eq!(root.len(), firsts.len(), "{:?} {}", rows, out);
+                let read = reads_back(&fields, reading);
+                prop_assert!(read.is_ok(), "{:?}: {:?}", rows, read);
             }
             Err(e) => {
                 prop_assert!(out.is_empty(), "{:?} left {}", rows, out);

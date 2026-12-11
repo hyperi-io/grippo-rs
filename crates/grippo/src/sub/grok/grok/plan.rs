@@ -206,6 +206,9 @@ enum Step {
         min: usize,
         max: Option<usize>,
         lazy: bool,
+        /// Greedy, and what follows can't start where a pass starts, so a
+        /// shorter count never lets the rest match.
+        held: bool,
     },
     /// Where capture `n` starts and ends, around a name with no native scanner.
     Open(usize),
@@ -1236,6 +1239,7 @@ fn repeated(mut inner: Vec<Step>, rest: &str) -> Result<(Vec<Step>, &str), &'sta
                 min,
                 max,
                 lazy,
+                held: false,
             }],
             rest,
         ),
@@ -1498,28 +1502,43 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                 }
                 union
             }
-            Step::Loop { body, min, .. } => {
-                if captures(body) {
-                    // The regex keeps only the last iteration's capture.
-                    return Err("a repeated group with a capture");
-                }
-                let (own_first, own_nullable) = start_of(body, work)?;
-                if own_nullable {
-                    return Err("a repeated group that can match nothing");
-                }
-                // After an iteration comes another, or what follows the loop.
-                // Short of `min` it has to be another, so the rest is empty
-                // on some passes only.
-                let mut inside = f.clone();
-                inside.first.union(&own_first);
-                inside.end = false;
-                inside.partly |= f.nullable && *min >= 2;
-                check(body, &inside, work)?;
-                f.after(own_first, *min == 0)
-            }
+            Step::Loop { .. } => check_loop(step, &f, work)?,
         };
     }
     Ok(f)
+}
+
+/// [`check`] for a loop step, with `f` what follows it.
+fn check_loop(step: &mut Step, f: &Follow, work: &mut Budget) -> Result<Follow, &'static str> {
+    let Step::Loop {
+        body,
+        min,
+        lazy,
+        held,
+        ..
+    } = step
+    else {
+        unreachable!("invariant: check hands check_loop only a loop step");
+    };
+    if captures(body) {
+        // The regex keeps only the last iteration's capture.
+        return Err("a repeated group with a capture");
+    }
+    let (own_first, own_nullable) = start_of(body, work)?;
+    if own_nullable {
+        return Err("a repeated group that can match nothing");
+    }
+    let mut overlap = own_first.clone();
+    overlap.intersect(&f.first);
+    *held = !*lazy && overlap.ranges().is_empty();
+    // After an iteration comes another, or what follows the loop. Short of
+    // `min` it has to be another, so the rest is empty on some passes only.
+    let mut inside = f.clone();
+    inside.first.union(&own_first);
+    inside.end = false;
+    inside.partly |= f.nullable && *min >= 2;
+    check(body, &inside, work)?;
+    Ok(f.after(own_first, *min == 0))
 }
 
 /// The step visits [`check`] and [`start_of`] share, so a pattern that nests
@@ -1669,9 +1688,9 @@ fn convert(steps: &[Step], tail: &[&Step]) -> Result<Vec<super::spec::Op>, &'sta
                 .copied()
                 .find(|s| !matches!(s, Step::Open(_) | Step::Close(_)));
             match (capture, step) {
-                // A literal or the end can't write a capture: the group's
-                // ends mark it.
-                (Some(c), Step::Literal(_) | Step::End) => {
+                // A literal, the end or a held loop can't write a capture:
+                // the group's ends mark it.
+                (Some(c), Step::Literal(_) | Step::End | Step::Loop { held: true, .. }) => {
                     ops.push(Op::Open(c));
                     ops.push(op(step, None, next)?);
                     ops.push(Op::Close(c));
@@ -1760,10 +1779,10 @@ fn op(
             next_eoi,
             ..
         } => {
-            let c = class_of(class);
-            if c.line && (*min > 1 || max.is_some()) {
-                return Err("a counted run of any character");
-            }
+            let mut c = class_of(class);
+            // A counted run of any character counts each byte, so a byte past
+            // ASCII hands the line over.
+            c.line &= *min <= 1 && max.is_none();
             // A fixed count has one end whatever follows.
             let mut overlap = class.set.clone();
             overlap.intersect(&follow.set);
@@ -1819,29 +1838,94 @@ fn op(
             min,
             max,
             lazy,
+            held,
         } if group.is_none() => {
             // Each pass runs with what follows the loop after it.
             let tail: Vec<&Step> = next.into_iter().collect();
-            let body = convert(body, &tail)?;
-            if body.iter().any(|o| {
-                matches!(
-                    o,
-                    Op::Choice(_) | Op::Optional(_) | Op::GiveBack { .. } | Op::Loop { .. }
-                )
-            }) {
-                return Err("a repeated group of choices");
-            }
-            Op::Loop {
-                body,
-                min: *min,
-                max: *max,
-                lazy: *lazy,
+            let passes = convert(body, &tail).and_then(|ops| {
+                let backtracks = ops.iter().any(|o| {
+                    matches!(
+                        o,
+                        Op::Choice(_)
+                            | Op::Optional(_)
+                            | Op::GiveBack { .. }
+                            | Op::Loop { .. }
+                            | Op::Repeat { .. }
+                    )
+                });
+                if backtracks {
+                    Err("a repeated group of choices")
+                } else {
+                    Ok(ops)
+                }
+            });
+            match passes {
+                Ok(body) => Op::Loop {
+                    body,
+                    min: *min,
+                    max: *max,
+                    lazy: *lazy,
+                },
+                Err(_) if *held => Op::Repeat {
+                    body: one_end(body, &tail)?,
+                    min: *min,
+                    max: *max,
+                },
+                Err(e) => return Err(e),
             }
         }
         Step::Loop { .. } => return Err("a repeated group"),
         Step::Literal(_) | Step::End => return Err("a literal or end inside a named group"),
         _ => return Err("a step outside the compiled subset"),
     })
+}
+
+/// `steps`, then `tail`, as ops that each have one end, for a pass of a held
+/// loop: a choice is a switch and a held loop a repeat.
+fn one_end(steps: &[Step], tail: &[&Step]) -> Result<Vec<super::spec::Op>, &'static str> {
+    use super::spec::Op;
+    let mut ops = Vec::with_capacity(steps.len());
+    for (k, step) in steps.iter().enumerate() {
+        let rest: Vec<&Step> = steps[k + 1..].iter().chain(tail.iter().copied()).collect();
+        let next = rest.first().copied();
+        ops.push(match step {
+            Step::Choice(branches) => switch(branches, &rest).or_else(|_| alt(branches, None))?,
+            Step::Loop {
+                body,
+                min,
+                max,
+                held: true,
+                ..
+            } => Op::Repeat {
+                body: one_end(body, &rest)?,
+                min: *min,
+                max: *max,
+            },
+            _ => match op(step, None, next)? {
+                o @ (Op::Literal(_) | Op::Alt { .. } | Op::Field { .. } | Op::Span { .. }) => o,
+                _ => return Err("a repeated group with more than one end a pass"),
+            },
+        });
+    }
+    Ok(ops)
+}
+
+/// A choice the next character decides: no branch matches nothing and no
+/// two start with one character, so one branch at most can match.
+fn switch(branches: &[Vec<Step>], tail: &[&Step]) -> Result<super::spec::Op, &'static str> {
+    let mut seen = Set::empty();
+    let mut each = Vec::with_capacity(branches.len());
+    for b in branches {
+        let (first, nullable) = start_of(b, &mut Budget::new(MAX_CHECK_STEPS))?;
+        let mut overlap = first.clone();
+        overlap.intersect(&seen);
+        if nullable || !overlap.ranges().is_empty() {
+            return Err("a repeated choice whose branches start alike");
+        }
+        seen.union(&first);
+        each.push(one_end(b, tail)?);
+    }
+    Ok(super::spec::Op::Switch(each))
 }
 
 /// A choice between literals as an op.
@@ -2138,6 +2222,7 @@ fn seq(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'_, 
                 min,
                 max,
                 lazy,
+                ..
             } => {
                 let after = Cont::Steps {
                     steps: &steps[k + 1..],

@@ -129,6 +129,8 @@ pub mod compose {
 pub mod format {
     #[cfg(feature = "format-access")]
     pub use crate::sub::formats::format::access;
+    #[cfg(feature = "format-beats")]
+    pub use crate::sub::formats::format::beats;
     #[cfg(feature = "format-cef")]
     pub use crate::sub::formats::format::cef;
     #[cfg(feature = "format-cloud")]
@@ -141,6 +143,8 @@ pub mod format {
     pub use crate::sub::formats::format::dissect;
     #[cfg(feature = "format-gelf")]
     pub use crate::sub::formats::format::gelf;
+    #[cfg(feature = "format-hec")]
+    pub use crate::sub::formats::format::hec;
     #[cfg(feature = "format-http")]
     pub use crate::sub::formats::format::http;
     #[cfg(feature = "format-ini")]

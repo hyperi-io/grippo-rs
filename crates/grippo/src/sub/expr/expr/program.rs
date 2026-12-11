@@ -1351,9 +1351,52 @@ fn int(v: Option<Value<'_>>) -> Result<i64, EvalError> {
         Some(Value::UInt(n)) => i64::try_from(n).map_err(|_| EvalError::Overflow),
         Some(Value::Float(d)) if d > i64::MIN as f64 && d < i64::MAX as f64 => Ok(d as i64),
         Some(Value::Float(_)) => Err(EvalError::Overflow),
-        Some(Value::Str(s)) => s.parse::<i64>().map_err(|_| EvalError::Conversion),
+        Some(Value::Str(s)) => parse_i64(&s),
         _ => Err(EvalError::TypeMismatch),
     }
+}
+
+/// `s` as `str::parse::<i64>` reads it: an optional sign and decimal digits.
+/// Up to 18 digits can't pass i64, so they're summed here, eight at a time,
+/// where `parse` is an out-of-line call. Other text goes to `parse`.
+fn parse_i64(s: &str) -> Result<i64, EvalError> {
+    let (negative, digits) = match s.as_bytes() {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.is_empty() || digits.len() > 18 {
+        return s.parse::<i64>().map_err(|_| EvalError::Conversion);
+    }
+    let mut n: u64 = 0;
+    let mut rest = digits;
+    while let Some((chunk, tail)) = rest.split_first_chunk::<8>() {
+        let eight = eight_digits(u64::from_le_bytes(*chunk)).ok_or(EvalError::Conversion)?;
+        n = n * 100_000_000 + eight;
+        rest = tail;
+    }
+    for &byte in rest {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return Err(EvalError::Conversion);
+        }
+        n = n * 10 + u64::from(digit);
+    }
+    let n = i64::try_from(n).map_err(|_| EvalError::Conversion)?;
+    Ok(if negative { -n } else { n })
+}
+
+/// Eight ASCII digits, the first in the low byte, as a number, or `None` when
+/// a byte isn't a digit.
+const fn eight_digits(word: u64) -> Option<u64> {
+    const HIGH: u64 = 0xF0F0_F0F0_F0F0_F0F0;
+    // A digit's high nibble is 3, and adding 6 keeps it 3 while the low nibble is 0 to 9.
+    let nibbles = (word & HIGH) | ((word.wrapping_add(0x0606_0606_0606_0606) & HIGH) >> 4);
+    if nibbles != 0x3333_3333_3333_3333 {
+        return None;
+    }
+    let pairs = (word & 0x0F0F_0F0F_0F0F_0F0F).wrapping_mul(2561) >> 8;
+    let quads = (pairs & 0x00FF_00FF_00FF_00FF).wrapping_mul(6_553_601) >> 16;
+    Some((quads & 0x0000_FFFF_0000_FFFF).wrapping_mul(42_949_672_960_001) >> 32)
 }
 
 /// cel's `==`: numbers across int, uint and double by value, an int
