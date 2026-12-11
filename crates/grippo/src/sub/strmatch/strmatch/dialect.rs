@@ -607,6 +607,18 @@ impl JavaEnds {
         rewrite_ends(&self.hir, marker, keep_groups, self.terminators)
     }
 
+    /// The pattern with each `$` as [`Look::EndLF`] and its groups dropped:
+    /// PCRE2's `$` read wider, holding before every `\n`, not only a final one.
+    pub(super) fn rewrite_eol(&self) -> Hir {
+        rebuild(&self.hir, &|c, sub| {
+            if c.index == MARK {
+                Hir::look(Look::EndLF)
+            } else {
+                sub
+            }
+        })
+    }
+
     /// Whether no match can take a byte of the terminator that ends a
     /// haystack, nor test the haystack's end but by a `$`. Such a pattern
     /// with no empty match finds on the haystack cut before the terminator
