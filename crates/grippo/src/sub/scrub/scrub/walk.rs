@@ -1013,10 +1013,10 @@ fn flag_name<'a>(
     let holds = |s: &str| super::holds_credential(credentials, s).then_some(Flag::Holds);
     match utf8(flag)? {
         Cow::Borrowed(s) => super::flag_name(credentials, s, words)
-            .map(Flag::Names)
+            .map(|found| Flag::Names(found.name))
             .or_else(|| holds(s)),
         Cow::Owned(s) => super::flag_name(credentials, &s, words)
-            .map(|n| Flag::Names(Cow::Owned(n.into_owned())))
+            .map(|found| Flag::Names(Cow::Owned(found.name.into_owned())))
             .or_else(|| holds(&s)),
     }
 }

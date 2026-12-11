@@ -241,6 +241,7 @@ fn line_end(
     chars: bool,
     non_empty: bool,
 ) -> Result<Plan, BuildError> {
+    let cut = non_empty && ends.cuttable();
     let java = match end {
         Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
             literals,
@@ -251,7 +252,8 @@ fn line_end(
             let group_len = groups.info.group_len(PatternID::ZERO);
             let marker = u32::try_from(group_len)
                 .map_err(|_| dialect_error(pattern, "use fewer capture groups"))?;
-            let find = Box::new(build_meta(pattern, &ends.rewrite(1, false), chars)?);
+            let rewritten = ends.rewrite(1, false);
+            let find = Box::new(build_meta(pattern, &rewritten, chars)?);
             let (kept, layout) = if group_len == 1 {
                 (None, group_info(pattern, [None, None])?)
             } else {
@@ -266,10 +268,21 @@ fn line_end(
                     layout,
                 )
             };
+            // Every match ending at the end and none tied to the start lets meta
+            // search back from the end, whatever the haystack's length.
+            let props = rewritten.properties();
+            let from_end = props.look_set_suffix().contains(Look::End)
+                && !props.look_set_prefix().contains(Look::Start);
+            let eol = if ends.terminators == Terminators::Lf && !cut && !from_end {
+                Some(Box::new(build_meta(pattern, &ends.rewrite_eol(), chars)?))
+            } else {
+                None
+            };
             JavaEnd::Regex {
                 find,
                 groups: kept,
                 layout,
+                eol,
             }
         }
     };
@@ -277,7 +290,7 @@ fn line_end(
         inner: plan,
         java,
         terminators: ends.terminators,
-        cut: non_empty && ends.cuttable(),
+        cut,
     })))
 }
 

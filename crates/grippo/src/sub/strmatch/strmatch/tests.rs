@@ -6406,12 +6406,12 @@ mod python_dialect {
     }
 }
 
-/// Java's `$` searched on the haystack cut before its final terminator, held
-/// to the marked search the cut replaces: each matcher is built a second time
-/// with its cut turned off.
+/// Java's `$` searched on the haystack cut before its final terminator, or
+/// first with each `$` read as `Look::EndLF`, held to the marked search either
+/// replaces: each matcher is built a second time with it turned off.
 mod line_end_cut {
     use super::*;
-    use crate::sub::strmatch::strmatch::plan::Plan;
+    use crate::sub::strmatch::strmatch::plan::{JavaEnd, Plan};
 
     /// Each haystack is tried ending in each of these.
     const ENDINGS: [&str; 8] = [
@@ -6427,6 +6427,21 @@ mod line_end_cut {
     fn uncut(mut m: StrMatcher) -> StrMatcher {
         if let Plan::LineEnd(le) = &mut m.plan {
             le.cut = false;
+        }
+        m
+    }
+
+    fn has_eol(m: &StrMatcher) -> bool {
+        matches!(&m.plan, Plan::LineEnd(le) if matches!(&le.java, JavaEnd::Regex { eol: Some(_), .. }))
+    }
+
+    /// `m` with its `eol` search dropped, so a haystack that ends in a
+    /// terminator runs the marked search alone.
+    fn no_eol(mut m: StrMatcher) -> StrMatcher {
+        if let Plan::LineEnd(le) = &mut m.plan
+            && let JavaEnd::Regex { eol, .. } = &mut le.java
+        {
+            *eol = None;
         }
         m
     }
@@ -6548,13 +6563,15 @@ mod line_end_cut {
         ]
     }
 
-    /// Every fixture pattern a dialect builds with a cut, on the fixture's
-    /// haystacks and real log lines, each ending in every terminator and in
-    /// none, finds what the marked search finds.
+    /// Every fixture pattern a dialect builds with a cut or an `eol` search,
+    /// on the fixture's haystacks, real log lines and the same lines joined
+    /// three to a haystack, each ending in every terminator and in none, finds
+    /// what the marked search finds. Java's terminators never get `eol`.
     #[test]
-    fn the_cut_finds_what_the_marked_search_finds_over_the_corpus() {
+    fn the_cut_and_eol_find_what_the_marked_search_finds_over_the_corpus() {
         let lines = corpus_lines();
-        let (mut cut, mut kept, mut compared) = (0_usize, 0_usize, 0_usize);
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        let (mut cut, mut eol, mut kept, mut compared) = (0_usize, 0_usize, 0_usize, 0_usize);
         for (dialect, text) in dialects() {
             let (patterns, hays) = fixture(text);
             let builder = StrMatcher::builder().dialect(dialect);
@@ -6565,13 +6582,18 @@ mod line_end_cut {
                 if !matches!(m.plan, Plan::LineEnd(_)) {
                     continue;
                 }
-                if !cuts(&m) {
+                assert!(dialect != Dialect::Java || !has_eol(&m), "{pattern:?}");
+                let oracle = if cuts(&m) {
+                    cut += 1;
+                    uncut(builder.build(pattern).unwrap())
+                } else if has_eol(&m) {
+                    eol += 1;
+                    no_eol(builder.build(pattern).unwrap())
+                } else {
                     kept += 1;
                     continue;
-                }
-                cut += 1;
-                let oracle = uncut(builder.build(pattern).unwrap());
-                for hay in hays.iter().chain(&lines) {
+                };
+                for hay in hays.iter().chain(&lines).chain(&joined) {
                     for hay in endings(hay) {
                         let label = format!("{dialect:?} {pattern:?} on {hay:?}");
                         assert_same(&m, &oracle, hay.as_bytes(), &label);
@@ -6580,9 +6602,12 @@ mod line_end_cut {
                 }
             }
         }
-        println!("cut {cut} patterns, kept the marked search on {kept}, {compared} haystacks");
+        println!(
+            "cut {cut} patterns, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
+        );
         assert!(cut >= 100, "{cut} patterns cut");
-        assert!(kept >= 20, "{kept} patterns kept");
+        assert!(eol >= 20, "{eol} patterns with eol");
+        assert!(kept >= 15, "{kept} patterns kept");
     }
 
     #[test]

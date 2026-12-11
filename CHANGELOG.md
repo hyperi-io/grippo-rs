@@ -3,6 +3,22 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.4](https://github.com/hyperi-io/grippo-rs/compare/v0.4.3...v0.4.4) (2026-12-11)
+
+### Bug Fixes
+
+* count instructions in the masking linearity test ([a68fd76](https://github.com/hyperi-io/grippo-rs/commit/a68fd768c58565c6edbeb8bd91d6af68a84efd3b))
+* document opt-in net user password rule ([2036c34](https://github.com/hyperi-io/grippo-rs/commit/2036c349a9133e01edd2ce40d611154f28dc9846))
+* mask passwords after words ending in pass or pw ([3c6ce42](https://github.com/hyperi-io/grippo-rs/commit/3c6ce427268ca5a0c50ac9f69acd42e8ecf246df))
+* mask PowerShell dash flags in text and records ([fb0fbbf](https://github.com/hyperi-io/grippo-rs/commit/fb0fbbfa32416ff70495db917cf2b49d670b7ac6))
+* mask sc.exe's password= value and keep args after inline values ([a49c5f4](https://github.com/hyperi-io/grippo-rs/commit/a49c5f44e33d71f05e8a04ba7c79ad7734488a37))
+* mask the whole credential in typographic quotes ([9295f67](https://github.com/hyperi-io/grippo-rs/commit/9295f67098da62c8462b4aec328bc8cb4ba5e5ec))
+* match Python and Java possessive repeat semantics ([d5ed210](https://github.com/hyperi-io/grippo-rs/commit/d5ed210b2625de87660466fb461e3bf36af4e3c2))
+* retry corpus downloads and keep the cache ([4d5d889](https://github.com/hyperi-io/grippo-rs/commit/4d5d88995397af05b8050a3788e8bc3a9fe249d2))
+* run PCRE2's multi-line ^ and $ on the regex tier ([0232a62](https://github.com/hyperi-io/grippo-rs/commit/0232a62c7f709226daefcb873dd9f97e4cf02efa))
+* search start-anchored literal sets in one pass ([43ce49c](https://github.com/hyperi-io/grippo-rs/commit/43ce49c2e45bb5dd9f1342fcadb619b72736a68b))
+* use the regex engine for end-anchored literal sets ([07cfa6c](https://github.com/hyperi-io/grippo-rs/commit/07cfa6ca9f7549a1ca50c8c9239eac7031b02868))
+
 ## [0.4.3](https://github.com/hyperi-io/grippo-rs/compare/v0.4.2...v0.4.3) (2026-12-10)
 
 ### Bug Fixes
