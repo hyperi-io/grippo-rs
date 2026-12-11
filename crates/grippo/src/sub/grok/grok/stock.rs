@@ -221,6 +221,7 @@ pub(super) static STOCK: &[(&str, fn(&[u8], &mut [(usize, usize)]) -> Steps)] = 
     ("^%{SFW2}$", steps_sfw2),
     ("^%{SHOREWALL}$", steps_shorewall),
     ("^%{SQUID3}$", steps_squid3),
+    ("^%{SYSLOG5424PRI}$", steps_syslog5424pri),
     ("^%{SYSLOGBASE}$", steps_syslogbase),
     ("^%{SYSLOGBASE2}$", steps_syslogbase2),
     ("^%{SYSLOGFACILITY}$", steps_syslogfacility),
@@ -59639,6 +59640,55 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
+        match branch4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                caps[5usize] = crate::sub::grok::__private::UNSET;
+                caps[6usize] = crate::sub::grok::__private::UNSET;
+                caps[7usize] = crate::sub::grok::__private::UNSET;
+                caps[8usize] = crate::sub::grok::__private::UNSET;
+            }
+            other => return other,
+        }
+        match branch5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                caps[5usize] = crate::sub::grok::__private::UNSET;
+                caps[6usize] = crate::sub::grok::__private::UNSET;
+                caps[7usize] = crate::sub::grok::__private::UNSET;
+                caps[8usize] = crate::sub::grok::__private::UNSET;
+            }
+            other => return other,
+        }
+        {
+            let n: usize = i.saturating_sub(i0) + 16usize;
+            if w.fuel < n {
+                return Steps::Spent;
+            }
+            w.fuel -= n;
+        }
+        return if forced {
+            w.far = w.far.max(i);
+            Steps::NoMatch
+        } else {
+            Steps::Unsure
+        };
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn rest7(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
             ascii: 95704415580147579119931159320129961984u128,
@@ -59697,7 +59747,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
         loop {
             match h.get(i) {
                 Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
                         break;
                     }
                     i += 1;
@@ -59726,38 +59776,63 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 Steps::Unsure
             };
         }
-        caps[4usize] = (s, i);
-        match branch4(h, i, caps, forced, w) {
-            Steps::NoMatch => {
-                caps[5usize] = crate::sub::grok::__private::UNSET;
-                caps[6usize] = crate::sub::grok::__private::UNSET;
-                caps[7usize] = crate::sub::grok::__private::UNSET;
-                caps[8usize] = crate::sub::grok::__private::UNSET;
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[4usize] = (s, i);
+                match rest6(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[5usize] = crate::sub::grok::__private::UNSET;
+                        caps[6usize] = crate::sub::grok::__private::UNSET;
+                        caps[7usize] = crate::sub::grok::__private::UNSET;
+                        caps[8usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
             }
-            other => return other,
-        }
-        match branch5(h, i, caps, forced, w) {
-            Steps::NoMatch => {
-                caps[5usize] = crate::sub::grok::__private::UNSET;
-                caps[6usize] = crate::sub::grok::__private::UNSET;
-                caps[7usize] = crate::sub::grok::__private::UNSET;
-                caps[8usize] = crate::sub::grok::__private::UNSET;
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
             }
-            other => return other,
-        }
-        {
-            let n: usize = i.saturating_sub(i0) + 16usize;
-            if w.fuel < n {
-                return Steps::Spent;
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
             }
-            w.fuel -= n;
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
         }
-        return if forced {
-            w.far = w.far.max(i);
-            Steps::NoMatch
-        } else {
-            Steps::Unsure
-        };
     }
     #[allow(
         unused_mut,
@@ -59767,7 +59842,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
         unreachable_code,
         clippy::all
     )]
-    fn branch7(
+    fn branch8(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -59916,7 +59991,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        return rest6(h, i, caps, forced, w);
+        return rest7(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -59926,7 +60001,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
         unreachable_code,
         clippy::all
     )]
-    fn branch8(
+    fn branch9(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -59935,7 +60010,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        return rest7(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -60003,7 +60078,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        match branch7(h, i, caps, forced, w) {
+        match branch8(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[1usize] = crate::sub::grok::__private::UNSET;
                 caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -60016,7 +60091,7 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             }
             other => return other,
         }
-        match branch8(h, i, caps, forced, w) {
+        match branch9(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[1usize] = crate::sub::grok::__private::UNSET;
                 caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -80825,110 +80900,6 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        if !h[i..].starts_with(b" ") {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        i += 1usize;
-        let s = i;
-        let alphabet = crate::sub::grok::__private::Class {
-            ascii: 95704415580147579119931159320129961984u128,
-            other: false,
-            line: false,
-        };
-        match crate::sub::grok::__private::scan(14usize, h, i, alphabet) {
-            crate::sub::grok::__private::Scan::Match(e) => i = e,
-            crate::sub::grok::__private::Scan::NoMatch => {
-                if !crate::sub::grok::__private::pay_read(h, i, alphabet, &mut w.fuel) {
-                    return Steps::Spent;
-                }
-                {
-                    let n: usize = i.saturating_sub(i0) + 16usize;
-                    if w.fuel < n {
-                        return Steps::Spent;
-                    }
-                    w.fuel -= n;
-                }
-                return if forced {
-                    w.far = w.far.max(i);
-                    Steps::NoMatch
-                } else {
-                    Steps::Unsure
-                };
-            }
-            crate::sub::grok::__private::Scan::Defer => return Steps::Unsure,
-        }
-        if let Some(&b) = h.get(i) {
-            if b >= 0x80 {
-                if false {
-                    return Steps::Unsure;
-                }
-            } else if (95704415580147579119931159320129961984u128 >> b) & 1 == 1 {
-                return Steps::Unsure;
-            }
-        }
-        caps[2usize] = (s, i);
-        if !h[i..].starts_with(b" ") {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        i += 1usize;
-        let s = i;
-        loop {
-            match h.get(i) {
-                Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
-                        break;
-                    }
-                    i += 1;
-                }
-                Some(_) => {
-                    if false {
-                        return Steps::Unsure;
-                    }
-                    break;
-                }
-                None => break,
-            }
-        }
-        if i - s < 1usize {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        caps[3usize] = (s, i);
         match branch45(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[4usize] = crate::sub::grok::__private::UNSET;
@@ -81043,7 +81014,222 @@ fn steps_haproxyhttp(
         unreachable_code,
         clippy::all
     )]
-    fn branch48(
+    fn rest48(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
+        if !h[i..].starts_with(b" ") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        let alphabet = crate::sub::grok::__private::Class {
+            ascii: 95704415580147579119931159320129961984u128,
+            other: false,
+            line: false,
+        };
+        match crate::sub::grok::__private::scan(14usize, h, i, alphabet) {
+            crate::sub::grok::__private::Scan::Match(e) => i = e,
+            crate::sub::grok::__private::Scan::NoMatch => {
+                if !crate::sub::grok::__private::pay_read(h, i, alphabet, &mut w.fuel) {
+                    return Steps::Spent;
+                }
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            crate::sub::grok::__private::Scan::Defer => return Steps::Unsure,
+        }
+        if let Some(&b) = h.get(i) {
+            if b >= 0x80 {
+                if false {
+                    return Steps::Unsure;
+                }
+            } else if (95704415580147579119931159320129961984u128 >> b) & 1 == 1 {
+                return Steps::Unsure;
+            }
+        }
+        caps[2usize] = (s, i);
+        if !h[i..].starts_with(b" ") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        loop {
+            match h.get(i) {
+                Some(&b) if b < 0x80 => {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
+                        break;
+                    }
+                    i += 1;
+                }
+                Some(_) => {
+                    if false {
+                        return Steps::Unsure;
+                    }
+                    break;
+                }
+                None => break,
+            }
+        }
+        if i - s < 1usize {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[3usize] = (s, i);
+                match rest47(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[4usize] = crate::sub::grok::__private::UNSET;
+                        caps[5usize] = crate::sub::grok::__private::UNSET;
+                        caps[6usize] = crate::sub::grok::__private::UNSET;
+                        caps[7usize] = crate::sub::grok::__private::UNSET;
+                        caps[8usize] = crate::sub::grok::__private::UNSET;
+                        caps[9usize] = crate::sub::grok::__private::UNSET;
+                        caps[10usize] = crate::sub::grok::__private::UNSET;
+                        caps[11usize] = crate::sub::grok::__private::UNSET;
+                        caps[12usize] = crate::sub::grok::__private::UNSET;
+                        caps[13usize] = crate::sub::grok::__private::UNSET;
+                        caps[14usize] = crate::sub::grok::__private::UNSET;
+                        caps[15usize] = crate::sub::grok::__private::UNSET;
+                        caps[16usize] = crate::sub::grok::__private::UNSET;
+                        caps[17usize] = crate::sub::grok::__private::UNSET;
+                        caps[18usize] = crate::sub::grok::__private::UNSET;
+                        caps[19usize] = crate::sub::grok::__private::UNSET;
+                        caps[20usize] = crate::sub::grok::__private::UNSET;
+                        caps[21usize] = crate::sub::grok::__private::UNSET;
+                        caps[22usize] = crate::sub::grok::__private::UNSET;
+                        caps[23usize] = crate::sub::grok::__private::UNSET;
+                        caps[24usize] = crate::sub::grok::__private::UNSET;
+                        caps[25usize] = crate::sub::grok::__private::UNSET;
+                        caps[26usize] = crate::sub::grok::__private::UNSET;
+                        caps[27usize] = crate::sub::grok::__private::UNSET;
+                        caps[28usize] = crate::sub::grok::__private::UNSET;
+                        caps[29usize] = crate::sub::grok::__private::UNSET;
+                        caps[30usize] = crate::sub::grok::__private::UNSET;
+                        caps[31usize] = crate::sub::grok::__private::UNSET;
+                        caps[32usize] = crate::sub::grok::__private::UNSET;
+                        caps[33usize] = crate::sub::grok::__private::UNSET;
+                        caps[34usize] = crate::sub::grok::__private::UNSET;
+                        caps[35usize] = crate::sub::grok::__private::UNSET;
+                        caps[36usize] = crate::sub::grok::__private::UNSET;
+                        caps[37usize] = crate::sub::grok::__private::UNSET;
+                        caps[38usize] = crate::sub::grok::__private::UNSET;
+                        caps[39usize] = crate::sub::grok::__private::UNSET;
+                        caps[40usize] = crate::sub::grok::__private::UNSET;
+                        caps[41usize] = crate::sub::grok::__private::UNSET;
+                        caps[42usize] = crate::sub::grok::__private::UNSET;
+                        caps[43usize] = crate::sub::grok::__private::UNSET;
+                        caps[44usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
+            }
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
+            }
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+        }
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn branch49(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -81094,7 +81280,7 @@ fn steps_haproxyhttp(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest47(h, i, caps, forced, w);
+        return rest48(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -81104,7 +81290,7 @@ fn steps_haproxyhttp(
         unreachable_code,
         clippy::all
     )]
-    fn branch49(
+    fn branch50(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -81155,7 +81341,7 @@ fn steps_haproxyhttp(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest47(h, i, caps, forced, w);
+        return rest48(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -81165,7 +81351,7 @@ fn steps_haproxyhttp(
         w: &mut crate::sub::grok::__private::Walk,
     ) -> Steps {
         let i0 = i;
-        match branch48(h, i, caps, forced, w) {
+        match branch49(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -81215,7 +81401,7 @@ fn steps_haproxyhttp(
             }
             other => return other,
         }
-        match branch49(h, i, caps, forced, w) {
+        match branch50(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -86741,110 +86927,6 @@ fn steps_haproxytcp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        if !h[i..].starts_with(b" ") {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        i += 1usize;
-        let s = i;
-        let alphabet = crate::sub::grok::__private::Class {
-            ascii: 95704415580147579119931159320129961984u128,
-            other: false,
-            line: false,
-        };
-        match crate::sub::grok::__private::scan(14usize, h, i, alphabet) {
-            crate::sub::grok::__private::Scan::Match(e) => i = e,
-            crate::sub::grok::__private::Scan::NoMatch => {
-                if !crate::sub::grok::__private::pay_read(h, i, alphabet, &mut w.fuel) {
-                    return Steps::Spent;
-                }
-                {
-                    let n: usize = i.saturating_sub(i0) + 16usize;
-                    if w.fuel < n {
-                        return Steps::Spent;
-                    }
-                    w.fuel -= n;
-                }
-                return if forced {
-                    w.far = w.far.max(i);
-                    Steps::NoMatch
-                } else {
-                    Steps::Unsure
-                };
-            }
-            crate::sub::grok::__private::Scan::Defer => return Steps::Unsure,
-        }
-        if let Some(&b) = h.get(i) {
-            if b >= 0x80 {
-                if false {
-                    return Steps::Unsure;
-                }
-            } else if (95704415580147579119931159320129961984u128 >> b) & 1 == 1 {
-                return Steps::Unsure;
-            }
-        }
-        caps[2usize] = (s, i);
-        if !h[i..].starts_with(b" ") {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        i += 1usize;
-        let s = i;
-        loop {
-            match h.get(i) {
-                Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
-                        break;
-                    }
-                    i += 1;
-                }
-                Some(_) => {
-                    if false {
-                        return Steps::Unsure;
-                    }
-                    break;
-                }
-                None => break,
-            }
-        }
-        if i - s < 1usize {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        caps[3usize] = (s, i);
         match branch5(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[4usize] = crate::sub::grok::__private::UNSET;
@@ -86931,7 +87013,208 @@ fn steps_haproxytcp(
         unreachable_code,
         clippy::all
     )]
-    fn branch8(
+    fn rest8(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
+        if !h[i..].starts_with(b" ") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        let alphabet = crate::sub::grok::__private::Class {
+            ascii: 95704415580147579119931159320129961984u128,
+            other: false,
+            line: false,
+        };
+        match crate::sub::grok::__private::scan(14usize, h, i, alphabet) {
+            crate::sub::grok::__private::Scan::Match(e) => i = e,
+            crate::sub::grok::__private::Scan::NoMatch => {
+                if !crate::sub::grok::__private::pay_read(h, i, alphabet, &mut w.fuel) {
+                    return Steps::Spent;
+                }
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            crate::sub::grok::__private::Scan::Defer => return Steps::Unsure,
+        }
+        if let Some(&b) = h.get(i) {
+            if b >= 0x80 {
+                if false {
+                    return Steps::Unsure;
+                }
+            } else if (95704415580147579119931159320129961984u128 >> b) & 1 == 1 {
+                return Steps::Unsure;
+            }
+        }
+        caps[2usize] = (s, i);
+        if !h[i..].starts_with(b" ") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        loop {
+            match h.get(i) {
+                Some(&b) if b < 0x80 => {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
+                        break;
+                    }
+                    i += 1;
+                }
+                Some(_) => {
+                    if false {
+                        return Steps::Unsure;
+                    }
+                    break;
+                }
+                None => break,
+            }
+        }
+        if i - s < 1usize {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[3usize] = (s, i);
+                match rest7(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[4usize] = crate::sub::grok::__private::UNSET;
+                        caps[5usize] = crate::sub::grok::__private::UNSET;
+                        caps[6usize] = crate::sub::grok::__private::UNSET;
+                        caps[7usize] = crate::sub::grok::__private::UNSET;
+                        caps[8usize] = crate::sub::grok::__private::UNSET;
+                        caps[9usize] = crate::sub::grok::__private::UNSET;
+                        caps[10usize] = crate::sub::grok::__private::UNSET;
+                        caps[11usize] = crate::sub::grok::__private::UNSET;
+                        caps[12usize] = crate::sub::grok::__private::UNSET;
+                        caps[13usize] = crate::sub::grok::__private::UNSET;
+                        caps[14usize] = crate::sub::grok::__private::UNSET;
+                        caps[15usize] = crate::sub::grok::__private::UNSET;
+                        caps[16usize] = crate::sub::grok::__private::UNSET;
+                        caps[17usize] = crate::sub::grok::__private::UNSET;
+                        caps[18usize] = crate::sub::grok::__private::UNSET;
+                        caps[19usize] = crate::sub::grok::__private::UNSET;
+                        caps[20usize] = crate::sub::grok::__private::UNSET;
+                        caps[21usize] = crate::sub::grok::__private::UNSET;
+                        caps[22usize] = crate::sub::grok::__private::UNSET;
+                        caps[23usize] = crate::sub::grok::__private::UNSET;
+                        caps[24usize] = crate::sub::grok::__private::UNSET;
+                        caps[25usize] = crate::sub::grok::__private::UNSET;
+                        caps[26usize] = crate::sub::grok::__private::UNSET;
+                        caps[27usize] = crate::sub::grok::__private::UNSET;
+                        caps[28usize] = crate::sub::grok::__private::UNSET;
+                        caps[29usize] = crate::sub::grok::__private::UNSET;
+                        caps[30usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
+            }
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
+            }
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+        }
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn branch9(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -86982,7 +87265,7 @@ fn steps_haproxytcp(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        return rest8(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -86992,7 +87275,7 @@ fn steps_haproxytcp(
         unreachable_code,
         clippy::all
     )]
-    fn branch9(
+    fn branch10(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -87043,7 +87326,7 @@ fn steps_haproxytcp(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        return rest8(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -87053,7 +87336,7 @@ fn steps_haproxytcp(
         w: &mut crate::sub::grok::__private::Walk,
     ) -> Steps {
         let i0 = i;
-        match branch8(h, i, caps, forced, w) {
+        match branch9(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -87089,7 +87372,7 @@ fn steps_haproxytcp(
             }
             other => return other,
         }
-        match branch9(h, i, caps, forced, w) {
+        match branch10(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -103045,13 +103328,13 @@ fn steps_mongo3_log(
             }
             match h.get(i) {
                 Some(&b) if b < 0x80 => {
-                    if !((154754015678974529122598912u128 >> b) & 1 == 1) {
+                    if !((10633823849912963253799171395480977408u128 >> b) & 1 == 1) {
                         break;
                     }
                     i += 1;
                 }
                 Some(_) => {
-                    if false {
+                    if true {
                         return Steps::Unsure;
                     }
                     break;
@@ -130872,6 +131155,127 @@ fn steps_squid3(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pr
     unreachable_code,
     clippy::all
 )]
+fn steps_syslog5424pri(
+    h: &[u8],
+    caps: &mut [(usize, usize)],
+) -> crate::sub::grok::__private::Steps {
+    use crate::sub::grok::__private::Steps;
+    fn whole(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> Steps {
+        let i0 = i;
+        if !h[i..].starts_with(b"<") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        let alphabet = crate::sub::grok::__private::Class {
+            ascii: 287948901175001088u128,
+            other: false,
+            line: false,
+        };
+        match crate::sub::grok::__private::scan(7usize, h, i, alphabet) {
+            crate::sub::grok::__private::Scan::Match(e) => i = e,
+            crate::sub::grok::__private::Scan::NoMatch => {
+                if !crate::sub::grok::__private::pay_read(h, i, alphabet, &mut w.fuel) {
+                    return Steps::Spent;
+                }
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            crate::sub::grok::__private::Scan::Defer => return Steps::Unsure,
+        }
+        if let Some(&b) = h.get(i) {
+            if b >= 0x80 {
+                if false {
+                    return Steps::Unsure;
+                }
+            } else if (287948901175001088u128 >> b) & 1 == 1 {
+                return Steps::Unsure;
+            }
+        }
+        caps[0usize] = (s, i);
+        if !h[i..].starts_with(b">") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        if i != h.len() {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        return if ::core::str::from_utf8(h).is_ok() {
+            Steps::Matched
+        } else {
+            Steps::Unsure
+        };
+    }
+    let mut w = crate::sub::grok::__private::Walk {
+        far: 0,
+        fuel: crate::sub::grok::__private::fuel(h.len(), 4usize),
+    };
+    match whole(h, 0, caps, true, &mut w) {
+        Steps::NoMatch if ::core::str::from_utf8(&h[..w.far]).is_err() => Steps::Unsure,
+        other => other,
+    }
+}
+#[allow(
+    unused_mut,
+    unused_variables,
+    unused_assignments,
+    unused_imports,
+    unreachable_code,
+    clippy::all
+)]
 fn steps_syslogbase(
     h: &[u8],
     caps: &mut [(usize, usize)],
@@ -131056,6 +131460,49 @@ fn steps_syslogbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
+        match branch1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                caps[5usize] = crate::sub::grok::__private::UNSET;
+            }
+            other => return other,
+        }
+        match branch2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                caps[5usize] = crate::sub::grok::__private::UNSET;
+            }
+            other => return other,
+        }
+        {
+            let n: usize = i.saturating_sub(i0) + 16usize;
+            if w.fuel < n {
+                return Steps::Spent;
+            }
+            w.fuel -= n;
+        }
+        return if forced {
+            w.far = w.far.max(i);
+            Steps::NoMatch
+        } else {
+            Steps::Unsure
+        };
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn rest4(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
             ascii: 95704415580147579119931159320129961984u128,
@@ -131114,7 +131561,7 @@ fn steps_syslogbase(
         loop {
             match h.get(i) {
                 Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
                         break;
                     }
                     i += 1;
@@ -131143,32 +131590,60 @@ fn steps_syslogbase(
                 Steps::Unsure
             };
         }
-        caps[4usize] = (s, i);
-        match branch1(h, i, caps, forced, w) {
-            Steps::NoMatch => {
-                caps[5usize] = crate::sub::grok::__private::UNSET;
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[4usize] = (s, i);
+                match rest3(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[5usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
             }
-            other => return other,
-        }
-        match branch2(h, i, caps, forced, w) {
-            Steps::NoMatch => {
-                caps[5usize] = crate::sub::grok::__private::UNSET;
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
             }
-            other => return other,
-        }
-        {
-            let n: usize = i.saturating_sub(i0) + 16usize;
-            if w.fuel < n {
-                return Steps::Spent;
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
             }
-            w.fuel -= n;
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
         }
-        return if forced {
-            w.far = w.far.max(i);
-            Steps::NoMatch
-        } else {
-            Steps::Unsure
-        };
     }
     #[allow(
         unused_mut,
@@ -131178,7 +131653,7 @@ fn steps_syslogbase(
         unreachable_code,
         clippy::all
     )]
-    fn branch4(
+    fn branch5(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -131327,7 +131802,7 @@ fn steps_syslogbase(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        return rest4(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -131337,7 +131812,7 @@ fn steps_syslogbase(
         unreachable_code,
         clippy::all
     )]
-    fn branch5(
+    fn branch6(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -131346,7 +131821,7 @@ fn steps_syslogbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        return rest4(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -131414,7 +131889,7 @@ fn steps_syslogbase(
             };
         }
         i += 1usize;
-        match branch4(h, i, caps, forced, w) {
+        match branch5(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[1usize] = crate::sub::grok::__private::UNSET;
                 caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -131424,7 +131899,7 @@ fn steps_syslogbase(
             }
             other => return other,
         }
-        match branch5(h, i, caps, forced, w) {
+        match branch6(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[1usize] = crate::sub::grok::__private::UNSET;
                 caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -131659,7 +132134,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn branch4(
+    fn rest4(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -131668,56 +132143,6 @@ fn steps_syslogbase2(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        if !h[i..].starts_with(b" ") {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        i += 1usize;
-        let s = i;
-        loop {
-            match h.get(i) {
-                Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
-                        break;
-                    }
-                    i += 1;
-                }
-                Some(_) => {
-                    if false {
-                        return Steps::Unsure;
-                    }
-                    break;
-                }
-                None => break,
-            }
-        }
-        if i - s < 1usize {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        caps[5usize] = (s, i);
         match branch2(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[6usize] = crate::sub::grok::__private::UNSET;
@@ -131761,6 +132186,127 @@ fn steps_syslogbase2(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
+        if !h[i..].starts_with(b" ") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        loop {
+            match h.get(i) {
+                Some(&b) if b < 0x80 => {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
+                        break;
+                    }
+                    i += 1;
+                }
+                Some(_) => {
+                    if false {
+                        return Steps::Unsure;
+                    }
+                    break;
+                }
+                None => break,
+            }
+        }
+        if i - s < 1usize {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[5usize] = (s, i);
+                match rest4(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[6usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
+            }
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
+            }
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+        }
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn branch6(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
         return rest0(h, i, caps, forced, w);
     }
     #[allow(
@@ -131771,7 +132317,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn rest6(
+    fn rest7(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -131818,14 +132364,14 @@ fn steps_syslogbase2(
             }
         }
         caps[4usize] = (s, i);
-        match branch4(h, i, caps, forced, w) {
+        match branch5(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[5usize] = crate::sub::grok::__private::UNSET;
                 caps[6usize] = crate::sub::grok::__private::UNSET;
             }
             other => return other,
         }
-        match branch5(h, i, caps, forced, w) {
+        match branch6(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[5usize] = crate::sub::grok::__private::UNSET;
                 caps[6usize] = crate::sub::grok::__private::UNSET;
@@ -131854,7 +132400,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn branch7(
+    fn branch8(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132003,7 +132549,7 @@ fn steps_syslogbase2(
             };
         }
         i += 1usize;
-        return rest6(h, i, caps, forced, w);
+        return rest7(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -132013,7 +132559,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn branch8(
+    fn branch9(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132022,7 +132568,7 @@ fn steps_syslogbase2(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        return rest7(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -132032,7 +132578,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn rest9(
+    fn rest10(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132057,7 +132603,7 @@ fn steps_syslogbase2(
             };
         }
         i += 1usize;
-        match branch7(h, i, caps, forced, w) {
+        match branch8(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[2usize] = crate::sub::grok::__private::UNSET;
                 caps[3usize] = crate::sub::grok::__private::UNSET;
@@ -132067,7 +132613,7 @@ fn steps_syslogbase2(
             }
             other => return other,
         }
-        match branch8(h, i, caps, forced, w) {
+        match branch9(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[2usize] = crate::sub::grok::__private::UNSET;
                 caps[3usize] = crate::sub::grok::__private::UNSET;
@@ -132099,7 +132645,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn branch10(
+    fn branch11(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132150,7 +132696,7 @@ fn steps_syslogbase2(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        return rest10(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -132160,7 +132706,7 @@ fn steps_syslogbase2(
         unreachable_code,
         clippy::all
     )]
-    fn branch11(
+    fn branch12(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132211,7 +132757,7 @@ fn steps_syslogbase2(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        return rest10(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -132221,7 +132767,7 @@ fn steps_syslogbase2(
         w: &mut crate::sub::grok::__private::Walk,
     ) -> Steps {
         let i0 = i;
-        match branch10(h, i, caps, forced, w) {
+        match branch11(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -132233,7 +132779,7 @@ fn steps_syslogbase2(
             }
             other => return other,
         }
-        match branch11(h, i, caps, forced, w) {
+        match branch12(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -132746,7 +133292,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn branch4(
+    fn rest4(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132755,56 +133301,6 @@ fn steps_syslogline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        if !h[i..].starts_with(b" ") {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        i += 1usize;
-        let s = i;
-        loop {
-            match h.get(i) {
-                Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
-                        break;
-                    }
-                    i += 1;
-                }
-                Some(_) => {
-                    if false {
-                        return Steps::Unsure;
-                    }
-                    break;
-                }
-                None => break,
-            }
-        }
-        if i - s < 1usize {
-            {
-                let n: usize = i.saturating_sub(i0) + 16usize;
-                if w.fuel < n {
-                    return Steps::Spent;
-                }
-                w.fuel -= n;
-            }
-            return if forced {
-                w.far = w.far.max(i);
-                Steps::NoMatch
-            } else {
-                Steps::Unsure
-            };
-        }
-        caps[5usize] = (s, i);
         match branch2(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[6usize] = crate::sub::grok::__private::UNSET;
@@ -132848,6 +133344,127 @@ fn steps_syslogline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
+        if !h[i..].starts_with(b" ") {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        i += 1usize;
+        let s = i;
+        loop {
+            match h.get(i) {
+                Some(&b) if b < 0x80 => {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
+                        break;
+                    }
+                    i += 1;
+                }
+                Some(_) => {
+                    if false {
+                        return Steps::Unsure;
+                    }
+                    break;
+                }
+                None => break,
+            }
+        }
+        if i - s < 1usize {
+            {
+                let n: usize = i.saturating_sub(i0) + 16usize;
+                if w.fuel < n {
+                    return Steps::Spent;
+                }
+                w.fuel -= n;
+            }
+            return if forced {
+                w.far = w.far.max(i);
+                Steps::NoMatch
+            } else {
+                Steps::Unsure
+            };
+        }
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[5usize] = (s, i);
+                match rest4(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[6usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
+            }
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
+            }
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
+        }
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn branch6(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
         return rest0(h, i, caps, forced, w);
     }
     #[allow(
@@ -132858,7 +133475,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn rest6(
+    fn rest7(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -132905,7 +133522,7 @@ fn steps_syslogline(
             }
         }
         caps[4usize] = (s, i);
-        match branch4(h, i, caps, forced, w) {
+        match branch5(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[5usize] = crate::sub::grok::__private::UNSET;
                 caps[6usize] = crate::sub::grok::__private::UNSET;
@@ -132913,7 +133530,7 @@ fn steps_syslogline(
             }
             other => return other,
         }
-        match branch5(h, i, caps, forced, w) {
+        match branch6(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[5usize] = crate::sub::grok::__private::UNSET;
                 caps[6usize] = crate::sub::grok::__private::UNSET;
@@ -132943,7 +133560,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn branch7(
+    fn branch8(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -133092,7 +133709,7 @@ fn steps_syslogline(
             };
         }
         i += 1usize;
-        return rest6(h, i, caps, forced, w);
+        return rest7(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -133102,7 +133719,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn branch8(
+    fn branch9(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -133111,7 +133728,7 @@ fn steps_syslogline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        return rest7(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -133121,7 +133738,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn rest9(
+    fn rest10(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -133146,7 +133763,7 @@ fn steps_syslogline(
             };
         }
         i += 1usize;
-        match branch7(h, i, caps, forced, w) {
+        match branch8(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[2usize] = crate::sub::grok::__private::UNSET;
                 caps[3usize] = crate::sub::grok::__private::UNSET;
@@ -133157,7 +133774,7 @@ fn steps_syslogline(
             }
             other => return other,
         }
-        match branch8(h, i, caps, forced, w) {
+        match branch9(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[2usize] = crate::sub::grok::__private::UNSET;
                 caps[3usize] = crate::sub::grok::__private::UNSET;
@@ -133190,7 +133807,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn branch10(
+    fn branch11(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -133241,7 +133858,7 @@ fn steps_syslogline(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        return rest10(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -133251,7 +133868,7 @@ fn steps_syslogline(
         unreachable_code,
         clippy::all
     )]
-    fn branch11(
+    fn branch12(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -133302,7 +133919,7 @@ fn steps_syslogline(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        return rest10(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -133312,7 +133929,7 @@ fn steps_syslogline(
         w: &mut crate::sub::grok::__private::Walk,
     ) -> Steps {
         let i0 = i;
-        match branch10(h, i, caps, forced, w) {
+        match branch11(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -133325,7 +133942,7 @@ fn steps_syslogline(
             }
             other => return other,
         }
-        match branch11(h, i, caps, forced, w) {
+        match branch12(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[0usize] = crate::sub::grok::__private::UNSET;
                 caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -133879,6 +134496,61 @@ fn steps_syslogpamsession(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
+        match branch5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                caps[5usize] = crate::sub::grok::__private::UNSET;
+                caps[6usize] = crate::sub::grok::__private::UNSET;
+                caps[7usize] = crate::sub::grok::__private::UNSET;
+                caps[8usize] = crate::sub::grok::__private::UNSET;
+                caps[9usize] = crate::sub::grok::__private::UNSET;
+                caps[10usize] = crate::sub::grok::__private::UNSET;
+                caps[11usize] = crate::sub::grok::__private::UNSET;
+            }
+            other => return other,
+        }
+        match branch6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                caps[5usize] = crate::sub::grok::__private::UNSET;
+                caps[6usize] = crate::sub::grok::__private::UNSET;
+                caps[7usize] = crate::sub::grok::__private::UNSET;
+                caps[8usize] = crate::sub::grok::__private::UNSET;
+                caps[9usize] = crate::sub::grok::__private::UNSET;
+                caps[10usize] = crate::sub::grok::__private::UNSET;
+                caps[11usize] = crate::sub::grok::__private::UNSET;
+            }
+            other => return other,
+        }
+        {
+            let n: usize = i.saturating_sub(i0) + 16usize;
+            if w.fuel < n {
+                return Steps::Spent;
+            }
+            w.fuel -= n;
+        }
+        return if forced {
+            w.far = w.far.max(i);
+            Steps::NoMatch
+        } else {
+            Steps::Unsure
+        };
+    }
+    #[allow(
+        unused_mut,
+        unused_variables,
+        unused_assignments,
+        unused_imports,
+        unreachable_code,
+        clippy::all
+    )]
+    fn rest8(
+        h: &[u8],
+        mut i: usize,
+        caps: &mut [(usize, usize)],
+        mut forced: bool,
+        w: &mut crate::sub::grok::__private::Walk,
+    ) -> crate::sub::grok::__private::Steps {
+        use crate::sub::grok::__private::Steps;
+        let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
             ascii: 95704415580147579119931159320129961984u128,
@@ -133937,7 +134609,7 @@ fn steps_syslogpamsession(
         loop {
             match h.get(i) {
                 Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
                         break;
                     }
                     i += 1;
@@ -133966,44 +134638,66 @@ fn steps_syslogpamsession(
                 Steps::Unsure
             };
         }
-        caps[4usize] = (s, i);
-        match branch5(h, i, caps, forced, w) {
-            Steps::NoMatch => {
-                caps[5usize] = crate::sub::grok::__private::UNSET;
-                caps[6usize] = crate::sub::grok::__private::UNSET;
-                caps[7usize] = crate::sub::grok::__private::UNSET;
-                caps[8usize] = crate::sub::grok::__private::UNSET;
-                caps[9usize] = crate::sub::grok::__private::UNSET;
-                caps[10usize] = crate::sub::grok::__private::UNSET;
-                caps[11usize] = crate::sub::grok::__private::UNSET;
+        let top = i;
+        let mut end = i;
+        loop {
+            if match h.get(end) {
+                Some(&b) if b < 0x80 => (2475880078858990925949960192u128 >> b) & 1 == 1,
+                Some(_) => false,
+                None => false,
+            } {
+                i = end;
+                caps[4usize] = (s, i);
+                match rest7(h, i, caps, forced, w) {
+                    Steps::NoMatch => {
+                        caps[5usize] = crate::sub::grok::__private::UNSET;
+                        caps[6usize] = crate::sub::grok::__private::UNSET;
+                        caps[7usize] = crate::sub::grok::__private::UNSET;
+                        caps[8usize] = crate::sub::grok::__private::UNSET;
+                        caps[9usize] = crate::sub::grok::__private::UNSET;
+                        caps[10usize] = crate::sub::grok::__private::UNSET;
+                        caps[11usize] = crate::sub::grok::__private::UNSET;
+                    }
+                    other => return other,
+                }
             }
-            other => return other,
-        }
-        match branch6(h, i, caps, forced, w) {
-            Steps::NoMatch => {
-                caps[5usize] = crate::sub::grok::__private::UNSET;
-                caps[6usize] = crate::sub::grok::__private::UNSET;
-                caps[7usize] = crate::sub::grok::__private::UNSET;
-                caps[8usize] = crate::sub::grok::__private::UNSET;
-                caps[9usize] = crate::sub::grok::__private::UNSET;
-                caps[10usize] = crate::sub::grok::__private::UNSET;
-                caps[11usize] = crate::sub::grok::__private::UNSET;
+            if end == s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
             }
-            other => return other,
-        }
-        {
-            let n: usize = i.saturating_sub(i0) + 16usize;
-            if w.fuel < n {
-                return Steps::Spent;
+            end -= 1;
+            while end > s && h[end] & 0xC0 == 0x80 {
+                end -= 1;
             }
-            w.fuel -= n;
+            if end < s + 1usize {
+                i = top;
+                {
+                    let n: usize = i.saturating_sub(i0) + 16usize;
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return if forced {
+                    w.far = w.far.max(i);
+                    Steps::NoMatch
+                } else {
+                    Steps::Unsure
+                };
+            }
         }
-        return if forced {
-            w.far = w.far.max(i);
-            Steps::NoMatch
-        } else {
-            Steps::Unsure
-        };
     }
     #[allow(
         unused_mut,
@@ -134013,7 +134707,7 @@ fn steps_syslogpamsession(
         unreachable_code,
         clippy::all
     )]
-    fn branch8(
+    fn branch9(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -134162,7 +134856,7 @@ fn steps_syslogpamsession(
             };
         }
         i += 1usize;
-        return rest7(h, i, caps, forced, w);
+        return rest8(h, i, caps, forced, w);
     }
     #[allow(
         unused_mut,
@@ -134172,7 +134866,7 @@ fn steps_syslogpamsession(
         unreachable_code,
         clippy::all
     )]
-    fn branch9(
+    fn branch10(
         h: &[u8],
         mut i: usize,
         caps: &mut [(usize, usize)],
@@ -134181,7 +134875,7 @@ fn steps_syslogpamsession(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        return rest8(h, i, caps, forced, w);
     }
     fn whole(
         h: &[u8],
@@ -134249,7 +134943,7 @@ fn steps_syslogpamsession(
             };
         }
         i += 1usize;
-        match branch8(h, i, caps, forced, w) {
+        match branch9(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[1usize] = crate::sub::grok::__private::UNSET;
                 caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -134265,7 +134959,7 @@ fn steps_syslogpamsession(
             }
             other => return other,
         }
-        match branch9(h, i, caps, forced, w) {
+        match branch10(h, i, caps, forced, w) {
             Steps::NoMatch => {
                 caps[1usize] = crate::sub::grok::__private::UNSET;
                 caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -134475,7 +135169,7 @@ fn steps_syslogprog(
         loop {
             match h.get(i) {
                 Some(&b) if b < 0x80 => {
-                    if !((170141183448089831338545270582151217152u128 >> b) & 1 == 1) {
+                    if !((170141183448089831338833500958302928896u128 >> b) & 1 == 1) {
                         break;
                     }
                     i += 1;

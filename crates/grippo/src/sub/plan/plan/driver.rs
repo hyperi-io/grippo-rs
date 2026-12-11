@@ -1542,6 +1542,7 @@ impl ParsePlan {
         let mark = out.mark();
         out.push_prefix(prefix);
         let (budget, traced) = (cx.budget, cx.trace.is_some());
+        let copied = budget.copied();
         // In a batch the parser's own counts are held with the driver's.
         let own = cx
             .counts
@@ -1552,12 +1553,23 @@ impl ParsePlan {
             want => {
                 let mut capture = Capture::new(&mut *out, want, budget, traced);
                 let result = call(parser.as_ref(), input, &mut capture, own);
+                let kept = match &result {
+                    Ok(Parsed::Done | Parsed::Decoded(_)) => true,
+                    Ok(Parsed::Body { span, .. }) => input.get(span.clone()).is_some(),
+                    _ => false,
+                };
+                if !kept {
+                    // A parser that missed, or named a body outside its input,
+                    // keeps nothing, so what it captured is given back.
+                    capture.rollback(mark);
+                }
                 (result, capture.into_values())
             }
         };
         out.pop_prefix();
         if cx.budget.is_spent() {
             out.rollback(mark);
+            budget.refund_copies(copied);
             cx.truncate(at, input);
             return Attempt::Stopped;
         }
@@ -1566,6 +1578,7 @@ impl ParsePlan {
             Ok(Parsed::Body { span, .. }) => {
                 let Some(body) = input.get(span) else {
                     out.rollback(mark);
+                    budget.refund_copies(copied);
                     let error = ParseError::Malformed {
                         offset: 0,
                         reason: "a parser returned a body outside its input",
@@ -1595,10 +1608,12 @@ impl ParsePlan {
             // NoMatch, and a result the parser crate adds later.
             Ok(_) => {
                 out.rollback(mark);
+                budget.refund_copies(copied);
                 return Attempt::NoMatch;
             }
             Err(error) => {
                 out.rollback(mark);
+                budget.refund_copies(copied);
                 self.count(cx.counts.as_deref_mut(), Count::Error(id));
                 cx.step(
                     at,

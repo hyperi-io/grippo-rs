@@ -1237,6 +1237,111 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     assert!(o.rest().is_none(), "the value isn't a range of the record");
 }
 
+/// Writes its input `writes` times as a value and then fails, as a parser does
+/// that finds its fault late. `takes_back` rolls its own writes back first,
+/// and `outside` fails by naming a body past the end of its input.
+struct Late {
+    name: &'static str,
+    writes: usize,
+    takes_back: bool,
+    outside: bool,
+    signature: Signature,
+}
+
+impl Parser for Late {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn tier(&self) -> Tier {
+        Tier::Byte
+    }
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+    fn parse<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Parsed, ParseError> {
+        let mark = out.mark();
+        for _ in 0..self.writes {
+            out.field("v", FieldValue::borrowed(input, Hint::Text));
+        }
+        if self.takes_back {
+            out.rollback(mark);
+        }
+        if self.outside {
+            let span = input.len()..input.len() + 1;
+            return Ok(Parsed::Body { span, hint: None });
+        }
+        Err(ParseError::Malformed {
+            offset: input.len(),
+            reason: "a fault after the values",
+        })
+    }
+}
+
+/// What a parser wrote for the next hop and then took back costs the budget
+/// nothing, so a parser that fails late and a second one after it both run,
+/// and the record ends as a miss and not as truncated. A plan of `max_depth` 2
+/// has 16 bytes of budget for each byte of the record. `Late` captures 8 of
+/// them for each write and `ndjson` 9 for each `1,` of a record cut short. In
+/// the decoded row each write is also a copy of the 4 KiB under two promotes,
+/// charged once by the outer one.
+#[test]
+fn a_parser_that_fails_late_gives_what_it_wrote_back_to_the_budget() {
+    let mut registry = registry();
+    for (name, writes, takes_back, outside) in [
+        ("late1", 8192, false, false),
+        ("late2", 8192, false, false),
+        ("back1", 8192, true, false),
+        ("back2", 8192, true, false),
+        ("span1", 8192, false, true),
+        ("span2", 8192, false, true),
+        ("deep1", 60, false, false),
+        ("deep2", 60, false, false),
+    ] {
+        let signature = Signature::builder().build().unwrap();
+        let late = Late {
+            name,
+            writes,
+            takes_back,
+            outside,
+            signature,
+        };
+        registry.register(Arc::new(late)).unwrap();
+    }
+    let bytes = "x".repeat(8192);
+    let cut = format!("{{\"a\":[{}", "1,".repeat(50_000));
+    // The chain, its `max_depth`, the record and the layers that read it.
+    #[allow(unused_mut, reason = "the decoded row needs `decode-base64`")]
+    let mut cases = vec![
+        ("(late1, late2) > each:kv", 2, bytes.clone(), 0),
+        ("(back1, back2) > each:kv", 2, bytes.clone(), 0),
+        ("(span1, span2) > each:kv", 2, bytes, 0),
+        ("(ndjson, ndjson, ndjson, ndjson) > each:kv", 2, cut, 0),
+    ];
+    #[cfg(feature = "decode-base64")]
+    {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let twice = encode(encode(&[b'x'; 4096]).as_bytes());
+        cases.push(("base64 > base64 > (deep1, deep2) > each:kv", 4, twice, 2));
+    }
+    let mut wrong = Vec::new();
+    for (chain, max_depth, record, layers) in cases {
+        let config = json!({"chain": chain, "max_depth": max_depth});
+        let config: ParseConfig = serde_json::from_value(config).unwrap();
+        let plan = ParsePlan::compile(&config, &registry).unwrap();
+        let (o, out) = run(&plan, &record);
+        let failed = o.error.is_some();
+        if (o.status, o.layers(), failed, out.len()) != (ParseStatus::Fallback, layers, true, 0) {
+            wrong.push(format!("{chain}: {o:?}, {} fields", out.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_wide_record_is_read_whole() {
     let fields: Vec<String> = (0..3000).map(|i| format!("\"k{i}\":{i}")).collect();

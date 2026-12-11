@@ -13,6 +13,8 @@ use memchr::memchr;
 use thiserror::Error;
 
 use crate::sub::framing::frame::{CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit};
+#[cfg(feature = "format-msgpack")]
+use crate::sub::framing::frame::{Pack, PackStep};
 
 /// Why [`Writer::frame`] refused a record. A [`Scanner`](super::Scanner)
 /// with the same config would have read it back as something else.
@@ -34,8 +36,9 @@ pub enum WriteRefused {
     /// LF line.
     #[error("an octet-counted record that doesn't start with `<`")]
     NotCounted,
-    /// A JSON split's record isn't one JSON value with nothing around it.
-    #[error("a record that isn't one JSON value")]
+    /// A JSON or `MessagePack` split's record isn't one value with nothing
+    /// around it.
+    #[error("a record that isn't one JSON or MessagePack value")]
     NotOneValue,
     /// The stream's first record starts with a UTF-8 byte order mark, which
     /// a reader with `strip_bom` drops.
@@ -56,7 +59,7 @@ pub enum WriteRefused {
 /// An LF or a NUL after each record, `<len> ` before an octet-counted one,
 /// an RS before and an LF after a JSON sequence text, an LF after each JSON
 /// value back to back, and `[`, commas and `]` around a JSON array's
-/// elements.
+/// elements. A `MessagePack` value goes out as it is.
 ///
 /// ```
 /// use grippo::framing::Writer;
@@ -105,7 +108,7 @@ impl Writer {
             split: config.split,
             max: config.max_bytes,
             strip: config.carriage_returns == CarriageReturns::Strip,
-            bom: config.strip_bom,
+            bom: config.strip_bom && !config.split.binary(),
             started: false,
         }
     }
@@ -211,6 +214,8 @@ impl Writer {
                 around.head[0] = if self.started { b',' } else { b'[' };
                 around.head_len = 1;
             }
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => one_pack(record)?,
         }
         self.started = true;
         Ok(around)
@@ -228,6 +233,16 @@ fn one_value(record: &[u8], seq: bool) -> Result<(), WriteRefused> {
     match scan.run(record, 1, seq) {
         JsonStep::End(end) if end == record.len() => Ok(()),
         JsonStep::More if scalar => Ok(()),
+        _ => Err(WriteRefused::NotOneValue),
+    }
+}
+
+/// Whether `record` is one `MessagePack` value as the scanner reads one, with
+/// nothing after it.
+#[cfg(feature = "format-msgpack")]
+fn one_pack(record: &[u8]) -> Result<(), WriteRefused> {
+    match Pack::default().run(record, 0) {
+        PackStep::End(end) if end == record.len() => Ok(()),
         _ => Err(WriteRefused::NotOneValue),
     }
 }

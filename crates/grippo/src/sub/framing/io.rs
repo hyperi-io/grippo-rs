@@ -55,7 +55,7 @@ pub enum StreamFrame<B> {
         /// Its first bytes, when [`StreamConfig::keep_head`] asks for any.
         head: Option<Box<[u8]>>,
     },
-    /// Bytes a JSON split couldn't read.
+    /// Bytes a JSON or `MessagePack` split couldn't read.
     Malformed {
         /// Where, as a stream offset.
         offset: u64,
