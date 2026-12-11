@@ -755,28 +755,32 @@ fn check_fields(y: i64, mo: i64, d: i64, hms: (i64, i64, i64)) -> Result<(), Tim
 #[inline]
 fn check_date(y: i64, mo: i64, d: i64) -> Result<(), TimeError> {
     // A day up to 28 is in every month, so the usual date skips the month's length.
-    if (1..=12).contains(&mo) & (1..=28).contains(&d) {
+    if (1..=12).contains(&mo) && d >= 1 && (d <= 28 || d <= last_day(y, mo)) {
         return Ok(());
     }
-    month_and_day(y, mo, d)
+    date_range(mo)
 }
 
-#[cold]
-fn month_and_day(y: i64, mo: i64, d: i64) -> Result<(), TimeError> {
-    if !(1..=12).contains(&mo) {
-        return Err(TimeError::Range(Box::new(MonthRange)));
-    }
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let last = match mo {
-        2 if leap => 29,
+/// The last day of month `mo` (1..=12) in year `y`.
+#[inline]
+const fn last_day(y: i64, mo: i64) -> i64 {
+    match mo {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
-    };
-    if !(1..=last).contains(&d) {
-        return Err(TimeError::Range(Box::new(DayRange)));
     }
-    Ok(())
+}
+
+// Out of line and only ever returned, so the inlined caller keeps no value live across it.
+#[cold]
+#[inline(never)]
+fn date_range(mo: i64) -> Result<(), TimeError> {
+    if (1..=12).contains(&mo) {
+        Err(TimeError::Range(Box::new(DayRange)))
+    } else {
+        Err(TimeError::Range(Box::new(MonthRange)))
+    }
 }
 
 /// What the text said about its zone. A reader never resolves a zone.
