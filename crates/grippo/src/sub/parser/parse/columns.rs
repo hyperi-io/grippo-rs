@@ -28,8 +28,11 @@ impl Columns {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let mut parts = String::new();
-        let mut ends = Vec::new();
+        let names = names.into_iter();
+        let (count, _) = names.size_hint();
+        // About 8 bytes a name, and no growth for a header whose names read that short.
+        let mut parts = String::with_capacity(count * 8);
+        let mut ends = Vec::with_capacity(count);
         for name in names {
             parts.push_str(&key_part(Cow::Borrowed(name.as_ref())));
             ends.push(parts.len());
