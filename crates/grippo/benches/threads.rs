@@ -21,7 +21,8 @@
 //! exporter does. `batched` is the shared plan through `ParsePlan::batch`,
 //! which adds to those counters once in 64 records. `fresh` is a shared grok
 //! parser the bench's own thread never parsed with, so a worker owns the
-//! fast slot of each pool inside it.
+//! fast slot of each pool inside it. `plain` is the shared scrubber's
+//! `scrub_text`, its buffers from the rules' pool.
 //!
 //! Run with `cargo bench --bench threads --all-features`.
 
@@ -344,6 +345,13 @@ fn scrub_arms(c: &mut Criterion, counts: &[usize]) {
                 let own = scrubber(text, name == "secret");
                 let (mut scratch, mut report) = (own.scratch(), own.report());
                 move || record(&own, &mut scratch, &mut report)
+            });
+            // The plain call: buffers from the rules' pool, against `shared`.
+            scaled(&mut g, "plain", threads, || {
+                let shared = &shared;
+                move || {
+                    black_box(shared.scrub_text(black_box(text.as_bytes())));
+                }
             });
         }
         g.finish();

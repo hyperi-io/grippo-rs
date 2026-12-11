@@ -185,8 +185,8 @@ fn bench(c: &mut Criterion) {
 
 /// The sinks an application writes, on 100 flat 256 B records: a `Fields` a
 /// record, typed rows as a loader holds them, and a store of the last 10,000
-/// records. `examples/instr_w1.rs` counts the same arms in instructions on
-/// the corpus's JSON.
+/// records. grippo-bench's app group (`loader`) counts the same arms in
+/// instructions on the corpus's JSON.
 #[cfg(all(feature = "convert", feature = "time"))]
 fn app_sinks(c: &mut Criterion) {
     let lines: Vec<String> = (0..100).map(|n| record(256, false, n)).collect();

@@ -22,5 +22,8 @@ flate2 = { workspace = true, features = ["rust_backend"] }
 proptest = { workspace = true }
 sha2 = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+perf-event = { workspace = true }
+
 [lints]
 workspace = true

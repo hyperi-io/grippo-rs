@@ -55,3 +55,24 @@ pub fn event_4688() -> (Vec<u8>, Vec<u8>) {
     assert!(lf.len() < crlf.len(), "the corpus file lost its CRLF");
     (crlf, lf)
 }
+
+/// Each `-EncodedCommand` payload in `line`: the base64 text after the flag.
+/// A word that can't be padded base64 is the flag named in prose:
+/// `-EncodedCommand via the pipeline`.
+pub fn encoded_commands(line: &[u8]) -> Vec<&[u8]> {
+    const FLAG: &[u8] = b"-EncodedCommand ";
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = line[from..].windows(FLAG.len()).position(|w| w == FLAG) {
+        let start = from + at + FLAG.len();
+        let len = line[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            .count();
+        if len >= 8 && len % 4 == 0 {
+            found.push(&line[start..start + len]);
+        }
+        from = start + len;
+    }
+    found
+}

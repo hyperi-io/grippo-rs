@@ -1,0 +1,1 @@
+   sqlcmd -S localhost,<new_tcp_port> -U test -P test

@@ -15,6 +15,23 @@
 //! - `find-ci-secret`, `find-ci-password`: `(?i)` keywords on a real sshd
 //!   line, a miss and a hit. Their `s` folds to U+017F, so both run on the
 //!   Regex tier.
+//! - `find-ascii-ci-secret`, `find-ascii-ci-password`: the same keywords
+//!   built with ASCII case folding, beside the regex crate's with Unicode off.
+//! - `s0-<needle>-<line>-<scan>`: those two folded keywords on the sshd line,
+//!   a long line and a short field, through grippo's current route, the regex
+//!   crate, a scan for the rarest byte's two cases, and Teddy over the case
+//!   variants of the first four bytes, each candidate then compared.
+//! - `find-set-error`, `find-set-accepted`: case-sensitive literal sets on the
+//!   sshd line, a miss with one common start byte and a hit with two.
+//! - `find-set-lower`, `-3`, `-prefix`, `-prefix-rev`, `-2byte`, `-17`: more
+//!   sets on the sshd line: lower case, three phrases, one literal starting
+//!   the other in both orders, 2-byte literals, and 17 words.
+//! - `find-iter-set-17-hit` to `-64-miss`: every match of 17, 32 or 64 words in
+//!   the first 4 KiB of the sshd log, sshd words that hit on most lines or
+//!   firewall-log words that never hit.
+//! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
+//! - `x-set-find`, `x-set-ci-find`: the unanchored sets
+//!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
 //! - `find-iter-literal-dense`: a two-byte literal on every quoted value of
 //!   the firewall line.
 //! - `next-past-end`: a literal matched once at the start of a real 21 KB
@@ -41,6 +58,12 @@
 //!   rewritten to mark the terminator in group 1.
 //! - `x-once-end-for`, `x-once-start-for`: an end- and a start-anchored
 //!   pattern, which match once at most, in a `for` loop.
+//! - `x-start-digit-find`, `x-start-class-find`: `^\d` and `^[0-7]` on the
+//!   short line, one byte compared.
+//! - `x-start-digits-find`, `x-start-run-find`: an ASCII `^\d\d` and
+//!   `^[A-Z]{2}-`, one class test a byte.
+//! - `x-floor`: an iteration that runs no search, the harness's cost a call.
+//!   Read every arm net of it.
 //!
 //! An arm ending `-regex` is the regex crate's. It builds against any tree with
 //! `StrMatcher`, so one file measures a branch against its base. Run
@@ -64,6 +87,10 @@ const SHORT: &[u8] =
     b"2026-05-13T11:00:00.123+11:00 INFO request_id=req_abc123 user=alice action=login src=10.0.0.1";
 
 const SPLIT: &str = "[ =]";
+
+/// 17 sshd words.
+const SET_17: &str = "error|exception|denied|refused|timeout|invalid|closed|reset|session|\
+                      accepted|disconnect|password|preauth|publickey|kex|cipher|banner";
 
 const REGEX: &str = r"user=\w+ action=(login|logout)";
 
@@ -181,6 +208,134 @@ fn ours_java_find(name: &str, pattern: &'static str, line: fn() -> &'static [u8]
             .unwrap();
         let hay = line();
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
+    })
+}
+
+/// One `find` built with ASCII case folding.
+fn ours_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let m = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
+    })
+}
+
+/// The regex crate's `find` folding ASCII case only.
+fn theirs_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let re = regex::bytes::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .unicode(false)
+            .build()
+            .unwrap();
+        let hay = line();
+        Box::new(move |_| re.find(hay).map_or(0, |f| f.end() as u64))
+    })
+}
+
+/// Panics unless `got` is where the regex crate's folded `find` ends.
+fn same_as_regex(pattern: &str, hay: &[u8], got: u64) {
+    let re = regex::bytes::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .unicode(false)
+        .build()
+        .unwrap();
+    assert_eq!(got, re.find(hay).map_or(0, |f| f.end() as u64), "{pattern}");
+}
+
+/// The position of the byte whose commoner case is rarest by the regex crate's
+/// byte ranks, so a scan for both its cases stops least often.
+fn rarest(needle: &[u8]) -> usize {
+    let rank = regex_syntax::hir::literal::rank;
+    (0..needle.len())
+        .min_by_key(|&i| {
+            let b = needle[i];
+            rank(b.to_ascii_lowercase()).max(rank(b.to_ascii_uppercase()))
+        })
+        .unwrap()
+}
+
+/// A folded `find` that scans for both cases of the needle's rarest byte and
+/// compares at each candidate.
+fn proto_rare(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let needle = pattern.as_bytes();
+        let at = rarest(needle);
+        let (lower, upper) = (
+            needle[at].to_ascii_lowercase(),
+            needle[at].to_ascii_uppercase(),
+        );
+        let hay = line();
+        let find = move || {
+            let mut from = at;
+            while from < hay.len() {
+                let Some(i) = memchr::memchr2(lower, upper, &hay[from..]) else {
+                    return 0;
+                };
+                let start = from + i - at;
+                if let Some(cand) = hay.get(start..start + needle.len())
+                    && cand.eq_ignore_ascii_case(needle)
+                {
+                    return (start + needle.len()) as u64;
+                }
+                from += i + 1;
+            }
+            0
+        };
+        same_as_regex(pattern, hay, find());
+        Box::new(move |_| find())
+    })
+}
+
+/// A folded `find` that runs Teddy over every case variant of the needle's
+/// first four bytes and compares the whole needle at each hit.
+fn proto_window(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let needle = pattern.as_bytes();
+        let mut variants: Vec<Vec<u8>> = vec![Vec::new()];
+        for &b in &needle[..needle.len().min(4)] {
+            let cases = [b.to_ascii_lowercase(), b.to_ascii_uppercase()];
+            let cases = if cases[0] == cases[1] {
+                &cases[..1]
+            } else {
+                &cases[..]
+            };
+            variants = variants
+                .iter()
+                .flat_map(|v| cases.iter().map(move |&c| [v.as_slice(), &[c]].concat()))
+                .collect();
+        }
+        let packed = aho_corasick::packed::Config::new()
+            .match_kind(aho_corasick::packed::MatchKind::LeftmostFirst)
+            .builder()
+            .extend(&variants)
+            .build()
+            .unwrap();
+        let hay = line();
+        let find = move || {
+            let mut from = 0;
+            while let Some(m) = packed.find_in(
+                hay,
+                aho_corasick::Span {
+                    start: from,
+                    end: hay.len(),
+                },
+            ) {
+                let start = m.start();
+                if let Some(cand) = hay.get(start..start + needle.len())
+                    && cand.eq_ignore_ascii_case(needle)
+                {
+                    return (start + needle.len()) as u64;
+                }
+                from = start + 1;
+            }
+            0
+        };
+        same_as_regex(pattern, hay, find());
+        Box::new(move |_| find())
     })
 }
 
@@ -343,6 +498,39 @@ fn sshd_line() -> &'static [u8] {
     Vec::leak(line)
 }
 
+/// The first 4 KiB of the sshd log, cut at a line end.
+fn sshd_head() -> &'static [u8] {
+    let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
+    let end = log[..log.len().min(4096)]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(log.len(), |i| i + 1);
+    Vec::leak(log[..end].to_vec())
+}
+
+/// `n` words of the sshd log as one alternation: most lines of
+/// [`sshd_head`] hold one.
+fn sshd_set(n: usize) -> &'static str {
+    let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
+    let words = corpus::words(&log, n);
+    assert_eq!(words.len(), n);
+    String::leak(words.join("|"))
+}
+
+/// `n` words of a web firewall log that [`sshd_head`] never holds, as one
+/// alternation: every hit Teddy reports there is false.
+fn firewall_set(n: usize) -> &'static str {
+    let head = sshd_head();
+    let log = corpus::file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
+    let words: Vec<String> = corpus::words(&log, usize::MAX)
+        .into_iter()
+        .filter(|w| !head.windows(w.len()).any(|h| h == w.as_bytes()))
+        .take(n)
+        .collect();
+    assert_eq!(words.len(), n);
+    String::leak(words.join("|"))
+}
+
 const fn short() -> &'static [u8] {
     SHORT
 }
@@ -408,9 +596,70 @@ fn main() -> ExitCode {
         ("x-byte-split-for", SPLIT, short, Op::SplitFor),
         ("x-once-end-for", LAST_PAIR, long_line, Op::FindFor),
         ("x-once-start-for", FIRST_FIELD, long_line, Op::FindFor),
+        ("x-start-digit-find", r"^\d", short, Op::Find),
+        ("x-start-class-find", "^[0-7]", short, Op::Find),
+        ("x-start-digits-find", r"(?-u)^\d\d", short, Op::Find),
+        ("x-start-run-find", "^[A-Z]{2}-", short, Op::Find),
+        ("x-set-find", "(bundle|controller)_", short, Op::Find),
+        ("x-set-ci-find", "(?i)and |or ", short, Op::Find),
     ] {
         arms.push(ours(name, pattern, line, op));
         arms.push(theirs(&format!("{name}-regex"), pattern, line, op));
+    }
+    for (name, pattern) in [
+        ("find-ascii-ci-secret", "secret"),
+        ("find-ascii-ci-password", "password"),
+        ("find-ascii-ci-set", "error|exception"),
+    ] {
+        arms.push(ours_ascii_ci(name, pattern, sshd_line));
+        arms.push(theirs_ascii_ci(
+            &format!("{name}-regex"),
+            pattern,
+            sshd_line,
+        ));
+    }
+    for (needle, pattern) in [("secret", "secret"), ("password", "password")] {
+        for (hay, line) in [
+            ("sshd", sshd_line as fn() -> &'static [u8]),
+            ("long", long_line),
+            ("short", too_short),
+        ] {
+            let name = format!("s0-{needle}-{hay}");
+            arms.push(ours_ascii_ci(&format!("{name}-current"), pattern, line));
+            arms.push(theirs_ascii_ci(&format!("{name}-regex"), pattern, line));
+            arms.push(proto_rare(&format!("{name}-rare"), pattern, line));
+            arms.push(proto_window(&format!("{name}-window"), pattern, line));
+        }
+    }
+    for (name, pattern) in [
+        ("find-set-error", "error|exception"),
+        ("find-set-accepted", "Accepted|Failed"),
+        ("find-set-lower", "accepted|failed"),
+        ("find-set-3", "Failed password|Invalid user|Disconnected"),
+        ("find-set-prefix", "fail|failed"),
+        ("find-set-prefix-rev", "failed|fail"),
+        ("find-set-2byte", "id|ok"),
+        ("find-set-17", SET_17),
+    ] {
+        arms.push(ours(name, pattern, sshd_line, Op::Find));
+        arms.push(theirs(
+            &format!("{name}-regex"),
+            pattern,
+            sshd_line,
+            Op::Find,
+        ));
+    }
+    for n in [17, 32, 64] {
+        for (hits, pattern) in [("hit", sshd_set(n)), ("miss", firewall_set(n))] {
+            let name = format!("find-iter-set-{n}-{hits}");
+            arms.push(ours(&name, pattern, sshd_head, Op::FindIter));
+            arms.push(theirs(
+                &format!("{name}-regex"),
+                pattern,
+                sshd_head,
+                Op::FindIter,
+            ));
+        }
     }
     for (name, pattern, line) in [
         ("x-java-empty-for", EMPTY, short as fn() -> &'static [u8]),
@@ -432,5 +681,9 @@ fn main() -> ExitCode {
         LAST_FIELD_REWRITTEN,
         long_line_nl,
     ));
+    arms.push(Arm::new("x-floor", || -> Iteration {
+        let hay = short();
+        Box::new(move |_| hay.len() as u64)
+    }));
     instr::run("instr_strmatch", &arms)
 }

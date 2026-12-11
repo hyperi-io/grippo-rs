@@ -248,6 +248,8 @@ glob03 = { workspace = true }
 grok_crate = { workspace = true }
 # The reader the CSV lenient tests compare against, in the lockfile through other crates.
 csv-core = { workspace = true }
+# The CSV reader a developer would use, which instr_csv and instr_w3c compare against.
+csv = { workspace = true }
 # The user agent reader the ua tests and bench compare against.
 ua-parser = { workspace = true }
 # Reads uap-core's YAML files for the ua tests and bench.
@@ -269,8 +271,12 @@ rmpv = { workspace = true }
 toml = { workspace = true, features = ["parse", "serde", "std"] }
 # Digests what the Rust API answers over the corpus, for the Python binding's parity test.
 sha2 = { workspace = true }
-# The reader the chrono dialect's tests compare against.
-chrono = { workspace = true, features = ["std"] }
+# The reader the chrono dialect's tests compare against, and the time bench. `now` is for the consumer's copy in it, which reads the clock.
+chrono = { workspace = true, features = ["std", "now"] }
+# The other readers the time bench runs grippo against.
+time03 = { workspace = true, features = ["std", "parsing"] }
+speedate = { workspace = true }
+httpdate = { workspace = true }
 # The Stream trait the tokio_service example reads frames() through.
 futures-core = { workspace = true }
 # tokio_handoff's 1 ms ticker, and the semaphore tokio_service bounds big records with.
@@ -286,40 +292,14 @@ required-features = ["grok"]
 
 # Instruction-count workloads: docs/performance.md, scripts/bench_optimised.py --instructions.
 [[example]]
-name = "instr_w1"
-required-features = ["format-ndjson", "convert", "time"]
-
-[[example]]
-name = "instr_w2"
-required-features = ["grok", "convert", "time", "expr"]
-
-[[example]]
-name = "instr_w3"
-required-features = ["format-syslog", "framing", "expr", "scrub"]
-
-[[example]]
 name = "instr_json_frame"
 required-features = ["framing", "format-ndjson"]
 
 [[example]]
 name = "instr_detect"
-required-features = ["format-syslog"]
-
-[[example]]
-name = "instr_w4"
-required-features = ["xml", "expr", "scrub"]
-
-[[example]]
-name = "instr_w5"
-required-features = ["format-ndjson", "convert", "time", "record"]
-
-[[example]]
-name = "instr_w6"
-required-features = ["format-ndjson", "format-msgpack", "format-otlp", "framing", "convert", "time", "expr"]
-
-[[example]]
-name = "instr_w7"
-required-features = ["format-ndjson", "format-syslog", "decode-gzip", "xml", "expr", "convert", "time"]
+required-features = [
+    "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf", "format-xml",
+]
 
 [[example]]
 name = "instr_lines"
@@ -346,6 +326,42 @@ name = "instr_strmatch"
 required-features = ["strmatch"]
 
 [[example]]
+name = "instr_grok_list"
+required-features = ["grok"]
+
+[[example]]
+name = "instr_csv"
+required-features = ["format-csv"]
+
+[[example]]
+name = "instr_logfmt"
+required-features = ["format-kv"]
+
+[[example]]
+name = "instr_w3c"
+required-features = ["format-w3c"]
+
+[[example]]
+name = "instr_http"
+required-features = ["format-http"]
+
+[[example]]
+name = "instr_ini"
+required-features = ["format-ini"]
+
+[[example]]
+name = "instr_toml"
+required-features = ["format-toml"]
+
+[[example]]
+name = "instr_msgpack"
+required-features = ["format-msgpack"]
+
+[[example]]
+name = "instr_protobuf"
+required-features = ["format-otlp"]
+
+[[example]]
 name = "instr_ua"
 required-features = ["ua"]
 
@@ -362,8 +378,16 @@ name = "instr_one"
 required-features = ["expr"]
 
 [[example]]
+name = "instr_cel_parse"
+required-features = ["expr-cel"]
+
+[[example]]
 name = "instr_cel_time"
 required-features = ["expr-cel"]
+
+[[example]]
+name = "instr_time"
+required-features = ["time-tz"]
 
 # A receiver on tokio: docs/async.md's recipes run end to end.
 [[example]]
@@ -479,6 +503,12 @@ required-features = ["grok", "format-syslog", "format-cef", "scrub"]
 name = "time"
 harness = false
 required-features = ["time"]
+
+# grippo's timestamp readers against jiff, chrono, time, speedate and httpdate on real stamps: docs/performance.md.
+[[bench]]
+name = "time_vs_crates"
+harness = false
+required-features = ["time-tz"]
 
 [[bench]]
 name = "yaml"

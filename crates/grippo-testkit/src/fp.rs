@@ -2363,7 +2363,7 @@ mod tests {
     /// Writes the corpus list the recount gives.
     #[test]
     #[ignore = "a count run: GRIPPO_FP_OUT=corpora.tsv writes crates/grippo/src/sub/core/fp/corpora.tsv"]
-    fn count_the_corpus() {
+    fn by_hand_count_the_corpus() {
         let path = table_path("corpora.tsv");
         let text = corpus_list(&std::fs::read_to_string(&path).unwrap_or_default());
         println!("corpora.tsv:\n{text}");

@@ -286,6 +286,13 @@ fn build(name: String, n: usize) -> Arm {
 }
 
 fn main() -> ExitCode {
+    instr::run_lazy("instr_find_agree", arms)
+}
+
+/// Every arm a corpus record fits. Where `mode` names an arm, only that arm is checked, because
+/// each check reads the whole corpus.
+fn arms(mode: Option<&str>) -> Vec<Arm> {
+    let fits = |picked: bool, empty: &dyn Fn() -> bool| (mode.is_some() && !picked) || !empty();
     let mut arms = Vec::new();
     for (size, range) in [
         ("small", 3..=11),
@@ -302,10 +309,10 @@ fn main() -> ExitCode {
             ("wrong-planned", Read::Wrong, Check::Planned),
         ] {
             let name: &'static str = Box::leak(format!("{size}-{label}").into_boxed_str());
-            if fitting(&range, read).is_empty() {
-                eprintln!("{name}: no corpus record fits");
-            } else {
+            if fits(mode == Some(name), &|| fitting(&range, read).is_empty()) {
                 arms.push(arm(name, range.clone(), read, check));
+            } else {
+                eprintln!("{name}: no corpus record fits");
             }
         }
     }
@@ -323,16 +330,18 @@ fn main() -> ExitCode {
             for (label, batch) in [("alone", false), ("batch", true)] {
                 let name: &'static str =
                     Box::leak(format!("{}b-{label}{n}", size.start).into_boxed_str());
-                if sized(&size).is_empty() {
-                    eprintln!("{name}: no corpus record fits");
-                } else {
+                if fits(mode == Some(name), &|| sized(&size).is_empty()) {
                     arms.push(many(name, size.clone(), n, batch));
+                } else {
+                    eprintln!("{name}: no corpus record fits");
                 }
             }
         }
     }
     for size in [512..1024, 2048..4096, 8192..16384] {
-        if sized(&size).is_empty() {
+        let picked =
+            mode.is_some_and(|m| m.starts_with("reg") && m.ends_with(&format!("-{}b", size.start)));
+        if !fits(picked, &|| sized(&size).is_empty()) {
             eprintln!("reg{}b: no corpus record fits", size.start);
             continue;
         }
@@ -350,5 +359,5 @@ fn main() -> ExitCode {
     for n in [250, 1000, 4000] {
         arms.push(build(format!("build-{n}"), n));
     }
-    instr::run("instr_find_agree", &arms)
+    arms
 }

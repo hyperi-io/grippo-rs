@@ -1,0 +1,2 @@
+sqlcmd -U someuser -P <oldpassword> -z <newpassword>
+sqlcmd -U someuser -P <oldpassword> -Z <newpassword>
