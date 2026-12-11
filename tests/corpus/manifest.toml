@@ -19262,3 +19262,43 @@ sha256 = "72ad71b2080fbd02bb3627426d83326a697405cf85ad28dbff1a1a5f29153e99"
 tags = ["epoch-pairs"]
 unit = "line"
 keep = "extract jdcal-gcal2jd"
+
+[[source]]
+id = "sqlite-date-tests"
+name = "SQLite date function tests"
+url = "https://github.com/sqlite/sqlite"
+ref = "453b6dfb15ca949c0105d961cedc39eb39686142"
+licence = "blessing"
+licence_read = "LICENSE.md"
+licence_file = "LICENSES/sqlite-blessing.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The dates and Julian days the julianday checks of test/date.test pair, extracted one a line."
+
+[[source.file]]
+path = "test/date.test"
+sha256 = "530c5fb4e4884ec031cffc33b227db8a46caf938c0435a3ef4e19b1477542369"
+tags = ["epoch-pairs"]
+unit = "line"
+keep = "extract sqlite-julianday"
+
+[[source]]
+id = "cldr-windows-zones"
+name = "CLDR Windows zone names"
+url = "https://github.com/unicode-org/cldr"
+ref = "c4bb2c199c5385088f52011c4d4c813f2c36db1e"
+licence = "Unicode-3.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/CLDR-Unicode-3.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The Windows name and IANA id of each territory 001 row of common/supplemental/windowsZones.xml, extracted one a line."
+
+[[source.file]]
+path = "common/supplemental/windowsZones.xml"
+sha256 = "5f902f94106a396cb7774f0b0e1ca4dfecb686494045350c0b4935d378e3913b"
+tags = ["windows-zones"]
+unit = "line"
+keep = "extract cldr-windows-zones"

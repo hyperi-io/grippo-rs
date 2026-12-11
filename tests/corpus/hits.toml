@@ -8530,3 +8530,5 @@
 "dfdatetime-tests/tests/ole_automation_date.py epoch" = 11
 "xlrd-tests/tests/test_xldate_to_datetime.py epoch" = 42
 "jdcal-tests/test_jdcal.py epoch" = 1
+"sqlite-date-tests/test/date.test epoch" = 12
+"cldr-windows-zones/common/supplemental/windowsZones.xml windows" = 142

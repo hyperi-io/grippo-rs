@@ -1,13 +1,18 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/field/time/epoch_tests.rs
-// Purpose:   Counts from other epochs, and exponent and `+` text
+// Purpose:   Counts from other epochs, exponent and `+` text, and the Windows zone names
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use super::windows_zones::WINDOWS_ZONES;
 use super::*;
 use crate::sub::field::shared_tests::corpus::{Tally, for_each_record_of};
+
+fn utc(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
 
 const DAY_NS: i128 = 86_400_000_000_000;
 
@@ -43,12 +48,13 @@ fn within(a: Timestamp, b: Timestamp, nanos: i128) -> bool {
     (a.as_nanosecond() - b.as_nanosecond()).abs() <= nanos
 }
 
-/// Each count the real tests of dfdatetime, xlrd and jdcal pair with a date reads
+/// Each count the real tests of dfdatetime, xlrd, SQLite and jdcal pair with a date reads
 /// as that date. Each source says how close its text is: dfdatetime and jdcal write the
-/// whole count and date, xlrd's dates stop at milliseconds, and dfdatetime's OLE counts are
-/// doubles that hold a microsecond. HFS+ counts whole seconds, so its text is cut to them. A
-/// date past what `Timestamp` holds is an error. xlrd reads Excel's 1900 system, where
-/// serials below 61 are one day later than an OLE date's.
+/// whole count and date, xlrd's dates stop at milliseconds, SQLite prints a Julian day to
+/// 8 places, and dfdatetime's OLE counts are doubles that hold a microsecond. HFS+ counts
+/// whole seconds, so its text is cut to them. A date past what `Timestamp` holds is an
+/// error. xlrd reads Excel's 1900 system, where serials below 61 are one day later than an
+/// OLE date's.
 #[test]
 fn counts_from_other_epochs_read_as_the_corpus_writes_them() {
     let mut tally = Tally::default();
@@ -65,6 +71,9 @@ fn counts_from_other_epochs_read_as_the_corpus_writes_them() {
             },
             ("xlrd-tests", ["1900", count, text]) => (EpochUnit::OleDate, *count, *text, 500_000),
             ("xlrd-tests", ["1904", count, text]) => (EpochUnit::Excel1904, *count, *text, 500_000),
+            ("sqlite-date-tests", [text, count]) => {
+                (EpochUnit::JulianDay, *count, *text, 1_000_000)
+            }
             ("jdcal-tests", [text, _, mjd]) => (EpochUnit::ModifiedJulianDay, *mjd, *text, 0),
             other => panic!("{}: a line of an unknown shape: {other:?}", r.at()),
         };
@@ -267,4 +276,93 @@ fn a_typed_count_reads_as_its_digits_do() {
     );
     assert!(read(EpochUnit::Excel1904, &Value::Int(-1)).is_err());
     assert!(read(EpochUnit::WebKit, &Value::Float(1.5)).is_err());
+}
+
+/// Each Windows zone name CLDR gives for territory 001 reads as the zone it gives, in any
+/// ASCII case, and only where the pack is on.
+#[cfg(feature = "time-tz")]
+#[test]
+fn windows_names_read_as_the_zone_cldr_gives() {
+    let on = ZoneNames::new().with_windows_names();
+    let off = ZoneNames::new();
+    let mut tally = Tally::default();
+    let rows = for_each_record_of(&["windows-zones"], |r| {
+        let line = std::str::from_utf8(r.bytes).expect("corpus lines are text");
+        let (name, id) = line.split_once('\t').expect("a name and an id");
+        let want = tzdb::zone(id).unwrap_or_else(|e| panic!("{}: {id}: {e}", r.at()));
+        let read = |names: &ZoneNames, text: &str| names.zone(text.as_bytes());
+        let mut ok = true;
+        for text in [
+            name.to_owned(),
+            name.to_ascii_lowercase(),
+            name.to_ascii_uppercase(),
+        ] {
+            let got = read(&on, &text);
+            // A name of the form `UTC-11` is a numeric offset first, and reads as the same one.
+            let same = got.as_ref().is_ok_and(|zone| {
+                zone.iana_name() == Some(id) || {
+                    let spring = utc("2026-01-15T00:00:00Z");
+                    let autumn = utc("2026-07-15T00:00:00Z");
+                    zone.to_offset(spring) == want.to_offset(spring)
+                        && zone.to_offset(autumn) == want.to_offset(autumn)
+                }
+            });
+            if !same {
+                tally.problem("windows", r, &format!("{text:?} read as {got:?}"));
+                ok = false;
+            }
+            if text == name && read(&off, &text).is_ok() != name.starts_with("UTC") {
+                tally.problem("windows", r, &format!("{text:?} with the pack off"));
+                ok = false;
+            }
+        }
+        tally.count("windows", r, ok);
+    });
+    assert_eq!(
+        rows,
+        WINDOWS_ZONES.len(),
+        "the table is not the corpus rows"
+    );
+    tally.finish("windows");
+}
+
+#[cfg(feature = "time-tz")]
+#[test]
+fn windows_names_yield_to_the_names_that_come_first() {
+    let names = ZoneNames::new().with_windows_names();
+    let sydney = |names: &ZoneNames, text: &str| {
+        names
+            .zone(text.as_bytes())
+            .map(|z| z.iana_name().map(str::to_owned))
+    };
+    assert_eq!(
+        sydney(&names, "AUS Eastern Standard Time")
+            .unwrap()
+            .as_deref(),
+        Some("Australia/Sydney")
+    );
+    // An alias outranks the pack, and a tz database id and a numeric offset outrank it.
+    let aliased = names.clone().alias(
+        "aus eastern standard time",
+        TimeZone::fixed(Offset::from_seconds(3600).unwrap()),
+    );
+    assert_eq!(
+        aliased
+            .zone(b"AUS Eastern Standard Time")
+            .unwrap()
+            .iana_name(),
+        None
+    );
+    assert_eq!(
+        sydney(&names, "Asia/Tokyo").unwrap().as_deref(),
+        Some("Asia/Tokyo")
+    );
+    // Text in a stamp isn't a setting, and a name CLDR lacks is unknown.
+    assert!(names.abbreviation(b"AUS Eastern Standard Time").is_err());
+    assert!(matches!(
+        names.zone(b"Atlantis Standard Time"),
+        Err(ZoneError::Unknown)
+    ));
+    // A pack set on one value doesn't change the shared default.
+    assert!(ZoneNames::new().zone(b"AUS Eastern Standard Time").is_err());
 }

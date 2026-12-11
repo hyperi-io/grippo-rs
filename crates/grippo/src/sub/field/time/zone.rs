@@ -20,6 +20,8 @@ use thiserror::Error;
 
 use crate::sub::tzdb;
 
+use super::windows_zones::WINDOWS_ZONES;
+
 /// Zone text past this many bytes is [`ZoneError::Unknown`] before any lookup.
 const MAX_ZONE_TEXT: usize = 64;
 
@@ -179,11 +181,14 @@ pub struct ZoneNames {
     database: Option<TimeZoneDatabase>,
     /// Upper-case names, sorted.
     aliases: Arc<[(Box<str>, TimeZone)]>,
+    /// Whether [`ZoneNames::zone`] reads Windows zone names.
+    windows: bool,
 }
 
 static DEFAULT: LazyLock<ZoneNames> = LazyLock::new(|| ZoneNames {
     database: None,
     aliases: Arc::from([]),
+    windows: false,
 });
 
 /// The names [`ZoneNames::new`] gives, built once.
@@ -210,7 +215,18 @@ impl ZoneNames {
         Self {
             database: Some(database),
             aliases: Arc::from([]),
+            windows: false,
         }
+    }
+
+    /// [`ZoneNames::zone`] also reads a Windows zone name, such as `AUS Eastern Standard
+    /// Time`, ahead of a POSIX string. Each name is the tz database zone CLDR's
+    /// windowsZones table gives it for territory 001, in any ASCII case. A tz database
+    /// id or an alias of the same name wins.
+    #[must_use]
+    pub const fn with_windows_names(mut self) -> Self {
+        self.windows = true;
+        self
     }
 
     /// `name` reads as `zone` in both lookups, ahead of every built-in name and
@@ -247,6 +263,11 @@ impl ZoneNames {
             return Ok(zone);
         }
         if let Some(zone) = self.database_zone(name) {
+            return Ok(zone);
+        }
+        if self.windows
+            && let Some(zone) = windows_zone(upper).and_then(|id| self.database_zone(id))
+        {
             return Ok(zone);
         }
         TimeZone::posix(name).map_err(|_| ZoneError::Unknown)
@@ -294,6 +315,14 @@ impl ZoneNames {
         };
         (!zone.is_unknown()).then_some(zone)
     }
+}
+
+/// The tz database id CLDR gives the Windows zone name `upper`, in upper case.
+fn windows_zone(upper: &[u8]) -> Option<&'static str> {
+    WINDOWS_ZONES
+        .binary_search_by(|(known, _)| known.as_bytes().cmp(upper))
+        .ok()
+        .map(|at| WINDOWS_ZONES[at].1)
 }
 
 /// `text` as UTF-8 within the length cap, and its upper-case copy in `buf`.

@@ -45,6 +45,7 @@ mod layout;
 mod reader;
 mod render;
 mod strptime;
+mod windows_zones;
 mod zone;
 pub use cache::FormatCache;
 pub use chrono_format::ChronoFormat;
