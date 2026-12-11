@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Text primitives that need no other grippo module, one feature each:
-//! charsets, conversions, URIs, domains and Windows command lines.
+//! charsets, conversions, HTML text, URIs, domains and Windows command lines.
 
 #![forbid(unsafe_code)]
 
@@ -18,6 +18,8 @@ mod classify;
 pub mod convert;
 #[cfg(feature = "domain")]
 pub mod domain;
+#[cfg(feature = "html")]
+pub mod html;
 #[cfg(feature = "uri")]
 pub mod uri;
 #[cfg(feature = "windows")]

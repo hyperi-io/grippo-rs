@@ -32,7 +32,7 @@ features = [
     "grok", "compose", "backtracking", "framing", "tokio",
     "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-zstd", "decode-snappy",
     "decode-text", "decode-rsyslog", "scrub", "scrub-json", "scrub-phone", "json", "compare-number", "charset",
-    "xml", "strmatch", "record", "expr", "expr-cel", "domain", "convert", "ua", "uri", "windows",
+    "xml", "strmatch", "record", "expr", "expr-cel", "domain", "convert", "html", "ua", "uri", "uri-whatwg", "windows",
     "macros", "tracing", "metrics",
 ]
 rustdoc-args = ["--cfg", "docsrs"]
@@ -140,10 +140,14 @@ expr-cel = ["expr", "dep:cel", "dep:jiff", "dep:jiff-core", "dep:jiff-tzdb", "de
 domain = ["dep:psl"]
 # Field text to a typed integer, float, boolean or IP address.
 convert = []
+# The text of an HTML fragment with its tags removed and character references decoded. No dependency.
+html = []
 # User agents, operating systems and devices read with a uap-core style rule table.
 ua = ["strmatch"]
 # URI references split, read the Java way, and percent-decoded.
 uri = []
+# URLs read per the WHATWG URL Standard. Adds url and its IDNA and ICU crates.
+uri-whatwg = ["uri", "dep:url"]
 # A Windows command line split into arguments as the C runtime and PowerShell read it. No dependency.
 windows = []
 # grippo::pattern!, glob! and grok!, checked or compiled while your crate builds. They expand
@@ -200,6 +204,7 @@ tokio-util = { workspace = true, features = ["codec"], optional = true }
 toml = { workspace = true, features = ["parse", "serde", "std"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
 unicode-security = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 wide = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }

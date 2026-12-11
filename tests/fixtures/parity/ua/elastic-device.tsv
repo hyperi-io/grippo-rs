@@ -1,0 +1,658 @@
+# parse_user_agent in dfe-transform-elastic (enrichment/user_agent.rs). Output: device, a class: phone, tablet, pc or bot.
+# Columns: input, the consumer's output, source of the input, status (same: grippo agrees, gap: it doesn't).
+# Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case.
+input	output	source	status	grippo
+webpage assets adams	{}	elastic-compat:amazon_security_lake/event/test-application-activity/expected.ndjson	gap	!unsupported
+cheese heading anyway	{}	elastic-compat:amazon_security_lake/event/test-network-activity/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36	{"device":"pc"}	elastic-compat:anthropic/audit/test-anthropic-audit-generated/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36	{"device":"pc"}	elastic-compat:anthropic/audit/test-anthropic-audit-generated/expected.ndjson	gap	!unsupported
+python-requests/2.32.0	{}	elastic-compat:anthropic/audit/test-anthropic-audit-generated/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.12; rv:50.0) Gecko/20100101 Firefox/50.0	{"device":"pc"}	elastic-compat:apache/access/test-access-basic/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; rv:15.0) Gecko/20120716 Firefox/15.0a2	{"device":"pc"}	elastic-compat:apache/access/test-access-basic/expected.ndjson	gap	!unsupported
+curl/7.79.1	{}	elastic-compat:apache/access/test-access-basic/expected.ndjson	gap	!unsupported
+Wget/1.13.4 (linux-gnu)	{}	elastic-compat:apache/access/test-access-ubuntu/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/54.0.2840.98 Safari/537.36	{"device":"pc"}	elastic-compat:apache/access/test-access-ubuntu/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/109.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:apache_tomcat/access/test-access/expected.ndjson	gap	!unsupported
+-	{}	elastic-compat:apache_tomcat/access/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:93.0) Gecko/20100101 Firefox/93.0	{"device":"pc"}	elastic-compat:auth0/logs/test-login-failure/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/95.0.4638.69 Safari/537.36	{"device":"pc"}	elastic-compat:auth0/logs/test-login-failure/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:auth0/logs/test-login-failure/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.1 Safari/605.1.15	{"device":"pc"}	elastic-compat:auth0/logs/test-login-failure/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11;Ubuntu; Linux x86_64; rv:93.0) Gecko/20100101 Firefox/93.0	{"device":"pc"}	elastic-compat:auth0/logs/test-login-success/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWeb Kit/537.36 (KHTML, like Gecko) Chrome/95.0.4638.69 Safari/537.36	{"device":"pc"}	elastic-compat:auth0/logs/test-mgmt-api-success/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,like Gecko) Chrome/95.0.4638.69 Safari/537.36	{"device":"pc"}	elastic-compat:auth0/logs/test-mgmt-api-success/expected.ndjson	gap	!unsupported
+Other 0.0.0 / Other 0.0.0	{}	elastic-compat:auth0/logs/test-pull-responses/expected.ndjson	gap	!unsupported
+Firefox 125.0.0 / Arch 0.0.0	{}	elastic-compat:auth0/logs/test-pull-responses/expected.ndjson	gap	!unsupported
+unknown	{}	elastic-compat:auth0/logs/test-signup-failure/expected.ndjson	gap	!unsupported
+Go-http-client/2.0	{}	elastic-compat:auth0/logs/test-token-xchg-success/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:93.0) Gecko/20100101 Firefox/93.0	{"device":"pc"}	elastic-compat:auth0/logs/test-user-behaviour-success/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:authentik/event/test-event/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36 Edg/127.0.0.0	{"device":"pc"}	elastic-compat:authentik/event/test-event/expected.ndjson	gap	!unsupported
+PostmanRuntime/7.41.0	{}	elastic-compat:authentik/event/test-event/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/78.0.3904.108 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	gap	!unsupported
+curl/7.55.1	{}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.127 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/100.0.4896.88 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	gap	!unsupported
+User-Agent: Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 5.1; 360SE)	{"device":"pc"}	elastic-compat:aws/cloudfront_logs/test-cloudfront/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8ce3f005-c362-4713-912a-4d6f5c122258 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#lambda.add-permission	{}	elastic-compat:aws/cloudtrail/test-add-permission-json/expected.ndjson	gap	!unsupported
+AWSConsole	{}	elastic-compat:aws/cloudtrail/test-add-user-to-group-json/expected.ndjson	gap	!unsupported
+aws-cli/1.16.248 Python/3.4.7 Linux/4.9.184-0.1.ac.235.83.329.metal1.x86_64 botocore/1.12.239	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-assume-role-email-session-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_5bca7082-50b2-4c08-b5e2-1ecf49a48a2b cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#iam.attach-group-policy	{}	elastic-compat:aws/cloudtrail/test-attach-group-policy-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#iam.attach-role-policy	{}	elastic-compat:aws/cloudtrail/test-attach-role-policy-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#iam.attach-user-policy	{}	elastic-compat:aws/cloudtrail/test-attach-user-policy-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_bcee6d90-1500-4a81-adfc-64c618d768f3 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#iam.attach-user-policy	{}	elastic-compat:aws/cloudtrail/test-attach-user-role-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#ec2.authorize-security-group-egress	{}	elastic-compat:aws/cloudtrail/test-authorize-security-group-egress-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_e38e3427-7c59-42f2-93e6-4142e9fe9e42 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.authorize-security-group-ingress	{}	elastic-compat:aws/cloudtrail/test-authorize-security-group-ingress-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_e46e6e5b-f4d8-479c-9f84-ff7598c1ac9e cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#secretsmanager.batch-get-secret-value	{}	elastic-compat:aws/cloudtrail/test-batch-get-secret-value-json/expected.ndjson	gap	!unsupported
+aws-cli/1.16.310 Python/3.8.1 Darwin/18.7.0 botocore/1.13.46	{"device":"bot"}	elastic-compat:aws/cloudtrail/test-change-password-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; WOW64; rv:24.0) Gecko/20100101 Firefox/24.0	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-console-login-json/expected.ndjson	gap	!unsupported
+Boto3/1.35.50 md/Botocore#1.35.50 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.3 md/pyimpl#CPython cfg/retry-mode#legacy Botocore/1.35.50	{"device":"bot"}	elastic-compat:aws/cloudtrail/test-converse-json/expected.ndjson	gap	!unsupported
+[aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.copy-object]	{}	elastic-compat:aws/cloudtrail/test-copy-object-json-minimal/expected.ndjson	gap	!unsupported
+signin.amazonaws.com	{}	elastic-compat:aws/cloudtrail/test-create-access-key-json/expected.ndjson	gap	!unsupported
+Go-http-client/1.1	{}	elastic-compat:aws/cloudtrail/test-create-control-channel-json/expected.ndjson	gap	!unsupported
+aws-cli/2.14.5 Python/3.11.6 Darwin/23.6.0 exec-env/grimoire_7ea17849-045c-4e81-8a81-d0822d5c4aaf exe/x86_64 prompt/off command/rds.create-db-instance	{}	elastic-compat:aws/cloudtrail/test-create-db-instance-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_c11215cc-0dab-4506-b744-4f477e8062f6 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#guardduty.create-detector	{}	elastic-compat:aws/cloudtrail/test-create-detector-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#ssm.create-document	{}	elastic-compat:aws/cloudtrail/test-create-document-json/expected.ndjson	gap	!unsupported
+EC2ConsoleBackend, aws-sdk-java/Linux/x.xx.fleetxen Java_HotSpot(TM)_64-Bit_Server_VM/xx	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-create-key-pair-json/expected.ndjson	gap	!unsupported
+aws-cli/2.14.5 Python/3.11.6 Darwin/23.6.0 exec-env/grimoire_7ea17849-045c-4e81-8a81-d0822d5c4aaf exe/x86_64 prompt/off command/lambda.create-function	{}	elastic-compat:aws/cloudtrail/test-create-lambda-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.16 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#iam.create-policy	{}	elastic-compat:aws/cloudtrail/test-create-policy-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_f180216f-c8a2-4a1e-8ffc-0e27851dad77 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#cloudformation.create-stack	{}	elastic-compat:aws/cloudtrail/test-create-stack-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_f180216f-c8a2-4a1e-8ffc-0e27851dad77 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#cloudformation.create-stack-set	{}	elastic-compat:aws/cloudtrail/test-create-stack-set-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#sns.create-topic	{}	elastic-compat:aws/cloudtrail/test-create-topic-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8de3a094-8de4-45be-a488-d6525555d1d0 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.create-traffic-mirror-filter	{}	elastic-compat:aws/cloudtrail/test-create-traffic-mirror-filter-response-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8de3a094-8de4-45be-a488-d6525555d1d0 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.create-traffic-mirror-filter-rule	{}	elastic-compat:aws/cloudtrail/test-create-traffic-mirror-filter-rule-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8de3a094-8de4-45be-a488-d6525555d1d0 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.create-traffic-mirror-session	{}	elastic-compat:aws/cloudtrail/test-create-traffic-mirror-session-request-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8de3a094-8de4-45be-a488-d6525555d1d0 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.create-traffic-mirror-target	{}	elastic-compat:aws/cloudtrail/test-create-traffic-mirror-target-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_5ee6ac99-1a3a-439c-a8d6-a576883a1e8e cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rolesanywhere.create-trust-anchor	{}	elastic-compat:aws/cloudtrail/test-create-trust-anchor-json/expected.ndjson	gap	!unsupported
+aws-cli/1.3.2 Python/2.7.5 Windows/7	{}	elastic-compat:aws/cloudtrail/test-create-user-json/expected.ndjson	gap	!unsupported
+console.amazonaws.com	{}	elastic-compat:aws/cloudtrail/test-create-virtual-mfa-device-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_2b93b5c6-5303-4575-acec-5e50f4e32a77 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#cloudwatch.delete-alarms	{}	elastic-compat:aws/cloudtrail/test-delete-alarms-json/expected.ndjson	gap	!unsupported
+[aws-cli/1.11.10 Python/2.7.8 Linux/3.2.45-0.6.wd.865.49.315.metal1.x86_64 botocore/1.4.67]	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-delete-bucket-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.delete-db-cluster	{}	elastic-compat:aws/cloudtrail/test-delete-db-cluster-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.delete-db-instance	{}	elastic-compat:aws/cloudtrail/test-delete-db-instance-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_c11215cc-0dab-4506-b744-4f477e8062f6 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#guardduty.delete-detector	{}	elastic-compat:aws/cloudtrail/test-delete-detector-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_e3a16eee-dd66-4a3f-8235-e4f21da4c9ae cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#efs.delete-file-system	{}	elastic-compat:aws/cloudtrail/test-delete-file-system-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_75fa5727-bcff-4f66-b724-d4ae63f02450 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.delete-flow-logs	{}	elastic-compat:aws/cloudtrail/test-delete-flow-log-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_c99460e1-506d-4019-a094-ff9ee18d57a2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.delete-global-cluster	{}	elastic-compat:aws/cloudtrail/test-delete-global-cluster-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_9e558a51-eb20-4c7a-846a-8778f6272b05 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#logs.delete-log-group	{}	elastic-compat:aws/cloudtrail/test-delete-log-group-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_9e558a51-eb20-4c7a-846a-8778f6272b05 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#logs.delete-log-stream	{}	elastic-compat:aws/cloudtrail/test-delete-log-stream-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_e3a16eee-dd66-4a3f-8235-e4f21da4c9ae cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#efs.delete-mount-target	{}	elastic-compat:aws/cloudtrail/test-delete-mount-target-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8de3a094-8de4-45be-a488-d6525555d1d0 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.delete-network-acl-entry	{}	elastic-compat:aws/cloudtrail/test-delete-network-acl-entry-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_8de3a094-8de4-45be-a488-d6525555d1d0 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.delete-network-acl	{}	elastic-compat:aws/cloudtrail/test-delete-network-acl-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_bdc2bf1b-79ea-4c15-a36c-8e95ff5b08e5 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#route53resolver.delete-resolver-query-log-config	{}	elastic-compat:aws/cloudtrail/test-delete-resolver-query-log-config-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_5a67476e-bb19-432d-92ed-f359bf72371b cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#wafv2.delete-rule-group	{}	elastic-compat:aws/cloudtrail/test-delete-rule-group-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_b419a2ee-9ee1-46e2-b9cf-73fa93c7e971 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#events.delete-rule	{}	elastic-compat:aws/cloudtrail/test-delete-rule-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-delete-web-acl-json/expected.ndjson	gap	!unsupported
+aws-cli/2.14.5 Python/3.11.6 Darwin/23.6.0 exec-env/grimoire_7ea17849-045c-4e81-8a81-d0822d5c4aaf exe/x86_64 prompt/off command/kms.disable-key	{}	elastic-compat:aws/cloudtrail/test-disable-key-json/expected.ndjson	gap	!unsupported
+config.amazonaws.com	{}	elastic-compat:aws/cloudtrail/test-get-bucket-policy-json/expected.ndjson	gap	!unsupported
+aws-sdk-nodejs/2.1384.0 darwin/v20.16.0 AWS-Toolkit-For-VSCode/3.31.0 Visual-Studio-Code/1.94.2 ClientId/37f8324b-eab7-4264-9abd-4be2e6454726 promise	{}	elastic-compat:aws/cloudtrail/test-get-caller-identity-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ssm.get-parameter	{}	elastic-compat:aws/cloudtrail/test-get-parameter-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ssm.get-parameters	{}	elastic-compat:aws/cloudtrail/test-get-parameters-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_dfab1909-b107-4e87-a960-7b52fc3394fd cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.get-password-data	{}	elastic-compat:aws/cloudtrail/test-get-password-data-json/expected.ndjson	gap	!unsupported
+m/E aws-sdk-go-v2/1.30.1 os/linux lang/go#1.22.6 md/GOOS#linux md/GOARCH#arm64 api/iam#1.34.1	{}	elastic-compat:aws/cloudtrail/test-get-policy-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_e46e6e5b-f4d8-479c-9f84-ff7598c1ac9e cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#secretsmanager.get-secret-value	{}	elastic-compat:aws/cloudtrail/test-get-secret-value-json/expected.ndjson	gap	!unsupported
+APN/1.0 HashiCorp/1.0 Terraform/1.9.6 (+https://www.terraform.io) terraform-provider-aws/5.73.0 (+https://registry.terraform.io/providers/hashicorp/aws) m/C aws-sdk-go-v2/1.32.2 os/macos lang/go#1.23.2 md/GOOS#darwin md/GOARCH#arm64 api/iam#1.37.2	{}	elastic-compat:aws/cloudtrail/test-list-attached-role-policies-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.modify-db-cluster	{}	elastic-compat:aws/cloudtrail/test-modify-db-cluster-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_9ae38b06-260e-4e0c-85d4-e09bcab64318 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.modify-db-cluster-snapshot-attribute	{}	elastic-compat:aws/cloudtrail/test-modify-db-cluster-snapshot-attribute-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.modify-db-instance	{}	elastic-compat:aws/cloudtrail/test-modify-db-instance-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_9ae38b06-260e-4e0c-85d4-e09bcab64318 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.modify-db-snapshot-attribute	{}	elastic-compat:aws/cloudtrail/test-modify-db-snapshot-attributte-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_fa97c4ad-10ff-425c-9bc3-5ca17ae2f740 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.modify-image-attribute	{}	elastic-compat:aws/cloudtrail/test-modify-image-attribute-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2.modify-snapshot-attribute	{}	elastic-compat:aws/cloudtrail/test-modify-snapshot-attribute-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#sns.publish	{}	elastic-compat:aws/cloudtrail/test-publish-json/expected.ndjson	gap	!unsupported
+[aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_9edb24dd-58f9-44cc-b7c2-6ee66de2acce cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.put-bucket-logging]	{}	elastic-compat:aws/cloudtrail/test-put-bucket-logging-json/expected.ndjson	gap	!unsupported
+[aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.put-bucket-replication]	{}	elastic-compat:aws/cloudtrail/test-put-bucket-replication-json/expected.ndjson	gap	!unsupported
+[aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_b9ebeb30-e2c8-40eb-8c5b-3a825acea708 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.put-bucket-versioning]	{}	elastic-compat:aws/cloudtrail/test-put-bucket-versioning-json/expected.ndjson	gap	!unsupported
+[aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#s3api.delete-bucket]	{}	elastic-compat:aws/cloudtrail/test-put-object-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.restore-db-instance-from-s3	{}	elastic-compat:aws/cloudtrail/test-restore-db-instnace-from-s3-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.restore-db-instance-from-db-snapshot	{}	elastic-compat:aws/cloudtrail/test-restore-db-instnace-from-snapshot-json/expected.ndjson	gap	!unsupported
+aws-cli/2.14.5 Python/3.11.6 Darwin/23.6.0 exec-env/grimoire_7ea17849-045c-4e81-8a81-d0822d5c4aaf exe/x86_64 prompt/off command/ec2.run-instances	{}	elastic-compat:aws/cloudtrail/test-run-instances-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_b9ebeb30-e2c8-40eb-8c5b-3a825acea708 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#kms.schedule-key-deletion	{}	elastic-compat:aws/cloudtrail/test-schedule-key-deletion-json/expected.ndjson	gap	!unsupported
+ssm.amazonaws.com	{}	elastic-compat:aws/cloudtrail/test-send-command-all-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#ssm.send-command	{}	elastic-compat:aws/cloudtrail/test-send-command-targets-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_194b211b-09c5-4bf4-a5b5-0bb97a779b69 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2-instance-connect.send-serial-console-ssh-public-key	{}	elastic-compat:aws/cloudtrail/test-send-serial-console-ssh-public-key-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_194b211b-09c5-4bf4-a5b5-0bb97a779b69 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ec2-instance-connect.send-ssh-public-key	{}	elastic-compat:aws/cloudtrail/test-send-ssh-public-key-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_dd5d4d4c-486c-447c-b310-be868807ca5d cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#ssm.start-session	{}	elastic-compat:aws/cloudtrail/test-start-session-json/expected.ndjson	gap	!unsupported
+aws-cli/2.14.5 Python/3.11.6 Darwin/23.6.0 exec-env/grimoire_7ea17849-045c-4e81-8a81-d0822d5c4aaf exe/x86_64 prompt/off command/configservice.stop-configuration-recorder	{}	elastic-compat:aws/cloudtrail/test-stop-configuration-recorder/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.stop-db-cluster	{}	elastic-compat:aws/cloudtrail/test-stop-db-cluster-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_a8d22859-b414-4964-b4ca-4cd40b399170 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#rds.stop-db-instance	{}	elastic-compat:aws/cloudtrail/test-stop-db-instance-json/expected.ndjson	gap	!unsupported
+aws-cli/2.18.17 md/awscrt#0.22.0 ua/2.0 os/linux#6.8.0-1016-aws md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython cfg/retry-mode#standard md/installer#exe md/distrib#ubuntu.24 md/prompt#off md/command#sns.subscribe	{}	elastic-compat:aws/cloudtrail/test-subscribe-json/expected.ndjson	gap	!unsupported
+APN/1.0 HashiCorp/1.0 Terraform/1.11.0 (+https://www.terraform.io) terraform-provider-aws/4.61.0 (+https://registry.terraform.io/providers/hashicorp/aws) aws-sdk-go/1.44.232 (go1.19.7; linux; amd64)	{}	elastic-compat:aws/cloudtrail/test-terminate-instances-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-terminate-session-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-tls-details-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-tls-details-json/expected.ndjson	gap	!unsupported
+aws-cli/2.17.60 md/awscrt#0.21.2 ua/2.0 os/macos#23.6.0 md/arch#x86_64 lang/python#3.12.6 md/pyimpl#CPython exec-env/grimoire_52af3621-8820-4e8a-8f18-7683368a7dc2 cfg/retry-mode#standard md/installer#exe md/prompt#off md/command#iam.update-assume-role-policy	{}	elastic-compat:aws/cloudtrail/test-update-assume-role-policy-json/expected.ndjson	gap	!unsupported
+aws-cli/1.10.32 Python/2.7.9 Windows/7 botocore/1.4.22	{"device":"bot"}	elastic-compat:aws/cloudtrail/test-update-trail-json/expected.ndjson	gap	!unsupported
+aws-sdk-go/1.55.5 (go1.23.8; windows; amd64) exec-env/EC2 amazon-ssm-agent/3.3.2471.0	{}	elastic-compat:aws/cloudtrail/test-us-gov-arn/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:aws/cloudtrail/test-user-authentication/expected.ndjson	gap	!unsupported
+curl/7.46.0	{}	elastic-compat:aws/elb_logs/test-alb/expected.ndjson	gap	!unsupported
+Hello, world	{}	elastic-compat:aws/elb_logs/test-alb/expected.ndjson	gap	!unsupported
+AWS-Support-TrustedAdvisor, aws-internal/3 aws-sdk-java/1.11.590 Linux/4.9.137-0.1.ac.218.74.329.metal1.x86_64 OpenJDK_64-Bit_Server_VM/25.212-b03 java/1.8.0_212 vendor/Oracle_Corporation	{"device":"pc"}	elastic-compat:aws/s3access/test-s3-server-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/143.0.7499.4 Safari/537.36	{"device":"pc"}	elastic-compat:aws/s3access/test-s3-server-access/expected.ndjson	gap	!unsupported
+Amazon CloudFront	{}	elastic-compat:aws/s3access/test-s3-server-access/expected.ndjson	gap	!unsupported
+python-requests/2.27.1	{}	elastic-compat:azure/graphactivitylogs/test-activitylogs-raw/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 Edg/122.0.0.0	{"device":"pc"}	elastic-compat:azure/graphactivitylogs/test-activitylogs-raw/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/87.0.4280.141 Safari/537.36	{"device":"pc"}	elastic-compat:azure/signinlogs/signinlogs/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.19042	{"device":"pc"}	elastic-compat:azure/signinlogs/test-non-interactive-user-signin/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.18363	{"device":"pc"}	elastic-compat:azure/signinlogs/test-non-interactive-user/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/97.0.4692.99 Safari/537.36 Edg/97.0.1072.69	{"device":"pc"}	elastic-compat:azure/signinlogs/test-signinlogs-sample/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4664.93 Safari/537.36	{"device":"pc"}	elastic-compat:azure_frontdoor/access/test-fdaccess/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4664.93 Safari/537.36	{"device":"pc"}	elastic-compat:azure_frontdoor/access/test-fdaccess/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:backstage/logs/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:152.0) Gecko/20100101 Firefox/152.0	{"device":"pc"}	elastic-compat:backstage/logs/test-audit/expected.ndjson	gap	!unsupported
+api-service	{}	elastic-compat:backstage/logs/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:backstage/logs/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:backstage/logs/test-audit/expected.ndjson	gap	!unsupported
+curl/8.0	{}	elastic-compat:backstage/logs/test-backstage-logs-long-url-sample/expected.ndjson	gap	!unsupported
+kube-probe/1.35	{}	elastic-compat:backstage/logs/test-non-audit/expected.ndjson	gap	!unsupported
+backstage-api-proxy	{}	elastic-compat:backstage/logs/test-non-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0	{}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/81.0.4044.129 Safari/537.36	{"device":"pc"}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux i686; rv:12.0) Gecko/20100101 Firefox/12.0	{"device":"pc"}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Unknown	{}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.1 (Windows NT 6.0; WOW64) AppleWebKit/537.37 (KHTML, like Gecko) Chrome/58.0.1145.75 Safari/537.37	{"device":"pc"}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/88.0.4324.190 Safari/537.36	{"device":"pc"}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/4.0 (compatible; ms-office; MSOffice 16)	{}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1; Trident/4.0)	{"device":"pc"}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0+(compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)	{"device":"bot"}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+L-device OfflineClient device Emulation 81.1.111.1	{}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/4.0 (compatible; Win32; WinHttp.WinHttpRequest.5) AAABBBBBBBBccccDDDeee	{}	elastic-compat:barracuda/waf/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; U; Android 4.4.2; en-US; HM NOTE 1W Build/KOT49H) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 UCBrowser/11.0.5.850 U3/0.8.0 Mobile Safari/534.30	{"device":"phone"}	elastic-compat:barracuda/waf/test-web-firewall/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36 	{"device":"pc"}	elastic-compat:barracuda/waf/test-web-firewall/expected.ndjson	gap	!unsupported
+wget/1.19.2 (linux-gnu)	{}	elastic-compat:barracuda_cloudgen_firewall/log/test-web/expected.ndjson	gap	!unsupported
+mozilla/5.0 (windows nt 6.1) applewebkit/537.36 (khtml, like gecko) chrome/66.0.3359.139 safari/537.36	{"device":"pc"}	elastic-compat:barracuda_cloudgen_firewall/log/test-web/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.85 Safari/537.36 Edg/90.0.818.46	{"device":"pc"}	elastic-compat:beelzebub/logs/test-logs-ndjson/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:beelzebub/logs/test-logs-ndjson/expected.ndjson	gap	!unsupported
+Python-urllib/3.10	{}	elastic-compat:cato_networks/event/test-event/expected.ndjson	gap	!unsupported
+Elastic-Filebeat/8.18.0 (linux; amd64; b907b0fa1e1b7400d4e222d6b6ca9d1b77c08d97; 2025-04-09 17:11:01 +0000 UTC)	{}	elastic-compat:cato_networks/event/test-event/expected.ndjson	gap	!unsupported
+Debian APT-HTTP/1.3 (1.6.11)	{}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	gap	!unsupported
+curl/7.58.0	{}	elastic-compat:cisco_ftd/log/security-connection/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.87 Safari/537.36	{"device":"pc"}	elastic-compat:cisco_ftd/log/security-malware-site/expected.ndjson	gap	!unsupported
+'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:108.0) Gecko/20100101 Firefox/108.0'	{"device":"pc"}	elastic-compat:cisco_meraki/log/test-urls/expected.ndjson	gap	!unsupported
+'Microsoft NCSI'	{}	elastic-compat:cisco_meraki/log/test-urls/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.51 Safari/537.36	{"device":"pc"}	elastic-compat:cisco_secure_email_gateway/log/test-common-gui-log/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/84.0.4147.89 Safari/537.36	{"device":"pc"}	elastic-compat:cisco_umbrella/log/test-umbrella-proxylogs/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/61.0.3163.100 Safari/537.36	{"device":"pc"}	elastic-compat:cisco_umbrella/log/test-umbrella-proxylogs/expected.ndjson	gap	!unsupported
+Avast Antivirus	{}	elastic-compat:cisco_umbrella/log/test-umbrella-proxylogs/expected.ndjson	gap	!unsupported
+ 	{}	elastic-compat:cisco_umbrella/log/test-umbrella-proxylogs/expected.ndjson	gap	!unsupported
+Chrome	{}	elastic-compat:citrix_adc/log/test-citrix-waf-native/expected.ndjson	gap	!unsupported
+WordPress/5.2.2;https://cf-analytics.com	{}	elastic-compat:cloudflare/logpull/test-http-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0(WindowsNT10.0;Win64;x64)AppleWebKit/537.36(KHTML,likeGecko)Chrome/91.0.4472.124Safari/537.36	{}	elastic-compat:cloudflare/logpull/test-http-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/101.0.4951.64 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)	{"device":"phone"}	elastic-compat:cloudflare_logpush/firewall_event/test-pipeline-firewall-event/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.51 Safari/537.36	{"device":"pc"}	elastic-compat:cloudflare_logpush/firewall_event/test-pipeline-firewall-event/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) Firefox/112.0	{"device":"pc"}	elastic-compat:cloudflare_logpush/gateway_http/test-pipeline-gateway-http/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:cloudflare_logpush/gateway_http/test-pipeline-gateway-http/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) Firefox/127.0	{"device":"pc"}	elastic-compat:cloudflare_logpush/gateway_http/test-pipeline-gateway-http/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/51.0.2704.103 Safari/537.36	{"device":"pc"}	elastic-compat:cloudflare_logpush/http_request/test-pipeline-http-request/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; Android 15; 23127PN0CG Build/AQ3A.240627.003) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.7499.34 Mobile Safari/537.36 OPX/3.0	{"device":"phone"}	elastic-compat:cloudflare_logpush/http_request/test-pipeline-http-request/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64)	{"device":"pc"}	elastic-compat:cloudflare_logpush/sinkhole_http/test-pipeline-sinkhole-http/expected.ndjson	gap	!unsupported
+axios/1.7.2	{}	elastic-compat:cyera/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:cyera/audit/test-audit/expected.ndjson	gap	!unsupported
+node	{}	elastic-compat:cyera/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:ece/adminconsole/test-adminconsole-log/expected.ndjson	gap	!unsupported
+pekko-http/1.1.0	{}	elastic-compat:ece/adminconsole/test-adminconsole-log/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:ece/adminconsole/test-adminconsole-log/expected.ndjson	gap	!unsupported
+curl/7.54.0	{}	elastic-compat:envoyproxy/log/test-log/expected.ndjson	gap	!unsupported
+curl/7.59.0	{}	elastic-compat:envoyproxy/log/test-log/expected.ndjson	gap	!unsupported
+curl/8.4.0	{}	elastic-compat:envoyproxy/log/test-log/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 12_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.0 Mobile/15E148 Safari/604.1	{"device":"phone"}	elastic-compat:f5_bigip/log/test-pipeline-bigip-apm/expected.ndjson	gap	!unsupported
+SonyEricssonK750i/R1CA Browser/SEMC-Browser/4.2 Profile/MIDP-2.0 Configuration/CLDC-1.1	{}	elastic-compat:f5_bigip/log/test-pipeline-bigip-apm/expected.ndjson	gap	!unsupported
+Drupal/10.1.5 (+https://www.drupal.org/) GuzzleHttp/7	{}	elastic-compat:f5_bigip/log/test-pipeline-bigip-asm/expected.ndjson	gap	!unsupported
+USER_AGENT	{}	elastic-compat:f5_bigip/log/test-pipeline-bigip-avr/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.181 Safari/537.36	{"device":"pc"}	elastic-compat:f5_bigip/log/test-pipeline-bigip-dos-and-bot/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.4183.102 Safari/537.36	{"device":"pc"}	elastic-compat:fireeye/nx/test-nx/expected.ndjson	gap	!unsupported
+Java/11.0.6	{}	elastic-compat:forcepoint_web/logs/test-forcepoint-web/expected.ndjson	gap	!unsupported
+curl/7.47.0	{}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	gap	!unsupported
+Wget/1.17.1	{}	elastic-compat:fortinet_fortigate/log/test-fortinet-6-2/expected.ndjson	gap	!unsupported
+curl/7.56.0	{}	elastic-compat:fortinet_fortigate/log/test-fortinet-7-4/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0	{"device":"pc"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.88 Mobile Safari/537.36	{"device":"phone"}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	gap	!unsupported
+curl/7.68.0	{}	elastic-compat:fortinet_fortiproxy/log/test-example/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:71.0) Gecko/20100101 Firefox/71.0,gzip(gfe),gzip(gfe)	{"device":"pc"}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+webhook/v0.0.0 (linux/amd64) kubernetes/$Format	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+google-cloud-sdk gcloud/290.0.1 command/gcloud.compute.images.create invocation-id/032752ad0fa44b4ea951951d2deef6a3 environment/None environment-version/None interactive/True from-script/False python/2.7.17 term/xterm-256color (Macintosh; Intel Mac OS X 19.6.0),gzip(gfe)	{"device":"pc"}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:79.0) Gecko/20100101 Firefox/79.0,gzip(gfe),gzip(gfe)	{"device":"pc"}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+GoogleCloudConsole	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+kube-probe/1.19+	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+kube-controller-manager/v1.19.8 (linux/amd64) kubernetes/4f6f69f/system:serviceaccount:kube-system:generic-garbage-collector	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+google-api-go-client/0.5,gzip(gfe)	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+metrics-server/v0.0.0 (linux/amd64) kubernetes/$Format	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+kubectl/v1.20.2 (linux/amd64) kubernetes/faecb19	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+google-api-go-client/0.5 cluster-autoscaler,gzip(gfe)	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+BigstoreFile BigstoreIO (cr/xxx)	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+kubectl/v1.26.3 (linux/amd64) kubernetes/9e64410	{}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+google-cloud-sdk gcloud/525.0.0 command/gcloud.compute.ssh invocation-id/881a0585a52e4ff68bbaf3efb4f2da2c environment/None environment-version/None client-os/MACOSX client-os-ver/24.5.0 client-pltf-arch/arm interactive/True from-script/False python/3.13.4 term/xterm-256color (Macintosh; Intel Mac OS X 24.5.0),gzip(gfe)	{"device":"pc"}	elastic-compat:gcp/audit/test-audit/expected.ndjson	gap	!unsupported
+google-cloud-sdk gcloud/501.0.0 command/gcloud.projects.add-iam-policy-binding invocation-id/e9e9e4b6f9294a7da9a2247dc101225a environment/None environment-version/None client-os/LINUX client-os-ver/5.15.0 client-pltf-arch/x86_64 interactive/False from-script/False python/3.11.4 term/ (Linux 5.15.0-1074-azure),gzip(gfe)	{"device":"pc"}	elastic-compat:gcp/audit/test-cloudresourcemanager-googleapis-com/expected.ndjson	gap	!unsupported
+Google-Deployment-Manager,gzip(gfe)	{}	elastic-compat:gcp/audit/test-compute-googleapis-com/expected.ndjson	gap	!unsupported
+Go-http-client/2.0,gzip(gfe)	{}	elastic-compat:gcp/audit/test-iamcredentials-googleapis-com/expected.ndjson	gap	!unsupported
+google-cloud-sdk gcloud/450.0.0	{}	elastic-compat:gcp/audit/test-networks-disks-classification/expected.ndjson	gap	!unsupported
+gcloud-sdk	{}	elastic-compat:gcp/audit/test-user-entities/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.61 Safari/537.36	{"device":"pc"}	elastic-compat:gcp/loadbalancing_logs/test-load-balancer/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36,gzip(gfe),gzip(gfe)	{"device":"pc"}	elastic-compat:gcp_vertexai/auditlogs/test-vertexai/expected.ndjson	gap	!unsupported
+Python/3.9 websockets/14.2,gzip(gfe)	{}	elastic-compat:gcp_vertexai/auditlogs/test-vertexai/expected.ndjson	gap	!unsupported
+Python/3.12 websockets/14.2,gzip(gfe)	{}	elastic-compat:gcp_vertexai/auditlogs/test-vertexai/expected.ndjson	gap	!unsupported
+Mozilla\\/5.0 (Macintosh; Intel Mac OS X 10_6_8) AppleWebKit\\/534.57.2 (KHTML, like Gecko) Version\\/5.1.7 Safari\\/534.57.2	{"device":"pc"}	elastic-compat:gigamon/ami/test-ami/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:github/audit/test-enterprise-audit-eventhub/expected.ndjson	gap	!unsupported
+AWS CodePipeline	{}	elastic-compat:github/audit/test-organisation-audit-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:github/audit/test-organisation-audit-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:github/audit/test-organisation-audit-json/expected.ndjson	gap	!unsupported
+git/2.39.3.windows.1	{}	elastic-compat:github/audit/test-organisation-audit-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/116.0	{"device":"pc"}	elastic-compat:github/audit/test-organisation-audit-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:gitlab/api/test-gitlab-api/expected.ndjson	gap	!unsupported
+Ruby	{}	elastic-compat:gitlab/api/test-gitlab-api/expected.ndjson	gap	!unsupported
+curl/7.81.0	{}	elastic-compat:gitlab/api/test-gitlab-api/expected.ndjson	gap	!unsupported
+curl/8.6.0-DEV	{}	elastic-compat:gitlab/production/test-gitlab-production/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3	{"device":"pc"}	elastic-compat:google_secops/alert/test-alert/expected.ndjson	gap	!unsupported
+cluster-autoscaler/v0.0.0 (linux/amd64) kubernetes/$Format	{}	elastic-compat:google_secops/alert_v2/test-alert-v2/expected.ndjson	gap	!unsupported
+grpcurl/dev-build (no version set) grpc-go/1.48.0	{}	elastic-compat:google_secops/alert_v2/test-alert-v2/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36	{}	elastic-compat:google_workspace/chrome/test-chrome/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36,gzip(gfe)	{"device":"pc"}	elastic-compat:google_workspace/chrome/test-chrome/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; Trident/5.0)	{"device":"pc"}	elastic-compat:iis/access/test-iis-8/expected.ndjson	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.3; WOW64; Trident/7.0; .NET4.0E; .NET4.0C; .NET CLR 3.5.30729; .NET CLR[ 2.0.50727](tel: 2050727); .NET CLR 3.0.30729)	{"device":"pc"}	elastic-compat:iis/access/test-iis-access-75/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:iis/access/test-iis-access-cookie-bytes-split/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:57.0) Gecko/20100101 Firefox/57.0	{"device":"pc"}	elastic-compat:iis/access/test-iis-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36	{"device":"pc"}	elastic-compat:iis/access/test-iis-access/expected.ndjson	gap	!unsupported
+Chrome/2.12.1	{}	elastic-compat:iis/access/test-iis-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1;  https://developer.amazon.com/support/amazonbot) Chrome/119.0.6045.214 Safari/537.36	{"device":"bot"}	elastic-compat:iis/access/test-iis-access/expected.ndjson	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 10.0; Win64; x64; Trident/7.0; .NET4.0C; .NET4.0E; .NET CLR 2.0.50727; .NET CLR 3.0.30729; .NET CLR 3.5.30729)	{"device":"pc"}	elastic-compat:iis/access/test-iis10-access/expected.ndjson	gap	!unsupported
+OC/16.0.5266.1000 (Skype for Business)	{}	elastic-compat:iis/access/test-iis10-access/expected.ndjson	gap	!unsupported
+Microsoft Office/16.0 (Windows NT 6.2; ucmapi 16.0.5404; Pro)	{"device":"pc"}	elastic-compat:iis/access/test-iis10-access/expected.ndjson	gap	!unsupported
+Microsoft Office/16.0 (Windows NT 10.0; Microsoft Outlook 16.0.5404; Pro)	{"device":"pc"}	elastic-compat:iis/access/test-iis10-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 Edg/144.0.0.0	{"device":"pc"}	elastic-compat:iis/access/test-iis10-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:81.0) Gecko/20100101 Firefox/81.0	{"device":"pc"}	elastic-compat:iis/access/test-x-forward-for-extended/expected.ndjson	gap	!unsupported
+Twitterbot/1.0	{"device":"bot"}	elastic-compat:iis/access/test-x-forward-for-extended/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.18362	{"device":"pc"}	elastic-compat:iis/access/test-x-forward-for-extended/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 13_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.2 Mobile/15E148 Safari/604.1	{"device":"phone"}	elastic-compat:iis/access/test-x-forward-for-extended/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/67.43.156.13 Safari/537.36	{"device":"pc"}	elastic-compat:iis/access/test-x-forward-for/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; WOW64; rv:40.0) Gecko/20100101 Firefox/40.0	{"device":"pc"}	elastic-compat:imperva_cloud_waf/event/test-event/expected.ndjson	gap	!unsupported
+Mozilla/6.0 (Windows NT 6.1; WOW64; rv:40.0) Gecko/20100101 Firefox/40.0	{"device":"pc"}	elastic-compat:imperva_cloud_waf/event/test-event/expected.ndjson	gap	!unsupported
+curl/7.83.1-DEV	{}	elastic-compat:istio/access_logs/test-access-failed/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.5112.102 Safari/537.36	{"device":"pc"}	elastic-compat:istio/access_logs/test-access-failed/expected.ndjson	gap	!unsupported
+Mozilla/5.0 zgrab/0.x	{}	elastic-compat:istio/access_logs/test-access-failed/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/103.0.5060.114 Safari/537.36	{"device":"pc"}	elastic-compat:istio/access_logs/test-access-json-logs/expected.ndjson	gap	!unsupported
+Keeper/CLI.5.3.1	{}	elastic-compat:keeper_security_siem_integration/audit/test-sample/expected.ndjson	gap	!unsupported
+Keeper/EMConsole.17.1.2	{}	elastic-compat:keeper_security_siem_integration/audit/test-sample/expected.ndjson	gap	!unsupported
+Keeper/EMConsole.18.0.0	{}	elastic-compat:keeper_security_siem_integration/audit/test-sample/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:kolide/auth/test-kolide-auth-pipeline/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Mobile Safari/537.36	{"device":"phone"}	elastic-compat:kolide/auth/test-kolide-auth-pipeline/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:kolide/auth/test-kolide-auth-pipeline/expected.ndjson	gap	!unsupported
+kubectl/v1.26.1	{}	elastic-compat:kubernetes/audit_logs/test-audit/expected.ndjson	gap	!unsupported
+elastic-agent/v0.0.0 (linux/amd64) kubernetes/$Format	{}	elastic-compat:kubernetes/audit_logs/test-audit/expected.ndjson	gap	!unsupported
+approver/v0.0.0 (linux/amd64) kubernetes/$Format/leader-election	{}	elastic-compat:kubernetes/audit_logs/test-kube-audit/expected.ndjson	gap	!unsupported
+aws-cli/2.7.7 Python/3.9.11 Linux/5.15.0-52-generic exe/x86_64.ubuntu.20 prompt/off command/s3api.head-object	{"device":"pc"}	elastic-compat:lyve_cloud/audit/test-audit-events/expected.ndjson	gap	!unsupported
+MinIO (linux; amd64) minio-go/v7.0.15	{}	elastic-compat:lyve_cloud/audit/test-audit-events/expected.ndjson	gap	!unsupported
+aws-cli/2.5.2 Python/3.9.11 Windows/10 exe/AMD64 prompt/off command/s3.ls	{}	elastic-compat:lyve_cloud/audit/test-audit-events/expected.ndjson	gap	!unsupported
+aws-cli/2.5.2 Python/3.9.11 Windows/10 exe/AMD64 prompt/off command/s3api.delete-object	{}	elastic-compat:lyve_cloud/audit/test-audit-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36	{"device":"pc"}	elastic-compat:m365_defender/event/test-cloud/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36	{"device":"pc"}	elastic-compat:m365_defender/event/test-cloud/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4664.45 Safari/537.36	{"device":"pc"}	elastic-compat:mattermost/audit/test-audit/expected.ndjson	gap	!unsupported
+mmctl/5.31.0 (linux)	{}	elastic-compat:mattermost/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:menlo/web/test-web/expected.ndjson	gap	!unsupported
+Microsoft Office/16.0 (Windows NT 10.0; Microsoft Outlook 16.0.16731; Pro)	{"device":"pc"}	elastic-compat:microsoft_exchange_server/httpproxy/test-httpproxy/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) QtWebEngine/5.15.2 Chrome/87.0.4280.144 Safari/537.36	{"device":"pc"}	elastic-compat:modsecurity/auditlog/test-apache-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:106.0) Gecko/20100101 Firefox/106.0	{"device":"pc"}	elastic-compat:modsecurity/auditlog/test-apache-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:modsecurity/auditlog/test-apache-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/60.0.3112.113 Safari/537.36	{"device":"pc"}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; Android 11; Redmi Note 8 Build/RKQ1.201004.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/101.0.4951.41 Mobile Safari/537.36 [FB_IAB/Orca-Android;FBAV/359.0.0.6.112;]/FB_MEXT_IAB	{"device":"phone"}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	gap	!unsupported
+wp_is_mobile	{}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	gap	!unsupported
+ias-ie/3.3 (former https://www.admantx.com + https://integralads.com/about-ias/)	{}	elastic-compat:modsecurity/auditlog/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:neon_cyber/detections/test-detections/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:neon_cyber/events/test-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (ZOOM.Mac 13.6 x86)	{}	elastic-compat:netskope/alerts_events_v2/test-combined/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Ubuntu; Linux i686; rv:95.0) Gecko/20100101 Firefox/95.0	{"device":"pc"}	elastic-compat:netskope/events/test-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; Cortana 1.14.7.19041; 10.0.0.0.19045.2006) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/70.0.3538.102 Safari/537.36 Edge/18.19045	{"device":"pc"}	elastic-compat:netskope/transaction/test-transaction/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/54.0.2840.59 Safari/537.36	{"device":"pc"}	elastic-compat:nginx/access/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.12; rv:49.0) Gecko/20100101 Firefox/49.0	{"device":"pc"}	elastic-compat:nginx/access/test-access/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (compatible; Facebot 1.0; https://developers.facebook.com/docs/sharing/webmasters/crawler)	{"device":"bot"}	elastic-compat:nginx/access/test-test-with-host/expected.ndjson	gap	!unsupported
+Elastic-metricbeat/7.16.3 (linux; amd64; e7cede6a62ed4452bd9044fc6f4947df; 2022-01-07 00:50:33 +0000 UTC)	{}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw-ipv6/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/104.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw-ipv6/expected.ndjson	gap	!unsupported
+Wget/1.20.3 (darwin18.6.0)	{}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.130 Safari/537.36	{"device":"pc"}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.5 Safari/605.1.15	{"device":"pc"}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw/expected.ndjson	gap	!unsupported
+python-requests/2.22.0	{}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.14; rv:72.0) Gecko/20100101 Firefox/72.0	{"device":"pc"}	elastic-compat:nginx_ingress_controller/access/test-ingest-raw/expected.ndjson	gap	!unsupported
+python-requests/2.32.3	{}	elastic-compat:nozomi_networks/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.14; rv:73.0) Gecko/20100101 Firefox/73.0	{"device":"pc"}	elastic-compat:o365/audit/14-sp-sharing-op/expected.ndjson	gap	!unsupported
+SkypeSpaces/1.0a$*+	{}	elastic-compat:o365/audit/25-ms-teams-groups/expected.ndjson	gap	!unsupported
+onenoteapi	{}	elastic-compat:o365/audit/25-ms-teams-groups/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:85.0) Gecko/20100101 Firefox/85.0	{"device":"pc"}	elastic-compat:o365/audit/25-ms-teams-groups/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:72.0) Gecko/20100101 Firefox/72.0	{"device":"pc"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+blah	{}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 15_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari	{"device":"phone"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+B7FdsdB65BN.com.okta.mobile/7.12.0 OktaVerify/7.12.0 iOS/16.1.2 Apple/iPhone14,2 6C743C36-ewew-400D-8FB9-A5F049A745CF	{"device":"phone"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/109.0	{"device":"pc"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+B7F62B65BN.com.okta.mobile/3.13.4 OktaDeviceSDK/0.0.1 macOS/13.3.1 Apple/MacBookPro18,2 UUID123	{}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+FAKEFAKEFAKE.com.okta.mobile/8.1.1 OktaDeviceSDK/0.0.1 macOS/13.4.0 Apple/MacBookPro16,2 RANDOM-AAAA-BBBB-CCCC-DDDDDDDDDDDD	{}	elastic-compat:okta/system/test-okta-system-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:openai/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)	{}	elastic-compat:opencanary/events/test-events/expected.ndjson	gap	!unsupported
+curl/7.64.0	{}	elastic-compat:opencanary/events/test-events/expected.ndjson	gap	!unsupported
+unknwon	{}	elastic-compat:prisma_access/event/test-event/expected.ndjson	gap	!unsupported
+Mozilla/5.0 Macintosh Intel Mac OS X 10_10_5 AppleWebKit/537.36 KHTML, like Gecko Chrome/51.0.2704.103 Safari/537.36	{"device":"pc"}	elastic-compat:prisma_access/event/test-event/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.51 Safari/537.36 Edg/99.0.1150.39	{"device":"pc"}	elastic-compat:proofpoint_essentials/threat/test-threat/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.60 Safari/537.36	{"device":"pc"}	elastic-compat:proofpoint_essentials/threat/test-threat/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/72.0.3626.109 Safari/537.36	{"device":"pc"}	elastic-compat:proofpoint_essentials/threat/test-threat/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Linux; Android 12; SM-N976U) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.88 Mobile Safari/537.36	{"device":"phone"}	elastic-compat:proofpoint_essentials/threat/test-threat/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 14_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) GSA/199.0.427504638 Mobile/15E148 Safari/604.1	{"device":"phone"}	elastic-compat:proofpoint_tap/clicks_blocked/test-clicks-blocked/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.82 Safari/537.36	{"device":"pc"}	elastic-compat:proofpoint_tap/clicks_blocked/test-clicks-blocked/expected.ndjson	gap	!unsupported
+Mozilla/5.0(WindowsNT6.1;WOW64;rv:27.0)Gecko/20100101Firefox/27.0	{}	elastic-compat:proofpoint_tap/clicks_permitted/test-clicks-permitted/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.74 Safari/537.36 Edg/99.0.1150.46	{"device":"pc"}	elastic-compat:proofpoint_tap/clicks_permitted/test-clicks-permitted/expected.ndjson	gap	!unsupported
+Microsoft NCSI	{}	elastic-compat:proxysg/log/test-proxy-bcreportermainv1/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:proxysg/log/test-proxy-bcreportermainv1/expected.ndjson	gap	!unsupported
+Microsoft-CryptoAPI/10.0	{}	elastic-compat:proxysg/log/test-proxy-bcreportermainv1/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0	{"device":"pc"}	elastic-compat:proxysg/log/test-proxy-bcreportersslv1/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:proxysg/log/test-proxy-main/expected.ndjson	gap	!unsupported
+Pulse-Secure/9.1.13.11723 (Windows 10) Pulse/9.1.13.11723	{}	elastic-compat:pulse_connect_secure/log/test-log-vpn/expected.ndjson	gap	!unsupported
+Pulse-Secure/9.1.11.6725 (Windows 10) Pulse/9.1.11.6725	{}	elastic-compat:pulse_connect_secure/log/test-log-vpn/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_12_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/64.0.3282.186 Safari/537.36	{"device":"pc"}	elastic-compat:slack/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; Win64; x64; rv:23.0) Gecko/20131011 Firefox/23.0	{"device":"pc"}	elastic-compat:slack/audit/test-audit/expected.ndjson	gap	!unsupported
+com.tinyspeck.chatlyio/23.04.40 (iPhone; iOS 1.4.1; Scale/3.00)	{"device":"phone"}	elastic-compat:slack/audit/test-audit/expected.ndjson	gap	!unsupported
+com.tinyspeck.chatlyio/23.07.10 (iPhone; iOS 16.5.1; Scale/3.00)	{"device":"phone"}	elastic-compat:slack/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0.19045; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Slack/4.36.140 Chrome/120.0.6099.227 Electron/28.2.0 Safari/537.36 OS_Product/Workstation Servicing_Channel/SAC Sonic Slack_SSB/4.36.140	{"device":"pc"}	elastic-compat:slack/audit/test-audit/expected.ndjson	gap	!unsupported
+Microsoft BITS/7.8	{}	elastic-compat:sophos/utm/test-sophos-utm-http/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:sophos/utm/test-sophos-utm-http/expected.ndjson	gap	!unsupported
+CloudKitWin/57.0.0.0 (Windows/10.0.0.0)	{}	elastic-compat:sophos/utm/test-sophos-utm-http/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/889.160.20.156 Safari/537.36	{"device":"pc"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	gap	!unsupported
+EFSW Update (Windows; U; 64bit; BPC 7.1.12010.0; OS: 10.0.17763 SP 0.0 NT; TDB 45511; CL 1.1.1; x64s; APP efsw; PX 1; PUA 1; CD 1; RA 1; PEV 0; UNS 1; UBR 1158; HVCI 0; SHA256 1; WU 3; HWF: 01009DAA-757A-D666-EFD2-92DD0D501284; PLOC de_de; PCODE 211.0.0; 	{}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	gap	!unsupported
+Microsoft Office/16.0 (Windows NT 10.0; Microsoft Outlook 16.0.4954; Pro)	{"device":"pc"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	gap	!unsupported
+Microsoft Office/16.0 (Windows NT 6.2; Microsoft Outlook 16.0.4954; Pro)	{"device":"pc"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; WOW64; rv:50.0) Gecko/20100101 Firefox/50.0	{"device":"pc"}	elastic-compat:sophos/xg/test-sophos-xg/expected.ndjson	gap	!unsupported
+curl/8.14.1	{}	elastic-compat:squid/log/test-access-extensive/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0	{"device":"pc"}	elastic-compat:squid/log/test-access-extensive/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:sublime_security/audit/test-audit/expected.ndjson	gap	!unsupported
+MyCustomMailer	{}	elastic-compat:sublime_security/email_message/test-email-message/expected.ndjson	gap	!unsupported
+Debian APT-HTTP/1.3 (1.6.3ubuntu0.1)	{}	elastic-compat:suricata/eve/test-eve-alerts/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/67.0.3396.99 Safari/537.36	{"device":"pc"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10.14; rv:84.0) Gecko/20100101 Firefox/84.0	{"device":"pc"}	elastic-compat:suricata/eve/test-eve-small/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:swimlane/audit_logs/test-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:swimlane/audit_logs/test-events/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:teleport/audit/test-teleport-generated/expected.ndjson	gap	!unsupported
+tsh/15.0.2 grpc-go/1.60.1	{}	elastic-compat:teleport/audit/test-teleport-generated/expected.ndjson	gap	!unsupported
+SDK_GO_1.0.438	{}	elastic-compat:tencent_cloud/audit/test-audit-log/expected.ndjson	gap	!unsupported
+SDK_GO_1.0.122	{}	elastic-compat:tencent_cloud/audit/test-audit-log/expected.ndjson	gap	!unsupported
+SDK_GO_1.0.594	{}	elastic-compat:tencent_cloud/audit/test-audit-log/expected.ndjson	gap	!unsupported
+python-requests/2.31.0	{}	elastic-compat:tencent_cloud/clb/test-clb-log/expected.ndjson	gap	!unsupported
+m/C,E aws-sdk-go-v2/1.30.5 os/linux lang/go#1.22.9 md/GOOS#linux md/GOARCH#amd64 api/s3#1.60.1	{}	elastic-compat:tencent_cloud/cos/test-cos-log/expected.ndjson	gap	!unsupported
+Test user-agent	{}	elastic-compat:ti_eclecticiq/threat/test-outgoing-feed-event/expected.ndjson	gap	!unsupported
+PostmanRuntime/7.32.3	{}	elastic-compat:ti_threatconnect/indicator/test-indicator/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/109.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:tines/audit_logs/test-audit-logs/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:tines/audit_logs/test-audit-logs/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/61.0.3163.100 Safari/537.36	{"device":"pc"}	elastic-compat:traefik/access/test-format-common/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 11_2_5 like Mac OS X) AppleWebKit/604.5.6 (KHTML, like Gecko) Version/11.0 Mobile/15D60 Safari/604.1	{"device":"phone"}	elastic-compat:traefik/access/test-format-common/expected.ndjson	gap	!unsupported
+curl/7.62.0	{}	elastic-compat:traefik/access/test-format-common/expected.ndjson	gap	!unsupported
+Android	{"device":"phone"}	elastic-compat:traefik/access/test-format-common/expected.ndjson	gap	!unsupported
+curl/7.67.0	{}	elastic-compat:traefik/access/test-format-json/expected.ndjson	gap	!unsupported
+curl/7.64.1	{}	elastic-compat:traefik/access/test-format-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_1) AppleWebKit/123.36 (KHTML, like Gecko) Chrome/39.0.2171.95 Safari/537.36	{"device":"pc"}	elastic-compat:traefik/access/test-format-json/expected.ndjson	gap	!unsupported
+MapFishPrint/UNAVAILABLE Apache-HttpClient/4.5.14 (Java/11.0.21)	{}	elastic-compat:traefik/access/test-format-json/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:92.0) Gecko/20100101 Firefox/92.0	{"device":"pc"}	elastic-compat:trend_micro_vision_one/detection/test-pipeline-detection/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:trend_micro_vision_one/network_activity/test-network-activity/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0	{"device":"pc"}	elastic-compat:trend_micro_vision_one/network_activity/test-network-activity/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 14_1) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15	{"device":"pc"}	elastic-compat:trend_micro_vision_one/network_activity/test-network-activity/expected.ndjson	gap	!unsupported
+git/2.42.0	{}	elastic-compat:trend_micro_vision_one/network_activity/test-network-activity/expected.ndjson	gap	!unsupported
+VMware-client/6.5.0	{}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	gap	!unsupported
+Apache-CXF/3.6.6	{}	elastic-compat:vsphere/log/test-format-common/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:wiz/audit/test-audit/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:workday/activity/test-activity/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:workday/activity/test-activity/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36 Edg/146.0.0.0	{"device":"pc"}	elastic-compat:workday/activity/test-activity/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36	{"device":"pc"}	elastic-compat:workday/activity/test-activity/expected.ndjson	gap	!unsupported
+com.apple.trustd/2.0	{}	elastic-compat:zeek/http/test-http/expected.ndjson	gap	!unsupported
+Twitter/9.0 iOS/17.0.3	{}	elastic-compat:zscaler_zia/web/test-web-http-endpoint/expected.ndjson	gap	!unsupported
+aws-cli/2.13.0 Python/3.11.4	{}	elastic-compat:zscaler_zia/web/test-web-http-endpoint/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)	{"device":"pc"}	elastic-compat:zscaler_zia/web/test-web/expected.ndjson	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.1 Safari/605.1.15	{"device":"pc"}	elastic-compat:zscaler_zpa/browser_access/test-browser-access/expected.ndjson	gap	!unsupported
+Luminary/1.0	{}	uap-core:test_ua.yaml.lines:1	gap	!unsupported
+Luminary/1.0.2 build 57/Android SDK 26	{"device":"phone"}	uap-core:test_ua.yaml.lines:9	gap	!unsupported
+Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_3; en-us; Silk/1.1.0-80) AppleWebKit/533.16 (KHTML, like Gecko) Version/5.0 Safari/533.16 Silk-Accelerated=true	{"device":"pc"}	uap-core:test_ua.yaml.lines:17	gap	!unsupported
+Mozilla/5.0 (Linux;U;Android 2.3.5;en-us;TECNO T3 Build/master) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1	{"device":"phone"}	uap-core:test_ua.yaml.lines:25	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 SP-engine/2.74.0 main%2F1.0 matrixstyle/0 flyflow/6.12.3.32 info baiduboxapp/6.12.3.32 (Baidu; P2 18.5) NABar/1.0 themeUA=Theme/default	{"device":"phone"}	uap-core:test_ua.yaml.lines:33	gap	!unsupported
+QQBrowser (Linux; U; zh-cn; HTC Hero Build/FRF91)	{"device":"pc"}	uap-core:test_ua.yaml.lines:41	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1; Trident/4.0; chromeframe; .NET CLR 2.0.50727; .NET CLR 3.0.4506.2152; .NET CLR 3.5.30729; Sleipnir 2.8.5)3.0.30729)	{"device":"pc"}	uap-core:test_ua.yaml.lines:49	gap	!unsupported
+Mozilla/5.0 (Windows; U; Windows NT 5.2; en-US) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.7499.34 Safari/537.36 HIBrowser/v2.25.7.1	{"device":"pc"}	uap-core:test_ua.yaml.lines:57	gap	!unsupported
+Mozilla/5.0 (Linux; Android 4.4.4; SHV31 Build/S2280) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/33.0.0.0 Mobile Safari/537.36	{"device":"phone"}	uap-core:test_ua.yaml.lines:65	gap	!unsupported
+Mozilla/5.0 (SAMSUNG; SAMSUNG-GT-S8500/S8500XXJEE; U; Bada/1.0; nl-nl) AppleWebKit/533.1 (KHTML, like Gecko) Dolfin/2.0 Mobile WVGA SMM-MMS/1.2.0 OPN-B	{"device":"phone"}	uap-core:test_ua.yaml.lines:73	gap	!unsupported
+Mozilla/5.0 (X11; Linux i686 (x86_64); rv:2.0b4) Gecko/20100818 Firefox/4.0b4	{"device":"pc"}	uap-core:test_ua.yaml.lines:81	gap	!unsupported
+iBrowser/Mini2.8 (Nokia5130c-2/07.97)	{}	uap-core:test_ua.yaml.lines:89	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 5.1; Trident/4.0; GTB6; .NET CLR 2.0.50727; .NET CLR 1.1.4322)	{"device":"pc"}	uap-core:test_ua.yaml.lines:97	gap	!unsupported
+Java/17.0.6	{}	uap-core:test_ua.yaml.lines:105	gap	!unsupported
+Mozilla/5.0 (iPod; U; CPU iPhone OS 4_3_2 like Mac OS X; en-us) AppleWebKit/533.17.9 (KHTML, like Gecko) Version/5.0.2 Mobile/8H7 Safari/6533.18.5	{"device":"phone"}	uap-core:test_ua.yaml.lines:113	gap	!unsupported
+Mozilla/5.0 (PLAYSTATION 3; 3.55)	{}	uap-core:test_ua.yaml.lines:121	gap	!unsupported
+Mozilla/4.0 (BREW 3.1.5; U; en-us; Sanyo; NetFront/3.5.1/AMB) Boost SCP3810	{}	uap-core:test_ua.yaml.lines:129	gap	!unsupported
+Mozilla/5.0 (Symbian/3; Series60/5.3 Nokia701/111.020.0307; Profile/MIDP-2.1 Configuration/CLDC-1.1 ) AppleWebKit/533.4 (KHTML, like Gecko) NokiaBrowser/7.4.1.14 Mobile Safari/533.4 3gpp-gba	{"device":"phone"}	uap-core:test_ua.yaml.lines:137	gap	!unsupported
+Opera/9.80 (VRE; Opera Mini/4.2/28.2794; U; en) Presto/2.8.119 Version/11.10	{}	uap-core:test_ua.yaml.lines:145	gap	!unsupported
+Opera/9.80 (S60; SymbOS; Opera Mobi/275; U; es-ES) Presto/2.4.13 Version/10.00	{}	uap-core:test_ua.yaml.lines:153	gap	!unsupported
+Mozilla/5.0 (Linux; Android 16; SM-X210 Build/BP2A.250605.031.A3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.7559.132 Safari/537.36 OPX/3.1	{"device":"phone"}	uap-core:test_ua.yaml.lines:161	gap	!unsupported
+Mozilla/5.0 (Series40; NokiaC2-03/07.48; Profile/MIDP-2.1 Configuration/CLDC-1.1) Gecko/20100401 S40OviBrowser/2.2.0.0.33	{}	uap-core:test_ua.yaml.lines:169	gap	!unsupported
+Mozilla/5.0 (LG-T500 AppleWebkit/531 Browser/Phantom/V2.0 Widget/LGMW/3.0 MMS/LG-MMS-V1.0/1.2 Java/ASVM/1.1 Profile/MIDP-2.1 Configuration/CLDC-1.1)	{}	uap-core:test_ua.yaml.lines:177	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.2; WOW64) AppleWebKit/537.4 (KHTML, like Gecko) Chrome/98 Safari/537.4 (StatusCake)	{"device":"pc"}	uap-core:test_ua.yaml.lines:185	gap	!unsupported
+Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US) AppleWebKit/534.3 (KHTML, like Gecko) RockMelt/0.8.34.841 Chrome/6.0.472.63 Safari/534.3	{"device":"pc"}	uap-core:test_ua.yaml.lines:193	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; rv:45.0) Gecko/20100101 Thunderbird/45.0	{"device":"pc"}	uap-core:test_ua.yaml.lines:201	gap	!unsupported
+MailBar/1.3.2 (Mac OS X Version 10.11.1 (Build 15B42))	{}	uap-core:test_ua.yaml.lines:209	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.220 Whale/1.3.45.0 Safari/537.36	{"device":"pc"}	uap-core:test_ua.yaml.lines:217	gap	!unsupported
+NOKIA6120c/UC Browser7.4.0.65/28/352	{}	uap-core:test_ua.yaml.lines:225	gap	!unsupported
+Mozilla/5.0 (Linux; Android 16; en-US; SM-S918B Build/BP2A.250605.031.A3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.6312.80 UCMobile/15.0.7.1383 Mobile Safari/537.36	{"device":"phone"}	uap-core:test_ua.yaml.lines:233	gap	!unsupported
+Mozilla/5.0 (hp-tablet; Linux; hpwOS/3.0.5; U; en-US) AppleWebKit/534.6 (KHTML, like Gecko) wOSBrowser/234.83 Safari/534.6 TouchPad/1.0	{"device":"pc"}	uap-core:test_ua.yaml.lines:241	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) QtWebEngine/6.10.1 Chrome/134.0.0.0 Safari/537.36	{"device":"pc"}	uap-core:test_ua.yaml.lines:249	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36 Agency/98.8.8175.80	{"device":"pc"}	uap-core:test_ua.yaml.lines:257	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36 Viewer/99.9.8865.88	{"device":"pc"}	uap-core:test_ua.yaml.lines:265	gap	!unsupported
+Mozilla/5.0(WindowsNT 10.0; Win64;) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/73.0.3683 R2Client/1.2	{}	uap-core:test_ua.yaml.lines:273	gap	!unsupported
+Roadrunner/IOS/908/4.2607.7	{}	uap-core:test_ua.yaml.lines:281	gap	!unsupported
+Mozilla/5.0 (IE 11.0; Windows NT 6.3; Trident/7.0; .NET4.0E; .NET4.0C; rv:11.0) like Gecko	{"device":"pc"}	uap-core:test_ua.yaml.lines:289	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_10_3) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/41.0.2272.105 Safari/537.36 Vivaldi/1.0.162.9	{"device":"pc"}	uap-core:test_ua.yaml.lines:297	gap	!unsupported
+Mozilla/5.0 (SymbianOS/9.2; U; Series60/3.1 Vodafone/1.0/SamsungSGHi560/I560AEHB1 Profile/MIDP-2.0 Configuration/CLDC-1.1 ) AppleWebKit/413 (KHTML, like Gecko) Safari/413	{}	uap-core:test_ua.yaml.lines:305	gap	!unsupported
+Mozilla/5.0 (Series40; NokiaC3-01/05.60; Profile/MIDP-2.1 Configuration/CLDC-1.1) Gecko/20100401 S40OviBrowser/2.2.0.0.31	{}	uap-core:test_ua.yaml.lines:313	gap	!unsupported
+MQQBrowser/20 (Linux; U; 2.3.3; en-us; HTC Desire S Build/GRI40;480*800)	{"device":"pc"}	uap-core:test_ua.yaml.lines:321	gap	!unsupported
+Mozilla/5.0 (Linux; U; Android 2.2; en-gb; GT-P1000 Build/FROYO) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1 DolphinHDCN/6.3.1	{"device":"phone"}	uap-core:test_ua.yaml.lines:329	gap	!unsupported
+Safari5530.17 CFNetwork/438.12 Darwin/9.7.0 (i386) (Macmini2,1)	{}	uap-core:test_ua.yaml.lines:337	gap	!unsupported
+Bing for iPad/1.1.2 CFNetwork/485.13.9 Darwin/11.0.0	{"device":"tablet"}	uap-core:test_ua.yaml.lines:345	gap	!unsupported
+babbelIndonesian-iPad/4.0.1 CFNetwork/672.0.8 Darwin/14.0.0	{"device":"tablet"}	uap-core:test_ua.yaml.lines:353	gap	!unsupported
+Mozilla/5.0 (Linux; U; Android 2.2.1; es-us) AppleWebKit/534.12 (KHTML, like Gecko) Puffin/1.3.2913S Mobile Safari/534.12	{"device":"phone"}	uap-core:test_ua.yaml.lines:361	gap	!unsupported
+Mozilla/5.0 (X11; U; Linux x86_64; ar-SA) AppleWebKit/534.35 (KHTML, like Gecko)  Chrome/11.0.696.65 Safari/534.35 Puffin/3.11546IP	{"device":"pc"}	uap-core:test_ua.yaml.lines:369	gap	!unsupported
+iTunes/12.0.1 (Macintosh; OS X 10.9.2) AppleWebKit/537.74.9	{}	uap-core:test_ua.yaml.lines:377	gap	!unsupported
+CazoodleBot/CazoodleBot-0.1 (CazoodleBot Crawler; http://www.cazoodle.com/cazoodlebot; cazoodlebot@cazoodle.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:385	gap	!unsupported
+TailsweepBlogCrawler/Tailsweep-2.9-SNAPSHOT (http://www.tailsweep.com/; bot at [tailsweep] dot com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:393	gap	!unsupported
+DoCoMo/2.0 P05A(c100;TB;W24H15) (compatible; BaiduMobaider/1.0;  http://www.baidu.jp/spider/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:401	gap	!unsupported
+INGRID/3.0 MT (webcrawler@NOSPAMexperimental.net; http://aanmelden.ilse.nl/?aanmeld_mode=webhints)	{"device":"bot"}	uap-core:test_ua.yaml.lines:409	gap	!unsupported
+Steeler/3.3 (http://www.tkl.iis.u-tokyo.ac.jp/~crawler/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:417	gap	!unsupported
+YahooSeeker/1.0 (compatible; Mozilla 4.0; MSIE 5.5; http://help.yahoo.com/help/us/shop/merchant/)	{}	uap-core:test_ua.yaml.lines:425	gap	!unsupported
+Google-HTTP-Java-Client/1.13.1-beta (gzip)	{}	uap-core:test_ua.yaml.lines:433	gap	!unsupported
+TLSProber/0.8	{}	uap-core:test_ua.yaml.lines:441	gap	!unsupported
+AdsBot-Google	{"device":"bot"}	uap-core:test_ua.yaml.lines:449	gap	!unsupported
+Baiduspider-testbranch	{"device":"bot"}	uap-core:test_ua.yaml.lines:457	gap	!unsupported
+Checklinks/1.3 (pywikipedia robot; http://toolserver.org/~dispenser/view/Checklinks)	{"device":"bot"}	uap-core:test_ua.yaml.lines:465	gap	!unsupported
+Feed Seeker Bot (RSS Feed Seeker http://www.MyNewFavoriteThing.com/fsb.php)	{"device":"bot"}	uap-core:test_ua.yaml.lines:473	gap	!unsupported
+Mozilla/5.0 (Windows; Mozilla 4.0(compatible; Googlebot/5.0;  http://www.google.com/googlebot); en-US;)	{"device":"bot"}	uap-core:test_ua.yaml.lines:481	gap	!unsupported
+Mozilla/5.0 (compatible; Google-InspectionTool/1.0;)	{}	uap-core:test_ua.yaml.lines:489	gap	!unsupported
+ICC-Crawler/2.0 (Mozilla-compatible; ; http://kc.nict.go.jp/project1/crawl.html)	{}	uap-core:test_ua.yaml.lines:497	gap	!unsupported
+kalooga/KaloogaBot (Kalooga; http://www.kalooga.com/info.html?page=crawler)	{"device":"bot"}	uap-core:test_ua.yaml.lines:505	gap	!unsupported
+Llaut/1.0 (http://mnm.uib.es/~gallir/llaut/bot.html)	{"device":"bot"}	uap-core:test_ua.yaml.lines:513	gap	!unsupported
+Netvibes (http://www.netvibes.com)	{}	uap-core:test_ua.yaml.lines:521	gap	!unsupported
+NutchOrg/0.03-dev (Nutch; http://www.nutch.org/docs/bot.html; nutch-agent@lists.sourceforge.net)	{"device":"bot"}	uap-core:test_ua.yaml.lines:529	gap	!unsupported
+Pompos/1.2 http://pompos.iliad.fr	{}	uap-core:test_ua.yaml.lines:537	gap	!unsupported
+Simpy/1.1 (Simpy; http://www.simpy.com/?ref=bot; feedback at simpy dot com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:545	gap	!unsupported
+Mozilla/5.0 (compatible; Thumbshots.ru; +http://thumbshots.ru/bot) Firefox/3	{"device":"bot"}	uap-core:test_ua.yaml.lines:553	gap	!unsupported
+Mozilla/5.0 (compatible; WASALive Bot ; http://blog.wasalive.com/wasalive-bots/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:561	gap	!unsupported
+Jetpack by WordPress.com	{}	uap-core:test_ua.yaml.lines:569	gap	!unsupported
+Mozilla/5.0 (compatible; Yahoo! Slurp China; http://misc.yahoo.com.cn/help.html)	{}	uap-core:test_ua.yaml.lines:577	gap	!unsupported
+Zao-Crawler	{}	uap-core:test_ua.yaml.lines:585	gap	!unsupported
+Mozilla/5.0 (compatible; special_archiver/3.2.0 +http://www.loc.gov/webarchiving/notice_to_webmasters.html)	{}	uap-core:test_ua.yaml.lines:593	gap	!unsupported
+findlinks/2.6 ( http://wortschatz.uni-leipzig.de/findlinks/)	{}	uap-core:test_ua.yaml.lines:601	gap	!unsupported
+holmes/3.12.4 (http://morfeo.centrum.cz/bot)	{"device":"bot"}	uap-core:test_ua.yaml.lines:609	gap	!unsupported
+masidani_bot_v0.3 (info@masidani.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:617	gap	!unsupported
+Mozilla/4.0 (compatible; focuseekbot)	{"device":"bot"}	uap-core:test_ua.yaml.lines:625	gap	!unsupported
+A6-Indexer/1.0 (http://www.a6corp.com/a6-web-scraping-policy/)	{}	uap-core:test_ua.yaml.lines:633	gap	!unsupported
+BabalooSpider/1.2 (BabalooSpider; http://www.babaloo.si; spider@babaloo.si)	{"device":"bot"}	uap-core:test_ua.yaml.lines:641	gap	!unsupported
+CCBot/2.0 (http://commoncrawl.org/faq/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:649	gap	!unsupported
+Mozilla/5.0 (compatible; CrawlBot/1.0.0)	{"device":"bot"}	uap-core:test_ua.yaml.lines:657	gap	!unsupported
+DomainCrawler/2.0 (info@domaincrawler.com; http://www.domaincrawler.com/bot	{"device":"bot"}	uap-core:test_ua.yaml.lines:665	gap	!unsupported
+ExactSeekCrawler/1.0	{}	uap-core:test_ua.yaml.lines:673	gap	!unsupported
+GarlikCrawler/1.2 (http://garlik.com/	{}	uap-core:test_ua.yaml.lines:681	gap	!unsupported
+HRCrawler/2.0 (XF86; MacOS x86_64) AppleWebKit/537.31 (KHTML, like Gecko)	{}	uap-core:test_ua.yaml.lines:689	gap	!unsupported
+IRLbot/3.0 (compatible; MSIE 6.0; http://irl.cs.tamu.edu/crawler)	{"device":"bot"}	uap-core:test_ua.yaml.lines:697	gap	!unsupported
+Mozilla/5.0 (Windows; U; Windows NT 5.1; en-US; rv:1.7) Gecko/20040707 Lightningspider/0.9.2	{"device":"pc"}	uap-core:test_ua.yaml.lines:705	gap	!unsupported
+Mozilla crawl/5.0 (compatible; fairshare.cc +http://fairshare.cc)	{}	uap-core:test_ua.yaml.lines:713	gap	!unsupported
+New-Sogou-Spider/1.0 (compatible; MSIE 5.5; Windows 98)	{}	uap-core:test_ua.yaml.lines:721	gap	!unsupported
+PArchiveCrawler/1.0	{}	uap-core:test_ua.yaml.lines:729	gap	!unsupported
+ProloCrawler/1.0 (http://www.prolo.com)	{}	uap-core:test_ua.yaml.lines:737	gap	!unsupported
+Mozilla/5.0 (compatible; SWEBot/1.0; +http://swebot-crawler.net)	{"device":"bot"}	uap-core:test_ua.yaml.lines:745	gap	!unsupported
+ScSpider/0.2	{}	uap-core:test_ua.yaml.lines:753	gap	!unsupported
+SmartAndSimpleWebCrawler/1.3 (https://crawler.dev.java.net),gzip(gfe),gzip(gfe)	{"device":"bot"}	uap-core:test_ua.yaml.lines:761	gap	!unsupported
+Sogou-Test-Spider/4.0 (compatible; MSIE 5.5; Windows 98)	{}	uap-core:test_ua.yaml.lines:769	gap	!unsupported
+T3census-Crawler/1.0	{}	uap-core:test_ua.yaml.lines:777	gap	!unsupported
+TurnitinBot/3.0 (http://www.turnitin.com/robot/crawlerinfo.html)	{"device":"bot"}	uap-core:test_ua.yaml.lines:785	gap	!unsupported
+Web-Robot/5.0 (en-US; web-robot.com/policy.html) Web-Robot Crawler/2.0.3	{"device":"bot"}	uap-core:test_ua.yaml.lines:793	gap	!unsupported
+Yahoo-MMCrawler/3.x (mm dash crawler at trd dot overture dot com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:801	gap	!unsupported
+agbot/1.0 (AgHaven.com search engine crawler; http://search.aghaven.com; bot@aghaven.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:809	gap	!unsupported
+dCrawlBot/1.0.1120	{"device":"bot"}	uap-core:test_ua.yaml.lines:817	gap	!unsupported
+it2media-domain-crawler/1.0 on crawler-prod.it2media.de	{"device":"bot"}	uap-core:test_ua.yaml.lines:825	gap	!unsupported
+Mozilla/5.0 (compatible; oBot/2.3.1; +http://filterdb.iss.net/crawler/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:833	gap	!unsupported
+webscraper/1.0	{}	uap-core:test_ua.yaml.lines:841	gap	!unsupported
+Comodo Spider 1.2	{}	uap-core:test_ua.yaml.lines:849	gap	!unsupported
+HubSpot Crawler 1.0 http://www.hubspot.com/	{}	uap-core:test_ua.yaml.lines:857	gap	!unsupported
+Mozilla/5.0 (Windows;) NimbleCrawler 2.0.1 obeys UserAgent NimbleCrawler For problems contact: crawler@healthline.com	{"device":"bot"}	uap-core:test_ua.yaml.lines:865	gap	!unsupported
+XSpider 0.01;http://uncool.oicp.net/spider.html	{"device":"bot"}	uap-core:test_ua.yaml.lines:873	gap	!unsupported
+360Spider	{}	uap-core:test_ua.yaml.lines:881	gap	!unsupported
+AdnormCrawler www.adnorm.com/crawler	{"device":"bot"}	uap-core:test_ua.yaml.lines:889	gap	!unsupported
+Autonomy Spider	{}	uap-core:test_ua.yaml.lines:897	gap	!unsupported
+BeijingCrawler	{}	uap-core:test_ua.yaml.lines:905	gap	!unsupported
+CMS crawler ( http://buytaert.net/crawler/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:913	gap	!unsupported
+Content Crawler	{}	uap-core:test_ua.yaml.lines:921	gap	!unsupported
+DefaultCrawlTest/0.6 (Ram Crawl Test; devarajaswami at yahoo dot com)	{}	uap-core:test_ua.yaml.lines:929	gap	!unsupported
+Mozilla/5.0 (compatible; Ex-Crawler/v0.1.5ALPHA SVN rev58; powered by ex-crawler; +http://www.ex-crawler.de/) Java/1.6.0_20,gzip(gfe),gzip(gfe)	{"device":"bot"}	uap-core:test_ua.yaml.lines:937	gap	!unsupported
+Mozilla/5.0 (compatible; FunkyCrawler; )	{}	uap-core:test_ua.yaml.lines:945	gap	!unsupported
+Huaweisymantecspider (compatible; MSIE 7.0; Windows NT 5.1; Trident/4.0; .NET CLR 2.0.50727),gzip(gfe)	{"device":"pc"}	uap-core:test_ua.yaml.lines:953	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 5.5; Windows 98; Infocrawler; Alexa Toolbar)	{"device":"bot"}	uap-core:test_ua.yaml.lines:961	gap	!unsupported
+Mozilla/5.0 (compatible;WI Job Roboter Spider Version 3;+http://www.webintegration.at)	{"device":"bot"}	uap-core:test_ua.yaml.lines:969	gap	!unsupported
+Lijit Crawler (+http://www.lijit.com/robot/crawler)	{"device":"bot"}	uap-core:test_ua.yaml.lines:977	gap	!unsupported
+MSR-ISRCCrawler	{}	uap-core:test_ua.yaml.lines:985	gap	!unsupported
+Mozilla/5.0 (compatible; MixrankBot; crawler@mixrank.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:993	gap	!unsupported
+OpenWebSpider (link collector; http://links.port30.se/cia.html) v (http://www.openwebspider.org/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1001	gap	!unsupported
+PeerFactor Crawler	{}	uap-core:test_ua.yaml.lines:1009	gap	!unsupported
+Jaxified Public RSS Crawler ( http://www.jaxified.com/)	{}	uap-core:test_ua.yaml.lines:1017	gap	!unsupported
+Teragram/SAS Crawler	{}	uap-core:test_ua.yaml.lines:1025	gap	!unsupported
+ScreenerBot Crawler Beta 2.0 (+http://www.ScreenerBot.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1033	gap	!unsupported
+SocialSpider-Finder/0.2	{}	uap-core:test_ua.yaml.lines:1041	gap	!unsupported
+Mozilla/4.0 (compatible; SpiderView 1.0;unix)	{}	uap-core:test_ua.yaml.lines:1049	gap	!unsupported
+TayaCrawler (Beta; v0.1; tayadev@nexdegree.com)	{}	uap-core:test_ua.yaml.lines:1057	gap	!unsupported
+UCMore Crawler App	{}	uap-core:test_ua.yaml.lines:1065	gap	!unsupported
+EmeraldShield.com WebBot	{"device":"bot"}	uap-core:test_ua.yaml.lines:1073	gap	!unsupported
+Y!J-BRJ/YATS crawler (http://help.yahoo.co.jp/help/jp/search/indexing/indexing-15.html)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1081	gap	!unsupported
+Mozilla/5.0 (compatible; YoudaoBot-rts/1.0; http://www.youdao.com/help/webmaster/spider/; )	{"device":"bot"}	uap-core:test_ua.yaml.lines:1089	gap	!unsupported
+amphetameme crawler (crawler@amphetameme.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1097	gap	!unsupported
+http://www.Syntryx.com/ ANT Chassis 9.27; Mozilla/4.0 compatible crawler	{"device":"bot"}	uap-core:test_ua.yaml.lines:1105	gap	!unsupported
+hitcrawler_0.1 (ringken@gmail.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1113	gap	!unsupported
+Mozilla/5.0 (compatible; lemurwebcrawler admin@lemurproject.org; +http://boston.lti.cs.cmu.edu/crawler_12/)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1121	gap	!unsupported
+n4p_bot (crawler@n4p.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1129	gap	!unsupported
+pythonic-crawler (suzuki@tkl.iis.u-tokyo.ac.jp)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1137	gap	!unsupported
+unchaos_crawler_2.0.2 (search.engine@unchaos.com)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1145	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_9) AppleWebKit/537.71 (KHTML, like Gecko) Version/7.0 Safari/537.71 (Rival IQ, rivaliq.com)	{"device":"pc"}	uap-core:test_ua.yaml.lines:1153	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_9_5) AppleWebKit/537.36 (KHTML, like Gecko) Spotify/1.0.8.59 Safari/537.36	{"device":"pc"}	uap-core:test_ua.yaml.lines:1161	gap	!unsupported
+Mozilla/5.0 (iPad; CPU OS 5_0 like Mac OS X) AppleWebKit/534.46 (KHTML, like Gecko) Mobile/9A334 [FBAN/FBIOS;FBAV/6.5.1;FBBV/377040;FBDV/iPad2,1;FBMD/iPad;FBSN/iPhone OS;FBSV/5.0;FBSS/1; FBCR/;FBID/tablet;FBLC/de_DE;FBOP/1]	{"device":"phone"}	uap-core:test_ua.yaml.lines:1169	gap	!unsupported
+[FBAN/PAAA;FBAV/1.7;FBDM/{density=2.0,width=720,height=1280};FBLC/es_ES;FB_FW/2;FBSN/Android;FBCR/FONIC;FBDV/GT-I9300;FBSV/4.1.2;]	{"device":"phone"}	uap-core:test_ua.yaml.lines:1177	gap	!unsupported
+Mozilla/5.0 (Linux; Android 4.4.2; A3-A11 Build/KOT49H) AppleWebKit/537.36 (KHTML like Gecko) Version/4.0 Chrome/30.0.0.0 Safari/537.36 [Pinterest/Android]	{"device":"phone"}	uap-core:test_ua.yaml.lines:1185	gap	!unsupported
+Pinterest for Android/1.1.12 (endeavoru; 4.1.1)	{"device":"phone"}	uap-core:test_ua.yaml.lines:1193	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/538.1 (KHTML, like Gecko) qutebrowser/0.2.1 Safari/538.1	{"device":"pc"}	uap-core:test_ua.yaml.lines:1201	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.1) AppleWebKit/538.1 (KHTML, like Gecko) Otter/0.9.03 beta 3 Safari/538.1	{"device":"pc"}	uap-core:test_ua.yaml.lines:1209	gap	!unsupported
+Mozilla/5.0 (iPad; CPU OS 12_5_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.0 EdgiOS/46.3.26 Mobile/15E148 Safari/605.1.15	{"device":"phone"}	uap-core:test_ua.yaml.lines:1217	gap	!unsupported
+Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.84 Mobile Safari/537.36 Brave/1.40.128	{"device":"phone"}	uap-core:test_ua.yaml.lines:1225	gap	!unsupported
+Roku/DVP-5.0 (025.00E08043A)	{}	uap-core:test_ua.yaml.lines:1233	gap	!unsupported
+Outlook-Express/7.0 (MSIE 7.0; Windows NT 6.1; Trident/4.0; SLCC2; .NET CLR 2.0.50727; .NET CLR 3.5.30729; .NET CLR 3.0.30729; Media Center PC 6.0; TmstmpExt)	{"device":"pc"}	uap-core:test_ua.yaml.lines:1241	gap	!unsupported
+Mozilla/5.0 (Linux; Android 4.4.4; GT-I9195I Build/KTU84P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/43.0.2357.130 Crosswalk/14.43.343.17 Mobile Safari/537.36	{"device":"phone"}	uap-core:test_ua.yaml.lines:1249	gap	!unsupported
+Mozilla/5.0 (Linux; U; Android 7.1.2; ru-ru; Redmi 4A Build/N2G47H) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/61.0.3163.128 Mobile Safari/537.36 XiaoMi/Mint Browser/1.3.3	{"device":"phone"}	uap-core:test_ua.yaml.lines:1257	gap	!unsupported
+Microsoft-CryptoAPI/6.1	{}	uap-core:test_ua.yaml.lines:1265	gap	!unsupported
+okhttp/3.4.2	{}	uap-core:test_ua.yaml.lines:1273	gap	!unsupported
+BacaBerita App/5.5.0 (Linux; U; Android 4.4.4; en-us) Mobile Safari	{"device":"phone"}	uap-core:test_ua.yaml.lines:1281	gap	!unsupported
+jupdate	{}	uap-core:test_ua.yaml.lines:1289	gap	!unsupported
+urlgrabber/3.10 yum/3.4.3	{}	uap-core:test_ua.yaml.lines:1297	gap	!unsupported
+Mozilla/5.0 (Windows; U; Windows CE 5.1; rv:1.8.1a3) Gecko/20060610 Minimo/0.016	{}	uap-core:test_ua.yaml.lines:1305	gap	!unsupported
+Mozilla/5.0 (Linux; Android 7.1.2; Redmi 4X Build/N2G47H) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/64.0.3282.137 Mobile Safari/537.36 SznProhlizec/5.2.1a	{"device":"phone"}	uap-core:test_ua.yaml.lines:1313	gap	!unsupported
+Bloglovin/1.0 (http://www.bloglovin.com; 1000 subscribers)	{}	uap-core:test_ua.yaml.lines:1321	gap	!unsupported
+Box Sync/4.0.7848;Windows/8.1;x86 Family 6 Model 158 Stepping 9, GenuineIntel/32bit	{}	uap-core:test_ua.yaml.lines:1329	gap	!unsupported
+DAVdroid/1.9.2-gplay (2017/11/04; dav4android; okhttp3) Android/7.1.2	{"device":"phone"}	uap-core:test_ua.yaml.lines:1337	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1; Trident/5.0; SLCC2; .NET CLR 2.0.50727; .NET CLR 3.5.30729; .NET CLR 3.0.30729; Media Center PC 6.0; .NET4.0C; .NET4.0E; InfoPath.2)	{"device":"pc"}	uap-core:test_ua.yaml.lines:1345	gap	!unsupported
+Instagram 415.0.0.36.76 Android (33/13; 320dpi; 720x1600; samsung; SM-A032M; a3core; m168; pt_BR; 874816631)	{"device":"phone"}	uap-core:test_ua.yaml.lines:1353	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari/604.1 KAKAOTALK/11.3.1 (INAPP)	{"device":"phone"}	uap-core:test_ua.yaml.lines:1361	gap	!unsupported
+Mozilla/5.0 (Linux; Android 12; SM-G991B Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/102.0.5005.125 Mobile Safari/537.36 Phantom/android/22.06.08.47	{"device":"phone"}	uap-core:test_ua.yaml.lines:1369	gap	!unsupported
+S3Gof3r	{}	uap-core:test_ua.yaml.lines:1385	gap	!unsupported
+Hadoop 2.6.0-cdh5.14.0, aws-sdk-java/1.11.134 Linux/4.4.0-1052-aws OpenJDK_64-Bit_Server_VM/25.151-b12/1.8.0_151	{"device":"pc"}	uap-core:test_ua.yaml.lines:1393	gap	!unsupported
+JetS3t/0.9.0 (Linux/4.4.0-1044-aws; amd64; en; JVM 1.8.0_131)	{"device":"pc"}	uap-core:test_ua.yaml.lines:1401	gap	!unsupported
+lftp/4.7.7	{}	uap-core:test_ua.yaml.lines:1409	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 11_2_1 like Mac OS X) AppleWebKit/604.4.7 (KHTML, like Gecko) Mobile/15C153 Twitter for iPhone/7.19	{"device":"phone"}	uap-core:test_ua.yaml.lines:1417	gap	!unsupported
+Mozilla/5.0 (Linux; Android 9; Pixel 3 Build/PQ1A.181205.006; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/71.0.3578.99 Mobile Safari/537.36 GSA/8.65.5.21.arm64	{"device":"phone"}	uap-core:test_ua.yaml.lines:1425	gap	!unsupported
+Mozilla/5.0 (Linux; Android 9; SM-J737A Build/PPR1.180610.011; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/75.0.3770.143 Mobile Safari/537.36 JsSdk/2 TopBuzz/9.1.4 NetType/4G	{"device":"phone"}	uap-core:test_ua.yaml.lines:1433	gap	!unsupported
+Mozilla/5.0 (compatible;AspiegelBot)	{"device":"bot"}	uap-core:test_ua.yaml.lines:1441	gap	!unsupported
+ArcGIS Client Using WinInet	{}	uap-core:test_ua.yaml.lines:1449	gap	!unsupported
+ArcGISRuntime-Android/100.2.2 (Android 6.0; armeabi-v7a; SAMSUNG-SM-T800) arcgis-explorer/18.1.0 (00000000-0000-0000-0000-000000000000)	{"device":"phone"}	uap-core:test_ua.yaml.lines:1457	gap	!unsupported
+ArcGISRuntime-iOS/100.6 (iOS 12.3.1; iPad6,3) com.esri.earth.phone/1.0.0	{"device":"tablet"}	uap-core:test_ua.yaml.lines:1465	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU iPhone OS 14_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/14.3 Mobile/15E148 DuckDuckGo/7 Safari/605.1.15	{"device":"phone"}	uap-core:test_ua.yaml.lines:1473	gap	!unsupported
+RPT-HTTPClient/0.3-3E	{}	uap-core:test_ua.yaml.lines:1481	gap	!unsupported
+Apache-CXF/3.1.14-sap-07	{}	uap-core:test_ua.yaml.lines:1489	gap	!unsupported
+sap-leonardo-iot-sdk-nodejs / 0.1.4	{}	uap-core:test_ua.yaml.lines:1497	gap	!unsupported
+Mozilla/5.0 (compatible; monitis - premium monitoring service; http://www.monitis.com)	{}	uap-core:test_ua.yaml.lines:1505	gap	!unsupported
+http.rb/4.1.1	{}	uap-core:test_ua.yaml.lines:1513	gap	!unsupported
+surveyon/2.7.6 Mobile (Android: 11; MODEL:CPH2127; PRODUCT:CPH2127T2; MANUFACTURER:OPPO;)	{"device":"phone"}	uap-core:test_ua.yaml.lines:1521	gap	!unsupported
+Mozilla/5.0 (Linux; Android 13; LGE-AN00; HMSCore 6.12.2.302) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/99.0.4844.88 HuaweiBrowser/14.0.5.301 Mobile Safari/537.36	{"device":"phone"}	uap-core:test_ua.yaml.lines:1529	gap	!unsupported
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Mobile Safari/537.36 AlohaBrowser/5.6.1	{"device":"phone"}	uap-core:test_ua.yaml.lines:1537	gap	!unsupported
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 CCleaner/131.0.0.0	{"device":"pc"}	uap-core:test_ua.yaml.lines:1545	gap	!unsupported
+Chesscom-Android/4.9.7-huawei (Android/12; STG-LX2; ru_RU; contact #android in Slack)	{"device":"phone"}	uap-core:test_ua.yaml.lines:1553	gap	!unsupported
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Decentr Safari/537.36	{"device":"pc"}	uap-core:test_ua.yaml.lines:1561	gap	!unsupported
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 ABB/3.7.1	{"device":"phone"}	uap-core:test_ua.yaml.lines:1569	gap	!unsupported
+Mozilla/5.0 (Linux; Android 14; FNE-AN00 Build/HONORFNE-AN00;) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/97.0.4692.98 Mobile Safari/537.36 T7/13.38 SP-engine/2.76.0 languageType/0 bdh_dvt/0 bdh_de/1 bdh_ds/1 bdapp/1.0 (bdhonorbrowser; bdhonorbrowser) bdhonorbrowser/9.6.0.4 (P1 14) NABar/1.0	{"device":"phone"}	uap-core:test_ua.yaml.lines:1577	gap	!unsupported
+Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/111.0.5563.146 Odin/111.5563.5.1 Safari/537.36	{"device":"pc"}	uap-core:test_ua.yaml.lines:1585	gap	!unsupported
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/534.24 (KHTML, like Gecko) Chrome/144.0.7559.59 Safari/534.24 Lite Browser/4.12	{"device":"pc"}	uap-core:test_ua.yaml.lines:1593	gap	!unsupported
+atc/1.0 watchOS/5.1.3 model/Watch3,4 hwp/t8004 build/16S535 (6; dt:156)	{}	uap-core:test_os.yaml.lines:1	gap	!unsupported
+Mozilla/5.0 (Linux; U; en-us; KFOT Build/IML74K) AppleWebKit/535.19 (KHTML, like Gecko) Silk/2.1 Safari/535.19 Silk-Accelerated=true	{"device":"pc"}	uap-core:test_os.yaml.lines:9	gap	!unsupported
+Mozilla/5.0 (Linux; U; Android 4.0.3; en-us; KFOT Build/IML74K) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Safari/534.30	{"device":"phone"}	uap-core:test_os.yaml.lines:17	gap	!unsupported
+Mozilla/5.0 (Linux; Android 9; Pixel 2 XL Build/PPP5.180610.010; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/68.0.3440.85 Mobile Safari/537.36	{"device":"phone"}	uap-core:test_os.yaml.lines:25	gap	!unsupported
+Opera/9.80 (BREW; Opera Mini/5.1.191/27.2202; U; en) Presto/2.8.119 240X400 LG VN271	{}	uap-core:test_os.yaml.lines:33	gap	!unsupported
+Mozilla/5.0 (Mobile; rv:15.0) Gecko/15.0 Firefox/15.0	{"device":"phone"}	uap-core:test_os.yaml.lines:41	gap	!unsupported
+MQQBrowser/371 Mozilla/5.0 (iPhone 4S; CPU iPhone OS 6_0_1 like Mac OS X) AppleWebKit/536.26 (KHTML, like Gecko) Mobile/10A523 Safari/7534.48.3	{"device":"phone"}	uap-core:test_os.yaml.lines:49	gap	!unsupported
+Midori/0.2 (X11; Linux; U; en-us) WebKit/531.2 	{"device":"pc"}	uap-core:test_os.yaml.lines:57	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 5.17; Mac_PowerPC)	{}	uap-core:test_os.yaml.lines:65	gap	!unsupported
+Mozilla/5.0 (X11; Datanyze; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/65.0.3325.181 Safari/537.36	{"device":"pc"}	uap-core:test_os.yaml.lines:73	gap	!unsupported
+Mozilla/5.0 (Nintendo WiiU) AppleWebKit/534.52 (KHTML, like Gecko) NX/2.1.0.8.21 NintendoBrowser/1.0.0.7494.US	{}	uap-core:test_os.yaml.lines:81	gap	!unsupported
+Mozilla/5.0 (PLAYSTATION 3 4.31) AppleWebKit/531.22.8 (KHTML, like Gecko)	{}	uap-core:test_os.yaml.lines:89	gap	!unsupported
+Mozilla/5.0 (S60V5; U; en-us; NokiaC5-03) AppleWebKit/530.13 (KHTML, like Gecko) UCBrowser/8.7.0.218/50/352/UCWEB Mobile	{"device":"phone"}	uap-core:test_os.yaml.lines:105	gap	!unsupported
+NCSA_Mosaic/2.0 (Windows 3.1)	{}	uap-core:test_os.yaml.lines:121	gap	!unsupported
+Mozilla/5.0 (Windows NT 6.3; WOW64; Trident/7.0; rv:11.0) like Gecko	{"device":"pc"}	uap-core:test_os.yaml.lines:129	gap	!unsupported
+Mozilla/5.0 (compatible; MSIE 9.0; Windows NT 6.1; Trident/5.0; XBLWP7; ZuneWP7)	{"device":"pc"}	uap-core:test_os.yaml.lines:137	gap	!unsupported
+Opera/9.80 (Windows NT 5.1; U; ru) Presto/2.5.24 Version/10.53	{"device":"pc"}	uap-core:test_os.yaml.lines:145	gap	!unsupported
+Mozilla/5.0 (X11; U; Linux x86_64; en-US; rv:1.8.1.13) Gecko/20080208 Mandriva/2.0.0.13-1mdv2008.1 (2008.1) Firefox/2.0.0.13	{"device":"pc"}	uap-core:test_os.yaml.lines:153	gap	!unsupported
+HbbTV/1.1.1 (;Samsung;SmartTV2013;T-FXPDEUC-1102.2;;) WebKit	{}	uap-core:test_os.yaml.lines:161	gap	!unsupported
+HbbTV/1.2.1 (;Panasonic;VIERA 2013;3.672;4101-0003 0002-0000;)	{}	uap-core:test_os.yaml.lines:169	gap	!unsupported
+Toshiba TS608_TS30/v1.0 UP.Browser/6.2.3.9.d.1 (GUI) MMP/2.0	{}	uap-core:test_os.yaml.lines:177	gap	!unsupported
+Mozilla/5.0 (iPhone; U; CPU iPhone 6_1_4 like Mac OS X; en-us) AppleWebKit/528.18 (KHTML, like Gecko) Mobile/7E18 Grindr/1.8.8 (iPhone5,2/6.1.4)	{"device":"phone"}	uap-core:test_os.yaml.lines:185	gap	!unsupported
+MOT-MT870_TD/1.0 Android/2.3 (Linux; Android) Release/5.31.2011 Browser/WAP 2.0 (AppleWebKit 533.1) Profile/MIDP-2.0 Configuration/CLDC-1.1	{"device":"phone"}	uap-core:test_os.yaml.lines:193	gap	!unsupported
+ZTEU880E_TD/1.0 Linux/2.6.35 Android/2.3 Release/12.15.2011 Browser/AppleWebKit533.1 baiduboxapp/4.8 (Baidu; P1 2.3.7)	{"device":"phone"}	uap-core:test_os.yaml.lines:201	gap	!unsupported
+Mozilla/3.01 (compatible; Netgem/3.6.8; netbox; Linux 2.2)	{"device":"pc"}	uap-core:test_os.yaml.lines:209	gap	!unsupported
+Mozilla/5.0 (compatible; Konqueror/3.5; Linux 2.6.27.47-TSDX; X11; x86_64; es) KHTML/3.5.7 (like Gecko),gzip(gfe),gzip(gfe)	{"device":"pc"}	uap-core:test_os.yaml.lines:217	gap	!unsupported
+Opera/7.10 (Linux 2.2.22 i686; U)  [en]	{"device":"pc"}	uap-core:test_os.yaml.lines:225	gap	!unsupported
+UCWEB/2.0 (Linux; U; Adr 2.2.1; en-US; Dell Streak) U2/1.0.0 UCBrowser/9.3.1.344 U2/1.0.0 Mobile	{"device":"phone"}	uap-core:test_os.yaml.lines:233	gap	!unsupported
+UCWEB/2.0 (iOS; U; iPh OS 7_0_4; zh-CN; iPh4,1) U2/1.0.0 UCBrowser/9.0.1.284 U2/1.0.0 Mobile	{"device":"phone"}	uap-core:test_os.yaml.lines:241	gap	!unsupported
+Mozilla/4.0 (compatible; MSIE 6.0; Windows CE; IEMobile 7.11) 320x240; VZW; Motorola-Q9c; Windows Mobile 6.1 Standard	{"device":"phone"}	uap-core:test_os.yaml.lines:249	gap	!unsupported
+Mozilla/5.0 (Windows; U; Win 9x 4.90; de; rv:1.8.1.7) Gecko/20070914 Firefox/2.0.0.7	{}	uap-core:test_os.yaml.lines:257	gap	!unsupported
+Mozilla/5.0 (Windows; U; WindowsCE 5.2; en-US; rv:1.9.2a2pre) Gecko/20090904 Fennec/1.0a3	{}	uap-core:test_os.yaml.lines:265	gap	!unsupported
+com.apple.geod/1077.0.18 CFNetwork/720.4 Darwin/14.4.0 (x86_64)	{}	uap-core:test_os.yaml.lines:281	gap	!unsupported
+Glo-De-iPad/1.4.7 CFNetwork/672.0.2 Darwin/14.0.0	{"device":"tablet"}	uap-core:test_os.yaml.lines:289	gap	!unsupported
+IMPlusFull-iPad/7.9.1 CFNetwork/548.0.4 Darwin/11.0.0	{"device":"tablet"}	uap-core:test_os.yaml.lines:297	gap	!unsupported
+DailyBeast/1.1 CFNetwork/672.1.13 Darwin/14.0.0	{}	uap-core:test_os.yaml.lines:305	gap	!unsupported
+App/1.0.0 CFNetwork/901.1 Darwin/17.6.0	{}	uap-core:test_os.yaml.lines:313	gap	!unsupported
+App/1.0.0 CFNetwork/1098.7 Darwin/19.0.0	{}	uap-core:test_os.yaml.lines:321	gap	!unsupported
+App/1.0.0 CFNetwork/1200.1 Darwin/20.1.0	{}	uap-core:test_os.yaml.lines:329	gap	!unsupported
+App/0 CFNetwork/1240.0.4 Darwin/20.6.0	{}	uap-core:test_os.yaml.lines:337	gap	!unsupported
+App/0 CFNetwork/1390 Darwin/22.0.0	{}	uap-core:test_os.yaml.lines:345	gap	!unsupported
+App/0 CFNetwork/1442 Darwin/23.2.0	{}	uap-core:test_os.yaml.lines:353	gap	!unsupported
+4 Pics 1 Word/3.9 (iPad; iOS 7.0.2; Scale/2.00)	{"device":"tablet"}	uap-core:test_os.yaml.lines:361	gap	!unsupported
+MacAppStore/2.0 (Macintosh; OS X 10.10.2; 14C81f) AppleWebKit/0600.3.10.2	{}	uap-core:test_os.yaml.lines:369	gap	!unsupported
+Mozilla/5.0 (Mobile; rv:26.0) Gecko/30.0 Firefox/26.0	{"device":"phone"}	uap-core:test_os.yaml.lines:377	gap	!unsupported
+TestApp/1.0 CFNetwork/808.0.2 Darwin/16.0.0	{}	uap-core:test_os.yaml.lines:385	gap	!unsupported
+Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.41 (KHTML, like Gecko) Large Screen WebAppManager Safari/537.41	{"device":"pc"}	uap-core:test_os.yaml.lines:393	gap	!unsupported
+Mozilla/5.0 (iPhone; CPU IPhone OS 8_1_3 Like Mac OS X) AppleWebKit/600.1.4 (KHTML, Like Gecko) CriOS/43.0.2357.61 Mobile/12B466 Safari/600.1.4	{"device":"phone"}	uap-core:test_os.yaml.lines:401	gap	!unsupported
+Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/52.0.2743.84 Safari/537.36 CrKey/1.22.74257	{"device":"pc"}	uap-core:test_os.yaml.lines:409	gap	!unsupported
+MyApp/1.0 CFNetwork/811.4.18 Darwin/16.5.0	{}	uap-core:test_os.yaml.lines:425	gap	!unsupported
+Mozilla/5.0 (Linux; Android 7.0; LG-TP260 Build/NRD90U; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/64.0.3282.137 Mobile Safari/537.36 Instagram 33.0.0.11.92 Android (24/7.0; 320dpi; 720x1193; LGE/lge; LG-TP260; lv517; lv517; en_US; 93117667)	{"device":"phone"}	uap-core:test_os.yaml.lines:433	gap	!unsupported
+Wget/1.18 (freebsd10.3)	{}	uap-core:test_os.yaml.lines:441	gap	!unsupported
+Mozilla/5.0 (Linux; Android 9; Pixel Build/PPP3.180510.008) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/67.0.3396.81 Mobile Safari/537.36	{"device":"phone"}	uap-core:test_os.yaml.lines:449	gap	!unsupported
+iTunes/12.1.3 (Windows; Microsoft Windows Vista Business Edition Service Pack 2 (Build 6002)) AppleWebKit/7600.1017.9000.3  	{}	uap-core:test_os.yaml.lines:457	gap	!unsupported
+Mozilla/5.0 (SerenityOS; x86_64) LibWeb+LibJS/1.0 Ladybird/1.0	{}	uap-core:test_os.yaml.lines:473	gap	!unsupported
+	{}	edge	gap	!unsupported

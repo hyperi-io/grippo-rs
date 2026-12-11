@@ -7,6 +7,7 @@ URI references split into parts, the Java reading of them, and percent-decoding.
 | `grippo::uri` | `uri` | `crates/grippo/src/sub/text/uri/mod.rs` | `split(text)`, `extension(path)` |
 | `grippo::uri::java` | `uri` | `crates/grippo/src/sub/text/uri/java.rs` | `parts(text)` |
 | `grippo::uri::percent` | `uri` | `crates/grippo/src/sub/text/uri/percent.rs` | `decode(text, mode)` |
+| `grippo::uri::whatwg` | `uri-whatwg` | `crates/grippo/src/sub/text/uri/whatwg.rs` | `WhatwgUri::parse(text)` |
 
 ```rust
 use grippo::uri::java::{parts, Reading};
