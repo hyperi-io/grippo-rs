@@ -546,25 +546,44 @@ fn an_iso_head_read_as_words_is_the_head_read_as_bytes() {
     assert!(checked > 100_000, "{checked}");
 }
 
-/// Each byte of a `yyyy-MM-dd HH:mm:ss` text at every value, for the three date marks the kernel
-/// reads, is read as the general reader reads it.
+/// Each byte of one stamp in each fixed layout the kernels read, at every value, over the defaults
+/// that read it: the three date marks of `yyyy-MM-dd HH:mm:ss`, its fractions, syslog, CLF and
+/// RFC 2822 with each zone form. Every read is the general reader's.
 #[test]
-fn a_fixed_clock_stamp_is_read_as_the_general_reader_reads_each_byte() {
+fn a_fixed_stamp_is_read_as_the_general_reader_reads_each_byte() {
+    use StrptimeDialect::PercentN;
     let defaults = defaults();
-    for (pattern, sample) in [
-        ("yyyy-MM-dd HH:mm:ss", "2026-12-09 12:34:56"),
-        ("yyyy/MM/dd HH:mm:ss", "2026/12/09 12:34:56"),
-        ("yyyy.MM.dd'T'HH:mm:ss", "2026.12.09T12:34:56"),
-    ] {
-        let format = java(pattern);
+    let stamps: Vec<(TimeFormat, &str)> = vec![
+        (java("yyyy-MM-dd HH:mm:ss"), "2026-12-09 12:34:56"),
+        (java("yyyy/MM/dd HH:mm:ss"), "2026/12/09 12:34:56"),
+        (java("yyyy.MM.dd'T'HH:mm:ss"), "2026.12.09T12:34:56"),
+        (java("yyyy-MM-dd HH:mm:ss.SSS"), "2026-12-09 12:34:56.789"),
+        (
+            java("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"),
+            "2026-12-09T12:34:56.789Z",
+        ),
+        (
+            strptime(PercentN, "%Y-%m-%dT%H:%M:%S.%3NZ"),
+            "2026-12-09T12:34:56.789Z",
+        ),
+        (java("yyyy-MM-dd HH:mm:ss,SSS"), "2026-12-09 12:34:56,789"),
+        (TimeFormat::Syslog, "Dec  9 12:34:56"),
+        (TimeFormat::Syslog, "Dec 19 12:34:56"),
+        (TimeFormat::HttpDate, "10/Oct/2000:13:55:36 -0700"),
+        (TimeFormat::HttpDate, "31/Dec/2026:23:59:59 +1030"),
+        (TimeFormat::Rfc2822, "Tue, 10 Oct 2000 13:55:36 GMT"),
+        (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 +1030"),
+        (TimeFormat::Rfc2822, "Wed, 09 Dec 2026 12:34:56 -0530"),
+    ];
+    for (format, sample) in &stamps {
         for (at, d) in (0..sample.len()).flat_map(|at| defaults.iter().map(move |d| (at, d))) {
             for b in 0..=u8::MAX {
                 let text = with(sample.as_bytes(), at, b);
-                let general = probe::without_kernels(|| parse(&format, &text, d));
-                let kernel = parse(&format, &text, d);
+                let general = probe::without_kernels(|| parse(format, &text, d));
+                let kernel = parse(format, &text, d);
                 assert!(
-                    agree(&format, &general, &kernel),
-                    "{pattern} on {:?}: general {general:?}, kernel {kernel:?}",
+                    agree(format, &general, &kernel),
+                    "{format:?} on {:?}: general {general:?}, kernel {kernel:?}",
                     String::from_utf8_lossy(&text)
                 );
             }
@@ -584,6 +603,7 @@ fn an_iso_tail_is_read_as_the_general_reader_reads_each_byte() {
         "2026-12-09 12:34:56.12345678z",
         "2026-12-09T12:34:56.1234567+11",
         "2026-12-09T12:34:56Z",
+        "2026-12-09T12:34:56+0000",
         "2026-12-09T12:34:56.123456789012-23:59",
         "2026-12-09T12:34:56.",
     ];
