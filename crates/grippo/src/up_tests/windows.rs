@@ -555,6 +555,49 @@ mod scrubbed {
         assert!(out.contains(r#""sshpass","-p""#), "{out}");
     }
 
+    /// PowerShell reads a parameter's unique prefix as the parameter, so
+    /// `-Passw` is `-Password`, and `-Pass` is too on a cmdlet with no
+    /// `-PassThru`. The first and last lines are a consumer's probe of a 4688
+    /// event, its message and its `CommandLine` field. No public corpus we
+    /// searched holds a shortened `-Password` or a `-PassThru` (`attack_data`,
+    /// OTRF Security-Datasets), so the other rows are hand-written.
+    #[test]
+    fn a_parameter_prefix_names_the_next_argument_on_the_text_path() {
+        let scrubber = Scrubber::gitleaks().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut text = |line: &str| {
+            let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);
+            out.map_or_else(
+                || line.to_owned(),
+                |o| String::from_utf8_lossy(&o).into_owned(),
+            )
+        };
+        let mask = "[CREDENTIAL_FIELD_REDACTED]";
+        let probe = "Process Information:\r\n\tLine:\ttool.exe -Passw hunter2 -x\r\n\r\nNext: x";
+        assert_eq!(text(probe), probe.replace("hunter2", mask));
+        for flag in ["-Passw", "-Pass", "-Passwo", "-passwor", "-Password"] {
+            let line = format!("tool.exe {flag} hunter2 -x");
+            assert_eq!(text(&line), format!("tool.exe {flag} {mask} -x"));
+        }
+        // Free text has no command around a flag, so only `-Password`'s prefixes count.
+        for kept in [
+            "Get-Item -PassThru -Path C:\\x",
+            "tool.exe -Pa hunter2 -x",
+            "openssl s_client -connect host:443",
+            "npm publish --access public",
+            "spark-submit --master yarn app.py",
+            "curl --head https://example.com/",
+            "Notes: -priv access granted",
+        ] {
+            assert_eq!(text(kept), kept);
+        }
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let field = r#"{"CommandLine":"tool.exe -Passw hunter2 -x"}"#;
+        let out = scrubber.scrub_json_with(field.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+        assert_eq!(out, field.replace("hunter2", mask));
+    }
+
     #[test]
     fn the_raw_line_alone_is_dodged() {
         let scrubber = Scrubber::gitleaks().unwrap();

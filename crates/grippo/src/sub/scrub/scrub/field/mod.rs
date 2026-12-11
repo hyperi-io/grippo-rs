@@ -483,11 +483,20 @@ impl CredentialMatcher {
 
     /// [`Self::parameter_term`] for a `name` already known to match no term.
     pub(super) fn prefix_term(&self, name: &str) -> Option<&str> {
-        let prefix = joined_words(name).replace('_', "");
+        let spelled;
+        // ASCII letters alone spell their own lower case, so they need no reading.
+        let prefix = if name.bytes().all(|b| b.is_ascii_alphabetic()) {
+            name.as_bytes()
+        } else {
+            spelled = joined_words(name).replace('_', "");
+            spelled.as_bytes()
+        };
         (prefix.len() >= 4)
             .then(|| {
                 self.terms.iter().find(|t| {
-                    t.len() >= SUFFIX_MIN && t.len() > prefix.len() && t.starts_with(&prefix)
+                    t.len() >= SUFFIX_MIN
+                        && t.len() > prefix.len()
+                        && t.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
                 })
             })
             .flatten()
@@ -1964,12 +1973,21 @@ fn next_flag(bytes: &[u8], from: usize) -> Option<usize> {
 }
 
 /// The verdict on a flag's `name`: the credential rules' own, else theirs on
-/// the `pass` or `pw` it ends with, as on the argument path.
+/// the `pass` term it is a prefix of, as PowerShell reads `-Passw` as
+/// `-Password`, else on the `pass` or `pw` it ends with. Free text has no
+/// command around a flag, so other prefixes, as `-conn` of `connection_string`
+/// in `openssl s_client -connect host:443`, name nothing here.
 fn flag_verdict(matcher: &CredentialMatcher, name: &str, spellings: &mut Spellings) -> NameMatch {
     let found = matcher.name_match(name, "", spellings);
-    match super::pass_suffix(name) {
-        Some(end) if found == NameMatch::None => matcher.name_match(end, "", spellings),
-        _ => found,
+    if found != NameMatch::None {
+        return found;
+    }
+    let term = matcher
+        .prefix_term(name)
+        .filter(|term| term.starts_with("pass"));
+    match term.or_else(|| super::pass_suffix(name)) {
+        Some(end) => matcher.name_match(end, "", spellings),
+        None => found,
     }
 }
 
