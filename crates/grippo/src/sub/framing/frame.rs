@@ -1393,6 +1393,58 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "framing")]
+    #[test]
+    fn a_finished_state_frames_by_the_next_plans_settings() {
+        let mut lines = Vec::new();
+        crate::sub::framing::shared_tests::corpus::for_each_record("syslog", |r| {
+            if lines.len() < 64 && !r.bytes.iter().any(|b| b"\n\r\0".contains(b)) {
+                lines.push(r.bytes.to_vec());
+            }
+        });
+        assert_eq!(lines.len(), 64, "the corpus holds 64 syslog lines");
+        // Each line twice, ended once by LF and once by NUL, so the splits differ.
+        let input: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| [&l[..], b"\n", l, b"\0"].concat())
+            .collect();
+        let stream = |split, max_bytes| {
+            plan(FramingConfig::Stream(StreamConfig {
+                split,
+                max_bytes,
+                ..StreamConfig::default()
+            }))
+        };
+        let short = lines.iter().map(Vec::len).min().unwrap_or(0) + 8;
+        let lf = stream(StreamSplit::Lf, 1 << 20);
+        let nul = stream(StreamSplit::Nul, 1 << 20);
+        let lf_short = stream(StreamSplit::Lf, short);
+        let run = |c: &FramingPlan, state: &mut FrameState| {
+            let (mut out, mut ended) = (Vec::new(), Vec::new());
+            let framed = c.frame(&input, state, Instant::now(), &mut out);
+            let finished = c.finish(state, &mut ended);
+            let records: Vec<Vec<u8>> =
+                out.iter().chain(&ended).map(|f| f.bytes.to_vec()).collect();
+            (records, framed, finished)
+        };
+        for (first, next) in [(&lf, &nul), (&nul, &lf), (&lf, &lf_short), (&lf_short, &lf)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        // A second finish with another plan and no frame between restarts the
+        // stream it has, so the plan after it still frames by its own settings.
+        for (first, again, next) in [(&lf, &nul, &nul), (&lf, &nul, &lf_short)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            again.finish(&mut state, &mut Vec::new()).unwrap();
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        let fresh = |c| run(c, &mut FrameState::default());
+        assert_ne!(fresh(&lf), fresh(&nul));
+        assert_ne!(fresh(&lf), fresh(&lf_short));
+    }
+
     #[cfg(feature = "format-ndjson")]
     #[test]
     fn a_json_array_splits_into_borrowed_records() {
