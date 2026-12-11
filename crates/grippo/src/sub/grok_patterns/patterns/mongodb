@@ -7,6 +7,6 @@ MONGO_QUERY \{ .* \}
 MONGO_SLOWQUERY %{WORD} %{MONGO_WORDDASH:database}\.%{MONGO_WORDDASH:collection} %{WORD}: %{MONGO_QUERY:query} ntoreturn:%{NONNEGINT:ntoreturn} ntoskip:%{NONNEGINT:ntoskip} nscanned:%{NONNEGINT:nscanned}.* nreturned:%{NONNEGINT:nreturned}.* (?<duration>[0-9]+)ms
 
 # mongod 3.x log: `ISO-timestamp severity component [context] message`, with severity F, E, W, I or D and `-` for an unclassified component.
-MONGO3_SEVERITY [FEWID]
+MONGO3_SEVERITY \w
 MONGO3_COMPONENT (?:%{WORD}|-)
 MONGO3_LOG %{TIMESTAMP_ISO8601:timestamp} %{MONGO3_SEVERITY:severity} %{MONGO3_COMPONENT:component}%{SPACE}(?:\[%{DATA:context}\])? %{GREEDYDATA:message}

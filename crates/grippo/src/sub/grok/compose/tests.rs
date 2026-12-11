@@ -36,6 +36,19 @@ fn grok(pattern: &str) -> Grok {
     Grok::builder("grok:test").pattern(pattern).build().unwrap()
 }
 
+/// `SYSLOGLINE` with `PROG` read without a `:`, as [`syslog_line`] reads it.
+/// A run takes the longest match and gives none back, so it can't stop
+/// before the `:` the stock `PROG` lets the regex give back.
+fn syslog_grok() -> Grok {
+    let mut lib = Library::default();
+    lib.add("PROG", r"[\x21-\x39\x3b-\x5a\x5c\x5e-\x7e]+");
+    Grok::builder("grok:test")
+        .pattern("%{SYSLOGLINE}")
+        .library(lib)
+        .build()
+        .unwrap()
+}
+
 /// The combined access log, part for part as the library writes it.
 fn access_log() -> Part {
     let user = || field("EMAILADDRESS").or(field("USERNAME"));
@@ -73,7 +86,8 @@ fn access_log() -> Part {
         .then(field("QUOTEDSTRING").named("agent"))
 }
 
-/// A syslog line, part for part as the library writes it.
+/// A syslog line, part for part as the library writes it but for `PROG`,
+/// read without a `:`.
 fn syslog_line() -> Part {
     let prog = Chars::range('\x21', '\x39')
         .or(&Chars::range('\x3b', '\x5a'))
@@ -256,7 +270,7 @@ proptest! {
         thread_local! {
             static PAIR: (Grok, Grok) = (
                 syslog_line().build("compose:syslog").unwrap(),
-                grok("%{SYSLOGLINE}"),
+                syslog_grok(),
             );
         }
         PAIR.with(|(composed, grok)| {
