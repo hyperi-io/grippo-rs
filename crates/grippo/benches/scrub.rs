@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `Scrubber::gitleaks()` over 300 generated log lines of about 256 bytes.
+//! `Scrubber::bundled()` over 300 generated log lines of about 256 bytes.
 //! `clean` lines name no rule keyword, so no rule's regex runs.
 //! `prefix_keyword` lines differ from them by one word, a token rule's
 //! prefix with no token after it, and `generic_keyword` lines by a word the
@@ -66,7 +66,7 @@ fn line(n: usize, tail: &str) -> String {
 }
 
 fn bench(c: &mut Criterion) {
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
     let shaped = format!("used ghp_{run} once");

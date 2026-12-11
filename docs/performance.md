@@ -864,7 +864,7 @@ The two aren't doing quite the same job. grippo's figure is parsing lines alread
 
 ## Scrubbing a line
 
-A 256-byte log line with nothing to redact cost 5.9 us through `Scrubber::gitleaks()`. A profile put 40% of that in the PII layer, which ran six regexes over every line, and 15% in the text layer comparing each `key=value` name with all 97 credential terms.
+A 256-byte log line with nothing to redact cost 5.9 us through `Scrubber::bundled()`. A profile put 40% of that in the PII layer, which ran six regexes over every line, and 15% in the text layer comparing each `key=value` name with all 97 credential terms.
 
 One search over all the PII patterns now says which checks have a candidate, and only those run. A name is compared only with the terms that end in its last letter. Both give the answers the old code gave: the gate against each check's own pattern on the fixtures, the term index against trying every term on 2,600 names.
 
@@ -970,7 +970,7 @@ The steps add 10,167 instructions over the grok, twice its own cost, and 875 ns,
 
 ## W3, a receiver
 
-Syslog lines from the logtriage and jc sources, each arm adding a step to the last: the line cut from a stream at its LF, the `syslog` parser, the message against 1,008 literals, five `has()` rules, and `Scrubber::gitleaks()` over the fields. The literals are words of other corpus sources, so a hit is the exception.
+Syslog lines from the logtriage and jc sources, each arm adding a step to the last: the line cut from a stream at its LF, the `syslog` parser, the message against 1,008 literals, five `has()` rules, and `Scrubber::bundled()` over the fields. The literals are words of other corpus sources, so a hit is the exception.
 
 | Arm | Instructions a line, build host | Spread | Elapsed a line, quiet desktop | Spread |
 | --- | --- | --- | --- | --- |
@@ -984,7 +984,7 @@ Scrubbing adds 74% of the line's instructions and 81% of its time, so its instru
 
 ## W4, an agent
 
-Sysmon events from the attack-data source, each a Windows event as one line of XML of about 1.8 KB. `copy` is the event copied into a reused buffer, which every arm pays. `filters` is twelve CEL `when` filters as one set over the XML record. `mask` is a scrubber with one rule, masking the host name. `scrub` is `Scrubber::gitleaks()`.
+Sysmon events from the attack-data source, each a Windows event as one line of XML of about 1.8 KB. `copy` is the event copied into a reused buffer, which every arm pays. `filters` is twelve CEL `when` filters as one set over the XML record. `mask` is a scrubber with one rule, masking the host name. `scrub` is `Scrubber::bundled()`.
 
 | Arm | Instructions an event, build host | Spread | Elapsed an event, quiet desktop | Spread |
 | --- | --- | --- | --- | --- |
@@ -1068,7 +1068,7 @@ The cost is the slow malloc path. `parse` takes 10,472 instructions a line with 
 
 ## The scrub hot path
 
-`crates/grippo/examples/instr_scrub.rs` runs `Scrubber::gitleaks()` over a clean 200 B and 1 KB JSON line, a 200 B line with one token, `scrub_text_with` on a plain 256 B line, and `Fields` scrubbing, clean and with a token. `fields-clone` is the copy `fields-secret` pays, and no scrub change touches it, so it shows what a binary's layout alone is worth. A scrub change is measured against main with the two binaries taking turns: instructions at 20,000 iterations, five repeats, then elapsed time, nine repeats after a 45 s warm-up. The always-on gate is 2% of main's instructions on every arm.
+`crates/grippo/examples/instr_scrub.rs` runs `Scrubber::bundled()` over a clean 200 B and 1 KB JSON line, a 200 B line with one token, `scrub_text_with` on a plain 256 B line, and `Fields` scrubbing, clean and with a token. `fields-clone` is the copy `fields-secret` pays, and no scrub change touches it, so it shows what a binary's layout alone is worth. A scrub change is measured against main with the two binaries taking turns: instructions at 20,000 iterations, five repeats, then elapsed time, nine repeats after a 45 s warm-up. The always-on gate is 2% of main's instructions on every arm.
 
 `crates/grippo/examples/instr_syslog.rs` reads syslog headers, one arm each: plain RFC 3164 and RFC 5424 with a PRI, the Cisco forms, Cisco-shaped headers with no Cisco evidence, PRI lines with no timestamp, and the no-PRI reader. A header change is measured against main with the two binaries taking turns, instructions at 300,000 iterations, five repeats. Against a reader without the Cisco forms, the default reader takes 4.8% fewer instructions on plain RFC 3164, 1.8% more on Cisco-shaped lines with no evidence and 1.7% more on lines with no timestamp. With `cisco: true` the same shaped lines take 7.1% more and the Cisco forms 48% more, because they read forms the other skips, so the Cisco forms are off by default (build host, 7 Dec 2026).
 

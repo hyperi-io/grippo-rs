@@ -4,6 +4,7 @@
 
 - `Refusal`'s `span` and `why` are methods: `span()` returns a `Range<usize>` and `why()` a `&str`.
 - `ParseOutcome`'s `layers` and `rest` are methods: `layers()` returns a `usize` and `rest()` an `Option<Range<usize>>`.
+- `Scrubber::gitleaks()` and `ScrubRules::gitleaks()` are now `bundled()`, which adds grippo's own rules to gitleaks' defaults. Python's default config is the bundled rules too. `GITLEAKS` still holds gitleaks' rules alone, so code building from it doesn't get grippo's. Build from `BUNDLED` or `RuleConfig::bundled()` instead.
 - `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
 - A dissect pattern with a `\r` or `\n` that misses on the trimmed input is retried on the input as given, so `...\r\n\r\n` matches an HTTP request that ends in its blank line. A line that matches today reads the same. `DissectConfig::trim_line_end` set false skips the trim, so the last key keeps a line end.
 

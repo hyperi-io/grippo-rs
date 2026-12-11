@@ -140,7 +140,7 @@ pub fn sized<T>(kind: Work, bytes: usize, work: impl FnOnce() -> T) -> T {
 }
 
 /// Build an engine on tokio's blocking pool and wait for it, such as
-/// `build(Scrubber::gitleaks).await`, about 130 ms.
+/// `build(Scrubber::bundled).await`, about 130 ms.
 ///
 /// Dropping the future before the pool starts `make` skips it. Once started,
 /// `make` runs to the end and its result is dropped, so bound how many builds

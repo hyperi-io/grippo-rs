@@ -109,7 +109,7 @@ async fn receive(
 }
 
 async fn serve() -> Result<Tally, Failure> {
-    let scrubber = Arc::new(build(Scrubber::gitleaks).await??);
+    let scrubber = Arc::new(build(Scrubber::bundled).await??);
     let plan = build(|| ParsePlan::from_chain("syslog", &Formats::stock()));
     let plan = Arc::new(plan.await??);
     let input: &'static [u8] = Vec::leak(stream());

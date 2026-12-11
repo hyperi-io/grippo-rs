@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex_automata::PatternID;
 
-use super::config::{GITLEAKS, RuleConfig, RuleSpec};
+use super::config::{RuleConfig, RuleSpec};
 use super::pii::{self, Pii};
 use super::policy::PolicyBuilder;
 use super::prefix::Prefixes;
@@ -112,13 +112,14 @@ impl ScrubRules {
         Self::builder().build(config)
     }
 
-    /// The gitleaks v8.30.1 default rules with the builder's defaults.
+    /// The [`super::BUNDLED`] rules, gitleaks v8.30.1's default rules then
+    /// grippo's own, with the builder's defaults.
     ///
     /// # Errors
     ///
     /// As [`ScrubRulesBuilder::build`].
-    pub fn gitleaks() -> Result<Self, ScrubError> {
-        Self::new(&RuleConfig::from_toml(GITLEAKS)?)
+    pub fn bundled() -> Result<Self, ScrubError> {
+        Self::new(&RuleConfig::bundled()?)
     }
 
     /// A policy over these rules: mask redaction, the rules' strictness, the
