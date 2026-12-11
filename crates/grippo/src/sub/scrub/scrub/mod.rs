@@ -1398,8 +1398,10 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let named = flag.and_then(|f| flag_name(&self.credentials, f, true));
-        if let Some(name) = named.as_deref()
-            && self.credentials.matches(name, "")
+        if let Some(FlagName {
+            name,
+            credential: true,
+        }) = &named
         {
             return self.scrub_field_with(&[name], value, scratch, report);
         }
@@ -1410,8 +1412,7 @@ impl Scrubber {
         }
         if let Some(&sep) = value.last().filter(|&&b| b == b'=' || b == b':')
             && std::str::from_utf8(value).is_ok_and(|v| {
-                flag_name(&self.credentials, v, true)
-                    .is_some_and(|name| self.credentials.matches(&name, ""))
+                flag_name(&self.credentials, v, true).is_some_and(|found| found.credential)
             })
         {
             // The name still goes to the text rules, so a token in it masks.
@@ -1422,13 +1423,13 @@ impl Scrubber {
         }
         let pair = std::str::from_utf8(value).ok().and_then(|v| {
             let (key, rest) = v.split_once(['=', ':'])?;
-            let name = switch_name(&self.credentials, key)?;
-            Some((key, name, rest))
+            let found = switch_name(&self.credentials, key)?;
+            Some((key, found, rest))
         });
-        if let Some((key, name, rest)) = &pair
-            && self.credentials.matches(name, "")
+        if let Some((key, found, rest)) = &pair
+            && found.credential
             && let Some(masked) =
-                self.scrub_field_with(&[name.as_ref()], rest.as_bytes(), scratch, report)
+                self.scrub_field_with(&[found.name.as_ref()], rest.as_bytes(), scratch, report)
         {
             let mut out = value[..=key.len()].to_vec();
             out.extend_from_slice(&masked);
@@ -1443,9 +1444,10 @@ impl Scrubber {
         let unit = logfp::RecordUnit::new(&fill);
         // The flag names the argument as a key names its value, and a pair's
         // own key names the whole pair.
-        let key = [pair
-            .as_ref()
-            .map_or_else(|| context.unwrap_or_default(), |(_, name, _)| name.as_ref())];
+        let key = [pair.as_ref().map_or_else(
+            || context.unwrap_or_default(),
+            |(_, found, _)| found.name.as_ref(),
+        )];
         let (name, cut) = context.map_or_else(
             || (Cow::Borrowed(""), false),
             |f| self.secret_name(&[f], scratch),
@@ -2662,16 +2664,15 @@ pub(super) fn flag_name<'f>(
     credentials: &CredentialMatcher,
     item: &'f str,
     words: bool,
-) -> Option<Cow<'f, str>> {
-    if let Some(name) = switch_name(credentials, item) {
-        // The byte test runs first, so a flag that ends in neither costs no match.
-        if let Cow::Borrowed(word) = name
+) -> Option<FlagName<'f>> {
+    if let Some(found) = switch_name(credentials, item) {
+        if !found.credential
+            && let Cow::Borrowed(word) = found.name
             && let Some(end) = pass_suffix(word)
-            && !credentials.matches(word, "")
         {
-            return Some(Cow::Borrowed(end));
+            return Some(FlagName::checked(credentials, end));
         }
-        return Some(name);
+        return Some(found);
     }
     let bare = item.trim_start_matches(FLAG_DASHES);
     if bare
@@ -2687,15 +2688,15 @@ pub(super) fn flag_name<'f>(
     let open = words || name.len() < bare.len();
     let word = || open && letter(first) && name.chars().all(pii::is_name_char);
     if dashed() && credentials.matches(bare, "") {
-        return Some(Cow::Borrowed(bare));
+        return Some(FlagName::credential(Cow::Borrowed(bare)));
     }
     if !word() {
         return None;
     }
     if credentials.matches(name, "") {
-        return Some(Cow::Borrowed(name));
+        return Some(FlagName::credential(Cow::Borrowed(name)));
     }
-    pass_suffix(name).map(Cow::Borrowed)
+    pass_suffix(name).map(|end| FlagName::checked(credentials, end))
 }
 
 /// The `pass` or `pw` that `word` ends with after a letter, as `dbpass` and
@@ -2745,7 +2746,7 @@ pub(super) fn holds_credential(credentials: &CredentialMatcher, item: &str) -> b
 /// anchor word, so `--card` keeps the card checks. `None` for any other
 /// text, as `- reset password`, `-1` and `--` are, and for a switch holding
 /// its value after `=`.
-fn switch_name<'f>(credentials: &CredentialMatcher, flag: &'f str) -> Option<Cow<'f, str>> {
+fn switch_name<'f>(credentials: &CredentialMatcher, flag: &'f str) -> Option<FlagName<'f>> {
     let bare = flag.trim_start_matches(FLAG_DASHES);
     let name = bare.strip_suffix(['=', ':']).unwrap_or(bare);
     let first = name.chars().next()?;
@@ -2755,10 +2756,46 @@ fn switch_name<'f>(credentials: &CredentialMatcher, flag: &'f str) -> Option<Cow
     {
         return None;
     }
+    if credentials.matches(name, "") {
+        return Some(FlagName::credential(Cow::Borrowed(name)));
+    }
     let term = credentials
-        .parameter_term(name)
+        .prefix_term(name)
         .filter(|_| pii::anchor_bits(name) == 0);
-    Some(term.map_or(Cow::Borrowed(name), |term| Cow::Owned(term.to_owned())))
+    Some(term.map_or(
+        FlagName {
+            name: Cow::Borrowed(name),
+            credential: false,
+        },
+        |term| FlagName {
+            name: Cow::Owned(term.to_owned()),
+            credential: credentials.matches(term, ""),
+        },
+    ))
+}
+
+/// A name an item gives the argument after it, and whether the credential
+/// rules read it as a credential name.
+pub(super) struct FlagName<'f> {
+    pub(super) name: Cow<'f, str>,
+    pub(super) credential: bool,
+}
+
+impl<'f> FlagName<'f> {
+    const fn credential(name: Cow<'f, str>) -> Self {
+        Self {
+            name,
+            credential: true,
+        }
+    }
+
+    /// `name`, with the credential rules' verdict on it.
+    fn checked(credentials: &CredentialMatcher, name: &'f str) -> Self {
+        Self {
+            name: Cow::Borrowed(name),
+            credential: credentials.matches(name, ""),
+        }
+    }
 }
 
 /// `text` with each white space character past ASCII written as ASCII spaces,
