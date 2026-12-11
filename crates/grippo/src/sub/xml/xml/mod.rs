@@ -35,6 +35,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::sub::core::fold::ends_with_fold;
+
 pub use paths::{Paths, Raw, Slot, Slots, Values, XmlKind, XmlPath, XmlPathError};
 pub use stream::XmlRecords;
 
@@ -701,13 +703,10 @@ pub fn to_json(fragment: &[u8], cfg: &XmlConfig) -> Result<Vec<u8>, XmlError> {
 /// ignored.
 #[must_use]
 pub fn is_xml_media_type(content_type: &str) -> bool {
-    let essence = content_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    essence == "application/xml" || essence == "text/xml" || essence.ends_with("+xml")
+    let essence = content_type.split(';').next().unwrap_or_default().trim();
+    essence.eq_ignore_ascii_case("application/xml")
+        || essence.eq_ignore_ascii_case("text/xml")
+        || ends_with_fold(essence.as_bytes(), b"+xml")
 }
 
 #[cfg(test)]

@@ -424,6 +424,17 @@ pub fn for_each_record_of(tags: &[&str], mut f: impl FnMut(&Record<'_>)) -> usiz
     n
 }
 
+/// `line` with `é`, then a lone `\xff`, put at its end and in front of its last
+/// `=`, so the last value and the last key each take a valid and an invalid
+/// UTF-8 byte sequence.
+pub fn utf8_variants(line: &[u8]) -> Vec<Vec<u8>> {
+    let eq = line.iter().rposition(|&b| b == b'=').unwrap_or(line.len());
+    [&b"\xc3\xa9"[..], b"\xff"]
+        .into_iter()
+        .flat_map(|bad| [line.len(), eq].map(|at| [&line[..at], bad, &line[at..]].concat()))
+        .collect()
+}
+
 /// What one test saw: per file and check, the records and the hits, and
 /// every panic, mismatch and cost overrun.
 #[derive(Debug, Default)]

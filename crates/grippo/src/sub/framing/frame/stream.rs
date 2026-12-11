@@ -54,6 +54,30 @@ pub enum StreamSplit {
     /// a stray comma are malformed, and the end of input before the `]` is a
     /// cut.
     JsonArray,
+    /// `MessagePack` values back to back, as the Fluent forward protocol
+    /// sends them. No byte frames a value: it ends where its markers and
+    /// lengths say, and one cut across inputs waits for the rest. The reserved
+    /// marker 0xc1 and nesting past 64 containers are malformed, and as no
+    /// byte says where the next value starts, the rest of the stream is
+    /// dropped. The bytes aren't text, so no byte order mark is looked for and
+    /// `encoding` must be UTF-8.
+    #[cfg(feature = "format-msgpack")]
+    Msgpack,
+}
+
+impl StreamSplit {
+    /// Whether the split reads bytes that aren't text.
+    #[cfg(feature = "format-msgpack")]
+    pub(crate) const fn binary(self) -> bool {
+        matches!(self, Self::Msgpack)
+    }
+
+    /// Whether the split reads bytes that aren't text.
+    #[cfg(not(feature = "format-msgpack"))]
+    pub(crate) const fn binary(self) -> bool {
+        let _ = self;
+        false
+    }
 }
 
 /// What an LF line keeps of the `\r`s before its `\n`.
@@ -111,7 +135,7 @@ pub struct StreamConfig {
     pub max_frame_bytes: usize,
     /// Whether a UTF-8 byte order mark (EF BB BF) at the start of the stream
     /// is dropped, as a Windows tool often writes one. One anywhere else is
-    /// part of a record.
+    /// part of a record. A `MessagePack` stream drops none: 0xef is a value.
     pub strip_bom: bool,
     /// The bytes' text encoding. Anything but UTF-8 is decoded to UTF-8
     /// before the split, so offsets and lengths count the UTF-8 text and a

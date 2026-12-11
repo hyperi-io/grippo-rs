@@ -17,6 +17,7 @@ pub mod cost;
 #[doc(hidden)]
 pub mod dialect;
 mod error;
+pub mod fold;
 pub mod fp;
 mod hint;
 #[doc(hidden)]
