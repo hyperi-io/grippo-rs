@@ -133,27 +133,26 @@ pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
 /// two parsers' limits on deep text differ.
 const PRATT_LEVELS: usize = 32;
 
-/// `lexed`'s nesting, and each operator, selection and index it holds.
+/// `lexed`'s nesting, and each operator (`in` included), selection and index
+/// it holds.
 fn pratt_depth(lexed: &Lexed<'_>) -> usize {
     let operators = lexed
         .tokens
         .iter()
-        .filter(|t| {
-            !matches!(
-                t.tok,
-                Tok::Ident(_)
-                    | Tok::Quoted(_)
-                    | Tok::Str(_)
-                    | Tok::Bytes
-                    | Tok::Int(_)
-                    | Tok::Uint(_)
-                    | Tok::Double(_)
-                    | Tok::Comma
-                    | Tok::LParen
-                    | Tok::RParen
-                    | Tok::RBracket
-                    | Tok::Colon
-            )
+        .filter(|t| match t.tok {
+            Tok::Ident(name) => name == "in",
+            Tok::Quoted(_)
+            | Tok::Str(_)
+            | Tok::Bytes
+            | Tok::Int(_)
+            | Tok::Uint(_)
+            | Tok::Double(_)
+            | Tok::Comma
+            | Tok::LParen
+            | Tok::RParen
+            | Tok::RBracket
+            | Tok::Colon => false,
+            _ => true,
         })
         .count();
     nesting(lexed).levels + operators
@@ -1354,7 +1353,46 @@ fn entry_calls(entry: &IdedEntryExpr, info: &SourceInfo, out: &mut Reads) {
 #[cfg(test)]
 mod pratt_route_tests {
     use super::*;
+    use crate::sub::expr::expr::Fallback;
     use crate::sub::expr::shared_tests::corpus::for_each_record;
+
+    #[test]
+    fn a_long_chain_of_any_kind_never_reaches_the_pratt_parser() {
+        let n = 2_000;
+        let operators = [
+            "||", "&&", "==", "!=", "<", "<=", ">", ">=", "in", "+", "-", "*", "/", "%",
+        ];
+        let mut texts: Vec<String> = operators
+            .iter()
+            .map(|op| format!("a{}", format!(" {op} a").repeat(n)))
+            .collect();
+        texts.extend([
+            format!("{}a", "!".repeat(n)),
+            format!("{}1", "-".repeat(n)),
+            format!("a{}", ".b".repeat(n)),
+            format!("a{}", "[0]".repeat(n)),
+            format!("a{}", ".f()".repeat(n)),
+            format!("{}a{}", "f(".repeat(n), ")".repeat(n)),
+            format!("a{}", " ? a : a".repeat(n)),
+            format!("{}1{}", "[".repeat(n), "]".repeat(n)),
+            format!("{}1{}", "{1: ".repeat(n), "}".repeat(n)),
+        ]);
+        for text in texts {
+            let head = text[..24].to_owned();
+            assert!(pratt_depth(&lex::lex(&text)) > PRATT_LEVELS, "{head}");
+            let options = Options::default().fallback(Fallback::Cel);
+            std::thread::Builder::new()
+                .stack_size(2 << 20)
+                .spawn(move || {
+                    if let Ok(program) = Program::compile_with(&text, &options) {
+                        let _ = program.eval(b"{}");
+                    }
+                })
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| panic!("{head}: compile or eval panicked"));
+        }
+    }
 
     /// The ids of the selections and calls in `e`, whose starts the lowering
     /// reads.
