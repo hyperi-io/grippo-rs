@@ -9,7 +9,7 @@ cef	ndjson	105	0	0
 cef	prometheus	2076	0	0
 cef	s3	6	0	0
 cef	syslog	1157	0	0
-cef	text	151	0	0
+cef	text	272	0	0
 cef	vpc-flow	40	0	0
 cef	w3c	8	0	0
 cef	xml	4158	0	0
@@ -24,7 +24,7 @@ cri	ndjson	105	0	0
 cri	prometheus	2076	0	0
 cri	s3	6	0	0
 cri	syslog	1157	0	0
-cri	text	151	0	0
+cri	text	272	0	0
 cri	vpc-flow	40	0	0
 cri	w3c	8	0	0
 cri	xml	4158	0	0
@@ -39,7 +39,7 @@ gelf	ndjson	105	0	0
 gelf	prometheus	2076	0	0
 gelf	s3	6	0	0
 gelf	syslog	1157	0	0
-gelf	text	151	0	0
+gelf	text	272	0	0
 gelf	vpc-flow	40	0	0
 gelf	w3c	8	0	0
 gelf	xml	4158	0	0
@@ -54,7 +54,7 @@ kv	ndjson	105	105	11
 kv	prometheus	2076	2076	1648
 kv	s3	6	6	0
 kv	syslog	1157	1157	311
-kv	text	151	151	12
+kv	text	272	272	76
 kv	vpc-flow	40	40	0
 kv	w3c	8	8	1
 kv	xml	4158	4158	4066
@@ -69,7 +69,7 @@ leef	ndjson	105	0	0
 leef	prometheus	2076	0	0
 leef	s3	6	0	0
 leef	syslog	1157	0	0
-leef	text	151	0	0
+leef	text	272	0	0
 leef	vpc-flow	40	0	0
 leef	w3c	8	0	0
 leef	xml	4158	0	0
@@ -84,7 +84,7 @@ ndjson	ndjson	105	105	104
 ndjson	prometheus	2076	0	0
 ndjson	s3	6	0	0
 ndjson	syslog	1157	0	0
-ndjson	text	151	0	0
+ndjson	text	272	0	0
 ndjson	vpc-flow	40	0	0
 ndjson	w3c	8	0	0
 ndjson	xml	4158	0	0
@@ -99,7 +99,7 @@ syslog	ndjson	105	0	0
 syslog	prometheus	2076	0	0
 syslog	s3	6	0	0
 syslog	syslog	1157	1123	1123
-syslog	text	151	0	0
+syslog	text	272	0	0
 syslog	vpc-flow	40	0	0
 syslog	w3c	8	0	0
 syslog	xml	4158	0	0
@@ -114,7 +114,7 @@ syslog_nopri	ndjson	105	105	0
 syslog_nopri	prometheus	2076	2076	0
 syslog_nopri	s3	6	6	0
 syslog_nopri	syslog	1157	1157	1147
-syslog_nopri	text	151	151	0
+syslog_nopri	text	272	272	0
 syslog_nopri	vpc-flow	40	40	0
 syslog_nopri	w3c	8	8	8
 syslog_nopri	xml	4158	4158	0
@@ -129,7 +129,7 @@ xml	ndjson	105	0	0
 xml	prometheus	2076	0	0
 xml	s3	6	0	0
 xml	syslog	1157	0	0
-xml	text	151	0	0
+xml	text	272	6	0
 xml	vpc-flow	40	0	0
 xml	w3c	8	0	0
 xml	xml	4158	4022	4022

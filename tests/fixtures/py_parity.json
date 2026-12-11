@@ -707,6 +707,18 @@
         "records": 2,
         "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8"
       },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-1.xhtml": {
+        "records": 47,
+        "sha256": "3258d124c0ff71d93f61254e0e47bda5343042a60182057e72ca24a03c959b5b"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-2.xhtml": {
+        "records": 41,
+        "sha256": "b8883734e15688eb76e149e782b649a1cb93e3d651423484cc2b2a3594154aa8"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-3.xhtml": {
+        "records": 33,
+        "sha256": "8544996d681dfec3d4f0be0a93c38bcdf4e2a69bcc5d36e1d01a0f3106d2dbb2"
+      },
       "windows-lab/windows-11/encoded_command.txt": {
         "records": 1,
         "sha256": "2c34ce1df23b838c5abf2a7f6437cca3d3067ed509ff25f11df6b11b582b51eb"
@@ -1085,6 +1097,18 @@
         "records": 2,
         "sha256": "d894b5d291e20223748bec84d64307b0f304b0f12b9aedeb4ca52d0100def686"
       },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-1.xhtml": {
+        "records": 47,
+        "sha256": "1a76a7be95a62a3aead29ea0a7abfbcd6dd13acf977234428cbc0c0f3c0999ad"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-2.xhtml": {
+        "records": 41,
+        "sha256": "c1539756ba162612fe3d880f5e677c881c6b51b22f393d3f549a2d1d5eeb7148"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-3.xhtml": {
+        "records": 33,
+        "sha256": "ba9dc7a7a6518f62557aea5fd1805ca73fb20498350779a4281d192f19d87316"
+      },
       "windows-lab/windows-11/encoded_command.txt": {
         "records": 1,
         "sha256": "55951f667e87795ec847b6969bd538e0e48b734b9c6bd34a0f588edd0e719be5"
@@ -1462,6 +1486,18 @@
       "sql-docs/docs/tools/sqlcmd/sqlcmd-utility.md": {
         "records": 2,
         "sha256": "7cf13abb77ac35e1861f24dae3c98261ce8dbfb3eec5cdd1c4e053aae7a3d5c4"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-1.xhtml": {
+        "records": 47,
+        "sha256": "f6f2312cfd2cfb62ea672e8de4c0ceca1c8de3ba3d8fcd02e8e5840d26d97574"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-2.xhtml": {
+        "records": 41,
+        "sha256": "9914ed659fb101b06905e3030dce17ce3ca751605de20d24a069f49d8c9b5bfe"
+      },
+      "standardebooks-pride-and-prejudice/src/epub/text/chapter-3.xhtml": {
+        "records": 33,
+        "sha256": "80b67b115f8e28f3b67fddcd4cd1daac24a054603d1dd0cb13793a299a5dadfc"
       },
       "windows-lab/windows-11/encoded_command.txt": {
         "records": 1,

@@ -13,11 +13,11 @@
 //! - `json200-secret`: a 200 B line whose message holds a token.
 //! - `text-plain`: `scrub_text_with` on a plain log line of about 256 B.
 //! - `text-typographic`: `scrub_text_with` on each corpus line holding a
-//!   curly quote or apostrophe, padded to about 256 B as `text-plain` is.
-//!   The corpus holds no curly-quoted prose, so these are the 7 such lines of
+//!   curly quote or apostrophe, padded to about 256 B as `text-plain` is:
+//!   the dialogue of three chapters of a typeset novel, and 7 lines of
 //!   `naughty-strings` and `regex-testdata`.
-//! - `text-typographic-raw`: the same 7 lines as they are, so the share of
-//!   0xE2 bytes is near that of typographic prose.
+//! - `text-typographic-raw`: the same lines as they are, prose paragraphs
+//!   with their share of 0xE2 bytes.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -72,12 +72,18 @@ fn line(n: usize, tail: &str) -> String {
     text
 }
 
+/// The corpus source of typeset prose.
+const PROSE: &str = "standardebooks-pride-and-prejudice";
+
 /// Each corpus line holding a curly quote or apostrophe.
 fn typographic_lines() -> Vec<String> {
     let mut out = Vec::new();
     for (id, path) in [
         ("naughty-strings", "blns.txt"),
         ("regex-testdata", "testdata/regression.toml"),
+        (PROSE, "src/epub/text/chapter-1.xhtml"),
+        (PROSE, "src/epub/text/chapter-2.xhtml"),
+        (PROSE, "src/epub/text/chapter-3.xhtml"),
     ] {
         let bytes = grippo_testkit::corpus::file_bytes(id, path);
         for (_, line) in grippo_testkit::corpus::lines(&bytes) {
