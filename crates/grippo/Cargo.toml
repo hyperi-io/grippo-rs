@@ -293,6 +293,8 @@ saphyr-parser = { workspace = true }
 roxmltree = { workspace = true }
 # Writes the MessagePack records the W6 workload reads.
 rmpv = { workspace = true }
+# The serde reader the MessagePack split bench runs grippo against.
+rmp-serde = { workspace = true }
 # Reads tests/corpus/manifest.toml, the real-world corpus every area's tests run over.
 toml = { workspace = true, features = ["parse", "serde", "std"] }
 # Digests what the Rust API answers over the corpus, for the Python binding's parity test.
@@ -390,6 +392,10 @@ required-features = ["format-toml"]
 [[example]]
 name = "instr_msgpack"
 required-features = ["format-msgpack"]
+
+[[example]]
+name = "instr_msgpack_frame"
+required-features = ["framing", "format-msgpack"]
 
 [[example]]
 name = "instr_protobuf"

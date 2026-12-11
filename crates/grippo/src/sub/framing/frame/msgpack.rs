@@ -7,32 +7,43 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Where a `MessagePack` value ends, found by reading each marker and length
-//! through `rmp` and skipping the bodies. Nothing is decoded: a string isn't
-//! checked as UTF-8 and an extension's type isn't looked at.
+//! from a table built from `rmp`'s markers and skipping the bodies. Nothing is
+//! decoded: a string isn't checked as UTF-8 and an extension's type isn't
+//! looked at.
 //!
 //! The reserved marker `0xc1` and nesting past [`MAX_DEPTH`] containers fail.
 //! Every other byte starts a value, so the parser that runs next judges what
 //! the values hold.
 
-use std::io;
-
 use rmp::Marker;
-use rmp::decode::{self, ValueReadError};
 
 use crate::sub::json::json::MAX_DEPTH;
 
 /// Where a scan stands inside one value, so a value cut across reads is
 /// scanned on from where the last read ended.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Pack {
-    /// Items still to read in each open array and map, the innermost last,
-    /// each at least 1. A map holds two items a pair.
-    open: Vec<u64>,
+    /// Items still to read in each open array and map, the innermost at
+    /// `depth - 1`, each at least 1. A map holds two items a pair.
+    open: [u64; MAX_DEPTH],
+    /// How many containers are open.
+    depth: usize,
     /// Bytes of a string, binary or extension body still to skip.
     body: u64,
     /// Whether the stream met what can't be framed, and no byte says where
     /// the next value starts.
     spent: bool,
+}
+
+impl Default for Pack {
+    fn default() -> Self {
+        Self {
+            open: [0; MAX_DEPTH],
+            depth: 0,
+            body: 0,
+            spent: false,
+        }
+    }
 }
 
 /// What a scan came to.
@@ -54,93 +65,106 @@ pub enum PackStep {
 
 /// What follows a marker and its length bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Next {
+enum Kind {
     /// Nothing: the marker and any fixed-size number are the whole value.
     Whole,
-    /// A string, binary or extension body of this many bytes.
-    Body(u64),
-    /// An array or map holding this many items.
-    Items(u64),
+    /// A string, binary or extension body of the length.
+    Body,
+    /// An array of the length's items.
+    Items,
+    /// A map of the length's pairs.
+    Pairs,
+    /// The reserved marker.
+    Reserved,
 }
 
-/// Why no marker was read.
+/// How a value starting with one marker byte is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fault {
-    /// The input ends inside the marker or its length.
-    Cut,
-    /// The byte isn't a marker.
-    Bad(&'static str),
+struct Head {
+    /// Bytes of the marker, its length and an extension's type, or of the
+    /// whole value for a number.
+    len: u8,
+    /// Bytes of the big-endian length after the marker, or 0 when the marker
+    /// holds it.
+    width: u8,
+    /// The length a fix marker holds.
+    fix: u8,
+    kind: Kind,
 }
 
-const RESERVED: &str = "the reserved MessagePack marker 0xc1";
-const NO_MARKER: &str = "a byte MessagePack reads as no marker";
-const TOO_DEEP: &str = "MessagePack nested past 64 containers";
+impl Head {
+    const fn new(len: u8, width: u8, fix: u8, kind: Kind) -> Self {
+        Self {
+            len,
+            width,
+            fix,
+            kind,
+        }
+    }
 
-/// The bytes of the marker and length at the front of `bytes`, and what
-/// follows them.
-fn head(bytes: &[u8]) -> Result<(usize, Next), Fault> {
-    let Some(&first) = bytes.first() else {
-        return Err(Fault::Cut);
-    };
-    // A `&[u8]` is `io::Read`, and each reader below drops the bytes it takes.
-    let mut rd = bytes;
-    let after = &bytes[1..];
-    let next: Result<Next, ValueReadError<io::Error>> = match Marker::from_u8(first) {
-        Marker::FixPos(_) | Marker::FixNeg(_) | Marker::Null | Marker::False | Marker::True => {
-            rd = after;
-            Ok(Next::Whole)
+    /// How the value starting with `byte` is read, as `rmp` names its marker.
+    const fn of(byte: u8) -> Self {
+        use Kind::{Body, Items, Pairs, Reserved, Whole};
+        match Marker::from_u8(byte) {
+            Marker::FixPos(_) | Marker::FixNeg(_) | Marker::Null | Marker::False | Marker::True => {
+                Self::new(1, 0, 0, Whole)
+            }
+            Marker::Reserved => Self::new(1, 0, 0, Reserved),
+            Marker::U8 | Marker::I8 => Self::new(2, 0, 0, Whole),
+            Marker::U16 | Marker::I16 => Self::new(3, 0, 0, Whole),
+            Marker::U32 | Marker::I32 | Marker::F32 => Self::new(5, 0, 0, Whole),
+            Marker::U64 | Marker::I64 | Marker::F64 => Self::new(9, 0, 0, Whole),
+            Marker::FixStr(len) => Self::new(1, 0, len, Body),
+            Marker::Str8 | Marker::Bin8 => Self::new(2, 1, 0, Body),
+            Marker::Str16 | Marker::Bin16 => Self::new(3, 2, 0, Body),
+            Marker::Str32 | Marker::Bin32 => Self::new(5, 4, 0, Body),
+            // An extension's type byte follows its length.
+            Marker::FixExt1 => Self::new(2, 0, 1, Body),
+            Marker::FixExt2 => Self::new(2, 0, 2, Body),
+            Marker::FixExt4 => Self::new(2, 0, 4, Body),
+            Marker::FixExt8 => Self::new(2, 0, 8, Body),
+            Marker::FixExt16 => Self::new(2, 0, 16, Body),
+            Marker::Ext8 => Self::new(3, 1, 0, Body),
+            Marker::Ext16 => Self::new(4, 2, 0, Body),
+            Marker::Ext32 => Self::new(6, 4, 0, Body),
+            Marker::FixArray(len) => Self::new(1, 0, len, Items),
+            Marker::Array16 => Self::new(3, 2, 0, Items),
+            Marker::Array32 => Self::new(5, 4, 0, Items),
+            Marker::FixMap(len) => Self::new(1, 0, len, Pairs),
+            Marker::Map16 => Self::new(3, 2, 0, Pairs),
+            Marker::Map32 => Self::new(5, 4, 0, Pairs),
         }
-        Marker::Reserved => return Err(Fault::Bad(RESERVED)),
-        Marker::FixStr(len) => {
-            rd = after;
-            Ok(Next::Body(len.into()))
+    }
+
+    /// The length in `bytes`, this head's bytes from its marker on.
+    fn length(self, bytes: &[u8]) -> u64 {
+        match (self.width, bytes) {
+            (1, [_, n, ..]) => u64::from(*n),
+            (2, [_, a, b, ..]) => u64::from(u16::from_be_bytes([*a, *b])),
+            (4, [_, a, b, c, d, ..]) => u64::from(u32::from_be_bytes([*a, *b, *c, *d])),
+            _ => u64::from(self.fix),
         }
-        Marker::FixArray(len) => {
-            rd = after;
-            Ok(Next::Items(len.into()))
-        }
-        Marker::FixMap(len) => {
-            rd = after;
-            Ok(Next::Items(2 * u64::from(len)))
-        }
-        Marker::U8 => decode::read_u8(&mut rd).map(|_| Next::Whole),
-        Marker::U16 => decode::read_u16(&mut rd).map(|_| Next::Whole),
-        Marker::U32 => decode::read_u32(&mut rd).map(|_| Next::Whole),
-        Marker::U64 => decode::read_u64(&mut rd).map(|_| Next::Whole),
-        Marker::I8 => decode::read_i8(&mut rd).map(|_| Next::Whole),
-        Marker::I16 => decode::read_i16(&mut rd).map(|_| Next::Whole),
-        Marker::I32 => decode::read_i32(&mut rd).map(|_| Next::Whole),
-        Marker::I64 => decode::read_i64(&mut rd).map(|_| Next::Whole),
-        Marker::F32 => decode::read_f32(&mut rd).map(|_| Next::Whole),
-        Marker::F64 => decode::read_f64(&mut rd).map(|_| Next::Whole),
-        Marker::Str8 | Marker::Str16 | Marker::Str32 => {
-            decode::read_str_len(&mut rd).map(|len| Next::Body(len.into()))
-        }
-        Marker::Bin8 | Marker::Bin16 | Marker::Bin32 => {
-            decode::read_bin_len(&mut rd).map(|len| Next::Body(len.into()))
-        }
-        Marker::FixExt1
-        | Marker::FixExt2
-        | Marker::FixExt4
-        | Marker::FixExt8
-        | Marker::FixExt16
-        | Marker::Ext8
-        | Marker::Ext16
-        | Marker::Ext32 => decode::read_ext_meta(&mut rd).map(|meta| Next::Body(meta.size.into())),
-        Marker::Array16 | Marker::Array32 => {
-            decode::read_array_len(&mut rd).map(|len| Next::Items(len.into()))
-        }
-        Marker::Map16 | Marker::Map32 => {
-            decode::read_map_len(&mut rd).map(|len| Next::Items(2 * u64::from(len)))
-        }
-    };
-    match next {
-        Ok(next) => Ok((bytes.len() - rd.len(), next)),
-        // A slice reader fails only at its end, and each marker was matched before its read.
-        Err(ValueReadError::TypeMismatch(_)) => Err(Fault::Bad(NO_MARKER)),
-        Err(_) => Err(Fault::Cut),
     }
 }
+
+/// [`Head::of`] for every byte.
+static HEADS: [Head; 256] = {
+    let mut heads = [Head::new(1, 0, 0, Kind::Whole); 256];
+    let mut byte = 0;
+    while byte < heads.len() {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "the loop stops at 255, and From isn't const"
+        )]
+        let marker = byte as u8;
+        heads[byte] = Head::of(marker);
+        byte += 1;
+    }
+    heads
+};
+
+const RESERVED: &str = "the reserved MessagePack marker 0xc1";
+const TOO_DEEP: &str = "MessagePack nested past 64 containers";
 
 /// A length as the wider type the counts use.
 fn wide(n: usize) -> u64 {
@@ -149,14 +173,14 @@ fn wide(n: usize) -> u64 {
 
 impl Pack {
     /// Forget the value in progress, and a stream that was spent.
-    pub fn reset(&mut self) {
-        self.open.clear();
+    pub const fn reset(&mut self) {
+        self.depth = 0;
         self.body = 0;
         self.spent = false;
     }
 
     /// Give up the stream: no value is in progress, and none will be read.
-    pub fn spend(&mut self) {
+    pub const fn spend(&mut self) {
         self.reset();
         self.spent = true;
     }
@@ -166,9 +190,15 @@ impl Pack {
         self.spent
     }
 
+    /// Whether no value is in progress and the stream wasn't given up.
+    pub const fn idle(&self) -> bool {
+        self.depth == 0 && self.body == 0 && !self.spent
+    }
+
     /// Scan `buf` from `at` for the end of the value that starts at its
     /// front. `at` is 0 for a new value, or the offset a [`PackStep::More`]
     /// gave for the same front.
+    #[inline]
     pub fn run(&mut self, buf: &[u8], mut at: usize) -> PackStep {
         loop {
             if self.body > 0 {
@@ -185,36 +215,48 @@ impl Pack {
                     return PackStep::End(at);
                 }
             }
-            let Some(rest) = buf.get(at..) else {
+            let Some(&first) = buf.get(at) else {
                 return PackStep::More(buf.len());
             };
-            let (used, next) = match head(rest) {
-                Ok(found) => found,
-                Err(Fault::Cut) => return PackStep::More(at),
-                Err(Fault::Bad(reason)) => return PackStep::Bad { at, reason },
+            let head = HEADS[usize::from(first)];
+            let Some(bytes) = buf.get(at..at + usize::from(head.len)) else {
+                return PackStep::More(at);
             };
-            let done = match next {
-                Next::Whole | Next::Body(0) => self.close(),
-                Next::Body(len) => {
-                    self.body = len;
-                    false
+            let done = match head.kind {
+                Kind::Whole => self.close(),
+                Kind::Body => {
+                    self.body = head.length(bytes);
+                    self.body == 0 && self.close()
                 }
-                Next::Items(count) => {
-                    if self.open.len() >= MAX_DEPTH {
+                Kind::Items | Kind::Pairs => {
+                    if self.depth >= MAX_DEPTH {
                         return PackStep::Bad {
                             at,
                             reason: TOO_DEEP,
                         };
                     }
+                    let len = head.length(bytes);
+                    let count = if head.kind == Kind::Pairs {
+                        2 * len
+                    } else {
+                        len
+                    };
                     if count == 0 {
                         self.close()
                     } else {
-                        self.open.push(count);
+                        self.open[self.depth] = count;
+                        self.depth += 1;
                         false
                     }
                 }
+                Kind::Reserved => {
+                    return PackStep::Bad {
+                        at,
+                        reason: RESERVED,
+                    };
+                }
             };
-            at += used;
+            at += bytes.len();
             if done {
                 return PackStep::End(at);
             }
@@ -224,18 +266,24 @@ impl Pack {
     /// Count one item complete in the innermost open container, and each
     /// container that completes in turn as an item of the one around it.
     /// Whether that completes the value.
+    #[inline]
     fn close(&mut self) -> bool {
-        while let Some(left) = self.open.last_mut() {
+        while let Some(left) = self.depth.checked_sub(1).and_then(|i| self.open.get_mut(i)) {
             *left = left.saturating_sub(1);
             if *left > 0 {
                 return false;
             }
-            self.open.pop();
+            self.depth -= 1;
         }
         true
     }
-}
 
+    /// The items still to read in each open container, the innermost last.
+    #[cfg(test)]
+    fn open(&self) -> &[u64] {
+        &self.open[..self.depth]
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,7 +491,7 @@ mod tests {
             pack.run(&vec![0x91; 1 << 20], 0),
             PackStep::Bad { .. }
         ));
-        assert!(pack.open.len() <= MAX_DEPTH);
+        assert!(pack.open().len() <= MAX_DEPTH);
     }
 
     #[test]
@@ -451,10 +499,10 @@ mod tests {
         let largest = [0xff, 0xff, 0xff, 0xff];
         let mut array = Pack::default();
         assert_eq!(array.run(&[&[0xdd][..], &largest].concat(), 0), more(5));
-        assert_eq!(array.open, [u64::from(u32::MAX)]);
+        assert_eq!(array.open(), [u64::from(u32::MAX)]);
         let mut map = Pack::default();
         assert_eq!(map.run(&[&[0xdf][..], &largest].concat(), 0), more(5));
-        assert_eq!(map.open, [2 * u64::from(u32::MAX)]);
+        assert_eq!(map.open(), [2 * u64::from(u32::MAX)]);
         let mut text = Pack::default();
         assert_eq!(text.run(&[&[0xdb][..], &largest].concat(), 0), more(5));
         assert_eq!(text.body, u64::from(u32::MAX));
