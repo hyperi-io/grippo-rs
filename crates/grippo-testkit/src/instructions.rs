@@ -16,8 +16,10 @@
 ///
 /// # Errors
 ///
-/// Why no count was taken: not Linux, or a kernel that refuses the counter
-/// (`perf_event_paranoid` above 2, or no PMU in a VM).
+/// Why no count was taken: not Linux, a kernel that refuses the counter
+/// (`perf_event_paranoid` above 2, or no PMU in a VM), or a counter that ran
+/// for only part of `f`. A hybrid CPU's generic counter stops while the thread
+/// is on the other core type, so its count is partial and can't be compared.
 pub fn user_instructions(f: impl FnOnce()) -> Result<u64, String> {
     #[cfg(target_os = "linux")]
     {
@@ -32,7 +34,14 @@ pub fn user_instructions(f: impl FnOnce()) -> Result<u64, String> {
         counter.enable().map_err(refused)?;
         f();
         counter.disable().map_err(refused)?;
-        counter.read().map_err(refused)
+        let read = counter.read_count_and_time().map_err(refused)?;
+        if read.time_running < read.time_enabled {
+            return Err(format!(
+                "the instruction counter ran {} of {} ns, so its count is partial",
+                read.time_running, read.time_enabled
+            ));
+        }
+        Ok(read.count)
     }
     #[cfg(not(target_os = "linux"))]
     {
