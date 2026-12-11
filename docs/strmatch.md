@@ -36,7 +36,7 @@ strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/t
 | --- | --- | --- | --- |
 | `Byte` | `memchr`, `memchr2`, `memchr3`, a one-byte `starts_with`, `ends_with` or `==` | 30 | `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$` |
 | `Literal` | `memmem::Finder`, a multi-byte `starts_with`, `ends_with` or `==` | 200 | `AKIA`, `^https:`, `error$`, `^GET /` |
-| `LiteralSet` | aho-corasick over two or more literals, one linear scan. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
+| `LiteralSet` | Two or more literals in one linear scan. Up to 64 exact literals of 2 bytes or more, or up to 8 folded literals of 3 bytes or more, search on Teddy, as the regex crate does. One folded literal with a rare byte searches for that byte's two cases. Larger sets search on aho-corasick. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
 | `Regex` | `regex_automata::meta::Regex`, with its prefilters | none | word boundaries, multi-line anchors, variable-length quantifiers, large classes |
 | `Backtracking` | fancy-regex, opt-in | none | lookaround and backreferences, which the other engines reject |
 
@@ -256,7 +256,7 @@ assert_eq!(counts.total(), 4);
 
 `find` returns the leftmost match across the set, with ties going to input order. `find_iter` collects every non-overlapping match.
 
-`ascii_case_insensitive(true)` passes the flag to the automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton. The pattern isn't wrapped in `(?i:...)`, because that expands each literal into per-byte case classes and loses the literal fast path. The regex tier and the capture engine run on a copy of the pattern with each ASCII letter folded, so every tier folds ASCII and nothing else: the Kelvin sign is never `k`. The fold is applied before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
+`ascii_case_insensitive(true)` passes the flag to the automaton. `memchr` and `memmem` can't fold case, so a single literal goes to a one-element automaton. An inline `(?i-u)` on a literal takes the same automaton, and so does `(?i)` unless a letter folds past ASCII (`s` to U+017F, `k` to the Kelvin sign), which keeps the pattern on the regex tier. The regex tier and the capture engine run on a copy of the pattern with each ASCII letter folded, so every tier folds ASCII and nothing else: the Kelvin sign is never `k`. The fold is applied before a class is negated, as `(?i)` applies it, so `[^a]` matches neither `a` nor `A`. The backtracking tier folds Unicode.
 
 ## Captures, replace and split
 
