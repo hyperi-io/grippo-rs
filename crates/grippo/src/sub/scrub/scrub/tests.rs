@@ -110,36 +110,68 @@ fn the_bundled_rules_add_grippos_own_after_gitleaks() {
         "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
         "Qm9n5xT7vK2pL8wR4yZ1aB3cD6eF9gH0"
     );
-    for (text, rule) in [
+    // A cut a few characters into the body still holds key bytes.
+    let short = "MC4CAQAwBQYDK2Vw";
+    let key = "grippo-private-key-unterminated";
+    let line = format!("MIIEowIBAAKCAQEA{}", "q7Xz".repeat(12));
+    let dek = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n";
+    for (text, secret, rule) in [
         (
             format!("key: {}\n{body}", begin("RSA ")),
-            "grippo-private-key-unterminated",
+            body.as_str(),
+            key,
+        ),
+        (format!("{} {line} {short}", begin("")), short, key),
+        (format!("{}\n{dek}{short}", begin("RSA ")), short, key),
+        (
+            format!("{} {} {short}", begin("RSA "), dek.replace('\n', " ")),
+            short,
+            key,
+        ),
+        (
+            format!("{{\"k\":\"{}\\nQUJD\\/{short}\"}}", begin("")),
+            short,
+            key,
         ),
         (
             format!("{{\"k\":\"{}\\n{body}\"}}", begin("")),
-            "grippo-private-key-unterminated",
+            body.as_str(),
+            key,
+        ),
+        (format!("key: {}\n{short}", begin("")), short, key),
+        (
+            format!("{{\"k\":\"{}\\n{short}\"}}", begin("EC ")),
+            short,
+            key,
         ),
         (
             format!("token ghs_123456_{jwt} next"),
+            jwt.as_str(),
             "grippo-github-app-installation-token",
         ),
         (
             format!("slack xoxe.xoxb-1-{} next", "MS0yLTE3Njk".repeat(12)),
+            "MS0yLTE3Njk",
             "grippo-slack-rotated-access-token",
         ),
         (
             format!("refresh xoxe-1-{} next", "My0xLTE3Njk".repeat(12)),
+            "My0xLTE3Njk",
             "grippo-slack-refresh-token",
         ),
     ] {
         let found = |report: &Report| report.entries().any(|e| e.rule == rule);
         let (out, report) = scrub(&bundled, &text);
         let out = out.unwrap_or_else(|| panic!("{text}"));
-        assert!(!out.contains(&body) && !out.contains(&jwt), "{out}");
+        assert!(!out.contains(secret), "{out}");
         assert!(found(&report), "{text}");
         let (_, report) = scrub(&only_gitleaks, &text);
         assert!(!found(&report), "{text}");
     }
+    // A bare header gives up at most the next word, never the lines after it.
+    let rest = "connection accepted\nINFO retry succeeded";
+    let (out, _) = scrub(&bundled, &format!("{}\nINFO {rest}", begin("")));
+    assert!(out.is_some_and(|out| out.contains(rest)));
 }
 
 #[test]

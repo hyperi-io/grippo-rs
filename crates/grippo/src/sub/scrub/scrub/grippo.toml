@@ -12,7 +12,7 @@
 [[rules]]
 id = "grippo-private-key-unterminated"
 description = "A private key block whose END line a size cap cut off. PEM textual encoding, RFC 7468 section 2: https://www.rfc-editor.org/rfc/rfc7468#section-2"
-regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----(?:[A-Z0-9+/=\s]|\\[nr/]){64,}'''
+regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[nr])*(?:(?:Proc-Type:[ \t]*4,ENCRYPTED|DEK-Info:[ \t]*[A-Z0-9-]{1,40},[A-F0-9]{1,64})(?:\s|\\[nr])+|[A-Z][A-Z0-9-]{0,30}:[^\r\n\\]{0,200}(?:\r?\n|\\r\\n|\\n)(?:\s|\\[nr])*){0,8}(?:(?:[A-Z0-9+/=]|\\/){60,76}(?:\s|\\[nr])+)*(?:[A-Z0-9+/=]|\\/)+'''
 keywords = ["-----begin"]
 
 [[rules]]
