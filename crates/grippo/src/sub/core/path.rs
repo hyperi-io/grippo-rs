@@ -356,6 +356,17 @@ pub fn key_part(key: Cow<'_, str>) -> Cow<'_, str> {
     }
 }
 
+/// [`key_part`] of a non-empty `key` whose caller has already found whether it
+/// holds a byte that [`needs_quotes`] quotes, so a plain key is not read twice.
+pub(crate) fn key_part_flagged(key: &str, quoted: bool) -> Cow<'_, str> {
+    debug_assert_eq!(quoted, needs_quotes(key), "the flag reads {key:?} wrongly");
+    if quoted {
+        key_part(Cow::Borrowed(key))
+    } else {
+        Cow::Borrowed(key)
+    }
+}
+
 /// Appends `key` to the field name `name`: after a `.`, or quoted.
 pub fn push_key(name: &mut String, key: &str) {
     if needs_quotes(key) {

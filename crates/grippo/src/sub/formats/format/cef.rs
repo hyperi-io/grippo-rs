@@ -18,7 +18,7 @@ use std::ops::Range;
 
 use memchr::memchr2;
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::key_part_flagged;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
@@ -134,7 +134,7 @@ const fn value_escape(b: u8) -> Option<u8> {
 }
 
 /// The next `key=` at or after `from`: the key's start, its `=`, and whether
-/// the key holds a `.`, `[` or `]`, which [`key_part`] writes quoted. The scan
+/// the key holds a `.`, `[` or `]`, which a field name writes quoted. The scan
 /// jumps between `=` and `\`, so a value is crossed in one search, and sets
 /// `escaped` when it meets a backslash.
 fn next_key(ext: &[u8], mut from: usize, escaped: &mut bool) -> Option<(usize, usize, bool)> {
@@ -324,11 +324,7 @@ impl Parser for Cef {
         let ext = &input[from..tail];
         for pair in Pairs::new(ext) {
             let name = std::str::from_utf8(&ext[pair.key]).unwrap_or_default();
-            let name = if pair.quoted {
-                key_part(Cow::Borrowed(name))
-            } else {
-                Cow::Borrowed(name)
-            };
+            let name = key_part_flagged(name, pair.quoted);
             let value = &ext[pair.value];
             let value = if pair.escaped {
                 unescaped(value, value_escape)
@@ -344,6 +340,7 @@ impl Parser for Cef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sub::core::path::key_part;
     use crate::sub::parser::parse::{Fields, SinkMark};
 
     fn parse(line: &str) -> (Parsed, Vec<(String, String)>) {
