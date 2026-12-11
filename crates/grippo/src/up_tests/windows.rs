@@ -485,6 +485,27 @@ mod scrubbed {
             let want = format!("tool.exe {word} {mask} -x");
             assert_eq!(scrub_line(&scrubber, &line), want, "{line:?}");
         }
+        // A dash-led one masks on the text path too, in a field and in 4688's message.
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        for word in ["--dbpass", "-rootpw", "--adminpass", "--db_pw"] {
+            let line = format!("tool.exe {word} Tr0ub4dor3 -x");
+            let message = format!("Process Command Line:\t{line}\r\n");
+            let field = format!(r#"{{"CommandLine":"{line}"}}"#);
+            for text in [line.as_str(), message.as_str()] {
+                let out = scrubber.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+                let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+                assert!(
+                    !out.contains("Tr0ub4dor3") && out.contains(word),
+                    "{text:?} -> {out:?}"
+                );
+            }
+            let out = scrubber.scrub_json_with(field.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+            assert!(
+                !out.contains("Tr0ub4dor3") && out.contains(word),
+                "{field:?} -> {out:?}"
+            );
+        }
         for kept in [
             "powershell.exe -ExecutionPolicy Bypass C:\\x.ps1",
             "nav.exe compass north",
@@ -493,6 +514,35 @@ mod scrubbed {
             "keepass vault.kdbx",
         ] {
             assert_eq!(scrub_line(&scrubber, kept), kept);
+        }
+        // A credential flag that is a whole string of a JSON list names the next
+        // string on the text path too; no credential flag leaves a list as it was.
+        for (text, gone) in [
+            (
+                r#"{"argv":["mysql","--password","hunter2Zx9q"]}"#,
+                "hunter2Zx9q",
+            ),
+            (
+                r#"{"argv":["tool", "--dbpass" , "Tr0ub4dor3"]}"#,
+                "Tr0ub4dor3",
+            ),
+            ("[\"--password\",\r\n  \"hunter2Zx9q\"\r\n]", "hunter2Zx9q"),
+        ] {
+            let out = scrubber.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+            assert!(
+                !out.contains(gone) && out.contains("--"),
+                "{text:?} -> {out:?}"
+            );
+        }
+        for kept in [
+            r#"{"argv":["ls","--color","auto"]}"#,
+            r#"{"argv":["mysql","--password","--verbose"]}"#,
+            r#"["a","b","c"]"#,
+            r#"{"status":"--password","message":"ok"}"#,
+        ] {
+            let out = scrubber.scrub_text_with(kept.as_bytes(), &mut scratch, &mut report);
+            assert_eq!(out, None, "{kept}");
         }
         // sshpass names no argument, so its `-p` switch survives in a list.
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
