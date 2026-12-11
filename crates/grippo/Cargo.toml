@@ -360,6 +360,10 @@ name = "instr_ini"
 required-features = ["format-ini"]
 
 [[example]]
+name = "instr_text"
+required-features = ["html", "domain"]
+
+[[example]]
 name = "instr_toml"
 required-features = ["format-toml"]
 

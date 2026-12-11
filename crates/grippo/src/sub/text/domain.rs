@@ -10,6 +10,8 @@
 //! the suffix, the registrable domain one label above it, and the
 //! subdomain below that, each a span of the name as written.
 
+use crate::sub::core::fold::lower_into;
+
 /// Whether letters are folded to lower case before the lookup. The list is
 /// lower case, so `AsGiven` reads `WWW.EXAMPLE.CO.UK`'s suffix as an unlisted
 /// `UK`.
@@ -163,12 +165,7 @@ fn lookup(name: &str, case: Case, name_is_suffix: NameIsSuffix) -> Option<Domain
     let mut folded = [0_u8; MAX_NAME];
     let bytes = match case {
         Case::AsGiven => name.as_bytes(),
-        Case::Fold => {
-            let out = folded.get_mut(..name.len())?;
-            out.copy_from_slice(name.as_bytes());
-            out.make_ascii_lowercase();
-            out
-        }
+        Case::Fold => lower_into(name.as_bytes(), &mut folded)?,
     };
     let suffix = psl::suffix(bytes)?;
     let kind = match suffix.typ() {
