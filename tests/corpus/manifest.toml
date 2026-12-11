@@ -19181,3 +19181,41 @@ tags = ["logfmt"]
 format = "kv"
 unit = "line"
 keep = "all"
+
+
+[[source]]
+id = "standardebooks-pride-and-prejudice"
+name = "Pride and Prejudice by Jane Austen, the Standard Ebooks edition"
+url = "https://github.com/standardebooks/jane-austen_pride-and-prejudice"
+ref = "91ffbebc833e7e4d06730afbb81a6024dc92e7cc"
+licence = "CC0-1.0"
+licence_read = "LICENSE.md (the text is public domain, and the edition's own work is dedicated under CC0 1.0)"
+licence_file = "LICENSES/StandardEbooks-pride-and-prejudice-CC0-1.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "Chapters 1 to 3 copied unchanged: prose typeset with curly quotes and apostrophes."
+
+[[source.file]]
+path = "src/epub/text/chapter-1.xhtml"
+sha256 = "78e777101e7a3d6dc723dbf6df5d851ae1ba6fd1ebaad29264b14607c9e23214"
+tags = ["text"]
+format = "text"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "src/epub/text/chapter-2.xhtml"
+sha256 = "c5676c9d0b4ff82acea89cf03adbcec402dfa0f1be4fac1bf33c02fab3370db1"
+tags = ["text"]
+format = "text"
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "src/epub/text/chapter-3.xhtml"
+sha256 = "1b3f3ea948d2051b31b653e91a2d81c07689ebce5ff7cac554b322b9f1c4ab44"
+tags = ["text"]
+format = "text"
+unit = "line"
+keep = "all"
