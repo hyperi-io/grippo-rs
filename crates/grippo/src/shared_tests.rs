@@ -238,6 +238,10 @@ fn the_stock_parsers_are_shared() {
         shared::<crate::format::gelf::Gelf>();
         shared::<crate::format::gelf::GelfConfig>();
     }
+    #[cfg(feature = "format-hec")]
+    shared::<crate::format::hec::Hec>();
+    #[cfg(feature = "format-beats")]
+    shared::<crate::format::beats::Beats>();
     #[cfg(feature = "format-kv")]
     {
         shared::<crate::format::kv::Kv>();

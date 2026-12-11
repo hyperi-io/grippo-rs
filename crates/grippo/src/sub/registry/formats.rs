@@ -71,7 +71,9 @@ impl Formats {
 
     /// Every stock parser this build has, `auto` choosing from them in the
     /// order cef, cri, gelf, kv, leef, ndjson, syslog, syslog with optional
-    /// PRI, xml, then the decoders. A caller registers more.
+    /// PRI, xml, then the decoders. `hec` and `beats` are held too, and `auto`
+    /// takes them where a plan's `candidates` lists them. A caller registers
+    /// more.
     ///
     /// These build from settings where the build has them: `syslog`,
     /// `syslog_nopri`, `ndjson`, `gelf`, `kv`, `xml`, `csv`, `dissect`, `grok`,
@@ -83,7 +85,9 @@ impl Formats {
         let mut formats = Self::empty();
         for parser in crate::sub::formats::format::stock() {
             let name = parser.name().to_owned();
-            formats.order.push(name.clone());
+            if !crate::sub::formats::format::OPT_IN.contains(&name.as_str()) {
+                formats.order.push(name.clone());
+            }
             formats.entries.insert(
                 name,
                 Entry {

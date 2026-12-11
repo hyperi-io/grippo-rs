@@ -2264,6 +2264,7 @@ fn chrono_like(s: &str) -> bool {
     let digits =
         |r: std::ops::Range<usize>| b.get(r).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
     b.len() >= 20
+        && !s.contains(char::is_whitespace)
         && digits(0..4)
         && b[4] == b'-'
         && digits(5..7)

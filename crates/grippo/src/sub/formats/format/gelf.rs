@@ -79,7 +79,7 @@ impl Gelf {
     #[must_use]
     pub fn from_config(config: &GelfConfig) -> Self {
         let signature = Signature::builder()
-            .anchored(["{"])
+            .anchored(["{", "\u{feff}{"])
             .all_of([r#""short_message""#, r#""version""#])
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the GELF literals are non-empty"));
@@ -145,7 +145,7 @@ impl Parser for Gelf {
             .rev()
             .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
             .count();
-        self.reader.read_gelf(&input[..input.len() - trail], out)
+        self.reader.read_dialect(&input[..input.len() - trail], out)
     }
 }
 

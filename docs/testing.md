@@ -30,7 +30,7 @@ The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone
 
 ## Logs we produce
 
-`own-syslog`, `own-httpd`, `own-nginx` and `own-zookeeper` are the output of real servers run in containers. `windows-lab` is PowerShell 5.1 and event log output from two Windows images. We made them, so they're Apache-2.0 and need no upstream (`fetch = "own"` in the manifest). CI sees them, and it never sees fail2ban's or loghub's local samples, so they cover the same formats where a stock image exists.
+`own-syslog`, `own-httpd`, `own-nginx` and `own-zookeeper` are the output of real servers run in containers. `windows-lab` is PowerShell 5.1 and event log output from two Windows images. `lab-hec` is what the OpenTelemetry Collector's Splunk HEC exporter posted, and `lab-beats` is what Filebeat wrote, both run in containers pinned by digest over synthetic logs. We made them, so they're Apache-2.0 and need no upstream (`fetch = "own"` in the manifest). CI sees them, and it never sees fail2ban's or loghub's local samples, so they cover the same formats where a stock image exists.
 
 `scripts/own_logs.py` builds four images pinned by digest: Debian trixie running sshd, postfix, dovecot, named, vsftpd, cron and rsyslog, then httpd, nginx and ZooKeeper. `scripts/own_logs/traffic.py` drives them the same way every run, from RFC 5737 and RFC 3849 addresses, and the logs are kept unchanged. rsyslog writes each program's lines as RFC 3164 with a PRI, as RFC 5424, and in the file format with no PRI. The run stops before it writes anything if a log holds an address or name outside those ranges and example.com, example.org and example.net.
 

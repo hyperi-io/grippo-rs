@@ -93,6 +93,22 @@
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
       },
+      "lab-beats/filebeat-run1-default.ndjson": {
+        "records": 547,
+        "sha256": "472dc6b5ccc497dbe5cd20199686ddbc573bb11bf7badc904f39a6464a703168"
+      },
+      "lab-beats/filebeat-run2-multiline-fields.ndjson": {
+        "records": 385,
+        "sha256": "bcd5f90e66b4915a49ced9445e6733e18b02b2c09a05296fd880bea8ca54cf02"
+      },
+      "lab-hec/hec-a-bare-single.ndjson": {
+        "records": 385,
+        "sha256": "8c3e6f66fa1c9e11221c0edb6693d4ad04582d94ffbbfaf8c56fec23443e8659"
+      },
+      "lab-hec/hec-b-fields-single.ndjson": {
+        "records": 385,
+        "sha256": "8c3e6f66fa1c9e11221c0edb6693d4ad04582d94ffbbfaf8c56fec23443e8659"
+      },
       "logtriage/samples/aws-config/benign/aws_config_normal.json": {
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
@@ -320,6 +336,10 @@
       "logtriage/samples/wazuh/malicious/wazuh_brute_force.json": {
         "records": 1,
         "sha256": "5e3dc8b8cd731d485a85e6a4f1acbf3706402bca658c297e6038b958a0ba581f"
+      },
+      "otel-hec-events/exporter/splunkhecexporter/testdata/hec_log_event.json": {
+        "records": 1,
+        "sha256": "fba28bf3c556bbd3fd0d391662e78225552a1af311d0dae3c50cd5e53ea70a91"
       },
       "windows-lab/windows-11/ps_date.json": {
         "records": 1,

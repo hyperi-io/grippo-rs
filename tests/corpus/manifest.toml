@@ -9629,6 +9629,208 @@ keep = "all"
 gzip = true
 
 [[source]]
+id = "otel-hec-events"
+name = "OpenTelemetry Collector Contrib Splunk HEC exporter test event"
+url = "https://github.com/open-telemetry/opentelemetry-collector-contrib"
+ref = "950ebae4ef55a5e3606f0218e1656161fda3c485"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/opentelemetry-collector-contrib-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The splunkhecexporter log event copied unchanged."
+
+[[source.file]]
+path = "exporter/splunkhecexporter/testdata/hec_log_event.json"
+sha256 = "c3b9ccb5f558df450e138c53cc250e87a01dffd6e9128e05840670e0de7f83b7"
+tags = ["json", "hec"]
+unit = "file"
+keep = "all"
+
+[[source]]
+id = "lab-hec"
+name = "Splunk HEC requests from the OpenTelemetry Collector, run by us"
+url = "https://github.com/hyperi-io/grippo-rs"
+ref = "dfe-engine lab-capture README.md"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSE"
+needs_notice = false
+mode = "committed"
+fetch = "own"
+changes = "Real request bodies from the splunk_hec exporter of OpenTelemetry Collector contrib 0.166.0 (otel/opentelemetry-collector-contrib@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f), posted uncompressed to a capture server, over synthetic logs from example.com and example.org names and RFC 5737 addresses. hec-a and hec-b hold one event a request, joined in request order, one body a line. hec-c and hec-d hold 64 events a request, one file a request, each event on its own line. hec-b and hec-d set source, sourcetype, index and a field."
+
+[[source.file]]
+path = "hec-a-bare-single.ndjson"
+sha256 = "63252e8f758de5d3e1d687beef9a2d5e38abf5b762c31b69c4f65b81d6bc96d0"
+tags = ["json", "hec"]
+format = "hec"
+unit = "line"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-b-fields-single.ndjson"
+sha256 = "06f1ec5d791593cd9028de3d386179bcf50abca7e8c7a1fdf76fc19b09c3f85a"
+tags = ["json", "hec"]
+format = "hec"
+unit = "line"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00001.json"
+sha256 = "9e76765dad3149557d491ef6f5514b8428355e297313776f090d4894cb9fff83"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00002.json"
+sha256 = "b60ccacfebb9910d117f9eaf840cc29b7fbf4c94b4d4f19cfe202a2d63054a2f"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00003.json"
+sha256 = "f6b418692fb714fa1ec8446e4b5228291aca9efd3580be423413d293bdf59f17"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00004.json"
+sha256 = "ab71c1c2d379d303f80abb2e810cbcc960cf3c9dda360811755c7204dd305508"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00005.json"
+sha256 = "15de67d8d35247b1daee30cb505b93518897ade37bd503c8ec0ed051890eba48"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00006.json"
+sha256 = "a6b8b10c87d7fad39993dec991b35314f687f2140aa26494f9cd4a7a1e2d21aa"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-c-bare-batched/00007.json"
+sha256 = "1117bd3d1846083a62da72e1c350b2993851b28c2f5871210a367bec6fe9626d"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00001.json"
+sha256 = "7e6ddaac9a37a796ae344ee640f9784984fa46a144401d5dba7b6fea3f73dd92"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00002.json"
+sha256 = "f911681dd32d62ef7d02252108e1abbafa12a1afca4cd2574c82c9f6ab904af4"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00003.json"
+sha256 = "c592c9b039ec4d519f7384ee8749ccc4dccbb4ce24beef1eb1ffd12aefe49312"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00004.json"
+sha256 = "bb19b9b9e782b80c5a03b6246ded8531c859f31c8ac17fc5b6b756e13c5b1eb1"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00005.json"
+sha256 = "1dddf2bb355c6073be5146463fecbd643fa9fd870d27f5953425fdaf24fe68dc"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00006.json"
+sha256 = "6dfaf0ba5ebe55327b0bd0d964a9b01ef7461f71b36c00d3557382e63af77a8e"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "hec-d-fields-batched/00007.json"
+sha256 = "9b5ff24d74e6183c943d873c438f4ab75a63935b90cbfb6d0efa064803241b3f"
+tags = ["hec-batch"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source]]
+id = "lab-beats"
+name = "Filebeat output, run by us"
+url = "https://github.com/hyperi-io/grippo-rs"
+ref = "dfe-engine lab-capture README.md"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSE"
+needs_notice = false
+mode = "committed"
+fetch = "own"
+changes = "Real output of Filebeat OSS 9.6.0 (docker.elastic.co/beats/filebeat-oss@sha256:378353bafe95a7ae0bba2aa207f44ce302ec352b245a037098ecb8872bb14d23) writing to a file, over synthetic logs from example.com and example.org names and RFC 5737 addresses, unchanged. Run 1 uses the default JSON codec, run 2 adds a multiline parser, fields and tags. Run 3 writes each event as text through the codec format string, so no line holds an event's JSON."
+
+[[source.file]]
+path = "filebeat-run1-default.ndjson"
+sha256 = "0997f6200ce3d4dd1d3fc2a7d3776eb090b9488969172814641085feb9aa8ace"
+tags = ["json", "beats"]
+format = "beats"
+unit = "line"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "filebeat-run2-multiline-fields.ndjson"
+sha256 = "6d3280b1863ba47a976f95909f9c7886de758063cf4d32a70b71ba2237713f23"
+tags = ["json", "beats"]
+format = "beats"
+unit = "line"
+keep = "all"
+gzip = true
+
+[[source.file]]
+path = "filebeat-run3-codec-format.txt"
+sha256 = "a090543e40c91131d4b2da65b0516ffc217497591ae921618a7f4eb036a4fc50"
+tags = ["mixed"]
+unit = "line"
+keep = "all"
+gzip = true
+
+[[source]]
 id = "quick-xml-documents"
 name = "quick-xml test documents"
 url = "https://github.com/tafia/quick-xml"

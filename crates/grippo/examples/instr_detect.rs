@@ -24,6 +24,13 @@
 //! - `<format>-auto` and `<format>-named`: the lines of that format's corpus
 //!   files that its named chain parses, through `auto` and through the named
 //!   chain. The gap is what detection costs on a hit.
+//! - `json-miss-gelf`: plain JSON lines GELF doesn't claim, through `auto` over
+//!   the formats a log loader lists, GELF among them and plain NDJSON not.
+//!   Each ends `Fallback` with nothing written.
+//! - `json-miss-dialects`: the same lines, with `hec` and `beats` listed too.
+//!   The gap to `json-miss-gelf` is what a plan pays to have them.
+//! - `hec-auto`, `hec-named`, `beats-auto` and `beats-named`: as the
+//!   `<format>` arms, with `auto` listing the dialects.
 //!
 //! The CEF and LEEF lines also run without a chain, so a parser's own cost
 //! shows against the loop a developer writes:
@@ -37,7 +44,7 @@
 //!   the parser's names and values on every line.
 //!
 //! Run `instr_detect miss 200000` under `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_detect --features format-syslog,format-cef,format-leef,format-ndjson,format-gelf,format-xml`.
+//! `scripts/bench_optimised.py --instructions instr_detect --features format-syslog,format-cef,format-leef,format-ndjson,format-gelf,format-hec,format-beats,format-xml`.
 
 #![allow(
     clippy::unwrap_used,
@@ -75,6 +82,17 @@ const CANDIDATES: [(&str, &[&str]); 6] = [
 /// The corpus tags read for misses.
 const MISS_TAGS: [&str; 3] = ["text", "mixed", "syslog"];
 
+/// The formats a log loader lists for `auto`: the machine formats and GELF,
+/// with no plain NDJSON.
+const LOADER: [&str; 5] = ["syslog", "cef", "leef", "gelf", "xml"];
+
+/// The JSON dialects a plan lists for `auto` to take, and the corpus tags
+/// their hits come from.
+const DIALECTS: [(&str, &[&str]); 2] = [("hec", &["hec"]), ("beats", &["beats"])];
+
+/// The corpus sources whose JSON lines are HEC or beats events.
+const DIALECT_SOURCES: [&str; 3] = ["lab-hec", "lab-beats", "otel-hec-events"];
+
 fn compile(config: &ParseConfig) -> ParsePlan {
     ParsePlan::compile(config, &format::Formats::stock()).unwrap()
 }
@@ -88,6 +106,24 @@ fn syslog(detect_bodies: bool) -> ParsePlan {
 fn auto() -> ParsePlan {
     let mut config = ParseConfig::from_chain("auto").unwrap();
     config.candidates = Some(CANDIDATES.iter().map(|(f, _)| (*f).to_owned()).collect());
+    compile(&config)
+}
+
+fn loader() -> ParsePlan {
+    let mut config = ParseConfig::from_chain("auto").unwrap();
+    config.candidates = Some(LOADER.iter().map(|f| (*f).to_owned()).collect());
+    compile(&config)
+}
+
+/// `auto` over `names` and the JSON dialects.
+fn listing_dialects(names: impl Iterator<Item = &'static str>) -> ParsePlan {
+    let mut config = ParseConfig::from_chain("auto").unwrap();
+    config.candidates = Some(
+        names
+            .chain(DIALECTS.iter().map(|(f, _)| *f))
+            .map(str::to_owned)
+            .collect(),
+    );
     compile(&config)
 }
 
@@ -126,6 +162,25 @@ fn misses() -> Vec<Vec<u8>> {
     })
 }
 
+/// The corpus `json` and `ndjson` lines outside the HEC and beats sources that
+/// no format of [`LOADER`] takes.
+fn json_misses() -> Vec<Vec<u8>> {
+    let plan = loader();
+    let mut out = Vec::new();
+    for tag in ["json", "ndjson"] {
+        corpus::for_each_record(tag, |r| {
+            if DIALECT_SOURCES.contains(&r.source) {
+                return;
+            }
+            let outcome = plan.parse(r.bytes, &mut Fields::new());
+            if outcome.status == ParseStatus::Fallback && outcome.layers() == 0 {
+                out.push(r.bytes.to_vec());
+            }
+        });
+    }
+    out
+}
+
 /// The lines of `tags` that the chain `format` parses. The corpus LEEF lines
 /// open with a syslog header that has no `<PRI>`, so each is read from `LEEF:`.
 fn hits(format: &str, tags: &[&str]) -> Vec<Vec<u8>> {
@@ -153,6 +208,7 @@ fn arm(
     Arm::new(name.clone(), move || {
         let recs = recs();
         assert!(!recs.is_empty(), "{name}: the corpus has no line for it");
+        eprintln!("{name} reads {} records", recs.len());
         let plan = plan();
         let mut scratch = plan.scratch();
         let iteration: Iteration = Box::new(move |i: usize| {
@@ -357,7 +413,25 @@ fn main() -> ExitCode {
         arm("off".to_owned(), || syslog(false), plain_syslog),
         arm("on".to_owned(), || syslog(true), plain_syslog),
         arm("miss".to_owned(), auto, misses),
+        arm("json-miss-gelf".to_owned(), loader, json_misses),
+        arm(
+            "json-miss-dialects".to_owned(),
+            || listing_dialects(LOADER.into_iter()),
+            json_misses,
+        ),
     ];
+    for (format, tags) in DIALECTS {
+        arms.push(arm(
+            format!("{format}-auto"),
+            || listing_dialects(CANDIDATES.into_iter().map(|(f, _)| f)),
+            move || hits(format, tags),
+        ));
+        arms.push(arm(
+            format!("{format}-named"),
+            move || named(format),
+            move || hits(format, tags),
+        ));
+    }
     for (format, tags) in CANDIDATES {
         if hits(format, tags).is_empty() {
             eprintln!("instr_detect: the corpus has no {format} line, so no {format} arms");
