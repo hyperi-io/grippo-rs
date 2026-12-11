@@ -750,7 +750,7 @@ mod chains {
             let mut out = Fields::new();
             let outcome = plan.parse(line.as_bytes(), &mut out);
             assert_eq!(
-                (outcome.status, outcome.layers),
+                (outcome.status, outcome.layers()),
                 (*status, *layers),
                 "{chain} {line}"
             );
@@ -804,7 +804,7 @@ mod chains {
             } else {
                 (ParseStatus::Fallback, 2)
             };
-            assert_eq!((outcome.status, outcome.layers), want, "{name}");
+            assert_eq!((outcome.status, outcome.layers()), want, "{name}");
         }
     }
 
@@ -827,7 +827,7 @@ mod chains {
         .unwrap();
         let mut out = Fields::new();
         let outcome = plan.parse(line.as_bytes(), &mut out);
-        assert_eq!((outcome.status, outcome.layers), (ParseStatus::Parsed, 4));
+        assert_eq!((outcome.status, outcome.layers()), (ParseStatus::Parsed, 4));
         assert_eq!(
             out.get("ndjson.pad").map(|v| v.bytes.len()),
             Some(400 << 10)

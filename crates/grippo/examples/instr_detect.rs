@@ -95,7 +95,7 @@ fn plain_syslog() -> Vec<Vec<u8>> {
     let plan = syslog(true);
     records(&["syslog"], |bytes| {
         let outcome = plan.parse(bytes, &mut Fields::new());
-        outcome.status == ParseStatus::Parsed && outcome.layers == 1
+        outcome.status == ParseStatus::Parsed && outcome.layers() == 1
     })
 }
 
@@ -104,7 +104,7 @@ fn misses() -> Vec<Vec<u8>> {
     let plan = auto();
     records(&MISS_TAGS, |bytes| {
         let outcome = plan.parse(bytes, &mut Fields::new());
-        outcome.status == ParseStatus::Fallback && outcome.layers == 0
+        outcome.status == ParseStatus::Fallback && outcome.layers() == 0
     })
 }
 

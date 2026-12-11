@@ -252,7 +252,7 @@ mod tests {
         for (chain, want) in rows {
             let got = ParsePlan::from_chain(chain, &mine).map(|plan| {
                 let outcome = plan.parse(line, &mut Fields::new());
-                (outcome.status, outcome.layers)
+                (outcome.status, outcome.layers())
             });
             match (got, want) {
                 (Ok(got), Ok(want)) => assert_eq!(got, *want, "{chain}"),
@@ -277,7 +277,7 @@ mod tests {
             b"<13>Nov  6 08:01:02 fw01 CEF:0|Acme|Wall|1|100|blocked|7|src=10.1.2.3 act=deny";
         let mut out = Fields::new();
         let outcome = plan.parse(line, &mut out);
-        assert_eq!((outcome.status, outcome.layers), (ParseStatus::Parsed, 2));
+        assert_eq!((outcome.status, outcome.layers()), (ParseStatus::Parsed, 2));
         let get = |n: &str| {
             out.get(n)
                 .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())

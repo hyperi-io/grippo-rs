@@ -309,7 +309,7 @@ mod text_rows {
             let outcome = plan.parse(line.as_bytes(), &mut out);
             assert_eq!(outcome.status, *status, "{chain} {bytes:?}");
             if *status == ParseStatus::Parsed {
-                assert_eq!(outcome.layers, 4, "{chain}");
+                assert_eq!(outcome.layers(), 4, "{chain}");
                 let user = out.get("ndjson.user").map(|v| v.bytes.to_vec());
                 assert_eq!(user.as_deref(), Some(b"kay".as_slice()), "{chain}");
             }
@@ -476,8 +476,8 @@ mod rsyslog_rows {
             let kept = as_written.parse(r.bytes, &mut before);
             let read = unescaped.parse(r.bytes, &mut after);
             assert_eq!(
-                (read.status, read.layers),
-                (kept.status, kept.layers + 1),
+                (read.status, read.layers()),
+                (kept.status, kept.layers() + 1),
                 "{}: {:?}",
                 r.at(),
                 read.error

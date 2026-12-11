@@ -156,7 +156,7 @@ fn chain(c: &mut Criterion) {
     ] {
         let mut out = Fields::new();
         assert_eq!(
-            plan.parse_with(line, &mut scratch, &mut out).layers,
+            plan.parse_with(line, &mut scratch, &mut out).layers(),
             layers,
             "{name}"
         );

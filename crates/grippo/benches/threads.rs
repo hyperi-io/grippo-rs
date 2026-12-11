@@ -223,7 +223,7 @@ fn plan(chain: &str, line: &[u8], layers: usize) -> ParsePlan {
     let mut fields = Count::default();
     let outcome = plan.parse(line, &mut fields);
     assert_eq!(
-        (outcome.status, outcome.layers),
+        (outcome.status, outcome.layers()),
         (ParseStatus::Parsed, layers),
         "{chain}"
     );
@@ -285,7 +285,7 @@ fn parse_arms(c: &mut Criterion, counts: &[usize], suffix: &str) {
         let record = |plan: &ParsePlan, scratch: &mut ScanScratch| {
             let mut out = Count::default();
             let outcome = plan.parse_with(black_box(line), scratch, &mut out);
-            black_box((outcome.layers, out.0));
+            black_box((outcome.layers(), out.0));
         };
         let mut g = c.benchmark_group(format!("threads/plan_{name}{suffix}"));
         for &threads in counts {
@@ -307,7 +307,7 @@ fn parse_arms(c: &mut Criterion, counts: &[usize], suffix: &str) {
                 move || {
                     let mut out = Count::default();
                     let outcome = batch.parse(black_box(line), &mut out);
-                    black_box((outcome.layers, out.0));
+                    black_box((outcome.layers(), out.0));
                     held += 1;
                     if held == 64 {
                         batch.publish();
