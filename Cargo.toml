@@ -7,7 +7,13 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
 [workspace]
-members = ["crates/grippo", "crates/grippo-bench", "crates/grippo-macros", "crates/grippo-testkit"]
+members = [
+    "crates/grippo",
+    "crates/grippo-bench",
+    "crates/grippo-bench-harness",
+    "crates/grippo-macros",
+    "crates/grippo-testkit",
+]
 # grippo-bench's dev-dependency turns on most of grippo's features, so a bare
 # cargo command leaves it out and tests grippo on its own defaults.
 default-members = ["crates/grippo", "crates/grippo-macros", "crates/grippo-testkit"]

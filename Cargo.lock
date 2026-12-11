@@ -910,14 +910,23 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "grippo",
+ "grippo-bench-harness",
  "grippo-testkit",
- "gungraun",
  "jiff",
  "prost",
  "prost-reflect",
  "regex",
  "rmpv",
  "serde_json",
+]
+
+[[package]]
+name = "grippo-bench-harness"
+version = "0.1.0"
+dependencies = [
+ "gungraun",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]

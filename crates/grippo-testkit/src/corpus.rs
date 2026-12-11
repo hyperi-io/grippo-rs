@@ -18,7 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Licences a committed source may carry. The last is a source whose page
@@ -192,8 +193,26 @@ impl Record<'_> {
     }
 }
 
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// Read the committed tier from `dir`, for a saved bench executable run away from its checkout.
+///
+/// # Panics
+///
+/// When the root is already another directory, set earlier or fixed by a read of the corpus, because
+/// the manifest is read once and its files must come from the root it was read under.
+pub fn set_root(dir: &Path) {
+    let fixed = ROOT.get_or_init(|| dir.to_path_buf());
+    assert!(
+        fixed == dir,
+        "the corpus root is {fixed:?} and can't move to {dir:?}"
+    );
+}
+
+/// The committed tier's directory: [`set_root`]'s, else the checkout's `tests/corpus`, fixed at the first read.
 pub fn root() -> PathBuf {
-    crate::repo().join("tests/corpus")
+    ROOT.get_or_init(|| crate::repo().join("tests/corpus"))
+        .clone()
 }
 
 /// The local tier's cache: `GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`.
@@ -315,10 +334,26 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Whether the file is here: committed always, local when the cache holds it.
-fn present(source: &Source, file: &File) -> bool {
-    source.mode == Mode::Committed
-        || cache().is_some_and(|dir| dir.join(&source.id).join(file.stored()).is_file())
+static STRICT: AtomicBool = AtomicBool::new(false);
+
+/// Make [`files`] panic on a local file the cache lacks, in place of skipping it with a warning.
+///
+/// A bench asked for the local tier calls this, so a partial cache can't give rows over fewer records.
+pub fn require_local() {
+    STRICT.store(true, Ordering::Relaxed);
+}
+
+/// Each of `tagged` that is a local file the `tier` directory lacks, as `source/path`.
+fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
+    let here = |source: &Source, file: &File| {
+        source.mode == Mode::Committed
+            || tier.is_some_and(|dir| dir.join(&source.id).join(file.stored()).is_file())
+    };
+    tagged
+        .iter()
+        .filter(|(source, file)| !here(source, file))
+        .map(|(source, file)| format!("{}/{}", source.id, file.stored()))
+        .collect()
 }
 
 /// Every file tagged `tag` that is here.
@@ -332,9 +367,23 @@ pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File,
         .flat_map(|s| s.files.iter().map(move |f| (s, f)))
         .filter(|(_, f)| f.tags.iter().any(|t| t == tag))
         .collect();
-    let missing = tagged.iter().filter(|(s, f)| !present(s, f)).count();
-    if missing > 0 {
-        println!("corpus {tag}: {missing} local files skipped, run scripts/corpus_fetch.py");
+    let missing = lacking(&tagged, cache().as_deref());
+    if !missing.is_empty() {
+        let shown = missing
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(
+            !STRICT.load(Ordering::Relaxed),
+            "corpus {tag}: the local tier lacks {} files, {shown}",
+            missing.len()
+        );
+        println!(
+            "corpus {tag}: {} local files skipped, run scripts/corpus_fetch.py",
+            missing.len()
+        );
     }
     tagged
         .into_iter()
@@ -722,6 +771,51 @@ static FLOORS: LazyLock<BTreeMap<String, usize>> = LazyLock::new(|| {
 /// Each line trimmed, so an excerpt matches NOTICE however it is indented.
 fn trimmed(text: &str) -> String {
     text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn a_local_tier_that_lacks_a_file_names_it() {
+    let committed = MANIFEST
+        .iter()
+        .find(|s| s.mode == Mode::Committed)
+        .expect("a committed source");
+    let real = &committed.files[0];
+    let local = Source {
+        id: committed.id.clone(),
+        licence: String::new(),
+        licence_file: None,
+        notice: None,
+        mode: Mode::Local,
+        files: Vec::new(),
+    };
+    let gone = File {
+        path: "no/such/file".to_owned(),
+        tags: Vec::new(),
+        unit: real.unit,
+        keep: "whole".to_owned(),
+        gzip: false,
+        format: None,
+        headers: 0,
+    };
+    let tier = root();
+    assert_eq!(
+        lacking(&[(&local, real)], Some(&tier)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        lacking(&[(&local, real), (&local, &gone)], Some(&tier)),
+        [format!("{}/no/such/file", committed.id)]
+    );
+    assert_eq!(lacking(&[(&local, real)], None).len(), 1);
+}
+
+#[test]
+fn the_root_is_fixed_by_its_first_use() {
+    let fixed = root();
+    set_root(&fixed);
+    let moved = fixed.join("elsewhere");
+    assert!(catch_unwind(|| set_root(&moved)).is_err());
+    assert_eq!(root(), fixed);
 }
 
 #[test]
