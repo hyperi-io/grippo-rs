@@ -15,11 +15,15 @@
 use std::collections::BTreeSet;
 
 use jiff::Timestamp;
+use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
+use proptest::prelude::*;
 
 use super::answers::{kind, samples};
 use super::kernel::probe::{self, Id};
-use super::kernel::{Digits, Kernel, Tail, imf_zone_fits};
+use super::kernel::{
+    Digits, Kernel, Tail, Wall, Zone, epoch_day, imf_zone_fits, instant, iso_head,
+};
 use super::{
     IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, parse,
 };
@@ -476,6 +480,96 @@ fn a_kernel_answers_as_the_general_reader_does() {
     println!("{checked} readings compared, {shifted} ISO texts Range where they were Shape");
     assert!(differ.is_empty(), "{}", differ.join("\n"));
     assert!(shifted > 0, "the listed ISO difference is never exercised");
+}
+
+/// An ISO head read a field at a time: four or two ASCII digits between the literals.
+fn head_by_bytes(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64)> {
+    let b: &[u8; 16] = h.first_chunk()?;
+    let joined = b[10] == b'T' || (loose && matches!(b[10], b't' | b' '));
+    if b[4] != b'-' || b[7] != b'-' || b[13] != b':' || !joined {
+        return None;
+    }
+    let field = |s: &[u8]| {
+        s.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| s.iter().fold(0_i64, |v, &d| v * 10 + i64::from(d - b'0')))
+    };
+    Some((
+        field(&b[0..4])?,
+        field(&b[5..7])?,
+        field(&b[8..10])?,
+        field(&b[11..13])?,
+        field(&b[14..16])?,
+    ))
+}
+
+/// The head read as two words is the head read a field at a time, with each byte in turn at every
+/// value and each pair of bytes at the values that sit next to a digit or a literal.
+#[test]
+fn an_iso_head_read_as_words_is_the_head_read_as_bytes() {
+    let bases: [&[u8]; 5] = [
+        b"2026-12-09T12:34",
+        b"0000-00-00t00:00",
+        b"9999-99-99 99:99",
+        b"1999-01-31T23:59:59Z",
+        b"2026-12-09T12:3",
+    ];
+    let near: [u8; 14] = [
+        0x00, b' ', b'-', b'/', b'0', b'5', b'9', b':', b';', b'T', b't', b'~', 0x80, 0xff,
+    ];
+    let mut checked = 0_usize;
+    for base in bases {
+        for loose in [false, true] {
+            let same = |text: &[u8]| {
+                assert_eq!(
+                    iso_head(text, loose),
+                    head_by_bytes(text, loose),
+                    "{:?} loose {loose}",
+                    String::from_utf8_lossy(text)
+                );
+            };
+            same(base);
+            for at in 0..base.len().min(16) {
+                for b in 0..=u8::MAX {
+                    same(&with(base, at, b));
+                    checked += 1;
+                }
+                for other in at + 1..base.len().min(16) {
+                    for (x, y) in near.iter().flat_map(|&x| near.iter().map(move |&y| (x, y))) {
+                        same(&with(&with(base, at, x), other, y));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100_000, "{checked}");
+}
+
+/// Each byte of a `yyyy-MM-dd HH:mm:ss` text at every value, for the three date marks the kernel
+/// reads, is read as the general reader reads it.
+#[test]
+fn a_fixed_clock_stamp_is_read_as_the_general_reader_reads_each_byte() {
+    let defaults = defaults();
+    for (pattern, sample) in [
+        ("yyyy-MM-dd HH:mm:ss", "2026-12-09 12:34:56"),
+        ("yyyy/MM/dd HH:mm:ss", "2026/12/09 12:34:56"),
+        ("yyyy.MM.dd'T'HH:mm:ss", "2026.12.09T12:34:56"),
+    ] {
+        let format = java(pattern);
+        for (at, d) in (0..sample.len()).flat_map(|at| defaults.iter().map(move |d| (at, d))) {
+            for b in 0..=u8::MAX {
+                let text = with(sample.as_bytes(), at, b);
+                let general = probe::without_kernels(|| parse(&format, &text, d));
+                let kernel = parse(&format, &text, d);
+                assert!(
+                    agree(&format, &general, &kernel),
+                    "{pattern} on {:?}: general {general:?}, kernel {kernel:?}",
+                    String::from_utf8_lossy(&text)
+                );
+            }
+        }
+    }
 }
 
 /// A clock of `hour`, `minute` and `second` in each layout the field scanners check, over a
@@ -1004,5 +1098,94 @@ fn every_covered_corpus_stamp_takes_its_kernels_hit() {
             case.label, case.id
         );
         assert!(read >= 3, "{} read {read} stamps", case.label);
+    }
+}
+
+/// The days a date is from 1970-01-01 as jiff counts them, or none for a date jiff refuses.
+fn days_by_jiff(year: i64, month: i64, day: i64) -> Option<i64> {
+    let date = jiff_core::civil::Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+    )
+    .ok()?;
+    Some(i64::from(date.to_unix_epoch_day().day()))
+}
+
+/// The instant of `w` at `off` as jiff places it, or none where jiff refuses a field or the instant.
+fn instant_by_jiff(w: Wall, off: Offset) -> Option<Timestamp> {
+    let second = if w.second == 60 { 59 } else { w.second };
+    let dt = DateTime::new(
+        i16::try_from(w.year).ok()?,
+        i8::try_from(w.month).ok()?,
+        i8::try_from(w.day).ok()?,
+        i8::try_from(w.hour).ok()?,
+        i8::try_from(w.minute).ok()?,
+        i8::try_from(second).ok()?,
+        w.nanos,
+    )
+    .ok()?;
+    off.to_timestamp(dt).ok()
+}
+
+/// Every year jiff holds and one either side, every month from 0 to 13 and the days either side
+/// of each month's length: the epoch day is jiff's, and the dates jiff refuses are refused.
+#[test]
+fn the_epoch_day_is_jiffs_for_every_month_of_every_year() {
+    let mut dates = 0_usize;
+    for year in -10_000..=10_000 {
+        for month in 0..=13 {
+            for day in [0, 1, 27, 28, 29, 30, 31, 32] {
+                assert_eq!(
+                    epoch_day(year, month, day),
+                    days_by_jiff(year, month, day),
+                    "{year:04}-{month:02}-{day:02}"
+                );
+                dates += 1;
+            }
+        }
+    }
+    assert!(dates > 2_000_000, "{dates}");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+    /// Fields over jiff's whole year range and past each field's range, at any offset an ISO text
+    /// can name, are placed at the instant jiff gives or refused where jiff refuses.
+    #[test]
+    fn an_instant_is_the_one_jiff_places(
+        year in -40_000_i64..=40_000,
+        month in -1_i64..=14,
+        day in -1_i64..=33,
+        hour in -1_i64..=25,
+        minute in -1_i64..=61,
+        second in -1_i64..=61,
+        nanos in 0_i32..=999_999_999,
+        off_seconds in -86_340_i32..=86_340,
+    ) {
+        let w = Wall { year, month, day, hour, minute, second, nanos };
+        let off = Offset::from_seconds(off_seconds).unwrap();
+        let got = instant(w, Zone::Text(off));
+        prop_assert_eq!(got.map(|s| s.timestamp), instant_by_jiff(w, off));
+        prop_assert!(got.is_none_or(|s| s.offset == Some(off)));
+    }
+
+    /// The same over the years where jiff's range ends, whose instants sit at the edge of
+    /// `Timestamp` once an offset moves them.
+    #[test]
+    fn an_instant_at_the_end_of_jiffs_range_is_the_one_jiff_places(
+        year in prop_oneof![Just(-9_999_i64), Just(-9_998), Just(9_998), Just(9_999)],
+        month in prop_oneof![Just(1_i64), Just(2), Just(11), Just(12)],
+        day in 1_i64..=31,
+        hour in 0_i64..=23,
+        off_seconds in -86_340_i32..=86_340,
+    ) {
+        let w = Wall { year, month, day, hour, minute: 59, second: 59, nanos: 999_999_999 };
+        let off = Offset::from_seconds(off_seconds).unwrap();
+        prop_assert_eq!(
+            instant(w, Zone::Text(off)).map(|s| s.timestamp),
+            instant_by_jiff(w, off)
+        );
     }
 }
