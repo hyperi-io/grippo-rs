@@ -167,6 +167,20 @@ pub enum Op {
         /// The fewest passes first.
         lazy: bool,
     },
+    /// A group repeated as often as it matches, up to `max`. What follows
+    /// can't start where a pass starts and each pass has one end, so the most
+    /// passes is the only count the regex keeps.
+    Repeat {
+        /// The ops of one pass, each with one end.
+        body: Vec<Self>,
+        /// Fewest passes.
+        min: usize,
+        /// Most passes.
+        max: Option<usize>,
+    },
+    /// Branches no two of which start with one character, each with one
+    /// end: the one that matches is the only one that could.
+    Switch(Vec<Vec<Self>>),
     /// Where this capture starts, for a group of several ops.
     Open(usize),
     /// Where this capture ends.

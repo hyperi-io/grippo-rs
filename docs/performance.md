@@ -38,6 +38,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Jump to the next delimiter with `memchr2` | Finds the next `=` or backslash in a CEF extension with `memchr2`, walks back over the key alone, and flags escapes and path bytes as it goes so plain keys and values skip their second pass. | `formats/format/cef.rs` | CEF parser 8,890 to 6,244 instructions a line (-29.8%), now 25.0% under a hand split's 8,322. `auto` -18.3%, named chain -16.7% | A byte-at-a-time scan that walks back from every `=` |
 | A fast parser for the subset it can prove equal | Uses the Pratt parser where it gives ANTLR's tree, ANTLR everywhere else, with a 32-level depth guard. | PR 106, `expr/expr/fallback.rs` | CEL parse -79.3% in instructions by default, -83.0% with `expr-cel-pratt` | A slow general reader with a fast subset that can be proved equal |
 | Native steps for a grok list with unanchored patterns | Runs lowered patterns on native steps when the list was held on the regex for speed alone. | PR 64, `grok/grok/parser.rs` | OpenSSH sample: 4,685 to 1,765 instructions a line. Misses: 712 to 555 | A lowered plan held back by a gate that cost speed and nothing else |
+| A held repeat | Runs a repeated group straight through, most passes first and none given back, when nothing after it can start where a pass starts. A choice inside it is picked by its first byte. | `grok/grok/plan.rs` and `grippo-macros/src/codegen.rs` | `^%{SYSLOG5424LINE}$`: 8,569 to 3,723 instructions a line with no structured data (-56.6%), 21,788 to 4,410 with it (-79.8%), against 18,139 and 20,797 for the regex crate | A repeated group of choices, or a repeat inside a repeat, left to the step interpreter |
 | Skip the DFA pass on a settled anchored miss | Takes the miss from the first-try steps and skips the lazy DFA pass. | PR 70, `grok/grok/plan.rs` | Anchored misses: 166 to 332 instructions against 335 to 481 for the regex crate's `captures_read` | Two engines rejecting the same input |
 | Lex once | Shares one token list across the lowering, nesting, rewrite and reads passes. A macro error is told apart from the first error, with no second parse. | PR 71 and PR 74, `expr/expr/lex.rs` and `fallback.rs` | -4.4% with the fallback and -9.6% without it (PR 71). A further -4.2% on the fallback compile (PR 74), all in instructions | The same text read more than once per compile |
 | A sorted index with binary search in place of a hash map | Finds or adds a path by binary search and builds no map for an empty plan. | PR 80 and PR 77 | A set of 1,000 rules over 55 paths: -3.04% in instructions (PR 80). An empty read plan builds with no allocation (PR 77: -0.75% on the fallback compile) | Small key sets hashed with SipHash, or built when empty |
@@ -423,12 +424,13 @@ Filling 8 capture slots where a pattern needs no more, not all 32, then took ano
 
 A miss cost more at first, 29-36 ns against 17-21, and a profile put 38% of it in settling a timestamp's end on a line with no timestamp. The field's scanner runs first, and a miss takes 17-21 ns, level with the steps.
 
-What the compiler takes grew in four steps:
+What the compiler takes grew in five steps:
 
 - A run that can give characters back, which the regex backtracks into, compiles to a loop over its ends from the longest down.
 - A choice or an optional group calls the rest of its sequence after each branch, so a branch with a rest that misses gives way to the next, as in the regex. That brought the access logs in.
 - A named group around a literal, as the nagios lines write, compiles, and so do a repeated group of plain steps and a lazy run with no literal after it, tried from its shortest end: 190 of the 200 formats.
 - Raising the field limit from 32 to 64, with a 32-slot size kept for the patterns that fit, brought in the two HAProxy HTTP formats for 192.
+- A repeated group whose passes start with a byte nothing after it can start with runs its passes straight through, most first and none given back, with a branch picked by its first byte. That brought in RFC 5424's structured data, so `SYSLOG5424BASE` and `SYSLOG5424LINE` compile.
 
 `^%{COMBINEDAPACHELOG}$` at 256 bytes went from 613-733 ns on the steps to 453-463 ns compiled, in two back-to-back pairs. Calling the rest as a function costs SYSLOGLINE about 9% of its compiled hit, against the steps in the same run. Writing each branch inline as a block, to save a call, made it about 10% slower again, and the access log no faster, so branches stay functions.
 
