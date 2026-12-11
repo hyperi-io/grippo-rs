@@ -79,13 +79,24 @@ pub(super) fn fold_into(text: &[u8], ascii: bool, out: &mut Vec<u8>) {
     }
 }
 
-/// [`fold_into`] for text that isn't ASCII, onto `out`.
+/// [`fold_into`] for text that isn't ASCII, onto `out`: each ASCII run
+/// lowercased a byte at a time, as `char::to_lowercase` lowercases ASCII, and
+/// only the characters past it decoded.
 #[inline(never)]
 fn fold_wide(text: &[u8], out: &mut Vec<u8>) {
     let mut utf8 = [0; 4];
     for chunk in text.utf8_chunks() {
-        for c in chunk.valid().chars().flat_map(char::to_lowercase) {
-            out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+        let mut rest = chunk.valid();
+        while !rest.is_empty() {
+            let ascii = rest.bytes().take_while(u8::is_ascii).count();
+            out.extend(rest.as_bytes()[..ascii].iter().map(u8::to_ascii_lowercase));
+            rest = &rest[ascii..];
+            if let Some(c) = rest.chars().next() {
+                for lower in c.to_lowercase() {
+                    out.extend_from_slice(lower.encode_utf8(&mut utf8).as_bytes());
+                }
+                rest = &rest[c.len_utf8()..];
+            }
         }
         out.extend_from_slice(chunk.invalid());
     }
@@ -786,5 +797,42 @@ impl Rule {
                 false,
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::fold_into;
+
+    /// `text` folded a character at a time through `char::to_lowercase`.
+    fn by_char(text: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut utf8 = [0; 4];
+        for chunk in text.utf8_chunks() {
+            for c in chunk.valid().chars().flat_map(char::to_lowercase) {
+                out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            }
+            out.extend_from_slice(chunk.invalid());
+        }
+        out
+    }
+
+    #[test]
+    fn every_code_point_folds_as_to_lowercase_does() {
+        let mut out = Vec::new();
+        for c in (0..=0x0010_FFFF_u32).filter_map(char::from_u32) {
+            let text = format!("Ab{c}Cd\u{e9}");
+            fold_into(text.as_bytes(), false, &mut out);
+            assert_eq!(out, by_char(text.as_bytes()), "U+{:04X}", u32::from(c));
+        }
+        for text in [
+            &b"Pass\xffWORD\xc3"[..],
+            "\u{212a}EY \u{17f}ecret \u{130}D \u{201c}Token\u{201d}".as_bytes(),
+        ] {
+            fold_into(text, false, &mut out);
+            assert_eq!(out, by_char(text), "{text:?}");
+        }
+        fold_into("\u{212a}ey".as_bytes(), false, &mut out);
+        assert_eq!(out, b"key");
     }
 }
