@@ -55,7 +55,7 @@ mod xml;
 #[doc(hidden)]
 pub use crate::sub::record::json::Wanted;
 #[cfg(feature = "parse")]
-pub use fields::FieldsAt;
+pub use fields::{FieldsAt, FieldsJsonError};
 #[cfg(feature = "parse")]
 #[doc(hidden)]
 pub use fields::{Spot, names_after, spot, write_strings};

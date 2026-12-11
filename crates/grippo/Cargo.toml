@@ -320,6 +320,10 @@ name = "instr_find_agree"
 required-features = ["format-ndjson", "record"]
 
 [[example]]
+name = "instr_fields_json"
+required-features = ["format-ndjson", "record"]
+
+[[example]]
 name = "instr_xml_reads"
 required-features = ["xml", "record"]
 
