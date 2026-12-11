@@ -17,6 +17,9 @@ This guide covers this repository, which is licensed Apache-2.0 or MIT as its LI
 5. The type sets the release. `fix:` ships a patch and `feat:` a minor, and most changes are `fix:`. Leave versions, tags and the changelog alone, because CI writes them.
 6. Don't add a dependency unless the issue asked for one.
 7. Run the repository's own checks before you push. Repositories with a `.hyperi-ci.yaml` use `hyperi-ci check`. Read the workflow files too, as some repos add their own steps.
+8. A parser or pattern comes with lines it matches and lines it must reject.
+9. Update the page in `docs/` that describes what you changed.
+10. Say in the pull request what changed and how you tested it.
 
 In repositories that use hyperi-ci, pull requests from forks skip CI and every check reads as passed. A maintainer runs the full checks before merging.
 
@@ -83,14 +86,6 @@ To check each commit message as you write it:
 ```bash
 git config core.hooksPath .githooks
 ```
-
-## Pull requests
-
-1. Fork, and branch from `main`.
-2. Make the change, with its tests. A parser or pattern comes with lines it matches and lines it must reject.
-3. Update the page in `docs/` that describes what you changed.
-4. Run `hyperi-ci check`.
-5. Open the pull request and say what changed and how you tested it.
 
 ## Context
 
