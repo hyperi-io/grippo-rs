@@ -515,6 +515,35 @@ mod scrubbed {
         ] {
             assert_eq!(scrub_line(&scrubber, kept), kept);
         }
+        // A credential flag that is a whole string of a JSON list names the next
+        // string on the text path too; no credential flag leaves a list as it was.
+        for (text, gone) in [
+            (
+                r#"{"argv":["mysql","--password","hunter2Zx9q"]}"#,
+                "hunter2Zx9q",
+            ),
+            (
+                r#"{"argv":["tool", "--dbpass" , "Tr0ub4dor3"]}"#,
+                "Tr0ub4dor3",
+            ),
+            ("[\"--password\",\r\n  \"hunter2Zx9q\"\r\n]", "hunter2Zx9q"),
+        ] {
+            let out = scrubber.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+            assert!(
+                !out.contains(gone) && out.contains("--"),
+                "{text:?} -> {out:?}"
+            );
+        }
+        for kept in [
+            r#"{"argv":["ls","--color","auto"]}"#,
+            r#"{"argv":["mysql","--password","--verbose"]}"#,
+            r#"["a","b","c"]"#,
+            r#"{"status":"--password","message":"ok"}"#,
+        ] {
+            let out = scrubber.scrub_text_with(kept.as_bytes(), &mut scratch, &mut report);
+            assert_eq!(out, None, "{kept}");
+        }
         // sshpass names no argument, so its `-p` switch survives in a list.
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let json = r#"{"argv":["sshpass","-p","x","ssh","host"]}"#;
