@@ -340,7 +340,7 @@ The compiler doesn't check the module rules below, so a review does.
 The code holds four more:
 
 - Every public error type implements `Classify`, in the module that defines it.
-- Only `kernel` has `unsafe`, in four files: `kernel.rs`, `kernel/base64.rs`, `kernel/hex.rs` and `kernel/pool.rs`. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
+- Only `kernel` has `unsafe`, in six files: `kernel.rs`, `kernel/base64.rs`, `kernel/hex.rs`, `kernel/lower.rs`, `kernel/pool.rs` and `kernel/quoted.rs`. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
 - The code the macros write names `::grippo::__private` alone. The crate root defines `__private`, and re-exports into it from the grok module's own `__private`, `strmatch` and `field`.
 - The crate root re-exports items by name, never `*`.
 
