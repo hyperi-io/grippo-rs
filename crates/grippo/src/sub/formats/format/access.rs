@@ -166,7 +166,7 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
 pub fn nginx(format: &str) -> Result<Dissect, DissectError> {
     Dissect::new(&DissectConfig {
         pattern: nginx_pattern(format),
-        append_separator: " ".to_owned(),
+        ..DissectConfig::default()
     })
 }
 
@@ -179,7 +179,7 @@ pub fn nginx(format: &str) -> Result<Dissect, DissectError> {
 pub fn apache(format: &str) -> Result<Dissect, AccessError> {
     Ok(Dissect::new(&DissectConfig {
         pattern: apache_pattern(format)?,
-        append_separator: " ".to_owned(),
+        ..DissectConfig::default()
     })?)
 }
 
