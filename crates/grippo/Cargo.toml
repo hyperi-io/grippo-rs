@@ -406,6 +406,10 @@ name = "instr_one"
 required-features = ["expr"]
 
 [[example]]
+name = "instr_int"
+required-features = ["expr"]
+
+[[example]]
 name = "instr_cel_parse"
 required-features = ["expr-cel"]
 
