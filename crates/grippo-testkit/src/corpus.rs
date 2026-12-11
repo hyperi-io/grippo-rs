@@ -309,14 +309,17 @@ pub static MANIFEST: LazyLock<Vec<Source>> = LazyLock::new(|| {
 });
 
 /// The file's bytes, or `None` for a local source the cache doesn't hold.
+///
+/// After [`require_local`] a local file the cache lacks panics naming it.
 pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
+    let strict = STRICT.load(Ordering::Relaxed);
     let dir = match source.mode {
         Mode::Committed => root(),
-        Mode::Local => cache()?,
+        Mode::Local => cache().or_else(|| unread(strict, source, file))?,
     };
     let path = dir.join(&source.id).join(file.stored());
     if source.mode == Mode::Local && !path.is_file() {
-        return None;
+        return unread(strict, source, file);
     }
     let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     if !file.gzip {
@@ -335,6 +338,17 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
 }
 
 static STRICT: AtomicBool = AtomicBool::new(false);
+
+/// A local file the tier lacks when it is loaded: skipped, or a panic naming it when `strict`.
+fn unread<T>(strict: bool, source: &Source, file: &File) -> Option<T> {
+    assert!(
+        !strict,
+        "the local tier lacks {}/{}",
+        source.id,
+        file.stored()
+    );
+    None
+}
 
 /// Make [`files`] panic on a local file the cache lacks, in place of skipping it with a warning.
 ///
@@ -807,6 +821,17 @@ fn a_local_tier_that_lacks_a_file_names_it() {
         [format!("{}/no/such/file", committed.id)]
     );
     assert_eq!(lacking(&[(&local, real)], None).len(), 1);
+    assert_eq!(load(&local, &gone), None);
+    assert_eq!(unread::<()>(false, &local, &gone), None);
+    let stopped = catch_unwind(|| unread::<()>(true, &local, &gone));
+    let message = stopped
+        .expect_err("a strict load stops")
+        .downcast::<String>()
+        .expect("a formatted message");
+    assert!(
+        message.ends_with(&format!("lacks {}/no/such/file", committed.id)),
+        "{message}"
+    );
 }
 
 #[test]
