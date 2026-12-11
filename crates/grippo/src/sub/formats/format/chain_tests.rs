@@ -986,11 +986,13 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
 }
 
 /// Writes its input `writes` times as a value and then fails, as a parser does
-/// that finds its fault late. `takes_back` rolls its own writes back first.
+/// that finds its fault late. `takes_back` rolls its own writes back first,
+/// and `outside` fails by naming a body past the end of its input.
 struct Late {
     name: &'static str,
     writes: usize,
     takes_back: bool,
+    outside: bool,
     signature: Signature,
 }
 
@@ -1016,6 +1018,10 @@ impl Parser for Late {
         if self.takes_back {
             out.rollback(mark);
         }
+        if self.outside {
+            let span = input.len()..input.len() + 1;
+            return Ok(Parsed::Body { span, hint: None });
+        }
         Err(ParseError::Malformed {
             offset: input.len(),
             reason: "a fault after the values",
@@ -1033,19 +1039,22 @@ impl Parser for Late {
 #[test]
 fn a_parser_that_fails_late_gives_what_it_wrote_back_to_the_budget() {
     let mut registry = registry();
-    for (name, writes, takes_back) in [
-        ("late1", 8192, false),
-        ("late2", 8192, false),
-        ("back1", 8192, true),
-        ("back2", 8192, true),
-        ("deep1", 60, false),
-        ("deep2", 60, false),
+    for (name, writes, takes_back, outside) in [
+        ("late1", 8192, false, false),
+        ("late2", 8192, false, false),
+        ("back1", 8192, true, false),
+        ("back2", 8192, true, false),
+        ("span1", 8192, false, true),
+        ("span2", 8192, false, true),
+        ("deep1", 60, false, false),
+        ("deep2", 60, false, false),
     ] {
         let signature = Signature::builder().build().unwrap();
         let late = Late {
             name,
             writes,
             takes_back,
+            outside,
             signature,
         };
         registry.register(Arc::new(late)).unwrap();
@@ -1056,7 +1065,8 @@ fn a_parser_that_fails_late_gives_what_it_wrote_back_to_the_budget() {
     #[allow(unused_mut, reason = "the decoded row needs `decode-base64`")]
     let mut cases = vec![
         ("(late1, late2) > each:kv", 2, bytes.clone(), 0),
-        ("(back1, back2) > each:kv", 2, bytes, 0),
+        ("(back1, back2) > each:kv", 2, bytes.clone(), 0),
+        ("(span1, span2) > each:kv", 2, bytes, 0),
         ("(ndjson, ndjson, ndjson, ndjson) > each:kv", 2, cut, 0),
     ];
     #[cfg(feature = "decode-base64")]
