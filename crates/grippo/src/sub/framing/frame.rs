@@ -15,6 +15,8 @@
 mod container;
 #[cfg(feature = "framing")]
 mod json;
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+mod msgpack;
 #[cfg(feature = "format-otlp")]
 mod otlp_protobuf;
 #[cfg(feature = "format-otlp")]
@@ -39,6 +41,8 @@ pub use container::{ContainerConfig, ContainerFormat};
 pub use json::{JsonPointer, JsonPointerConfig, PointerError};
 #[cfg(feature = "framing")]
 pub use json::{RS, Scan, Step as JsonStep, space};
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+pub(crate) use msgpack::{Pack, PackStep};
 #[cfg(feature = "framing")]
 pub use stream::{CarriageReturns, StreamConfig, StreamEncoding, StreamSplit};
 
@@ -181,7 +185,8 @@ pub enum FramingConfig {
     MultiLine(MultiLineConfig),
     /// Each input is the next bytes of a stream, cut wherever a read ended.
     /// Records split at LF, at an RFC 6587 octet count, at NUL or at the end
-    /// of a JSON value, and one cut across inputs waits for the rest.
+    /// of a JSON or `MessagePack` value, and one cut across inputs waits for
+    /// the rest.
     #[cfg(feature = "framing")]
     Stream(StreamConfig),
     /// Each input holds whole lines of a container log. The pieces of a line
@@ -285,6 +290,11 @@ pub enum FramingConfigError {
     #[cfg(feature = "framing")]
     #[error("octet_counted can't split a stream whose encoding isn't utf8")]
     OctetCountedEncoding,
+    /// A `MessagePack` stream whose encoding isn't UTF-8. The stream is
+    /// decoded to UTF-8 before it is read, which would change its bytes.
+    #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+    #[error("msgpack can't split a stream whose encoding isn't utf8")]
+    MsgpackEncoding,
 }
 
 /// A [`FramingConfig`] built once and shared: it splits or joins each
@@ -342,9 +352,10 @@ impl FramingPlan {
     /// # Errors
     ///
     /// [`FramingConfigError::Start`] for a `start` regex that doesn't build,
-    /// [`FramingConfigError::ZeroLimit`] for a bound set to 0, and
+    /// [`FramingConfigError::ZeroLimit`] for a bound set to 0,
     /// [`FramingConfigError::OctetCountedEncoding`] for octet counting over a
-    /// stream that isn't UTF-8.
+    /// stream that isn't UTF-8, and [`FramingConfigError::MsgpackEncoding`]
+    /// for a `MessagePack` one.
     pub fn new(config: FramingConfig) -> Result<Self, FramingConfigError> {
         if let Some((key, _)) = config.limits().into_iter().find(|&(_, value)| value == 0) {
             return Err(FramingConfigError::ZeroLimit { key });
@@ -355,6 +366,13 @@ impl FramingPlan {
             && c.encoding != StreamEncoding::Utf8
         {
             return Err(FramingConfigError::OctetCountedEncoding);
+        }
+        #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+        if let FramingConfig::Stream(c) = &config
+            && c.split == StreamSplit::Msgpack
+            && c.encoding != StreamEncoding::Utf8
+        {
+            return Err(FramingConfigError::MsgpackEncoding);
         }
         let start = match &config {
             FramingConfig::MultiLine(MultiLineConfig {
@@ -434,8 +452,9 @@ impl FramingPlan {
     /// an OTLP export of more than [`Self::max_groups`] resources and scopes.
     /// A stream framing skips the bad record
     /// and frames the rest of the input, so `out` still gets the records
-    /// after it, and the error is the input's first. A whole-document
-    /// framing that fails leaves `out` as it was.
+    /// after it, and the error is the input's first. A `MessagePack` stream
+    /// has no byte to start again at, so it drops the rest of the stream. A
+    /// whole-document framing that fails leaves `out` as it was.
     pub fn frame<'a>(
         &self,
         input: &'a [u8],
@@ -1758,6 +1777,34 @@ mod tests {
             });
             assert!(FramingPlan::new(config).is_ok(), "{split:?} {encoding:?}");
         }
+    }
+
+    #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+    #[test]
+    fn msgpack_over_a_decoded_stream_is_refused() {
+        for encoding in [
+            StreamEncoding::Utf16Le,
+            StreamEncoding::Utf16Be,
+            StreamEncoding::Bom,
+        ] {
+            let config = FramingConfig::Stream(StreamConfig {
+                split: StreamSplit::Msgpack,
+                encoding,
+                ..StreamConfig::default()
+            });
+            assert!(
+                matches!(
+                    FramingPlan::new(config),
+                    Err(FramingConfigError::MsgpackEncoding)
+                ),
+                "{encoding:?}"
+            );
+        }
+        let config = FramingConfig::Stream(StreamConfig {
+            split: StreamSplit::Msgpack,
+            ..StreamConfig::default()
+        });
+        assert!(FramingPlan::new(config).is_ok());
     }
 
     /// A lone object keeps its place whatever white space is before it, and a

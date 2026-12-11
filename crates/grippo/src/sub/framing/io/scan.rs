@@ -20,6 +20,8 @@ use super::{StreamFrame, frame_of};
 use crate::sub::framing::frame::{
     CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit, space,
 };
+#[cfg(feature = "format-msgpack")]
+use crate::sub::framing::frame::{Pack, PackStep};
 
 /// What [`Scanner::next`] found at the front of the buffer.
 ///
@@ -59,7 +61,7 @@ pub enum ScanStep {
         /// frame's after its header, or `None` with `keep_head` at 0.
         head: Option<Box<[u8]>>,
     },
-    /// Bytes a JSON split couldn't read.
+    /// Bytes a JSON or `MessagePack` split couldn't read.
     Malformed {
         /// Bytes to drop.
         consume: usize,
@@ -74,12 +76,12 @@ pub enum ScanStep {
         /// Bytes to drop.
         consume: usize,
     },
-    /// The end of input came inside a counted frame, a JSON value, a sequence
-    /// text or a JSON array before its `]`. The last step of a stream: drop
-    /// the buffer. No bytes an earlier step reported as oversize or
-    /// malformed are counted again. An open array always gets one, after its
-    /// last element's own step. A stream with no `[`, empty or white space
-    /// only, opened no array and gets none.
+    /// The end of input came inside a counted frame, a JSON or `MessagePack`
+    /// value, a sequence text or a JSON array before its `]`. The last step
+    /// of a stream: drop the buffer. No bytes an earlier step reported as
+    /// oversize or malformed are counted again. An open array always gets
+    /// one, after its last element's own step. A stream with no `[`, empty or
+    /// white space only, opened no array and gets none.
     Cut {
         /// The bytes seen of it. An open array's Cut len is the bytes of the
         /// unfinished element that no earlier event reported. The array's own
@@ -174,6 +176,11 @@ pub struct Scanner {
     /// The JSON value at the front of the buffer, when it has no end yet.
     value: Option<Value>,
     array: ArrayAt,
+    /// The `MessagePack` value at the front of the buffer, when it has no end
+    /// yet, and whether the stream met bytes it can't frame, so the rest is
+    /// dropped unread.
+    #[cfg(feature = "format-msgpack")]
+    pack: Pack,
     /// Whether the last bytes read were a run of junk already reported.
     junk: bool,
 }
@@ -188,6 +195,9 @@ enum Skip {
     Count(u64),
     /// To the end of this JSON value.
     Value(Value),
+    /// To the end of the `MessagePack` value the scanner's `pack` has read to.
+    #[cfg(feature = "format-msgpack")]
+    Pack,
 }
 
 /// An oversize frame being skipped.
@@ -271,7 +281,7 @@ impl Scanner {
             split: config.split,
             line: if config.strip_bom { None } else { line_split },
             line_split,
-            bom: config.strip_bom,
+            bom: config.strip_bom && !config.split.binary(),
             max: config.max_bytes,
             keep: config.keep_head.min(config.max_bytes),
             strip,
@@ -283,6 +293,8 @@ impl Scanner {
             over: None,
             value: None,
             array: ArrayAt::Open,
+            #[cfg(feature = "format-msgpack")]
+            pack: Pack::default(),
             junk: false,
         }
     }
@@ -464,6 +476,8 @@ impl Scanner {
         self.over = None;
         self.value = None;
         self.array = ArrayAt::Open;
+        #[cfg(feature = "format-msgpack")]
+        self.pack.reset();
         self.junk = false;
     }
 
@@ -483,7 +497,7 @@ impl Scanner {
             if let Some(step) = self.pass(buf) {
                 return step;
             }
-            // Still skipping here means `buf` is empty.
+            // Still skipping here means `buf` is empty, or holds a `MessagePack` marker cut short.
             if !matches!(self.skip, Skip::Off) {
                 if !eof {
                     return ScanStep::Need;
@@ -492,8 +506,8 @@ impl Scanner {
                 self.skip = Skip::Off;
                 if let Some(over) = self.over.take() {
                     return ScanStep::Oversize {
-                        consume: 0,
-                        len: over.len,
+                        consume: buf.len(),
+                        len: over.len + wide(buf.len()),
                         cut,
                         head: over.head,
                     };
@@ -507,6 +521,8 @@ impl Scanner {
             StreamSplit::JsonConcat => self.json(false, buf, eof),
             StreamSplit::JsonSeq => self.json(true, buf, eof),
             StreamSplit::JsonArray => self.array(buf, eof),
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => self.msgpack(buf, eof),
         }
     }
 
@@ -517,6 +533,8 @@ impl Scanner {
         match frame {
             Skip::Off | Skip::To(_) => true,
             Skip::Count(_) => false,
+            #[cfg(feature = "format-msgpack")]
+            Skip::Pack => false,
             Skip::Value(value) => value.scalar && matches!(self.split, StreamSplit::JsonConcat),
         }
     }
@@ -563,6 +581,21 @@ impl Scanner {
                         }
                     }
                 }
+                #[cfg(feature = "format-msgpack")]
+                Skip::Pack => match self.pack.run(buf, 0) {
+                    PackStep::End(end) => {
+                        self.skip = Skip::Off;
+                        (end, true)
+                    }
+                    // A marker or length the buffer cut stays at its front until the rest arrives.
+                    PackStep::More(0) => return None,
+                    PackStep::More(at) => (at, false),
+                    PackStep::Bad { at, reason } => {
+                        self.skip = Skip::Off;
+                        self.over = None;
+                        return Some(self.spend(buf, at, reason));
+                    }
+                },
             };
             if let Some(over) = &mut self.over
                 && !over.counted
@@ -1014,6 +1047,53 @@ impl Scanner {
             consume: end,
             record: start..end,
         }
+    }
+
+    /// Read the `MessagePack` value at the front of `buf`.
+    #[cfg(feature = "format-msgpack")]
+    fn msgpack(&mut self, buf: &[u8], eof: bool) -> ScanStep {
+        if buf.is_empty() {
+            self.seen = 0;
+            return ScanStep::Need;
+        }
+        if self.pack.spent() {
+            self.seen = 0;
+            return ScanStep::Skip { consume: buf.len() };
+        }
+        match self.pack.run(buf, self.seen.min(buf.len())) {
+            PackStep::End(end) => {
+                self.seen = 0;
+                if end > self.max {
+                    return self.oversize(end, wide(end), &buf[..end]);
+                }
+                ScanStep::Record {
+                    consume: end,
+                    record: 0..end,
+                }
+            }
+            PackStep::Bad { at, reason } => self.spend(buf, at, reason),
+            PackStep::More(at) => {
+                if at > self.max {
+                    return self.overflow(Skip::Pack, at, wide(at), false, buf);
+                }
+                if eof {
+                    self.seen = 0;
+                    return ScanStep::Cut {
+                        len: wide(buf.len()),
+                    };
+                }
+                self.wait(0, at)
+            }
+        }
+    }
+
+    /// Report bytes a `MessagePack` stream can't frame, at `at` in `buf`, and
+    /// drop `buf` and the rest of the stream unread.
+    #[cfg(feature = "format-msgpack")]
+    fn spend(&mut self, buf: &[u8], at: usize, reason: &'static str) -> ScanStep {
+        self.seen = 0;
+        self.pack.spend();
+        self.bad(buf.len(), at, reason)
     }
 
     /// The end of input in a `json_array` stream: a cut whenever the array is

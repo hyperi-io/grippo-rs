@@ -1685,6 +1685,39 @@ mod on_tokio {
         assert_eq!(write_error_class(&refused), ErrorClass::Refused);
     }
 
+    /// A `MessagePack` stream with oversize values, a malformed marker and the
+    /// end of input inside a value reads through tokio as the scanner reads it.
+    #[cfg(feature = "format-msgpack")]
+    #[test]
+    fn a_tokio_stream_reads_msgpack_as_the_scanner_does() {
+        let entries: Vec<Vec<u8>> = (0..60_u8)
+            .map(|n| {
+                let head = [
+                    0x92, 0xd7, 0, 0, 0, 0, 0, 0, 0, 0, n, 0x81, 0xa1, b'k', 0xd9, n,
+                ];
+                [&head[..], &vec![b'v'; usize::from(n)]].concat()
+            })
+            .collect();
+        let mut cut = entries.concat();
+        cut.extend([0x92, 0x01]);
+        let mut bad = entries[..5].concat();
+        bad.push(0xc1);
+        bad.extend(entries.concat());
+        for body in [cut, bad] {
+            for max in [MB, 40] {
+                let c = conf(StreamSplit::Msgpack, max);
+                let want: Vec<Ev> = scan(&c, &[&body]).events;
+                for chunk in [1, 7, 4096, body.len()] {
+                    assert_eq!(
+                        read(&c, &body, chunk),
+                        want,
+                        "capped at {max}, read {chunk} at a time"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_tokio_stream_decodes_utf16_as_the_sync_reader_does() {
         for (path, bytes, encodings, _) in utf16_samples() {
@@ -1764,4 +1797,311 @@ fn a_reader_that_keeps_failing_ends_the_stream() {
         })
         .collect();
     assert_eq!(items, ["a", "ConnectionReset", "b"]);
+}
+
+/// The `MessagePack` split: no byte frames a value, so it ends where its
+/// markers and lengths say, and what can't be framed ends the stream.
+#[cfg(feature = "format-msgpack")]
+mod msgpack {
+    use super::*;
+
+    const PACK: StreamSplit = StreamSplit::Msgpack;
+
+    /// A Forward entry, `[EventTime, {"log": text}]`, of `text` under 32 bytes.
+    fn entry(text: &str) -> Vec<u8> {
+        let mut bytes = vec![
+            0x92, 0xd7, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0x81, 0xa3, b'l', b'o', b'g',
+        ];
+        bytes.push(0xa0 | u8::try_from(text.len()).unwrap());
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    }
+
+    /// `depth` one-item arrays around nil.
+    fn nested(depth: usize) -> Vec<u8> {
+        let mut bytes = vec![0x91; depth];
+        bytes.push(0xc0);
+        bytes
+    }
+
+    #[test]
+    fn a_msgpack_scanner_reports_each_frame_as_its_spec_says() {
+        let (a, b, nil) = (entry("a"), entry("bb"), vec![0xc0]);
+        assert_eq!((a.len(), b.len()), (18, 19));
+        let empties = [
+            0x90, 0x80, 0xa0, 0xc4, 0x00, 0xd9, 0x00, 0xc7, 0x00, 0x05, 0xc0,
+        ];
+        let bom_like = [&[0xef, 0xbb, 0xbf][..], &[0; 26]].concat();
+        let cases: Vec<(&str, StreamConfig, Vec<u8>, Vec<Ev>)> = vec![
+            (
+                "values back to back",
+                conf(PACK, MB),
+                [a.clone(), b.clone(), nil.clone()].concat(),
+                vec![rec(&a), rec(&b), rec(&nil)],
+            ),
+            (
+                "empty containers, strings, binaries and extensions are values",
+                conf(PACK, MB),
+                empties.to_vec(),
+                vec![
+                    rec(&[0x90]),
+                    rec(&[0x80]),
+                    rec(&[0xa0]),
+                    rec(&[0xc4, 0]),
+                    rec(&[0xd9, 0]),
+                    rec(&[0xc7, 0, 5]),
+                    rec(&[0xc0]),
+                ],
+            ),
+            (
+                "the bytes of a UTF-8 mark are values, not a mark",
+                conf(PACK, MB),
+                bom_like.clone(),
+                vec![rec(&[0xef]), rec(&bom_like[1..])],
+            ),
+            (
+                "the end of input inside a value is a cut with its bytes",
+                conf(PACK, MB),
+                a[..7].to_vec(),
+                vec![Ev::Cut(7)],
+            ),
+            (
+                "the end of input after a whole value and inside the next",
+                conf(PACK, MB),
+                [a.clone(), b[..3].to_vec()].concat(),
+                vec![rec(&a), Ev::Cut(3)],
+            ),
+            (
+                "the reserved marker drops it and the rest of the stream",
+                conf(PACK, MB),
+                [a.clone(), vec![0x92, 0x01, 0xc1], b.clone()].concat(),
+                vec![rec(&a), Ev::Bad(20)],
+            ),
+            (
+                "the reserved marker first",
+                conf(PACK, MB),
+                [vec![0xc1], a.clone()].concat(),
+                vec![Ev::Bad(0)],
+            ),
+            (
+                "64 containers deep is framed",
+                conf(PACK, MB),
+                [nested(64), a.clone()].concat(),
+                vec![rec(&nested(64)), rec(&a)],
+            ),
+            (
+                "65 containers deep is malformed and drops the rest of the stream",
+                conf(PACK, MB),
+                [a.clone(), nested(65), a.clone()].concat(),
+                vec![rec(&a), Ev::Bad(18 + 64)],
+            ),
+            (
+                "a value over the cap is reported at its end with its whole length",
+                conf(PACK, 8),
+                [b.clone(), nil.clone(), a.clone(), nil.clone()].concat(),
+                vec![over(19), rec(&nil), over(18), rec(&nil)],
+            ),
+            (
+                "the end of input inside a value over the cap",
+                conf(PACK, 8),
+                a[..12].to_vec(),
+                vec![over_cut(12)],
+            ),
+            (
+                "the end of input inside a marker the skip had read up to",
+                conf(PACK, 2),
+                vec![0x93, 0x01, 0x01, 0xcd, 0x01],
+                vec![over_cut(5)],
+            ),
+            (
+                "a count of 2^32 - 1 items counts down and holds nothing",
+                conf(PACK, 16),
+                [vec![0xdd, 0xff, 0xff, 0xff, 0xff], vec![0xc0; 20]].concat(),
+                vec![over_cut(25)],
+            ),
+            (
+                "a 4 GiB string counts down and holds nothing",
+                conf(PACK, 16),
+                [vec![0xdb, 0xff, 0xff, 0xff, 0xff], vec![b'x'; 20]].concat(),
+                vec![over_cut(25)],
+            ),
+            (
+                "the reserved marker in a value over the cap is malformed, not oversize",
+                conf(PACK, 8),
+                [vec![0x9f, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xc1], a.clone()].concat(),
+                vec![Ev::Bad(10)],
+            ),
+            (
+                "the head of a value over the cap",
+                conf_head(PACK, 8, 4),
+                a.clone(),
+                vec![over_head(18, false, &a[..4])],
+            ),
+        ];
+        for (name, c, bytes, want) in cases {
+            for (how, pieces) in [
+                ("whole", vec![&bytes[..]]),
+                ("a byte at a time", bytes.chunks(1).collect()),
+                ("in threes", bytes.chunks(3).collect()),
+            ] {
+                let got = scan(&c, &pieces);
+                assert_eq!(got.events, want, "{name}, {how}");
+                assert_eq!(got.consumed_at_end, bytes.len() as u64, "{name}, {how}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_msgpack_scanner_says_what_it_holds_and_discards() {
+        let a = entry("a");
+        let mut scanner = Scanner::new(&conf(PACK, 8));
+        assert_eq!(scanner.next(&a[..2], false), ScanStep::Need);
+        assert_eq!(scanner.partial_len(), 2);
+        assert!(!scanner.discarding());
+        // Past the cap the scanner drops what it has read.
+        assert_eq!(
+            scanner.next(&a[..13], false),
+            ScanStep::Skip { consume: 13 }
+        );
+        assert!(scanner.discarding());
+        assert_eq!(scanner.consumed(), 13);
+        assert_eq!(
+            scanner.next(&a[13..16], false),
+            ScanStep::Skip { consume: 3 }
+        );
+        let step = scanner.next(&a[16..], false);
+        assert!(
+            matches!(step, ScanStep::Oversize { len: 18, .. }),
+            "{step:?}"
+        );
+        assert!(!scanner.discarding());
+        assert_eq!(scanner.consumed(), 18);
+        // A marker the buffer cuts waits at its front.
+        let mut scanner = Scanner::new(&conf(PACK, 2));
+        let held = [0x93, 0x01, 0x01, 0xcd, 0x01];
+        assert_eq!(scanner.next(&held, false), ScanStep::Skip { consume: 3 });
+        assert_eq!(scanner.next(&held[3..], false), ScanStep::Need);
+        assert_eq!(scanner.partial_len(), 2);
+        assert!(scanner.discarding());
+    }
+
+    #[test]
+    fn a_msgpack_writer_frames_one_value_as_it_is_and_refuses_the_rest() {
+        let (a, nil) = (entry("a"), [0xc0]);
+        let mut writer = Writer::new(&conf(PACK, MB));
+        let mut out = Vec::new();
+        writer.frame(&a, &mut out).unwrap();
+        writer.frame(&nil, &mut out).unwrap();
+        writer.finish(&mut out);
+        assert_eq!(out, [a.clone(), nil.to_vec()].concat());
+        for (c, record, want) in [
+            (conf(PACK, MB), &b""[..], WriteRefused::Empty),
+            (conf(PACK, MB), &[0xc0, 0xc0], WriteRefused::NotOneValue),
+            (conf(PACK, MB), &a[..5], WriteRefused::NotOneValue),
+            (conf(PACK, MB), &[0xc1], WriteRefused::NotOneValue),
+            (
+                conf(PACK, 4),
+                &a[..],
+                WriteRefused::TooLong { len: 18, max: 4 },
+            ),
+        ] {
+            let mut out = b"kept".to_vec();
+            assert_eq!(
+                Writer::new(&c).frame(record, &mut out),
+                Err(want),
+                "{record:?}"
+            );
+            assert_eq!(out, b"kept");
+        }
+        assert_eq!(
+            Writer::new(&conf(PACK, MB)).frame(&nested(65), &mut Vec::new()),
+            Err(WriteRefused::NotOneValue)
+        );
+    }
+
+    /// Bytes that start every kind of value, and the reserved marker.
+    const BYTES: [u8; 27] = [
+        0x00, 0x01, 0x7f, 0x80, 0x81, 0x90, 0x91, 0x92, 0xa0, 0xa1, 0xa3, 0xc0, 0xc1, 0xc4, 0xc5,
+        0xc7, 0xca, 0xcc, 0xcd, 0xd4, 0xd7, 0xd9, 0xdb, 0xdc, 0xde, 0xe0, 0xff,
+    ];
+
+    /// [`BYTES`] without the reserved marker, which rmpv reads as nil.
+    fn plain() -> Vec<u8> {
+        BYTES.iter().copied().filter(|&b| b != 0xc1).collect()
+    }
+
+    /// What rmpv reads from the front of `bytes`: each value's bytes, and how
+    /// many bytes it couldn't finish.
+    fn rmpv_reads(bytes: &[u8]) -> (Vec<&[u8]>, usize) {
+        let mut values = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let before = rest;
+            if rmpv::decode::read_value_ref(&mut rest).is_err() {
+                return (values, before.len());
+            }
+            values.push(&before[..before.len() - rest.len()]);
+        }
+        (values, 0)
+    }
+
+    proptest! {
+        /// Any bytes frame the same at any read size: the cap, the head kept
+        /// and the end of input included.
+        #[test]
+        fn msgpack_frames_the_same_at_any_read_size(
+            bytes in prop::collection::vec(prop::sample::select(BYTES.to_vec()), 0..64),
+            max_bytes in 1_usize..24,
+            keep_head in 0_usize..12,
+            seed in any::<u64>(),
+        ) {
+            let c = conf_head(PACK, max_bytes, keep_head);
+            let whole = scan(&c, &[&bytes]);
+            let singles: Vec<&[u8]> = bytes.chunks(1).collect();
+            let threes: Vec<&[u8]> = bytes.chunks(3).collect();
+            for pieces in [singles, threes, random_cuts(&bytes, seed)] {
+                let got = scan(&c, &pieces);
+                prop_assert_eq!(&got.events, &whole.events, "{:?}", pieces);
+                prop_assert_eq!(got.consumed, whole.consumed);
+                prop_assert_eq!(got.mid_frame, whole.mid_frame);
+            }
+            prop_assert_eq!(whole.consumed_at_end, bytes.len() as u64);
+        }
+
+        /// Values end where rmpv's reader ends them, and a tail rmpv can't
+        /// finish is a cut of its bytes.
+        #[test]
+        fn msgpack_values_end_where_rmpv_reads_them_to_end(
+            bytes in prop::collection::vec(prop::sample::select(plain()), 0..48),
+            seed in any::<u64>(),
+        ) {
+            let (values, tail) = rmpv_reads(&bytes);
+            let mut want: Vec<Ev> = values.iter().map(|v| rec(v)).collect();
+            if tail > 0 {
+                want.push(Ev::Cut(tail as u64));
+            }
+            let c = conf(PACK, MB);
+            prop_assert_eq!(&scan(&c, &[&bytes]).events, &want);
+            prop_assert_eq!(&scan(&c, &random_cuts(&bytes, seed)).events, &want);
+        }
+
+        /// The writer takes each value rmpv reads, and the scanner reads the
+        /// stream back whole when it is cut anywhere.
+        #[test]
+        fn what_the_msgpack_writer_frames_the_scanner_reads_back(
+            bytes in prop::collection::vec(prop::sample::select(plain()), 0..48),
+        ) {
+            let c = conf(PACK, MB);
+            let (values, _) = rmpv_reads(&bytes);
+            let mut writer = Writer::new(&c);
+            let mut body = Vec::new();
+            for value in &values {
+                prop_assert!(writer.frame(value, &mut body).is_ok(), "{:?}", value);
+            }
+            let want: Vec<Ev> = values.iter().map(|v| rec(v)).collect();
+            for inputs in halves(&body) {
+                prop_assert_eq!(&scan(&c, &inputs).events, &want, "{:?}", inputs);
+            }
+        }
+    }
 }
