@@ -14,12 +14,3 @@ The work started with the problem each rule needed to solve.
 6. And every choice is CPU cost based. Each pattern reports the tier it runs on and what it costs, and a build can refuse anything slower than you allow.
 
 [architecture.md](architecture.md) has how the parts fit, and [performance.md](performance.md) the measurements behind each decision.
-
-## Built mostly by hand
-
-The original work was mostly hand built, and that was deliberate. The LLM coding agents of the time kept pulling us back to the herd: towards how everyone else has done parsing, which is what their models were trained on. Doing something new meant fighting the agent on every change. Nuances and dependencies between the parts got lost, and things broke.
-
-- To 2025: manual. LLM results weren't good enough.
-- 2025 to 2026: AI assisted, but still mostly manual, for the same reason.
-
-The design is mature and the pattern is clear in the code and the docs, so an agent has something solid to follow rather than its training.
