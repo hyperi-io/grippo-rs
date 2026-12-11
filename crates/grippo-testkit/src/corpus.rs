@@ -352,6 +352,28 @@ pub fn file_bytes(id: &str, path: &str) -> Vec<u8> {
         .unwrap_or_else(|| panic!("no {id}/{path}"))
 }
 
+/// Up to `n` distinct ASCII words of 3 letters or more in `bytes`, in order,
+/// none a prefix of another, so an alternation of them keeps every one.
+pub fn words(bytes: &[u8], n: usize) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for word in bytes
+        .split(|b| !b.is_ascii_alphabetic())
+        .filter(|w| w.len() >= 3)
+    {
+        if kept.len() == n {
+            break;
+        }
+        let word = String::from_utf8_lossy(word);
+        if !kept
+            .iter()
+            .any(|k| k.starts_with(&*word) || word.starts_with(k.as_str()))
+        {
+            kept.push(word.into_owned());
+        }
+    }
+    kept
+}
+
 /// Each line of `bytes` with its number from 1, the line end and a CR before
 /// it dropped. An empty line is skipped.
 pub fn lines(bytes: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {

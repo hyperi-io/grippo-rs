@@ -96,6 +96,7 @@ mod plan;
 mod py;
 mod python_tables;
 mod replace;
+pub(crate) mod scan;
 
 use thiserror::Error;
 
@@ -892,6 +893,12 @@ impl StrMatcherBuilder {
     /// Returns `Err` if the pattern fails to parse or violates the
     /// `min_tier` policy with `on_below_min = Reject`.
     pub fn build(&self, pattern: &str) -> Result<StrMatcher, BuildError> {
+        self.build_folding(pattern).map(|(m, _)| m)
+    }
+
+    /// [`Self::build`], and whether an option folds the pattern: the
+    /// builder's own, or the leading `(?i)` a dialect turns into it.
+    fn build_folding(&self, pattern: &str) -> Result<(StrMatcher, bool), BuildError> {
         let refuse = |hint| BuildError::Dialect {
             pattern: pattern.to_owned(),
             hint,
@@ -931,8 +938,9 @@ impl StrMatcherBuilder {
         if let Some(why) = backtrack {
             return Err(refuse(why));
         }
+        let folds = self.ascii_case_insensitive || fold;
         let opts = Options {
-            case_insensitive: self.ascii_case_insensitive || fold,
+            case_insensitive: folds,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             ascii_fold_only: self.dialect == Dialect::Java,
             ascii_classes: self.ascii_classes,
@@ -956,7 +964,9 @@ impl StrMatcherBuilder {
         if let Some(min) = self.min_tier
             && tier.rank() < min.rank()
         {
-            return self.apply_below_min(pattern, min, classified);
+            return self
+                .apply_below_min(pattern, min, classified)
+                .map(|m| (m, folds));
         }
 
         if is_fallback(tier) {
@@ -968,10 +978,9 @@ impl StrMatcherBuilder {
             );
             metrics_inc_fallback();
         }
-        Ok(StrMatcher::from_classified(
-            pattern,
-            self.dialect,
-            classified,
+        Ok((
+            StrMatcher::from_classified(pattern, self.dialect, classified),
+            folds,
         ))
     }
 
@@ -1075,8 +1084,18 @@ pub struct StrMatcherSet {
 /// contribute multiple literals (alternation, byte-set), so indices
 /// repeat.
 struct MergedAc {
-    ac: aho_corasick::AhoCorasick,
+    scan: scan::LiteralScan,
     pattern_indices: Vec<usize>,
+}
+
+impl MergedAc {
+    fn find(&self, hay: &[u8]) -> Option<aho_corasick::Match> {
+        self.scan.find_in(hay, 0, hay.len())
+    }
+
+    const fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> scan::ScanIter<'m, 'h> {
+        self.scan.find_iter(hay)
+    }
 }
 
 impl StrMatcherSet {
@@ -1105,7 +1124,7 @@ impl StrMatcherSet {
     #[must_use]
     pub fn is_match(&self, hay: &[u8]) -> bool {
         if let Some(m) = &self.merged
-            && m.ac.find(hay).is_some()
+            && m.find(hay).is_some()
         {
             return true;
         }
@@ -1126,7 +1145,7 @@ impl StrMatcherSet {
     #[must_use]
     pub fn find(&self, hay: &[u8]) -> Option<SetMatch> {
         let mut best: Option<SetMatch> = self.merged.as_ref().and_then(|m| {
-            m.ac.find(hay).map(|hit| SetMatch {
+            m.find(hay).map(|hit| SetMatch {
                 start: hit.start(),
                 end: hit.end(),
                 pattern_idx: m.pattern_indices[hit.pattern().as_usize()],
@@ -1166,7 +1185,7 @@ impl StrMatcherSet {
     pub fn find_iter(&self, hay: &[u8]) -> impl Iterator<Item = SetMatch> {
         let mut all: Vec<SetMatch> = Vec::new();
         if let Some(m) = &self.merged {
-            for hit in m.ac.find_iter(hay) {
+            for hit in m.find_iter(hay) {
                 all.push(SetMatch {
                     start: hit.start(),
                     end: hit.end(),
@@ -1231,17 +1250,25 @@ impl StrMatcherBuilder {
         let mut tiers: Vec<Tier> = Vec::new();
 
         for (idx, pat) in patterns.into_iter().enumerate() {
-            let m = self.build(pat.as_ref())?;
+            let (m, option_folds) = self.build_folding(pat.as_ref())?;
             tiers.push(m.tier);
-            match m.plan.merge_literals() {
+            let merged = match m.plan.merge_literals() {
                 // The merged automaton follows the regex crate's iteration.
-                Some((lits, ci)) if ci == self.ascii_case_insensitive && !m.java_empty => {
+                Some(_) if m.java_empty => None,
+                Some((lits, ci)) if ci == self.ascii_case_insensitive => Some(lits),
+                // A fold read from the pattern's own classes merges as the
+                // case variants they stand for.
+                Some((lits, true)) if !option_folds => case_variants(&lits),
+                _ => None,
+            };
+            match merged {
+                Some(lits) => {
                     for lit in lits {
                         pattern_indices.push(idx);
                         merge_lits.push(lit);
                     }
                 }
-                _ => individual.push((idx, m)),
+                None => individual.push((idx, m)),
             }
         }
 
@@ -1250,16 +1277,18 @@ impl StrMatcherBuilder {
         let merged = if merge_lits.is_empty() {
             None
         } else {
-            let ac = aho_corasick::AhoCorasickBuilder::new()
-                .ascii_case_insensitive(self.ascii_case_insensitive)
-                .match_kind(aho_corasick::MatchKind::LeftmostLongest)
-                .build(&merge_lits)
-                .map_err(|e| BuildError::Automaton {
-                    source: Box::new(e),
-                    hint: "split the set into smaller sets",
-                })?;
+            let scan = scan::LiteralScan::with_kind(
+                &merge_lits,
+                self.ascii_case_insensitive,
+                aho_corasick::MatchKind::LeftmostLongest,
+                None,
+            )
+            .map_err(|e| BuildError::Automaton {
+                source: Box::new(e),
+                hint: "split the set into smaller sets",
+            })?;
             Some(MergedAc {
-                ac,
+                scan,
                 pattern_indices,
             })
         };
@@ -1270,6 +1299,39 @@ impl StrMatcherBuilder {
             tiers,
         })
     }
+}
+
+/// Every ASCII case of each of `literals`, or `None` when they number more
+/// than [`classify::LITERAL_SET_CAP`].
+fn case_variants(literals: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let letters = |lit: &[u8]| -> Vec<usize> {
+        lit.iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_ascii_alphabetic())
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let mut total: usize = 0;
+    for lit in literals {
+        let n = 1_usize.checked_shl(u32::try_from(letters(lit).len()).ok()?)?;
+        total = total
+            .checked_add(n)
+            .filter(|&t| t <= classify::LITERAL_SET_CAP)?;
+    }
+    let mut out: Vec<Vec<u8>> = Vec::with_capacity(total);
+    for lit in literals {
+        let at = letters(lit);
+        for mask in 0..1_usize << at.len() {
+            let mut variant = lit.to_ascii_lowercase();
+            for (bit, &i) in at.iter().enumerate() {
+                if (mask >> bit) & 1 == 1 {
+                    variant[i].make_ascii_uppercase();
+                }
+            }
+            out.push(variant);
+        }
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------

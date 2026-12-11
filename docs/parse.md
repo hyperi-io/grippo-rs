@@ -189,8 +189,20 @@ flowchart LR
 
 ## Detection
 
-- A chain whose last parser hands on a body, as `syslog` does its message, detects that body as if the chain ended `> auto`. Only a format that opens with a marker of its own takes a body this way (`CEF:`, `{`, `<`), and syslog only with a `<PRI>`, since a month opens plain text too. Text that opens with none costs one table lookup: on the corpus syslog lines with a plain message, 4,115.5 instructions a record with detection off and 4,182.5 on (+1.6%, `instr_detect` built with `format-syslog`, 8 Dec 2026). A body nothing takes, or one a parser errors on, is left as written and its message field stays. `detect_bodies: false` turns it off, and `candidates` limits what it detects. A value is detected only where a hop says so: `each`, `field` or `auto*`.
+- A chain whose last parser hands on a body, as `syslog` does its message, detects that body as if the chain ended `> auto`. Only a format that opens with a marker of its own takes a body this way (`CEF:`, `{`, `<`), and syslog only with a `<PRI>`, since a month opens plain text too. Text that opens with none costs one table lookup: on the corpus syslog lines with a plain message, 4,125.2 instructions a record with detection off and 4,211.9 on (+2.1%, `instr_detect`, 11 Dec 2026). A body nothing takes, or one a parser errors on, is left as written and its message field stays. `detect_bodies: false` turns it off, and `candidates` limits what it detects. A value is detected only where a hop says so: `each`, `field` or `auto*`.
 - `auto` tries the parsers whose signature fires: Specific before Generic, then priority, then registration order. One with no literal in its signature, such as `kv`, is never detected. Name it.
+- A line none takes costs a few hundred instructions, and a hit about as much over naming the format. Instructions a record over the corpus, `auto` over syslog, cef, leef, gelf, ndjson and xml (`instr_detect`, 11 Dec 2026):
+
+  | Record | `auto` | Named chain | Detection |
+  | --- | ---: | ---: | ---: |
+  | A line none takes | 554 | | 554 |
+  | syslog | 4,561 | 4,296 | +265 (+6.2%) |
+  | CEF | 14,748 | 14,424 | +323 (+2.2%) |
+  | LEEF | 10,484 | 10,194 | +289 (+2.8%) |
+  | NDJSON | 40,217 | 38,777 | +1,440 (+3.7%) |
+  | XML | 436,409 | 436,006 | +403 (+0.1%) |
+
+  NDJSON pays most: every JSON line opens with `{`, so it passes GELF's anchor, and GELF's `"short_message"` is then searched for across the whole line (1,020 of the 1,440, Callgrind). `candidates` with `ndjson` before `gelf` skips the scan, but then NDJSON takes every JSON line and GELF is never detected, so that order suits a stream known to carry plain JSON. A transport that knows its format should name it. One that doesn't loses little to `auto`.
 - A record parses the same way every time. Nothing is remembered between records.
 - `auto*` ends its chain. It skips the field a parser writes as a copy of its body, so a body isn't parsed twice.
 - The first hop writes plain names. Every other parser writes under its name and a dot (`cef.act`), and `prefix` sets either.
@@ -338,7 +350,7 @@ flowchart LR
 
 An `each:` value, and every level below the first under `auto*`, is tried and left alone when nothing takes it. In a list, a later parser makes good an earlier one's error. A parser that fails has its fields rolled back.
 
-`ParseOutcome` has the status, the parsers that kept their fields, the unparsed range and the error behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ.
+`ParseOutcome` has the status, the parsers that kept their fields, the unparsed range and the error behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ. `outcome.missed()` is a record no parser took and `fallback: raw` left as written, `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured), and `outcome.instance(&plan)` the name the plan configured it under (`arcsight`). A router reads either after parsing, at no allocation.
 
 `plan.parse_traced(input, &mut sink, &mut trace)` also fills a `Trace`: a step for each parser that ran and each hop that missed, with its input, its parent and what it came to.
 
