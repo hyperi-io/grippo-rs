@@ -8138,6 +8138,27 @@ unit = "file"
 keep = "all"
 
 [[source]]
+id = "fluent-bit-msgpack"
+name = "Fluent Bit MessagePack records"
+url = "https://github.com/fluent/fluent-bit"
+ref = "984519cb4e67041bdf1517bd5183cc063aa203e8"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/fluent-bit-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "tests/internal/data/mp/apache_10k.mp copied unchanged, gzipped. It is 10,000 `[EventTime, {log}]` records written back to back, as Fluent Bit packs them."
+
+[[source.file]]
+path = "tests/internal/data/mp/apache_10k.mp"
+sha256 = "2274208e8976bcd3d0772d0020cededdce533603094c54c1498f21c226d04ffa"
+tags = ["msgpack-stream"]
+unit = "file"
+keep = "all"
+gzip = true
+
+[[source]]
 id = "otlp-examples"
 name = "OpenTelemetry protocol examples"
 url = "https://github.com/open-telemetry/opentelemetry-proto"

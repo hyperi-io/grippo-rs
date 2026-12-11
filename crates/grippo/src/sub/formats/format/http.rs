@@ -31,13 +31,15 @@
 //! httparse is SIMD-tuned and well used, so grippo keeps no header scanner of
 //! its own: headers are an envelope, read once a message.
 
-use std::borrow::Cow;
+use std::mem::MaybeUninit;
 
-use httparse::{EMPTY_HEADER, Header, Request, Response, Status};
+use httparse::{EMPTY_HEADER, Header, ParserConfig, Request, Response, Status};
 
+use crate::sub::core::fold::{ends_with_fold, find_fold};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
+use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
 
@@ -134,25 +136,31 @@ impl Http {
 /// a layer reads.
 #[must_use]
 pub fn body_format(content_type: &[u8]) -> Option<&'static str> {
+    const KINDS: [(&[u8], &str); 15] = [
+        (b"application/json", "ndjson"),
+        (b"application/x-ndjson", "ndjson"),
+        (b"application/jsonl", "ndjson"),
+        (b"application/xml", "xml"),
+        (b"text/xml", "xml"),
+        (b"text/csv", "csv"),
+        (b"application/yaml", "yaml"),
+        (b"application/x-yaml", "yaml"),
+        (b"text/yaml", "yaml"),
+        (b"application/toml", "toml"),
+        (b"application/msgpack", "msgpack"),
+        (b"application/x-msgpack", "msgpack"),
+        (b"application/vnd.msgpack", "msgpack"),
+        (b"application/x-protobuf", "protobuf"),
+        (b"application/protobuf", "protobuf"),
+    ];
     let essence = content_type
         .split(|&b| b == b';')
         .next()
         .unwrap_or_default()
         .trim_ascii();
-    let essence = String::from_utf8_lossy(essence).to_ascii_lowercase();
-    let format = match essence.as_str() {
-        "application/json" | "application/x-ndjson" | "application/jsonl" => "ndjson",
-        "application/xml" | "text/xml" => "xml",
-        "text/csv" => "csv",
-        "application/yaml" | "application/x-yaml" | "text/yaml" => "yaml",
-        "application/toml" => "toml",
-        "application/msgpack" | "application/x-msgpack" | "application/vnd.msgpack" => "msgpack",
-        "application/x-protobuf" | "application/protobuf" => "protobuf",
-        e if e.ends_with("+json") => "ndjson",
-        e if e.ends_with("+xml") => "xml",
-        _ => return None,
-    };
-    Some(format)
+    find_fold(&KINDS, essence)
+        .or_else(|| ends_with_fold(essence, b"+json").then_some("ndjson"))
+        .or_else(|| ends_with_fold(essence, b"+xml").then_some("xml"))
 }
 
 /// Whether `input` opens as an HTTP/1.x message: `HTTP/` for a response, or
@@ -186,9 +194,10 @@ fn headers<'a>(
 ) -> Result<(Option<&'static str>, bool, Option<usize>), ParseError> {
     let (mut hint, mut chunked, mut length) = (None, false, None);
     out.push_prefix("headers.");
+    let mut buf = [0_u8; FOLD_BYTES];
     for h in list {
-        let name = h.name.to_ascii_lowercase();
-        match name.as_str() {
+        let (name, plain) = lower_part(h.name, &mut buf);
+        match &*name {
             "content-type" => hint = body_format(h.value),
             "transfer-encoding" => {
                 chunked |= h
@@ -211,10 +220,12 @@ fn headers<'a>(
             }
             _ => {}
         }
-        out.field(
-            &key_part(Cow::Borrowed(&name)),
-            FieldValue::borrowed(h.value, Hint::Text),
-        );
+        let value = FieldValue::borrowed(h.value, Hint::Text);
+        if plain {
+            out.field(&name, value);
+        } else {
+            out.field(&key_part(name), value);
+        }
     }
     out.pop_prefix();
     Ok((hint, chunked, length))
@@ -272,10 +283,19 @@ fn message<'a>(
     incomplete_body: bool,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
-    let mut list = [EMPTY_HEADER; MAX_HEADERS];
+    let mut list = [MaybeUninit::<Header<'a>>::uninit(); MAX_HEADERS];
+    let config = ParserConfig::default();
+    let bound = if incomplete_body {
+        Bound::Clamp
+    } else {
+        Bound::Strict
+    };
     if input.starts_with(b"HTTP/") {
-        let mut res = Response::new(&mut list);
-        let Status::Complete(head) = res.parse(input).map_err(http_error)? else {
+        let mut res = Response::new(&mut []);
+        let Status::Complete(head) = config
+            .parse_response_with_uninit_headers(&mut res, input, &mut list)
+            .map_err(http_error)?
+        else {
             return Err(malformed("an HTTP head with no blank line after it"));
         };
         write_version(res.version, out);
@@ -296,15 +316,13 @@ fn message<'a>(
                 Ok(Parsed::Done)
             };
         }
-        let bound = if incomplete_body {
-            Bound::Clamp
-        } else {
-            Bound::Strict
-        };
         body(input, head, found, bound, out)
     } else {
-        let mut req = Request::new(&mut list);
-        let Status::Complete(head) = req.parse(input).map_err(http_error)? else {
+        let mut req = Request::new(&mut []);
+        let Status::Complete(head) = config
+            .parse_request_with_uninit_headers(&mut req, input, &mut list)
+            .map_err(http_error)?
+        else {
             return Err(malformed("an HTTP head with no blank line after it"));
         };
         for (name, value) in [("method", req.method), ("path", req.path)] {
@@ -314,11 +332,6 @@ fn message<'a>(
         }
         write_version(req.version, out);
         let found = headers(req.headers, out)?;
-        let bound = if incomplete_body {
-            Bound::Clamp
-        } else {
-            Bound::Strict
-        };
         body(input, head, found, bound, out)
     }
 }
@@ -754,6 +767,40 @@ mod tests {
         let (got, rows) = read(HttpKind::Message, &msg);
         assert!(matches!(got, Err(ParseError::Limit { .. })), "{got:?}");
         assert_eq!(rows.len(), 0);
+    }
+
+    /// Every header name in the `http` corpus files reads the same through
+    /// the stack fold as through a lower-case copy and `key_part`.
+    #[test]
+    fn header_names_fold_as_a_heap_copy_does() {
+        let mut buf = [0_u8; FOLD_BYTES];
+        let mut seen = 0;
+        for (_, _, body) in grippo_testkit::corpus::files("http") {
+            for head in String::from_utf8_lossy(&body).split("\n\n") {
+                let message = format!("{head}\n\n");
+                let mut list = [EMPTY_HEADER; MAX_HEADERS];
+                let names: Vec<&str> = if message.starts_with("HTTP/") {
+                    let mut res = Response::new(&mut list);
+                    match res.parse(message.as_bytes()) {
+                        Ok(Status::Complete(_)) => res.headers.iter().map(|h| h.name).collect(),
+                        _ => continue,
+                    }
+                } else {
+                    let mut req = Request::new(&mut list);
+                    match req.parse(message.as_bytes()) {
+                        Ok(Status::Complete(_)) => req.headers.iter().map(|h| h.name).collect(),
+                        _ => continue,
+                    }
+                };
+                for name in names {
+                    let (lowered, plain) = lower_part(name, &mut buf);
+                    let part = if plain { lowered } else { key_part(lowered) };
+                    assert_eq!(part, key_part(name.to_ascii_lowercase().into()), "{name}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen >= 24, "{seen} header names in the corpus");
     }
 
     #[test]

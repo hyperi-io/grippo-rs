@@ -727,6 +727,63 @@ fn an_open_json_array_at_the_end_of_a_stream_is_truncated() {
     ]);
 }
 
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn a_msgpack_stream_splits_as_its_spec_says() {
+    use StreamSplit::Msgpack;
+    const MB: usize = 1 << 20;
+    check(&[
+        (
+            "values back to back",
+            stream(Msgpack, MB),
+            &[b"\x92\x01\x02\xc0\xa1x"],
+            &[b"\x92\x01\x02", b"\xc0", b"\xa1x"],
+            &[],
+        ),
+        (
+            "a value cut across inputs, in a length and in a body",
+            stream(Msgpack, MB),
+            &[b"\xd9", b"\x02a", b"b\xcd\x01", b"\x00\xc0"],
+            &[b"\xd9\x02ab", b"\xcd\x01\x00", b"\xc0"],
+            &[],
+        ),
+        (
+            "the reserved marker is malformed and the rest of the stream is dropped",
+            stream(Msgpack, MB),
+            &[b"\xc0\xc1\xc0", b"\xc0"],
+            &[b"\xc0"],
+            &["malformed"],
+        ),
+        (
+            "a value the stream ends inside is dropped and reported",
+            stream(Msgpack, MB),
+            &[b"\x92\x01"],
+            &[],
+            &["the stream ended inside a frame of 2 bytes"],
+        ),
+        (
+            "a value over the cap is reported at its end with its whole length",
+            stream(Msgpack, 8),
+            &[b"\xc0\xd9\x10", b"0123456789abcdef\xc0"],
+            &[b"\xc0", b"\xc0"],
+            &["too long 18"],
+        ),
+    ]);
+}
+
+#[cfg(feature = "format-msgpack")]
+#[test]
+fn a_msgpack_split_loads_from_config_and_needs_a_utf8_stream() {
+    use serde_json::json;
+    let framing = json!({"kind": "stream", "split": "msgpack"});
+    assert!(compile(&framing).is_ok());
+    assert!(build(&framing).is_ok());
+    let utf16 = json!({"kind": "stream", "split": "msgpack", "encoding": "utf16le"});
+    let want = "msgpack can't split a stream whose encoding isn't utf8";
+    assert!(compile(&utf16).map(|_| ()).unwrap_err().contains(want));
+    assert!(build(&utf16).map(|_| ()).unwrap_err().contains(want));
+}
+
 #[test]
 fn container_pieces_join_as_their_spec_says() {
     use ContainerFormat::{Cri, JsonFile};

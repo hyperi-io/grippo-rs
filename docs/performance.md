@@ -35,19 +35,21 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Pass field names down the walk as `&str` | Borrows each name for the walk in place of owning or cloning a key per value. | PR 105, `formats/format/tree.rs` | TOML -7.4%, MessagePack -19.4%, protobuf -15.1% in instructions. With glibc's malloc cache off: -15.8%, -31.7%, -23.8% | A walker that owns or clones a key per value |
 | Quote header names once | Builds the quoted field names when the header is read and reuses them for every record. | PR 108, `parser/parse/columns.rs` | W3C -27.4% and CSV -52.2% in instructions a record | Names fixed for a stream and quoted per record |
 | Find a value's end a word at a time | Tests eight bytes at once for a byte of 0x20 or less: subtracting 0x21 from each byte borrows into a top bit that was clear. | PR 124, `parser/parse/w3c.rs` | W3C 50,387 to 39,996 instructions a pass (-20.6%), under the hand split's 41,579 | A loop testing one byte at a time for a space or control byte |
-| Jump to the next delimiter with `memchr2` | Finds the next `=` or backslash in a CEF extension with `memchr2`, walks back over the key alone, and flags escapes and path bytes as it goes so plain keys and values skip their second pass. | `formats/format/cef.rs` | CEF parser 8,890 to 6,244 instructions a line (-29.8%), now 25.0% under a hand split's 8,322. `auto` -18.3%, named chain -16.7% | A byte-at-a-time scan that walks back from every `=` |
+| Jump to the next delimiter with `memchr2` | Finds the next `=` or backslash in a CEF extension with `memchr2`, walks back over the key alone, and flags escapes and path bytes as it goes so plain keys and values skip their second pass. | PR 129, `formats/format/cef.rs`, then `leef.rs` | CEF parser 8,890 to 6,244 instructions a line (-29.8%), now 25.0% under a hand split's 8,322. `auto` -18.3%, named chain -16.7%. LEEF parser 6,425 to 2,764 (-57.0%), now 26.0% under a hand split. `auto` -34.9%, named -35.8% | A byte-at-a-time scan that walks back from every `=` |
+| Check a line's keys as UTF-8 once | Checks the bytes that hold a line's keys as UTF-8 in one call and borrows each key from that text, checking a key alone only where the run isn't valid. | `core/path.rs` (`KeyRun`), used by `formats/format/cef.rs`, `kv.rs`, `query.rs` and `prometheus.rs` | CEF parser 6,243 to 5,712 instructions a line (-8.5%), `Kv` pairs -4.9%, query strings 1,897.6 to 1,787.6 (-5.8%), Prometheus lines 1,877.2 to 1,758.5 (-6.3%) | A `from_utf8` call for every key |
 | A fast parser for the subset it can prove equal | Uses the Pratt parser where it gives ANTLR's tree, ANTLR everywhere else, with a 32-level depth guard. | PR 106, `expr/expr/fallback.rs` | CEL parse -79.3% in instructions by default, -83.0% with `expr-cel-pratt` | A slow general reader with a fast subset that can be proved equal |
 | Native steps for a grok list with unanchored patterns | Runs lowered patterns on native steps when the list was held on the regex for speed alone. | PR 64, `grok/grok/parser.rs` | OpenSSH sample: 4,685 to 1,765 instructions a line. Misses: 712 to 555 | A lowered plan held back by a gate that cost speed and nothing else |
 | Skip the DFA pass on a settled anchored miss | Takes the miss from the first-try steps and skips the lazy DFA pass. | PR 70, `grok/grok/plan.rs` | Anchored misses: 166 to 332 instructions against 335 to 481 for the regex crate's `captures_read` | Two engines rejecting the same input |
 | Lex once | Shares one token list across the lowering, nesting, rewrite and reads passes. A macro error is told apart from the first error, with no second parse. | PR 71 and PR 74, `expr/expr/lex.rs` and `fallback.rs` | -4.4% with the fallback and -9.6% without it (PR 71). A further -4.2% on the fallback compile (PR 74), all in instructions | The same text read more than once per compile |
 | A sorted index with binary search in place of a hash map | Finds or adds a path by binary search and builds no map for an empty plan. | PR 80 and PR 77 | A set of 1,000 rules over 55 paths: -3.04% in instructions (PR 80). An empty read plan builds with no allocation (PR 77: -0.75% on the fallback compile) | Small key sets hashed with SipHash, or built when empty |
 | Anchored markers first | Tests the start of the line against the anchored markers, then searches the others only as far as they can sit. | The detector, in the Detecting a format section below | A 1 KB line nothing claims: 1,611 to 95.7 ns. With 16 grok formats registered: 2,532 to 95.7 ns | A whole-line search for something that can only sit at the start |
+| Lowercase a short name on the stack | Folds a name of up to 64 bytes into a stack buffer and compares it there, in place of a new lowercased string. | `formats/format/http.rs`, with `kernel/lower.rs` shared by `text/domain.rs`, `text/html.rs`, `xml/xml/mod.rs` and scrub | HTTP 16,291 to 12,843 instructions a pass (-21.2%), now under httparse's 14,797 | A `String` from `to_ascii_lowercase` for every header name and content type |
 | A scan for one-byte delimiters | Reads one-byte `key=value` delimiters with a scan that skips the multi-byte check. | `formats/format/kv.rs`, in the key=value delimiters section below | Against the per-byte `starts_with` check: 1 KB miss 1,236 to 666 ns, 1 KB hit 965 to 594 ns (27 Nov 2026) | A multi-byte reader given one-byte delimiters |
 | Read a fixed-width head as two 64-bit words | Checks every digit and literal of `YYYY-MM-DDTHH:MM` at once with one XOR, one add and one OR, and one multiply leaves each digit pair's value. | `field/time/iso.rs` and `kernel.rs` | iso_z 550.5 to 430.8, iso_offset 578.7 to 464.2, invalid_iso 284.0 to 214.0 instructions | A digit-at-a-time read of a fixed-width numeric layout |
 | Read the usual tail at fixed positions | Reads two-digit seconds, the fraction as one word and a `Z` or `+hh:mm` zone at fixed places, and hands any other tail to the general reader. | `field/time/kernel.rs` | iso_z 681.6 to 576.1 for the fixed places, then 430.8 to 381.9 for the word reads (instructions) | A general reader walking a tail that nearly always has one layout |
 | Compile a format once into steps | Builds a format's steps with the format, so a parse walks the steps and never re-reads the format. | `field/time/strptime.rs` and `layout.rs` | strptime clf 1,605.9 to 1,324.5 instructions. Java syslog rows -8% to -11% | A format string read again on every call |
 
-Two techniques have a spec or a decision and no measured win yet: folding a lowercased name onto the stack, and nominating a dialect by its literal key. They move into the table when a bench shows a gain.
+One technique has a decision and no measured win yet: nominating a dialect by its literal key. It moves into the table when a bench shows a gain.
 
 ## What a primitive costs
 
@@ -801,7 +803,7 @@ Checking each byte for a multi-byte delimiter made the parser 1.3 to 1.7 times s
 
 ## CSV and logfmt against what a developer would write
 
-`instr_csv` reads the 16 corpus CSV files, each as its own stream with a header row. `instr_logfmt` reads the 25 corpus logfmt lines, one a call. Every arm sums the bytes of the values it reads.
+`instr_csv` reads the 16 corpus CSV files, each as its own stream with a header row. `instr_logfmt` reads the 25 corpus logfmt lines, one a call, and its `query` and `prometheus` arms read the WPT URL query strings with the corpus access logs' query strings, and the corpus Prometheus and OpenMetrics lines. Every arm sums the bytes of the values it reads.
 
 Before any arm is counted, the examples hold grippo and the csv crate to the same values record by record. They hold grippo and the split that names fields to the same names and values on every line, and on five written lines with both quotes, quoted keys and tabs.
 
@@ -824,23 +826,23 @@ The http, ini, toml, msgpack and protobuf parsers each wrap a crate, so their ex
 
 Each arm does grippo's checks too. The split and the csv arm quote names as grippo does and reject a row with the wrong column count. The rmpv arm rejects bytes after the map, and the toml, rmpv and prost-reflect walks hold each document to grippo's depth and field-name limits. The httparse arm reads the headers that bound a body, names the body's format and gives the same parse result, though the corpus holds `curl -I` output with no bodies.
 
-Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --instructions --side`, build host, 11 Dec 2026, 3 repeats, 0.00% instruction spread, cycles spread up to 19%):
+Instructions an iteration, cycles in brackets (`scripts/bench_optimised.py --instructions --side --pin 0`, 11 Dec 2026, 3 repeats, 0.00% instruction spread, cycles spread up to 2.9%):
 
 | Format and input | grippo | The alternative | grippo over it |
 | --- | --- | --- | --- |
-| W3C, 2 IIS files of 8 lines | 39,996 (17,301) | hand split 41,579 (18,579) | 0.96x |
-| | | csv crate 571,215 (225,799) | 0.07x |
-| HTTP, 3 corpus header blocks, no body | 16,291 (6,273) | httparse 14,768 (5,992) | +10.3% |
-| INI, 4 corpus files | 1,312,736 (574,176) | configparser 1,318,653 (571,162) | -0.4% |
-| TOML, 266 toml-test valid files | 4,137,805 (2,777,053) | toml 4,126,184 (2,689,387) | +0.3% |
-| MessagePack, 162 maps | 3,771,814 (2,135,229) | rmpv 3,939,914 (2,062,664) | -4.3% |
-| OTLP protobuf, 226 `LogRecord`s from 178 files | 17,357,260 (9,902,710) | prost-reflect 17,479,065 (9,610,093) | -0.7% |
+| W3C, 2 IIS files of 8 lines | 40,000 (9,352) | hand split 41,595 (9,578) | 0.96x |
+| | | csv crate 571,256 (98,777) | 0.07x |
+| HTTP, 3 corpus header blocks, no body | 12,843 (2,530) | httparse 14,797 (3,372) | -13.2% |
+| INI, 4 corpus files | 1,311,053 (363,992) | configparser 1,316,930 (365,222) | -0.4% |
+| TOML, 266 toml-test valid files | 4,293,989 (2,199,201) | toml 4,254,489 (2,153,046) | +0.9% |
+| MessagePack, 162 maps | 3,783,776 (1,485,721) | rmpv 3,952,576 (1,521,199) | -4.3% |
+| OTLP protobuf, 226 `LogRecord`s from 178 files | 17,404,870 (6,812,049) | prost-reflect 17,526,693 (6,746,302) | -0.7% |
 
 INI costs what configparser costs. The protobuf row reads the OpenTelemetry logs example and the 177 OTLP log files the OpenTelemetry Collector Contrib tests expect as output.
 
-W3C runs 14.3x under the csv crate and 4% under the split, because it finds where each value ends eight bytes at a time. One row is a loss on the books. HTTP lowercases each header name and the content type into new strings, where the httparse arm reuses one buffer and compares without case.
+W3C runs 14.3x under the csv crate and 4% under the split, because it finds where each value ends eight bytes at a time. HTTP runs 13.2% under httparse since it lowercases each header name and the content type on the stack (the Techniques table above). It made new strings before, and ran 10.3% over. TOML is the one loss on the books, at 0.9% over the toml crate it wraps. Decoding straight into grippo's tree with the crate's own reader is the fix.
 
-TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put TOML at par with the toml crate and MessagePack and protobuf under the crates they wrap. Beside the protobuf row, prost-reflect's decode alone takes 13,039,251, so grippo's walk costs 4,318,009 to prost-reflect's 4,439,814. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
+TOML, MessagePack and protobuf write through one tree walker, which passes each field name down the walk rather than keeping a copy of every key. That put MessagePack and protobuf under the crates they wrap. Beside the protobuf row, prost-reflect's decode alone takes 13,086,874, so grippo's walk costs 4,317,996 to prost-reflect's 4,439,819. With glibc's malloc cache off (`--tcache 0`) the walker's cut over the copying one grows: TOML -15.8%, MessagePack -31.7%, protobuf -23.8%, where the default cache gives -7.4%, -19.4% and -15.1%.
 
 ## Against ripgrep
 
