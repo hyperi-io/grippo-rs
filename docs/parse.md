@@ -236,7 +236,7 @@ base64 refuses whitespace. `Codec::Base64 { skip_whitespace: true, .. }` reads l
 - Fields below a decode can't borrow from the record, so each is copied out once, as a value its parser had to unescape is.
 - Decoded bytes add to both budgets, the chain's and the one body detection holds ([Bounds](#bounds)), 8 x the levels left x their length, so a payload that decodes to many times the line doesn't end the record `Truncated`. Inside a detection they add to the detection budget alone. The cap bounds it.
 - A decode hop counts against `max_depth` (4) like any other: `ndjson > field("payload"):base64 > gzip > ndjson` uses all four.
-- `ParseOutcome.rest` is `None` for a miss inside decoded bytes, which are no range of the record.
+- `ParseOutcome::rest()` is `None` for a miss inside decoded bytes, which are no range of the record.
 - In a layered record a decoder adds no key, so `payload.user` reads the decoded JSON's `user` ([record.md](record.md#layers)). Writing back through a decoder is `Malformed`: it would need the bytes encoded again.
 
 base64 and hex are grippo's own, after Mula and Lemire's AVX2 base64 decoder (the one simdutf ships): SSSE3 and AVX2 on x86-64, picked at run time, and NEON on aarch64, with a table loop for every other CPU. gzip and zlib run on flate2 with the zlib-rs backend, zstd on the C libzstd, snappy on snap. `crates/grippo/benches/decode.rs` measures each.
@@ -350,7 +350,7 @@ flowchart LR
 
 An `each:` value, and every level below the first under `auto*`, is tried and left alone when nothing takes it. In a list, a later parser makes good an earlier one's error. A parser that fails has its fields rolled back.
 
-`ParseOutcome` has the status, the parsers that kept their fields, the unparsed range and the error behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ. `outcome.missed()` is a record no parser took and `fallback: raw` left as written, `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured), and `outcome.instance(&plan)` the name the plan configured it under (`arcsight`). A router reads either after parsing, at no allocation.
+`ParseOutcome` has the `status`, `layers()` (the parsers that kept their fields), `rest()` (the unparsed range) and the `error` behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ. `outcome.missed()` is a record no parser took and `fallback: raw` left as written, `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured), and `outcome.instance(&plan)` the name the plan configured it under (`arcsight`). A router reads either after parsing, at no allocation.
 
 `plan.parse_traced(input, &mut sink, &mut trace)` also fills a `Trace`: a step for each parser that ran and each hop that missed, with its input, its parent and what it came to.
 

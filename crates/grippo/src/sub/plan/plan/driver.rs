@@ -189,11 +189,8 @@ impl ParseStatus {
 pub struct ParseOutcome {
     /// How it ended.
     pub status: ParseStatus,
-    /// Parsers that took an input and kept their fields. 0 after a reject.
-    pub layers: usize,
-    /// The input left unparsed where the status was set, when it is a range
-    /// of the record.
-    pub rest: Option<Range<usize>>,
+    layers: usize,
+    rest: Option<Range<usize>>,
     /// The parser error behind the status, when there was one. Errors from
     /// a choice a later one made good, or on a value nothing had to parse,
     /// are in the [`Trace`] alone.
@@ -206,6 +203,21 @@ pub struct ParseOutcome {
 }
 
 impl ParseOutcome {
+    /// Parsers that took an input and kept their fields. 0 after a reject.
+    #[must_use]
+    #[inline]
+    pub const fn layers(&self) -> usize {
+        self.layers
+    }
+
+    /// The input left unparsed where the status was set, when it is a range
+    /// of the record.
+    #[must_use]
+    #[inline]
+    pub fn rest(&self) -> Option<Range<usize>> {
+        self.rest.clone()
+    }
+
     /// Whether no parser took the record and `fallback: raw` left it as written.
     #[must_use]
     pub fn missed(&self) -> bool {

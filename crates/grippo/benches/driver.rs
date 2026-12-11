@@ -152,7 +152,7 @@ fn chain(
             "{text}: {:?}",
             String::from_utf8_lossy(line)
         );
-        total += outcome.layers;
+        total += outcome.layers();
     }
     assert_eq!(total, layers, "{text}");
     g.bench_function(name, |b| {
@@ -367,7 +367,7 @@ fn detection(c: &mut Criterion) {
             for (shape, line, layers) in [("text", &text, 0), ("syslog_text", &framed, 1)] {
                 let mut scratch = auto.scratch();
                 let outcome = auto.parse_with(line.as_bytes(), &mut scratch, &mut Count::default());
-                assert_eq!(outcome.layers, layers, "{shape} {bytes}");
+                assert_eq!(outcome.layers(), layers, "{shape} {bytes}");
                 g.throughput(Throughput::Bytes(line.len() as u64));
                 g.bench_function(format!("{shape}_{bytes}B_plus{extra}"), |b| {
                     b.iter(|| {

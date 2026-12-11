@@ -33,7 +33,7 @@ fn readout(plan: &ParsePlan, line: &[u8], rename: Option<(&str, &str)>) -> Reado
             (name, value.bytes.to_vec())
         })
         .collect();
-    (outcome.status, outcome.layers, fields)
+    (outcome.status, outcome.layers(), fields)
 }
 
 /// Every record of the corpus files tagged both syslog and kv.

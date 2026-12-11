@@ -3,6 +3,7 @@
 ## To 0.5
 
 - `Refusal`'s `span` and `why` are methods: `span()` returns a `Range<usize>` and `why()` a `&str`.
+- `ParseOutcome`'s `layers` and `rest` are methods: `layers()` returns a `usize` and `rest()` an `Option<Range<usize>>`.
 
 ## To 0.4
 

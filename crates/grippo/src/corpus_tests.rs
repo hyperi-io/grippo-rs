@@ -464,8 +464,8 @@ mod parsers {
                         .collect()
                 };
                 (
-                    (a.status, a.layers, rows(&alone)),
-                    (m.status, m.layers, rows(&out)),
+                    (a.status, a.layers(), rows(&alone)),
+                    (m.status, m.layers(), rows(&out)),
                 )
             }) else {
                 return;

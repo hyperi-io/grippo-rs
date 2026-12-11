@@ -314,7 +314,7 @@ fn the_byte_budget_runs_out_the_same_with_a_gate_on_or_off() {
             let mut out = Fields::new();
             let outcome = plan.parse(&record, &mut out);
             assert_eq!(
-                (outcome.status, outcome.layers),
+                (outcome.status, outcome.layers()),
                 (want, 0),
                 "{count} parsers over {len} bytes, priced {price:?}"
             );
