@@ -478,6 +478,11 @@ impl CredentialMatcher {
         if self.matches(name, "") {
             return None;
         }
+        self.prefix_term(name)
+    }
+
+    /// [`Self::parameter_term`] for a `name` already known to match no term.
+    pub(super) fn prefix_term(&self, name: &str) -> Option<&str> {
         let prefix = joined_words(name).replace('_', "");
         (prefix.len() >= 4)
             .then(|| {
