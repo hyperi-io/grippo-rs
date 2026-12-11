@@ -80,7 +80,9 @@ GUNGRAUN = (
     ("dset", "grippo", "dset", "backtracking", "crates/grippo/benches/dset.rs"),
 )
 # Arms beside `grippo` that aren't a reader a developer would use instead.
-NOT_ALTERNATIVES = {"instr_protobuf": ("decode",)}
+NOT_ALTERNATIVES = {"instr_protobuf": ("decode",), "instr_cel_parse": ("refuse",)}
+# Where a host mixes core types, the CPUs of the performance cores.
+CORE_CPUS = Path("/sys/devices/cpu_core/cpus")
 GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
 # perf names the user-space instruction count `instructions:u`, or
 # `cpu_core/instructions/u` where the CPU mixes core types.
@@ -466,8 +468,10 @@ def alternatives(rows: dict[str, Reading]) -> dict[str, tuple[str, float]]:
     """Return, for each grippo row, the cheapest alternative arm and its figure.
 
     A vs_crates row `rule.grippo.kind` is held against the other engines of its
-    rule and kind. An example with an arm named `grippo` holds it against every
-    arm that doesn't start `grippo`, bar those in `NOT_ALTERNATIVES`.
+    rule and kind. In an example, an arm is grippo's where a `/` segment starts
+    `grippo` or is `lowered`, and every other arm that shares the rest of its path
+    (and its `-miss` suffix) is an alternative, bar those in `NOT_ALTERNATIVES`.
+    instr_strmatch names the alternative of an arm `X` as `X-regex`.
     """
     best: dict[str, tuple[str, float]] = {}
 
@@ -475,19 +479,53 @@ def alternatives(rows: dict[str, Reading]) -> dict[str, tuple[str, float]]:
         if got.warm is not None and (key not in best or got.warm < best[key][1]):
             best[key] = (name, got.warm)
 
+    ours: dict[str, dict[str, list[str]]] = {}
+    for row in rows:
+        source, arm = row.split("/", 1)
+        if source != "vs_crates" and (key := ours_key(source, arm)) is not None:
+            ours.setdefault(source, {}).setdefault(key, []).append(row)
     for row, got in rows.items():
         source, arm = row.split("/", 1)
         if source == "vs_crates":
             rule, engine, kind = arm.rsplit(".", 2)
             if engine != "grippo":
                 offer(f"vs_crates/{rule}.grippo.{kind}", engine, got)
-        elif (
-            f"{source}/grippo" in rows
-            and not arm.startswith("grippo")
-            and arm not in NOT_ALTERNATIVES.get(source, ())
-        ):
-            offer(f"{source}/grippo", arm, got)
+        elif source in ours and arm not in NOT_ALTERNATIVES.get(source, ()):
+            if ours_key(source, arm) is not None:
+                continue
+            for key in theirs_keys(source, arm):
+                for target in ours[source].get(key, ()):
+                    offer(target, arm, got)
     return best
+
+
+def split_miss(segment: str) -> tuple[str, str]:
+    """Return a path segment without its `-miss` suffix, and the suffix."""
+    return (segment[:-5], "-miss") if segment.endswith("-miss") else (segment, "")
+
+
+def ours_key(source: str, arm: str) -> str | None:
+    """Return the key a grippo arm shares with its alternatives, or None for another arm."""
+    if source == "instr_strmatch":
+        return None if arm.endswith("-regex") else arm
+    segments = [split_miss(s) for s in arm.split("/")]
+    for at, (name, _) in enumerate(segments):
+        if name.startswith("grippo") or name == "lowered":
+            rest = [s[0] for i, s in enumerate(segments) if i != at]
+            return "/".join(rest) + "".join(s[1] for s in segments)
+    return None
+
+
+def theirs_keys(source: str, arm: str) -> list[str]:
+    """Return the keys an arm that isn't grippo's might share with a grippo arm."""
+    if source == "instr_strmatch":
+        return [arm[: -len("-regex")]] if arm.endswith("-regex") else []
+    segments = [split_miss(s) for s in arm.split("/")]
+    miss = "".join(s[1] for s in segments)
+    return [
+        "/".join(s[0] for i, s in enumerate(segments) if i != at) + miss
+        for at in range(len(segments))
+    ]
 
 
 def shown(value: float | None, places: int = 1) -> str:
@@ -605,6 +643,17 @@ def lease(args: argparse.Namespace, take: bool) -> None:
     bo.run(cmd, check=take)
 
 
+def hybrid_pin(cpus: Path = CORE_CPUS) -> str:
+    """Return a performance-core CPU on a host that mixes core types, else empty.
+
+    A run that moves between core types has its count split over two PMUs, and
+    bench_optimised.py rejects a split count.
+    """
+    if not cpus.exists():
+        return ""
+    return re.split(r"[-,]", cpus.read_text(encoding="utf-8").strip())[0]
+
+
 def warm_core(seconds: int) -> None:
     """Keep this process busy so the pinned core reaches its steady clock."""
     end = time.monotonic() + seconds
@@ -669,7 +718,12 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--after", default="HEAD", help=tree)
     parser.add_argument("--out", type=Path, default=Path("success-table"))
     parser.add_argument("--only", default="", help="sources to run, comma separated")
-    parser.add_argument("--pin", default="", help="a CPU to pin the runs to")
+    parser.add_argument(
+        "--pin",
+        default="",
+        help="a CPU to pin the runs to (default: a performance core where the "
+        "host mixes core types, so perf counts in one PMU)",
+    )
     parser.add_argument("--tcache", type=int, default=bo.TCACHE)
     parser.add_argument("--window", type=float, default=WINDOW, help="instructions")
     parser.add_argument(
@@ -690,6 +744,8 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     args.only = {s for s in args.only.split(",") if s}
     args.n_of = {}
+    if not args.elapsed and not args.pin:
+        args.pin = hybrid_pin()
     if args.elapsed and not args.reuse:
         parser.error("--elapsed reads saved binaries: pass --reuse OUT")
     return args

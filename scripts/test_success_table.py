@@ -206,6 +206,65 @@ def test_alternatives_picks_the_cheapest_other_engine() -> None:
     }
 
 
+def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
+    def rows(figures: dict[str, float]) -> dict[str, st.Reading]:
+        return {k: st.Reading(warm=v) for k, v in figures.items()}
+
+    found = st.alternatives(
+        rows(
+            {
+                # engine/kind: each kind is held against the same kind
+                "instr_ua/grippo/os": 6.0,
+                "instr_ua/ua_parser/os": 7.0,
+                "instr_ua/grippo/device": 9.0,
+                "instr_ua/ua_parser/device": 8.0,
+                # a miss arm is held against the other miss arms
+                "instr_grok_list/grippo": 5.0,
+                "instr_grok_list/each": 4.0,
+                "instr_grok_list/each-miss": 1.0,
+                "instr_grok_list/grippo-miss": 2.0,
+                "instr_grok_list/regex-miss": 3.0,
+                # kind/impl, with the hand-written arm and a crate
+                "instr_time/clf/grippo-clf": 10.0,
+                "instr_time/clf/hand": 4.0,
+                "instr_time/clf/chrono-0.4.45-items": 6.0,
+                "instr_time/epoch/hand": 1.0,
+                # lowered against hand
+                "instr_set/eq1/lowered/miss": 5.0,
+                "instr_set/eq1/hand/miss": 3.0,
+                # the regex crate arm is the same name with a suffix
+                "instr_strmatch/find-iter": 8.0,
+                "instr_strmatch/find-iter-regex": 5.0,
+                "instr_strmatch/find-iter-literal-dense": 2.0,
+                # grippo's own refusal path is not an alternative
+                "instr_cel_parse/grippo": 4.0,
+                "instr_cel_parse/refuse": 1.0,
+                "instr_cel_parse/cel": 9.0,
+            }
+        )
+    )
+
+    assert found == {
+        "instr_ua/grippo/os": ("ua_parser/os", 7.0),
+        "instr_ua/grippo/device": ("ua_parser/device", 8.0),
+        "instr_grok_list/grippo": ("each", 4.0),
+        "instr_grok_list/grippo-miss": ("each-miss", 1.0),
+        "instr_time/clf/grippo-clf": ("clf/hand", 4.0),
+        "instr_set/eq1/lowered/miss": ("eq1/hand/miss", 3.0),
+        "instr_strmatch/find-iter": ("find-iter-regex", 5.0),
+        "instr_cel_parse/grippo": ("cel", 9.0),
+    }
+
+
+def test_hybrid_pin_takes_the_first_performance_core(tmp_path: Path) -> None:
+    cpus = tmp_path / "cpus"
+
+    assert st.hybrid_pin(cpus) == ""
+    for text, want in [("0-7\n", "0"), ("2,4-5", "2"), ("6", "6")]:
+        cpus.write_text(text, encoding="utf-8")
+        assert st.hybrid_pin(cpus) == want
+
+
 def test_table_joins_the_sides_and_says_why_a_side_is_empty() -> None:
     before = side("before", {"W1/a": st.Reading(warm=100.0, from_zero=100.0, n=10)})
     after = side(
