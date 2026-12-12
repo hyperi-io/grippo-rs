@@ -433,18 +433,64 @@ fn a_wrapped_value_closes_within_4096_bytes() {
     }
 }
 
-/// The first quote matching the one at `at` that no backslash escapes, anywhere after it.
+/// The first quote matching the one at `at` that no backslash, or backtick
+/// before anything but a backslash, escapes and no second quote inside the value doubles, anywhere after it,
+/// or the first quote skipped as ticked or doubled when that one opens a
+/// value, or a line break or the end of the text comes first.
 fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
     let quote = char::from(text.as_bytes()[at]);
-    let mut chars = text[at + 1..].char_indices();
+    let mut chars = text[at + 1..].char_indices().peekable();
+    let mut first = None;
+    let mut last = '\0';
+    let mut prev = '\0';
     while let Some((i, c)) = chars.next() {
-        if c == '\\' {
-            chars.next();
+        if c == '\n' && first.is_some() {
+            return first;
+        }
+        let blank_before = matches!(prev, ' ' | '\t');
+        prev = c;
+        let doubled = c == quote && i > 0 && chars.peek().map(|&(_, n)| n) == Some(quote);
+        let ticked = c == '`' && quote == '"' && chars.peek().map(|&(_, n)| n) != Some('\\');
+        if c == '\\' || ticked || doubled {
+            let skipped = chars.next();
+            if first.is_some() && skipped.is_some_and(|(_, n)| n == '\n') {
+                return first;
+            }
+            if c != '\\' && first.is_none() {
+                first = match (doubled, skipped) {
+                    (true, _) => Some(at + 1 + i),
+                    (false, Some((j, n))) if n == quote => Some(at + 1 + j),
+                    _ => None,
+                };
+            }
+            last = skipped.map_or(c, |(_, n)| n);
+            prev = last;
         } else if c == quote {
-            return Some(at + 1 + i);
+            let mut ahead = chars.clone().map(|(_, n)| n);
+            let ends = ahead
+                .next()
+                .is_none_or(|n| reference_ends_value(n, ahead.next()));
+            return Some(
+                first
+                    .filter(|_| matches!(last, '=' | ':' | ',' | ';') || blank_before || !ends)
+                    .unwrap_or(at + 1 + i),
+            );
+        } else if !matches!(c, ' ' | '\t') {
+            last = c;
         }
     }
-    None
+    first
+}
+
+/// Whether `c`, then `then`, may follow a value's closing quote.
+fn reference_ends_value(c: char, then: Option<char>) -> bool {
+    c.is_whitespace()
+        || ('\u{1c}'..='\u{1f}').contains(&c)
+        || matches!(
+            c,
+            ',' | ';' | ')' | '}' | ']' | '&' | '|' | '>' | '"' | '\''
+        )
+        || (c == '\\' && matches!(then, Some('"' | 'n' | 'r' | 't')))
 }
 
 /// The `Name(...)` value at `from`, read one character at a time, as a check on the walk.
@@ -497,9 +543,9 @@ fn reference_wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) 
     never
 }
 
-const WRAPPER_ALPHABET: [&str; 18] = [
+const WRAPPER_ALPHABET: [&str; 20] = [
     "a", "_", "1", "(", "(", ")", ")", "\"", "\"", "'", "'", "\\", "\\", " ", "\n", "x(", "\u{e9}",
-    "\u{661}",
+    "\u{661}", "`", "=",
 ];
 
 proptest::proptest! {
@@ -2108,20 +2154,73 @@ fn url_userinfos_guard_the_url_parser_tests_as_scalo_py_does() {
     assert_eq!(escaped, ["http:////////user:@google.com:99?foo"]);
 }
 
-/// The end of the quoted value opening at `start`, past `\` escapes, or `None` when it never closes.
-const fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Option<usize> {
+/// The end of the quoted value opening at `start`, past `\` escapes, a doubled
+/// quote inside the value and, in double quotes, a backtick before anything
+/// but `\`, or `None` when it never closes. A close after `=`, `:`, `,` or
+/// `;`, blanks aside, or before a character no value ends at, gives way to
+/// the first quote skipped as ticked or doubled, and so do a line break and
+/// the end of the text.
+fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Option<usize> {
     let quote = value[start];
     let mut at = start + 1;
+    let mut first = None;
     while at < value.len() {
+        let next = if at + 1 < value.len() {
+            value[at + 1]
+        } else {
+            '\0'
+        };
         match value[at] {
-            '\\' if at + 1 == value.len() || (!multiline && value[at + 1] == '\n') => return None,
+            '\\' | '`'
+                if (value[at] == '\\' || quote == '"')
+                    && (at + 1 == value.len()
+                        || ((!multiline || first.is_some()) && next == '\n')) =>
+            {
+                return first;
+            }
             '\\' => at += 2,
-            '\n' if !multiline => return None,
-            c if c == quote => return Some(at + 1),
+            '`' if quote == '"' && next != '\\' => {
+                if next == quote && first.is_none() {
+                    first = Some(at + 2);
+                }
+                at += 2;
+            }
+            '\n' if !multiline || first.is_some() => return first,
+            c if c == quote && at > start + 1 && next == quote => {
+                if first.is_none() {
+                    first = Some(at + 1);
+                }
+                at += 2;
+            }
+            c if c == quote => {
+                let mut before = at - 1;
+                while before > start && matches!(value[before], ' ' | '\t') {
+                    before -= 1;
+                }
+                let ends = at + 1 == value.len()
+                    || reference_ends_value(
+                        next,
+                        if at + 2 < value.len() {
+                            Some(value[at + 2])
+                        } else {
+                            None
+                        },
+                    );
+                return match first {
+                    Some(first)
+                        if matches!(value[before], '=' | ':' | ',' | ';')
+                            || matches!(value[at - 1], ' ' | '\t')
+                            || !ends =>
+                    {
+                        Some(first)
+                    }
+                    _ => Some(at + 1),
+                };
+            }
             _ => at += 1,
         }
     }
-    None
+    first
 }
 
 /// The end of the quoted value opening at `start` at its next quote, escaped or not.
@@ -2198,7 +2297,9 @@ fn reference_colon(value: &str) -> Option<String> {
     Some(format!("{{\"password\": {masked}"))
 }
 
-const QUOTED_ALPHABET: [&str; 10] = ["a", "b", " ", "\n", "\"", "\"", "'", "'", "\\", "\\"];
+const QUOTED_ALPHABET: [&str; 13] = [
+    "a", "b", " ", "\n", "\"", "\"", "'", "'", "\\", "\\", "`", "=", ",",
+];
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(10_000))]
@@ -2215,6 +2316,15 @@ proptest! {
             prop_assert_eq!(masked(&format!("{{\"password\": {value}")), expected);
         }
     }
+}
+
+/// A doubled quote, then a quote after a blank: the blank sets the last quote
+/// apart as the next argument's opener, so the value closes at the first.
+#[test]
+fn a_quote_after_a_blank_opens_rather_than_closes_a_doubled_value() {
+    let text = r#"password="a"" ""#;
+    assert_eq!(masked(text), format!(r#"password="{MASK}"" ""#));
+    assert_eq!(reference_equals(r#""a"" ""#), Some(masked(text)));
 }
 
 /// `ConvertTo-SecureString` plain text is masked whole through its quotes,
