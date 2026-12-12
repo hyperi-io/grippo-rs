@@ -960,8 +960,7 @@ fn crate_lossy(text: &str) -> String {
 fn crate_form(text: &str) -> String {
     form_urlencoded::parse(text.as_bytes())
         .next()
-        .map(|(key, _)| key.into_owned())
-        .unwrap_or_default()
+        .map_or_default(|(key, _)| key.into_owned())
 }
 
 fn any_text() -> impl Strategy<Value = String> {

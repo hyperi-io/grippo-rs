@@ -906,7 +906,7 @@ fn strmatch_finds_what_the_regex_crate_finds_on_its_test_data() {
 #[test]
 fn scrub_reads_real_lines_and_settles() {
     use crate::scrub::Scrubber;
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let mut scratch = scrubber.scratch();
     let mut report = scrubber.report();
     let mut tally = Tally::default();
@@ -966,7 +966,7 @@ fn scrub_reads_real_lines_and_settles() {
 #[test]
 fn scrubbing_scrubbed_lines_changes_nothing() {
     use crate::scrub::Scrubber;
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
     let files = [
         ("logtriage", "samples/auth-log/benign/authlog_normal.log"),
@@ -999,7 +999,7 @@ fn scrubbing_scrubbed_lines_changes_nothing() {
 #[test]
 fn scrub_keeps_sudos_working_directory_and_masks_a_pwd_password() {
     use crate::scrub::Scrubber;
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
     let mut sudo_lines = 0;
     for_each_record_of(&["syslog", "text", "mixed"], |r| {

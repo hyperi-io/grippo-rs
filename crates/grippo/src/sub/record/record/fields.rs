@@ -22,7 +22,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::Write as _;
+use std::fmt::NumBuffer;
 use std::ops::Range;
 
 use thiserror::Error;
@@ -197,7 +197,7 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
         names_of: &dyn Fn(super::Name<'_>, super::NameKeys<'_>),
     ) -> Result<(), Miss> {
         for name in names(self) {
-            let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
+            let path = |visit: super::KeyVisit<'_>| keys(name).try_for_each(|key| visit(&key));
             names_of(super::Name::Path(name.as_bytes()), Some(&path));
         }
         self.walk(visit)
@@ -1265,11 +1265,11 @@ fn write_value(
         // A whole number of 64 bits is a JSON number a finite double reads, as it is.
         match value.number() {
             Some(Number::Int(n)) => {
-                write_decimal(n, out);
+                out.push_str(n.format_into(&mut NumBuffer::new()));
                 return Ok(());
             }
             Some(Number::UInt(n)) => {
-                write_decimal(n, out);
+                out.push_str(n.format_into(&mut NumBuffer::new()));
                 return Ok(());
             }
             _ => {}
@@ -1293,8 +1293,8 @@ fn write_value(
     }
     match scalar(value, reading.unwrap_or(NumberReading::Cel)).map_err(not_utf8)? {
         Some(Value::Str(s)) => write_string(&s, out),
-        Some(Value::Int(n)) => write_decimal(n, out),
-        Some(Value::UInt(n)) => write_decimal(n, out),
+        Some(Value::Int(n)) => out.push_str(n.format_into(&mut NumBuffer::new())),
+        Some(Value::UInt(n)) => out.push_str(n.format_into(&mut NumBuffer::new())),
         Some(Value::Float(n)) => write_float(n, out)?,
         Some(Value::Bool(b)) => out.push_str(if b { "true" } else { "false" }),
         Some(Value::Null) => out.push_str("null"),
@@ -1317,11 +1317,6 @@ fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
         out.push_str(r#""Infinity""#);
     }
     Ok(())
-}
-
-/// Appends `n` in decimal.
-fn write_decimal(n: impl std::fmt::Display, out: &mut String) {
-    let _ = write!(out, "{n}");
 }
 
 /// Appends `s` as a JSON string.
