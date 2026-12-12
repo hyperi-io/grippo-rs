@@ -1281,7 +1281,8 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 
 - The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
-- `epoch_int` and `epoch_float` give each arm the number a record already holds. grippo's `parse_value` converts an integer to the instant directly, and prints a float into a 32-byte buffer and reads those digits.
+- `epoch_int` and `epoch_float` give each arm the number a record already holds. grippo's `parse_value` converts an integer to the instant directly. A float that is a decimal of up to 6 places (3 from 2^33, none from 2^43) is split into seconds and nanoseconds with one multiply, one round and one divide. Any other float is printed into a 32-byte buffer and its digits read.
+- `epoch_float` is the set where the arms read different values. jiff rounds the float to the millisecond and grippo keeps the full decimal the float prints, so a near-tie reads as the cost of that, not a loss.
 - `speedate` has a fixed grammar, so it has an arm only where the text fits. Its default refuses a fraction past 6 digits, which 6 of the 24 `iso_offset` stamps and 8 of the 24 `iso_z` stamps have, so its arm truncates.
 - `chrono` runs its format items built once, beside `parse_from_str`, and `time` runs its format description built once. Sets with a record zone add `chrono-tz`.
 - Each instruction count runs in its own process, which builds only its own set's stamps, so an arm that allocates counts the same whatever other sets exist.
