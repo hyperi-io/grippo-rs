@@ -567,6 +567,22 @@ fn secrets(s: &Scrubber, text: &str) -> Vec<String> {
         .collect()
 }
 
+/// A secret ending in a backslash before a UTF-8 lead byte cut off at the
+/// text's end stays inside the text.
+#[test]
+fn a_secret_before_a_cut_utf8_character_stays_in_the_text() {
+    let s = one_rule("[[rules]]\nid = \"t\"\nregex = 'k=(\\\\)'\n");
+    let text = b"k=\\\xf0\x9f";
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let found = s.find_with(text, &mut scratch);
+    assert_ne!(found.len(), 0);
+    assert!(
+        found.iter().all(|f| f.secret.end <= text.len()),
+        "{found:?}"
+    );
+    assert!(s.scrub_text_with(text, &mut scratch, &mut report).is_some());
+}
+
 #[test]
 fn secret_is_the_first_non_empty_group_else_the_named_one() {
     let first = one_rule(

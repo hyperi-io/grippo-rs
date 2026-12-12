@@ -906,7 +906,7 @@ fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
         end = if end > start + 1 {
             end - 1
         } else {
-            end + utf8_width(text[end])
+            (end + utf8_width(text[end])).min(text.len())
         };
     }
     start..end
@@ -963,6 +963,8 @@ mod escape_tests {
         }
         let long = ["\\".repeat(257).as_str(), "\"p4ss"].concat();
         assert_eq!(escape_whole(long.as_bytes(), 257..262), 256..262);
+        // A UTF-8 lead byte cut off at the text's end.
+        assert_eq!(escape_whole(b"a\\\xf0\x9f", 1..2), 1..4);
     }
 }
 
