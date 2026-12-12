@@ -289,14 +289,15 @@ impl<'f> NameTree<'f> {
 
     /// The tree of `names`: each a field's position and its name below the
     /// root, or `None` for a field at the root. `fields` is how many fields the
-    /// record holds, and `nodes` how many nodes to make room for. `repeat(k)`
-    /// is the `k`th repeat: it starts another element of its name before the
-    /// field it names, where that field is under the name.
+    /// record holds, and `nodes` how many nodes to make room for. Each of
+    /// `repeats`, in order, starts another element of its name before the
+    /// field it names, where that field is under the name, which its flag
+    /// says is known.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
-        repeat: impl Fn(usize) -> Option<(usize, &'f str)>,
+        mut repeats: impl Iterator<Item = (usize, &'f str, bool)>,
     ) -> Result<Self, FieldsJsonError> {
         let mut s = SPARE
             .try_with(Cell::take)
@@ -310,15 +311,13 @@ impl<'f> NameTree<'f> {
         tree.nodes.reserve(nodes + 1);
         tree.nodes.push(Node::new(Cow::Borrowed(""), NONE, 0, 0));
         let mut prev: &[u8] = &[];
-        let mut k = 0;
-        let mut next = repeat(0);
+        let mut next = repeats.next();
         for (i, name) in names {
-            while let Some((at, repeated)) = next
+            while let Some((at, repeated, under)) = next
                 && at <= i
             {
-                k += 1;
-                next = repeat(k);
-                if name.is_some_and(|name| within(name, repeated))
+                next = repeats.next();
+                if name.is_some_and(|name| (under && at == i) || within(name, repeated))
                     && tree.again(repeated, id(i)?)?
                 {
                     prev = repeated.as_bytes();

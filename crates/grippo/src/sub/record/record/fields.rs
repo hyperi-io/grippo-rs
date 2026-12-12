@@ -1203,9 +1203,7 @@ impl Fields<'_> {
         let start = out.len();
         let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
         let n = self.len();
-        let starts = self.repeat_starts();
-        let repeat = |k: usize| starts.get(k).map(|&(at, name, _)| (at, name));
-        let written = NameTree::new(n, n + n / 2, all, repeat)
+        let written = NameTree::new(n, n + n / 2, all, self.repeats())
             .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
         if written.is_err() {
             out.truncate(start);
@@ -1237,14 +1235,15 @@ fn write_place(
                 .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
                 .map(|(i, _)| (i, None));
-            NameTree::new(fields.len(), 0, same, |_| None)?.write_list(fields, 0, 0, form, out)
+            NameTree::new(fields.len(), 0, same, std::iter::empty())?
+                .write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
             let below = names(fields)
                 .enumerate()
                 .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
-            NameTree::new(fields.len(), 0, below, |_| None)?
+            NameTree::new(fields.len(), 0, below, std::iter::empty())?
                 .write_object(fields, 0, 0, form, None, out)
         }
     }
