@@ -3443,6 +3443,52 @@ fn a_count_text_reads_as_general_does() {
     assert!(taken > 100, "the kernel took {taken} counts");
 }
 
+/// A text with more than one field out of range reports the first, in the order month, day, hour,
+/// minute, second, and a leap second is a valid 59.
+#[test]
+fn a_text_with_two_bad_fields_reports_the_first() {
+    let defaults = TimeDefaults::default();
+    let formats = [
+        strptime_jiff("%Y-%m-%d %H:%M:%S"),
+        TimeFormat::strptime(StrptimeDialect::Java, "yyyy-MM-dd HH:mm:ss").unwrap(),
+    ];
+    let rows: [(&str, Option<&str>); 11] = [
+        ("2026-13-01 25:00:00", Some("month out of range 1..=12")),
+        ("2026-13-32 25:61:61", Some("month out of range 1..=12")),
+        ("2026-02-30 25:61:61", Some("day past the end of its month")),
+        ("2026-02-29 25:61:61", Some("day past the end of its month")),
+        ("2026-04-31 10:30:00", Some("day past the end of its month")),
+        ("2024-02-29 25:61:61", Some("hour out of range 0..=23")),
+        ("2026-01-31 24:61:61", Some("hour out of range 0..=23")),
+        ("2026-01-31 10:60:61", Some("minute out of range 0..=59")),
+        ("2026-01-31 10:30:61", Some("second out of range 0..=59")),
+        ("2026-01-31 10:30:60", None),
+        ("2024-02-29 10:30:59", None),
+    ];
+    for format in &formats {
+        for (text, refused) in rows {
+            let read = parse(format, text.as_bytes(), &defaults);
+            match (read, refused) {
+                (Ok(_), None) => {}
+                (Err(TimeError::Range(e)), Some(message)) => {
+                    assert_eq!(e.to_string(), message, "{text}");
+                }
+                (read, _) => panic!("{text}: {read:?}"),
+            }
+        }
+    }
+    let iso = TimeFormat::Iso(IsoProfile::GROK);
+    for (text, message) in [
+        ("2026-13-01T25:00:00", "month out of range 1..=12"),
+        ("2026-02-30T25:61:61", "day past the end of its month"),
+    ] {
+        let Err(TimeError::Range(e)) = parse(&iso, text.as_bytes(), &defaults) else {
+            panic!("{text}");
+        };
+        assert_eq!(e.to_string(), message, "{text}");
+    }
+}
+
 /// What chrono 0.4.45 makes of `input` in `format`: nanoseconds since the
 /// epoch, and the offset the text named. Text with no offset is placed `tz`
 /// seconds east, as `Parsed::to_datetime_with_timezone` places it.
