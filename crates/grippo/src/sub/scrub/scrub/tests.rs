@@ -3719,6 +3719,20 @@ regex = '''k=([a-z\\]+(?:"$)?)"?'''
     }
 }
 
+/// Text a match reads past its secret is read again up to four times the
+/// text and 1 KiB, then the rule reads on from the match's end.
+#[test]
+fn rereads_past_a_secret_stay_linear() {
+    let toml = "[[rules]]\nid = \"a\"\ndescription = \"a\"\nregex = '''(a)[^\\n]*'''\n";
+    let s = Scrubber::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let text = "a".repeat(10_000);
+    let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+    let found = report.count("a", FindKind::Redacted);
+    assert!((1..10).contains(&found), "{found}");
+    assert!(out.is_some_and(|o| o.ends_with(b"aaaa")));
+}
+
 /// One generated `net use` command and where its password sits: a drive,
 /// share, user and switch around one password, in the orders `net use` takes
 /// them, with what may follow the password straight after it.

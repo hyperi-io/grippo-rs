@@ -723,9 +723,10 @@ impl Rule {
     /// answers `true` to, hides nothing: the rule reads on from a character
     /// past its start, so an overlapping match is found. One that
     /// gives the same secret again is that secret, and passed over, as is a
-    /// keyword start the left match reached. Those reads cover at most four
-    /// times the text and 1 KiB, so the work stays linear. Past that a match
-    /// is a find no caller may leave.
+    /// keyword start the left match reached. Each kind of read again covers
+    /// at most four times the text and 1 KiB, so the work stays linear. Past
+    /// that the rule reads on from a match's end, and a match is a find no
+    /// caller may leave.
     pub(super) fn run(
         &self,
         text: &[u8],
@@ -742,6 +743,7 @@ impl Rule {
         let mut reusable = false;
         let hits = self.starts.as_ref().map(|starts| starts.hits(text));
         let mut room = 4 * text.len() + 1024;
+        let mut again = room;
         let mut at = 0;
         // The secret of the last match left, and the keyword start it came from.
         let (mut left_secret, mut past): (Option<Range<usize>>, Option<usize>) = (None, None);
@@ -786,7 +788,11 @@ impl Rule {
             };
             let secret = escape_whole(text, found.clone());
             // Text the match read after the secret is searched again, so it can start the next match.
-            at = secret.end.max(matched.start + 1);
+            let back = matched.end.saturating_sub(secret.end);
+            if back <= again {
+                again -= back;
+                at = secret.end.max(matched.start + 1);
+            }
             // The secret left last, found again from a later start.
             if left_secret.as_ref() == Some(&secret) {
                 if cost <= room {
