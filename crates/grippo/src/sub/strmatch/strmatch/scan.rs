@@ -169,7 +169,11 @@ pub(crate) struct Tuned {
     searched: AtomicUsize,
     /// A bit a rung, set by the one thread that plans it.
     claimed: AtomicU8,
-    literals: Box<[Box<[u8]>]>,
+    /// Every literal's bytes end to end, two allocations where a box each
+    /// took one a literal.
+    bytes: Box<[u8]>,
+    /// Where each literal ends in `bytes`.
+    ends: Box<[usize]>,
     /// The longest literal's length.
     longest: usize,
     prefer: Prefer,
@@ -184,13 +188,11 @@ struct Planned {
 }
 
 impl Planned {
-    /// Teddy over `literals` added in `order`, `order[id]` the caller's index
-    /// of the pattern added `id`-th, reported by `labels` of that index.
-    /// `None` when packed can't build them.
-    fn new(
-        literals: &[Box<[u8]>],
-        order: &[usize],
-        labels: &[PatternID],
+    /// Teddy over `patterns` in their order, engine id `id` reported as
+    /// `owner[id]`. `None` when packed can't build them.
+    fn new<P: AsRef<[u8]>>(
+        patterns: impl IntoIterator<Item = P>,
+        owner: Box<[PatternID]>,
         prefer: Prefer,
     ) -> Option<Self> {
         let kind = match prefer {
@@ -200,9 +202,8 @@ impl Planned {
         let teddy = packed::Config::new()
             .match_kind(kind)
             .builder()
-            .extend(order.iter().map(|&i| &literals[i]))
+            .extend(patterns)
             .build()?;
-        let owner = order.iter().map(|&i| labels[i]).collect();
         Some(Self { teddy, owner })
     }
 
@@ -226,29 +227,36 @@ impl Tuned {
     /// Teddy over `literals` in their order, `None` when packed can't build
     /// them.
     fn new<P: AsRef<[u8]>>(literals: &[P], prefer: Prefer) -> Option<Self> {
-        let labels: Vec<PatternID> = (0..literals.len()).map(PatternID::must).collect();
-        Self::labelled(literals, &labels, prefer)
+        let labels = (0..literals.len()).map(PatternID::must).collect();
+        Self::labelled(literals, labels, prefer)
     }
 
     /// [`Self::new`], each match reported by `labels` of its literal's index.
     fn labelled<P: AsRef<[u8]>>(
         literals: &[P],
-        labels: &[PatternID],
+        labels: Box<[PatternID]>,
         prefer: Prefer,
     ) -> Option<Self> {
-        let literals: Box<[Box<[u8]>]> = literals.iter().map(|l| l.as_ref().into()).collect();
-        let order: Vec<usize> = (0..literals.len()).collect();
-        let given = Planned::new(&literals, &order, labels, prefer)?;
+        let given = Planned::new(literals, labels, prefer)?;
+        let mut bytes = Vec::with_capacity(literals.iter().map(|l| l.as_ref().len()).sum());
+        let mut ends = Vec::with_capacity(literals.len());
+        let mut longest = 0;
+        for l in literals.iter().map(AsRef::as_ref) {
+            bytes.extend_from_slice(l);
+            ends.push(bytes.len());
+            longest = longest.max(l.len());
+        }
         let tuned = Self {
             rungs: Default::default(),
             searched: AtomicUsize::new(0),
             claimed: AtomicU8::new(0),
             given,
-            longest: literals.iter().map(|l| l.len()).max().unwrap_or(0),
-            literals,
+            bytes: bytes.into(),
+            ends: ends.into(),
+            longest,
             prefer,
         };
-        if tuned.literals.len() <= UNPLANNED {
+        if tuned.ends.len() <= UNPLANNED {
             for rung in &tuned.rungs {
                 let _ = rung.set(tuned.given.clone());
             }
@@ -315,9 +323,21 @@ impl Tuned {
     #[cold]
     #[inline(never)]
     fn plan(&self, rung: &Rung, at: &OnceLock<Planned>) {
-        let planned = teddy_order(&self.literals, self.prefer, rung.passes)
-            .and_then(|order| Planned::new(&self.literals, &order, &self.given.owner, self.prefer));
+        let literals = self.literals();
+        let planned = teddy_order(&literals, self.prefer, rung.passes).and_then(|order| {
+            let owner = order.iter().map(|&i| self.given.owner[i]).collect();
+            Planned::new(order.iter().map(|&i| literals[i]), owner, self.prefer)
+        });
         let _ = at.set(planned.unwrap_or_else(|| self.current().clone()));
+    }
+
+    /// The literals in the caller's order.
+    fn literals(&self) -> Vec<&[u8]> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts
+            .zip(&self.ends)
+            .map(|(start, &end)| &self.bytes[start..end])
+            .collect()
     }
 
     /// The highest rung set, else the caller's order.
@@ -346,11 +366,8 @@ impl Tuned {
                 .filter_map(OnceLock::get)
                 .map(planned)
                 .sum::<usize>()
-            + self
-                .literals
-                .iter()
-                .map(|l| l.len() + size_of::<Box<[u8]>>())
-                .sum::<usize>()
+            + self.bytes.len()
+            + size_of_val::<[usize]>(&self.ends)
     }
 }
 
@@ -361,7 +378,8 @@ impl Clone for Tuned {
             rungs: self.rungs.clone(),
             searched: AtomicUsize::new(self.searched.load(Ordering::Relaxed)),
             claimed: AtomicU8::new(0),
-            literals: self.literals.clone(),
+            bytes: self.bytes.clone(),
+            ends: self.ends.clone(),
             longest: self.longest,
             prefer: self.prefer,
         }
@@ -817,18 +835,44 @@ pub(super) fn rule<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Rule {
 /// `literals` less each that starts with an earlier one, ASCII case aside
 /// when `fold`. Leftmost-first takes the earlier at any start both match, so
 /// the later never matches.
-///
-/// Sorted, the literals a literal starts follow it, so a walk keeps a stack
-/// of the literals that start the current one. Each entry holds the lowest
-/// index in the stack up to it, and a literal is dominated when that index is
-/// lower than its own.
 pub(super) fn undominated<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u8]> {
+    if literals.len() <= TEDDY_PATTERNS {
+        pairwise(literals, fold)
+    } else {
+        sorted_walk(literals, fold)
+    }
+}
+
+/// Whether `l` starts with `head`, ASCII case aside when `fold`. Most pairs
+/// differ in their first byte, so the loop leaves there.
+fn starts(head: &[u8], l: &[u8], fold: bool) -> bool {
+    let fold_byte = |b: &u8| if fold { b.to_ascii_lowercase() } else { *b };
+    l.len() >= head.len()
+        && head
+            .iter()
+            .zip(l)
+            .all(|(h, b)| fold_byte(h) == fold_byte(b))
+}
+
+/// [`undominated`] by checking each literal against those kept before it,
+/// which takes one allocation and up to 2016 pairs on Teddy's 64.
+fn pairwise<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u8]> {
+    let mut kept: Vec<&[u8]> = Vec::with_capacity(literals.len());
+    for l in literals.iter().map(AsRef::as_ref) {
+        if !kept.iter().any(|k| starts(k, l, fold)) {
+            kept.push(l);
+        }
+    }
+    kept
+}
+
+/// [`undominated`] in O(n log n). Sorted, the literals a literal starts follow
+/// it, so a walk keeps a stack of the literals that start the current one.
+/// Each entry holds the lowest index in the stack up to it, and a literal is
+/// dominated when that index is lower than its own.
+fn sorted_walk<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u8]> {
     let key = |i: usize| -> &[u8] { literals[i].as_ref() };
     let fold_byte = |b: &u8| if fold { b.to_ascii_lowercase() } else { *b };
-    let starts = |head: &[u8], l: &[u8]| {
-        l.get(..head.len())
-            .is_some_and(|l| l.iter().map(fold_byte).eq(head.iter().map(fold_byte)))
-    };
     let mut sorted: Vec<usize> = (0..literals.len()).collect();
     sorted.sort_by(|&a, &b| {
         key(a)
@@ -842,7 +886,7 @@ pub(super) fn undominated<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u
     for i in sorted {
         while stack
             .last()
-            .is_some_and(|&(top, _)| !starts(key(top), key(i)))
+            .is_some_and(|&(top, _)| !starts(key(top), key(i), fold))
         {
             stack.pop();
         }
@@ -982,7 +1026,7 @@ impl Window {
                 }
             }
         }
-        let teddy = Tuned::labelled(&patterns, &owner, Prefer::First)?;
+        let teddy = Tuned::labelled(&patterns, owner.into(), Prefer::First)?;
         if literals.iter().all(|l| l.as_ref().len() <= width) {
             return Some(LiteralScan::Whole(Box::new(teddy)));
         }
@@ -1671,6 +1715,28 @@ mod tests {
             .extend(firewall_words(17))
             .build();
         assert_eq!(teddy_runs(), built.is_some());
+    }
+
+    /// Both ways to drop dominated literals keep the same ones, over firewall
+    /// words mixed with their 3-byte heads, every other head upper case.
+    #[test]
+    fn pairwise_and_sorted_walk_agree() {
+        let mut literals: Vec<Vec<u8>> = Vec::new();
+        for (i, w) in firewall_words(80).into_iter().enumerate() {
+            let head = &w.as_bytes()[..w.len().min(3)];
+            literals.push(if i % 2 == 0 {
+                head.to_vec()
+            } else {
+                head.to_ascii_uppercase()
+            });
+            literals.push(w.into_bytes());
+        }
+        literals.rotate_left(7);
+        for fold in [false, true] {
+            let kept = pairwise(&literals, fold);
+            assert!(kept.len() < literals.len());
+            assert_eq!(sorted_walk(&literals, fold), kept, "fold {fold}");
+        }
     }
 
     /// A set past Teddy's 64 patterns keeps the caller's order, and a merged
