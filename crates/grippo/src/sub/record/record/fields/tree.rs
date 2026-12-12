@@ -167,15 +167,21 @@ impl Scratch {
 
     /// Starts another element of the name `repeated`, made by field `born`,
     /// so that name's later keys land in it. `false` when the tree holds no
-    /// such name yet.
+    /// such name yet. Where `repeated` is plain keys between dots, `open`
+    /// becomes its path, the new element last.
     fn again(&mut self, repeated: &str, born: u32) -> Result<bool, FieldsJsonError> {
-        let (mut at, mut first) = (0, 0);
+        let plain = memchr::memchr(b'[', repeated.as_bytes()).is_none();
+        self.open.clear();
+        let (mut at, mut first, mut end) = (0, 0, 0);
         for key in keys(repeated) {
             let Some(found) = self.first(at, &key) else {
+                self.open.clear();
                 return Ok(false);
             };
             first = found;
             at = self.nodes[found as usize].last_again;
+            end += key.len() + usize::from(end > 0);
+            self.open.push((at, end));
         }
         let next = id(self.nodes.len())?;
         let node = self.nodes[at as usize];
@@ -183,6 +189,13 @@ impl Scratch {
             .push(Node::new(node.key, node.parent, born, next));
         self.nodes[at as usize].again = next;
         self.nodes[first as usize].last_again = next;
+        if plain {
+            if let Some(last) = self.open.last_mut() {
+                last.0 = next;
+            }
+        } else {
+            self.open.clear();
+        }
         Ok(true)
     }
 }
@@ -235,7 +248,7 @@ impl NameTree {
                 k += 1;
                 next = repeat(k);
                 if name.is_some_and(|name| within(name, repeated)) && s.again(repeated, id(i)?)? {
-                    s.open.clear();
+                    prev = repeated.as_bytes();
                 }
             }
             let i = id(i)?;
