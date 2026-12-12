@@ -3291,23 +3291,21 @@ mod first_props {
             for (want, got) in firsts(&set, &all, &options, &json) {
                 prop_assert_eq!(got, want, "{:?} on {}", all, String::from_utf8_lossy(&json));
             }
+            let alone: Vec<Option<Outcome>> = all
+                .iter()
+                .map(|t| Program::compile_with(t, &options).ok().map(|p| p.eval(&json)))
+                .collect();
             let mut outcomes = Vec::new();
             set.outcomes(&json, &mut outcomes);
-            let mut matching = Vec::new();
-            set.matching(&json, &mut matching);
-            let trues: Vec<usize> = (0..outcomes.len())
-                .filter(|&i| outcomes[i] == Some(Outcome::True))
-                .collect();
-            prop_assert_eq!(trues, matching, "{:?} on {}", all, String::from_utf8_lossy(&json));
-            // A closed record with a fault inside it is read as the set reads
-            // it, not as one text reads its own path, so only a record that is
-            // JSON has each filter's outcome alone.
+            prop_assert_eq!(&outcomes, &alone, "{:?} on {}", all, String::from_utf8_lossy(&json));
+            // Where the shared read holds, so does its list of what is true.
             if serde_json::from_slice::<serde_json::Value>(&json).is_ok() {
-                let alone: Vec<Option<Outcome>> = all
-                    .iter()
-                    .map(|t| Program::compile_with(t, &options).ok().map(|p| p.eval(&json)))
+                let mut matching = Vec::new();
+                set.matching(&json, &mut matching);
+                let trues: Vec<usize> = (0..outcomes.len())
+                    .filter(|&i| outcomes[i] == Some(Outcome::True))
                     .collect();
-                prop_assert_eq!(outcomes, alone, "{:?} on {}", all, String::from_utf8_lossy(&json));
+                prop_assert_eq!(trues, matching, "{:?} on {}", all, String::from_utf8_lossy(&json));
             }
         }
     }

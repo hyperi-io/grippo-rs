@@ -841,6 +841,14 @@ impl Program {
         .then_some(&*plan.places)
     }
 
+    /// Whether a root key holding a dot has no probe left, so every path is
+    /// read alone, as its own lookup, and not in one pass.
+    pub(super) fn reads_each_path_alone(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|s| s.joined.as_ref().is_some_and(|j| j.probe.is_none()))
+    }
+
     /// Every path the plan reads, in one pass, each with its place in the plan.
     #[inline]
     pub(super) fn read_all<'a, R: Record<'a>>(

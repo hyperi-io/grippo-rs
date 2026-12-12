@@ -990,3 +990,64 @@ fn a_sets_outcomes_are_each_filters_outcome_alone() {
         assert_eq!(out, alone, "alone on {on}");
     }
 }
+
+/// A set gives a record that is closed with a fault inside it each filter's
+/// outcome alone, though the set reads its paths together and a text reads its
+/// own. The first case is one a byte change found: behind 64 `has()` probes
+/// with `dotted_root_keys`, `b.x` read in a set was `Malformed` and read alone
+/// was false.
+#[test]
+fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
+    use super::{EvalError, Options, Outcome, Program, ProgramSet};
+
+    let probes: Vec<String> = (0..64).map(|i| format!("has(p{i})")).collect();
+    let rows = [r#"b == "q""#, r#"b.x == "q""#];
+    let both = Options::default()
+        .root_presence(true)
+        .dotted_root_keys(true);
+    let present = Options::default().root_presence(true);
+    let record: &[u8] = br#"{"b":{"x":"","y":""}}"#;
+    let faulty: &[u8] = br#"{"b":{"x":"",#y":""}}"#;
+    // The two rows after the probes, on the minimal case.
+    let want = [
+        Some(Outcome::Error(EvalError::Malformed)),
+        Some(Outcome::False),
+    ];
+    let texts: Vec<&str> = probes.iter().map(String::as_str).chain(rows).collect();
+    let set = ProgramSet::compile(&texts, &both).expect("the set compiles");
+    let mut out = Vec::new();
+    set.outcomes(faulty, &mut out);
+    assert_eq!(out[64..], want, "{}", String::from_utf8_lossy(faulty));
+
+    // Every record one byte changed from `record`, under the mixes of options
+    // a `has()` probe is read with, with and without the probes.
+    for (options, lead) in [
+        (&Options::default(), 0),
+        (&present, 0),
+        (&present, 64),
+        (&both, 0),
+        (&both, 64),
+    ] {
+        let texts: Vec<&str> = probes[..lead]
+            .iter()
+            .map(String::as_str)
+            .chain(rows)
+            .collect();
+        let set = ProgramSet::compile(&texts, options).expect("the set compiles");
+        let alone: Vec<Program> = texts
+            .iter()
+            .map(|t| Program::compile_with(t, options).expect(t))
+            .collect();
+        for at in 0..record.len() {
+            for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+                let mut json = record.to_vec();
+                json[at] ^= change;
+                set.outcomes(&json, &mut out);
+                let each: Vec<Option<Outcome>> =
+                    alone.iter().map(|p| Some(p.eval(&json))).collect();
+                let on = String::from_utf8_lossy(&json);
+                assert_eq!(out, each, "{lead} probes on {on}");
+            }
+        }
+    }
+}
