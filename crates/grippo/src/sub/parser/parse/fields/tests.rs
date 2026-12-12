@@ -327,6 +327,136 @@ fn write_to_hands_each_field_on_as_it_was_kept() {
     assert!(!out.lent_at(1));
 }
 
+/// A record holding each kind of value and two elements of `r.a`, the first
+/// field renamed out of its element when `renamed`.
+fn source<'a>(input: &'a [u8], far: &'a [u8], renamed: bool) -> Fields<'a> {
+    let mut fields = FieldBuffers::new().open(input);
+    fields.push_prefix("r.a");
+    fields.repeat_filled();
+    fields.pop_prefix();
+    fields.field("r.a.x", FieldValue::borrowed(&input[0..4], Hint::Text));
+    fields.field("r.a.y", FieldValue::borrowed(far, Hint::Text));
+    fields.number("r.n", Number::Float(0.5));
+    fields.field("r.m", FieldValue::owned(b"made".to_vec(), Hint::Text));
+    fields.field_copy("r.c", b"copied", Hint::Text);
+    fields.push_prefix("r.a");
+    fields.repeat_filled();
+    fields.pop_prefix();
+    fields.field("r.a.x", FieldValue::borrowed(&input[4..8], Hint::Text));
+    if renamed {
+        fields.rename(0, "q");
+    }
+    fields
+}
+
+/// Which marks start an element, with where, for the record's repeats that
+/// hold a field.
+fn held(fields: &Fields<'_>) -> Vec<(usize, String)> {
+    fields
+        .repeat_starts()
+        .into_iter()
+        .filter(|&(.., held)| held)
+        .map(|(at, name, _)| (at, name.to_owned()))
+        .collect()
+}
+
+/// A destination of each kind, and whether a record is copied into it in one
+/// step. Any other takes it field by field.
+fn destination<'a>(kind: &str, input: &'a [u8]) -> (Fields<'a>, bool) {
+    let mut out = Fields::new();
+    let one_step = match kind {
+        "new" | "recycled" => true,
+        "cleared" => {
+            out.field_copy("x", b"1", Hint::Text);
+            out.clear();
+            true
+        }
+        "holding a field" => {
+            out.field_copy("x", b"1", Hint::Text);
+            false
+        }
+        "under a prefix" => {
+            out.push_prefix("p.");
+            false
+        }
+        "over an input" => {
+            out = FieldBuffers::new().open(input);
+            false
+        }
+        other => panic!("{other}"),
+    };
+    if kind == "recycled" {
+        let mut spent = Fields::new();
+        spent.field_copy("x", b"1", Hint::Text);
+        out = FieldBuffers::open(spent.close(), &[]);
+    }
+    (out, one_step)
+}
+
+/// A record copied in one step reads as the same record copied by field,
+/// whatever the destination holds, and the destinations that can't take it in
+/// one step take it by field.
+#[test]
+fn write_to_copies_in_one_step_only_into_a_destination_that_holds_nothing() {
+    let (input, far) = (b"lent in a record".as_slice(), b"far borrow".as_slice());
+    for renamed in [false, true] {
+        for kind in [
+            "new",
+            "recycled",
+            "cleared",
+            "holding a field",
+            "under a prefix",
+            "over an input",
+        ] {
+            let src = source(input, far, renamed);
+            let (mut whole, one_step) = destination(kind, input);
+            let mut by_field = FieldByField(destination(kind, input).0);
+            assert_eq!(
+                destination(kind, input).0.copy_record(&src),
+                one_step,
+                "{kind}"
+            );
+            src.write_to(&mut whole);
+            src.write_to(&mut by_field);
+            let by_field = by_field.0;
+            let what = format!("{kind}, renamed {renamed}");
+            assert_eq!(rows(&whole), rows(&by_field), "{what}");
+            for i in 0..whole.len() {
+                assert_eq!(whole.lent_at(i), by_field.lent_at(i), "{what} {i}");
+                assert_eq!(whole.span_at(i), by_field.span_at(i), "{what} {i}");
+                assert_eq!(whole.number_at(i), by_field.number_at(i), "{what} {i}");
+            }
+            assert_eq!(held(&whole), held(&by_field), "{what}");
+            let (mut whole, mut by_field) = (
+                destination(kind, input).0,
+                FieldByField(destination(kind, input).0),
+            );
+            let (at_whole, at_field) = (whole.mark(), by_field.mark());
+            src.write_to(&mut whole);
+            src.write_to(&mut by_field);
+            whole.rollback(at_whole);
+            by_field.rollback(at_field);
+            assert_eq!(rows(&whole), rows(&by_field.0), "rolled back, {what}");
+            assert_eq!(whole.b.arena.len(), by_field.0.b.arena.len(), "{what}");
+        }
+    }
+}
+
+/// A record whose arena holds bytes no field reads is copied by field, which
+/// leaves them out.
+#[test]
+fn a_source_with_dead_bytes_is_copied_by_field() {
+    let (input, far) = (b"lent in a record".as_slice(), b"far borrow".as_slice());
+    let mut src = source(input, far, false);
+    src.set(3, b"a value longer than the one it replaced", Hint::Text);
+    assert!(src.b.dead > 0);
+    let mut out = Fields::new();
+    assert!(!out.copy_record(&src));
+    src.write_to(&mut out);
+    assert_eq!(rows(&out), rows(&src));
+    assert_eq!(out.b.dead, 0);
+}
+
 #[test]
 fn get_and_get_all_read_by_full_name_and_equality_ignores_where_bytes_are() {
     let input = b"x y";

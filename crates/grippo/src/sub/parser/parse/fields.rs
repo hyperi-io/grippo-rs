@@ -13,7 +13,9 @@
 //! that opens and closes the same buffers allocates nothing once they've grown.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{BuildHasher as _, BuildHasherDefault, Hasher, RandomState};
 use std::ops::Range;
 use std::str::Utf8Error;
 
@@ -57,6 +59,208 @@ struct Slot {
     hint: Hint,
 }
 
+/// Where each repeated element starts, in write order.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Repeats {
+    marks: Vec<Mark>,
+    /// Names copied for marks whose field may not be in their element.
+    names: String,
+}
+
+/// A repeated element: the field it starts at and its name's length. The
+/// name is copied to `names` from `copy`, or is the start of field `at`'s
+/// own name when `copy` is [`IN_FIELD`].
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    at: usize,
+    len: usize,
+    copy: usize,
+}
+
+const IN_FIELD: usize = usize::MAX;
+
+impl Repeats {
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.names.clear();
+    }
+
+    /// The copied name of mark `m`, `None` for one read from its field.
+    fn copied(&self, m: Mark) -> Option<&str> {
+        (m.copy != IN_FIELD).then(|| &self.names[m.copy..m.copy + m.len])
+    }
+
+    /// Drops the copied marks at field `at` whose name is `name` or below
+    /// it: each element held no field.
+    fn drop_empty(&mut self, at: usize, name: &str) {
+        while let Some(&m) = self.marks.last()
+            && m.at == at
+            && self.copied(m).is_some_and(|copied| within(copied, name))
+        {
+            self.marks.pop();
+        }
+    }
+
+    /// Starts an element of `name` before field `at`, with the name copied.
+    fn push(&mut self, at: usize, name: &str) {
+        self.drop_empty(at, name);
+        let copy = self.names.len();
+        self.names.push_str(name);
+        self.marks.push(Mark {
+            at,
+            len: name.len(),
+            copy,
+        });
+    }
+
+    /// Starts an element of `name` before field `at`, a field in it.
+    fn push_filled(&mut self, at: usize, name: &str) {
+        if self.marks.last().is_some_and(|m| m.at == at) {
+            self.drop_empty(at, name);
+        }
+        self.marks.push(Mark {
+            at,
+            len: name.len(),
+            copy: IN_FIELD,
+        });
+    }
+
+    /// Drops each mark at or past field `at`.
+    fn truncate(&mut self, at: usize) {
+        if self.marks.last().is_none_or(|m| m.at < at) {
+            return;
+        }
+        let kept = self.marks.partition_point(|m| m.at < at);
+        self.marks.truncate(kept);
+    }
+}
+
+/// Whether the field name `field` is `name` or a name below it.
+pub(crate) fn within(field: &str, name: &str) -> bool {
+    field
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || crate::sub::parser::path::below(rest).is_some())
+}
+
+/// Where each name above `name` ends, then where `name` ends: each `.` and
+/// each quoted part a key starts at, as [`within`] reads them.
+fn ends(name: &str) -> impl Iterator<Item = usize> + '_ {
+    memchr::memchr2_iter(b'.', b'[', name.as_bytes())
+        .filter(|&end| {
+            let rest = &name[end..];
+            #[cfg(test)]
+            REPEAT_WORK.with(|work| {
+                let read = if rest.starts_with('.') {
+                    1
+                } else {
+                    rest.find("\"]").map_or(rest.len(), |j| j + 2)
+                };
+                work.set(work.get() + read);
+            });
+            crate::sub::parser::path::below(rest).is_some()
+        })
+        .chain([name.len()])
+}
+
+/// A name's key, which stands for the name: its hash under a seed drawn for
+/// each walk, and its length.
+type Key = (u64, usize);
+
+/// Hashes a [`Key`] as its hash half, which is already a seeded hash.
+#[derive(Default)]
+struct KeyHash(u64);
+
+impl Hasher for KeyHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+
+    fn write_usize(&mut self, _len: usize) {}
+}
+
+type Keyed<V> = HashMap<Key, V, BuildHasherDefault<KeyHash>>;
+
+/// The repeat marks waiting for a field in their element. A name is known by
+/// its [`Key`], and a name's prefixes are hashed as one pass over its bytes
+/// reaches each, so finding every name above a field costs its length once.
+#[derive(Default)]
+struct Waiting {
+    seed: RandomState,
+    /// The mark each name waits on.
+    open: Keyed<usize>,
+    /// The marks waiting below each name, each with its own name's key.
+    below: Keyed<Vec<(usize, Key)>>,
+    /// The keys of a name's prefixes, kept between calls.
+    keys: Vec<Key>,
+    /// No open name is longer, so a prefix past it can't settle a mark.
+    longest: usize,
+}
+
+impl Waiting {
+    fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// Calls `each` with the key of every prefix `ends` gives of `name`, up to
+    /// `limit` bytes.
+    fn prefixes(seed: &RandomState, name: &str, limit: usize, mut each: impl FnMut(Key)) {
+        let mut hash = seed.build_hasher();
+        let mut from = 0;
+        for end in ends(name).take_while(|&end| end <= limit) {
+            hash.write(&name.as_bytes()[from..end]);
+            #[cfg(test)]
+            REPEAT_WORK.with(|work| work.set(work.get() + end - from));
+            from = end;
+            each((hash.finish(), end));
+        }
+    }
+
+    /// Mark `k` of `name` waits. It ends the element of each mark waiting on
+    /// `name` or a name below it.
+    fn wait(&mut self, name: &str, k: usize) {
+        Self::prefixes(&self.seed, name, usize::MAX, |prefix| {
+            self.keys.push(prefix);
+        });
+        let Some(key) = self.keys.pop() else {
+            return;
+        };
+        self.longest = self.longest.max(name.len());
+        self.open.insert(key, k);
+        for (j, of) in self.below.remove(&key).unwrap_or_default() {
+            if self.open.get(&of) == Some(&j) {
+                self.open.remove(&of);
+            }
+        }
+        for prefix in self.keys.drain(..) {
+            self.below.entry(prefix).or_default().push((k, key));
+        }
+    }
+
+    /// Calls `found` with each mark waiting on a name `field` is under, which
+    /// stops waiting.
+    fn settle(&mut self, field: &str, mut found: impl FnMut(usize)) {
+        Self::prefixes(&self.seed, field, self.longest, |prefix| {
+            if let Some(k) = self.open.remove(&prefix) {
+                found(k);
+            }
+        });
+        if self.open.is_empty() {
+            self.below.clear();
+            self.longest = 0;
+        }
+    }
+}
+
 /// The buffers of a [`Fields`], held between records.
 ///
 /// [`FieldBuffers::open`] lends them to a record over an input, and
@@ -81,6 +285,9 @@ pub struct FieldBuffers {
     dead_far: usize,
     /// Each native value's `Number`, by field, in write order.
     numbers: Vec<(usize, Number)>,
+    /// Each [`FieldSink::repeat`] that still starts an element, boxed so a
+    /// format that never repeats doesn't move it with the buffers.
+    repeats: Option<Box<Repeats>>,
     prefixes: PrefixStack,
     /// The far list's allocation while no record holds it.
     far: Vec<&'static [u8]>,
@@ -124,6 +331,9 @@ impl FieldBuffers {
         self.dead = 0;
         self.dead_far = 0;
         self.numbers.clear();
+        if let Some(repeats) = &mut self.repeats {
+            repeats.clear();
+        }
         self.prefixes.clear();
     }
 
@@ -235,6 +445,50 @@ impl<'a> Fields<'a> {
         Some(self.b.numbers[at].1)
     }
 
+    /// How many [`FieldSink::repeat`]s still start an element.
+    #[cfg(test)]
+    pub(crate) fn repeat_count(&self) -> usize {
+        self.b.repeats.as_ref().map_or(0, |r| r.marks.len())
+    }
+
+    /// Each repeat in write order: the field its element starts at, the name it
+    /// repeats, and whether the element holds a field. See [`Fields::starts`].
+    pub(crate) fn repeat_starts(&self) -> Vec<(usize, &str, bool)> {
+        self.b
+            .repeats
+            .as_deref()
+            .map_or_else(Vec::new, |repeats| self.starts(repeats, |_| true))
+    }
+
+    /// Mark `k` of `repeats`, its name read from field `at` unless copied.
+    fn mark_of<'s>(&'s self, repeats: &'s Repeats, k: usize) -> Option<(usize, &'s str)> {
+        let m = *repeats.marks.get(k)?;
+        let name = match repeats.copied(m) {
+            Some(copied) => copied,
+            None => self.name_at(m.at)?.get(..m.len)?,
+        };
+        Some((m.at, name))
+    }
+
+    /// Copies the name of each mark that reads it from field `i`, before that
+    /// field is renamed.
+    fn copy_repeat_names(&mut self, i: usize) {
+        if self.b.repeats.is_none() || i >= self.len() {
+            return;
+        }
+        let start = self.name_start(i);
+        let Some(repeats) = self.b.repeats.as_deref_mut() else {
+            return;
+        };
+        let from = repeats.marks.partition_point(|m| m.at < i);
+        for m in repeats.marks[from..].iter_mut().take_while(|m| m.at == i) {
+            if m.copy == IN_FIELD {
+                m.copy = repeats.names.len();
+                repeats.names.push_str(&self.b.names[start..start + m.len]);
+            }
+        }
+    }
+
     /// Field `i`'s bytes as text, `None` past the end. A span of an input
     /// opened with [`FieldBuffers::open_str`] isn't checked again.
     ///
@@ -333,11 +587,56 @@ impl<'a> Fields<'a> {
     /// value as its number, and any other through [`FieldSink::field_copy`].
     /// A lent value that [`Fields::into_owned`] copied is no longer a borrow,
     /// so it goes through `field_copy` too, whatever [`Fields::lent_at`] says.
+    /// Each [`FieldSink::repeat`] goes before the first field of its element.
+    ///
+    /// A [`Fields`] that holds nothing takes the record in one step through
+    /// [`FieldSink::copy_record`], and any other sink gets it field by field.
     pub fn write_to<S: FieldSink<'a> + ?Sized>(&self, out: &mut S) {
+        if out.copy_record(self) {
+            return;
+        }
+        match self.b.repeats.as_deref() {
+            None => self.copy_into(out, std::iter::empty()),
+            Some(repeats) if self.marks_start_at_their_fields(repeats) => {
+                let marks = (0..repeats.marks.len()).map_while(|k| self.mark_of(repeats, k));
+                self.copy_into(out, marks);
+            }
+            Some(repeats) => {
+                let starts = self.starts(repeats, |_| true);
+                self.copy_into(out, starts.iter().map(|&(at, name, _)| (at, name)));
+            }
+        }
+    }
+
+    /// Whether each mark of `repeats` starts its element at its own field,
+    /// alone there, so the marks are their own starts with nothing to settle.
+    fn marks_start_at_their_fields(&self, repeats: &Repeats) -> bool {
+        repeats.marks.iter().enumerate().all(|(k, m)| {
+            repeats.marks.get(k + 1).is_none_or(|next| next.at > m.at)
+                && self.mark_of(repeats, k).is_some_and(|(at, name)| {
+                    self.name_at(at).is_some_and(|field| within(field, name))
+                })
+        })
+    }
+
+    /// [`Fields::write_to`] with each element's start, in write order.
+    fn copy_into<'s, S: FieldSink<'a> + ?Sized>(
+        &'s self,
+        out: &mut S,
+        starts: impl Iterator<Item = (usize, &'s str)>,
+    ) {
+        let mut next = starts.peekable();
         for i in 0..self.len() {
             let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
                 continue;
             };
+            while let Some((_, repeated)) = next.next_if(|&(at, _)| at <= i) {
+                if within(name, repeated) {
+                    out.push_prefix(repeated);
+                    out.repeat_filled();
+                    out.pop_prefix();
+                }
+            }
             if let Some(number) = self.number_at(i) {
                 out.number(name, number);
             } else if let Some(bytes) = self.lent(i) {
@@ -374,6 +673,7 @@ impl<'a> Fields<'a> {
         let Some(&end) = self.b.name_end.get(i) else {
             return;
         };
+        self.copy_repeat_names(i);
         let start = self.name_start(i);
         #[cfg(test)]
         let trailing = self.b.names.len() - end;
@@ -408,6 +708,9 @@ impl<'a> Fields<'a> {
             }
             return;
         }
+        for &(i, _) in &renamed {
+            self.copy_repeat_names(i);
+        }
         let old = std::mem::take(&mut self.b.names);
         let grown: usize = renamed.iter().map(|(_, n)| n.as_ref().len()).sum();
         let mut names = String::with_capacity(old.len() + grown);
@@ -432,6 +735,7 @@ impl<'a> Fields<'a> {
         if kept.iter().all(|&k| k) {
             return;
         }
+        self.retain_repeats(&kept);
         let mut names = std::mem::take(&mut self.b.names).into_bytes();
         let (mut to, mut name_to, mut from_name) = (0, 0, 0);
         let mut numbers = 0;
@@ -466,6 +770,84 @@ impl<'a> Fields<'a> {
         self.b.values.truncate(to);
         self.b.numbers.truncate(numbers);
         self.compact_if_dead();
+    }
+
+    /// Moves each repeat to the first field its element keeps, and drops one
+    /// whose element keeps none. An element ends where the next element of its
+    /// name or above it starts, and a field outside its name, such as one
+    /// renamed, doesn't end it.
+    fn retain_repeats(&mut self, kept: &[bool]) {
+        let Some(mut old) = self.b.repeats.take_if(|r| !r.marks.is_empty()) else {
+            return;
+        };
+        let before: Vec<usize> = kept
+            .iter()
+            .scan(0, |n, &k| {
+                let at = *n;
+                *n += usize::from(k);
+                Some(at)
+            })
+            .collect();
+        let mut new = Repeats::default();
+        let starts = self.starts(&old, |i| kept.get(i) == Some(&true));
+        for (k, &(i, name, held)) in starts.iter().enumerate() {
+            if !held {
+                continue;
+            }
+            // Field `i` is in the element, so its name still holds the element's.
+            if old.marks[k].copy == IN_FIELD {
+                new.push_filled(before[i], name);
+            } else {
+                new.push(before[i], name);
+            }
+        }
+        *old = new;
+        self.b.repeats = Some(old);
+    }
+
+    /// Each mark of `repeats` in write order, up to the first whose name can't
+    /// be read: the field its element starts at, its name, and whether the
+    /// element holds a field `kept` keeps. That is the first such field under
+    /// the name, from the mark to the next mark of the name or one above it,
+    /// and the mark's own field where none is.
+    ///
+    /// One walk over the fields and marks. A mark not settled at its own field
+    /// waits in [`Waiting`], and each later field settles the marks waiting on
+    /// the names it's under, so the work is linear in the names' bytes.
+    fn starts<'s>(
+        &'s self,
+        repeats: &'s Repeats,
+        kept: impl Fn(usize) -> bool,
+    ) -> Vec<(usize, &'s str, bool)> {
+        let mut starts = Vec::with_capacity(repeats.marks.len());
+        let mut waiting: Option<Waiting> = None;
+        for i in 0..self.len() {
+            while repeats.marks.get(starts.len()).is_some_and(|m| m.at <= i) {
+                let k = starts.len();
+                let Some((at, name)) = self.mark_of(repeats, k) else {
+                    return starts;
+                };
+                let alone = repeats.marks.get(k + 1).is_none_or(|m| m.at > i);
+                let held = waiting.as_ref().is_none_or(Waiting::is_empty)
+                    && alone
+                    && kept(i)
+                    && self.name_at(i).is_some_and(|field| within(field, name));
+                starts.push((at, name, held));
+                if !held {
+                    waiting.get_or_insert_with(Waiting::default).wait(name, k);
+                }
+            }
+            let Some(waits) = waiting.as_mut().filter(|w| !w.is_empty()) else {
+                continue;
+            };
+            if let Some(field) = self.name_at(i).filter(|_| kept(i)) {
+                waits.settle(field, |k| starts[k] = (i, starts[k].1, true));
+            }
+        }
+        while let Some((at, name)) = self.mark_of(repeats, starts.len()) {
+            starts.push((at, name, false));
+        }
+        starts
     }
 
     /// Compact once the dead bytes pass the live ones and the slack a record
@@ -536,12 +918,82 @@ impl<'a> Fields<'a> {
 
     /// Field `i`'s bytes when they're borrowed rather than in the arena.
     fn lent(&self, i: usize) -> Option<&'a [u8]> {
-        let v = self.b.values.get(i)?;
+        self.lent_slot(*self.b.values.get(i)?)
+    }
+
+    /// The bytes `v` borrows, `None` for one in the arena.
+    fn lent_slot(&self, v: Slot) -> Option<&'a [u8]> {
         match v.home & WHERE {
             IN_INPUT => self.input.get(v.start..v.start + v.len),
             IN_FAR => self.far.get(v.start).copied(),
             _ => None,
         }
+    }
+
+    /// Appends the names, values and repeats of `from` as
+    /// [`Fields::write_to`] writes them field by field: a borrowed value stays
+    /// a borrow, kept in the far list, and a value that lies in the arena stays
+    /// there. Returns `false`, with nothing written, where this record already
+    /// holds a field, a prefix, an input or a borrow, or `from` holds bytes no
+    /// field reads, which that path leaves out.
+    fn adopt(&mut self, from: &Self) -> bool {
+        let empty = self.input.is_empty()
+            && self.far.is_empty()
+            && self.b.names.is_empty()
+            && self.b.name_end.is_empty()
+            && self.b.values.is_empty()
+            && self.b.arena.is_empty()
+            && self.b.numbers.is_empty()
+            && self.b.dead == 0
+            && self.b.dead_far == 0
+            && self.b.prefixes.current().is_empty()
+            && self
+                .b
+                .repeats
+                .as_deref()
+                .is_none_or(|r| r.marks.is_empty() && r.names.is_empty());
+        if !empty || from.b.dead != 0 {
+            return false;
+        }
+        let borrows = from
+            .b
+            .values
+            .iter()
+            .filter(|v| v.home & WHERE != IN_ARENA)
+            .count();
+        self.far.reserve(borrows);
+        self.b.values.reserve(from.len());
+        for &v in &from.b.values {
+            let slot = if v.home & WHERE == IN_ARENA {
+                Slot {
+                    home: v.home & !LENT,
+                    ..v
+                }
+            } else if let Some(bytes) = from.lent_slot(v) {
+                self.far.push(bytes);
+                Slot {
+                    start: self.far.len() - 1,
+                    home: (v.home & !WHERE) | IN_FAR,
+                    ..v
+                }
+            } else {
+                self.clear();
+                return false;
+            };
+            self.b.values.push(slot);
+        }
+        let (b, src) = (&mut self.b, &from.b);
+        b.names.push_str(&src.names);
+        b.name_end.extend_from_slice(&src.name_end);
+        b.numbers.extend_from_slice(&src.numbers);
+        b.arena.extend_from_slice(&src.arena);
+        b.arena_floor = src.arena_floor;
+        if let Some(marks) = src.repeats.as_deref().filter(|r| !r.marks.is_empty()) {
+            let to = b.repeats.get_or_insert_with(Box::default);
+            to.marks.extend_from_slice(&marks.marks);
+            to.names.push_str(&marks.names);
+        }
+        true
     }
 
     /// Where field `i`'s name starts in the names.
@@ -655,12 +1107,33 @@ impl<'a> FieldSink<'a> for Fields<'a> {
         self.b.prefixes.pop();
     }
 
+    fn copy_record(&mut self, from: &Self) -> bool {
+        self.adopt(from)
+    }
+
+    fn repeat(&mut self) {
+        let at = self.len();
+        let b = &mut self.b;
+        let repeats = b.repeats.get_or_insert_with(Box::default);
+        repeats.push(at, b.prefixes.current());
+    }
+
+    fn repeat_filled(&mut self) {
+        let at = self.len();
+        let b = &mut self.b;
+        let repeats = b.repeats.get_or_insert_with(Box::default);
+        repeats.push_filled(at, b.prefixes.current());
+    }
+
     fn mark(&self) -> SinkMark {
         SinkMark(self.len())
     }
 
     fn rollback(&mut self, mark: SinkMark) {
         let keep = mark.0;
+        if let Some(repeats) = &mut self.b.repeats {
+            repeats.truncate(keep);
+        }
         if keep >= self.len() {
             return;
         }
@@ -759,6 +1232,55 @@ thread_local! {
     /// Name bytes a rename wrote or moved on this thread, so a test can bound
     /// how renaming many fields grows.
     static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Name bytes hashed or read for a key's start while repeats wait, on this
+    /// thread, so a test can bound how the work grows.
+    pub(crate) static REPEAT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A sink on a [`Fields`] that takes each field one at a time, as a sink that
+/// rewrites what it receives does, so a test can set a record copied in one
+/// step beside the same record copied by field.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FieldByField<'a>(pub(crate) Fields<'a>);
+
+#[cfg(test)]
+impl<'a> FieldSink<'a> for FieldByField<'a> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        self.0.field(name, value);
+    }
+
+    fn number(&mut self, name: &str, number: Number) {
+        self.0.number(name, number);
+    }
+
+    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
+        self.0.field_copy(name, bytes, hint);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.0.push_prefix(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.0.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.0.repeat_filled();
+    }
+
+    fn mark(&self) -> SinkMark {
+        self.0.mark()
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0.rollback(mark);
+    }
 }
 
 #[cfg(test)]

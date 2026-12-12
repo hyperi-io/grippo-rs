@@ -407,6 +407,10 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
         self.inner.pop_prefix();
     }
 
+    fn repeat(&mut self) {
+        self.inner.repeat();
+    }
+
     fn mark(&self) -> SinkMark {
         self.inner.mark()
     }
@@ -507,6 +511,10 @@ impl<'x> FieldSink<'x> for Promote<'_, '_> {
 
     fn pop_prefix(&mut self) {
         self.inner.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.inner.repeat();
     }
 
     fn mark(&self) -> SinkMark {

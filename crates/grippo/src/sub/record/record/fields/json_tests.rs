@@ -16,6 +16,13 @@ fn put(fields: &mut Fields<'static>, name: &str, bytes: impl Into<Vec<u8>>, hint
     fields.field(name, FieldValue::owned(bytes.into(), hint));
 }
 
+/// Marks another element of `name` before the next field, as the XML parser does.
+fn again(fields: &mut Fields<'_>, name: &str) {
+    fields.push_prefix(name);
+    fields.repeat();
+    fields.pop_prefix();
+}
+
 enum Want {
     /// This text exactly.
     Json(&'static str),
@@ -173,15 +180,132 @@ fn regrouped() -> Vec<Case> {
     ]
 }
 
+/// Names a parser marked as repeated elements, and marks that change nothing.
+fn repeated() -> Vec<Case> {
+    use Hint::Text;
+    let clash = |field| Want::Error(FieldsJsonError::Clash { field });
+    vec![
+        case(
+            "each element of a repeated name is one object",
+            EXACT,
+            |f| {
+                put(f, "D.@Name", "a", Text);
+                put(f, "D", "1", Text);
+                again(f, "D");
+                put(f, "D.@Name", "b", Text);
+                put(f, "D", "2", Text);
+            },
+            Want::Json(r##"{"D":[{"@Name":"a","#text":"1"},{"@Name":"b","#text":"2"}]}"##),
+        ),
+        case(
+            "the same names with no mark",
+            EXACT,
+            |f| {
+                put(f, "D.@Name", "a", Text);
+                put(f, "D", "1", Text);
+                put(f, "D.@Name", "b", Text);
+                put(f, "D", "2", Text);
+            },
+            clash(1),
+        ),
+        case(
+            "an element with no names below it is its value",
+            EXACT,
+            |f| {
+                put(f, "D.@Name", "a", Text);
+                put(f, "D", "1", Text);
+                again(f, "D");
+                put(f, "D", "2", Text);
+            },
+            Want::Json(r##"{"D":[{"@Name":"a","#text":"1"},"2"]}"##),
+        ),
+        case(
+            "a repeated parent keeps its children apart",
+            EXACT,
+            |f| {
+                put(f, "r.a.b", "1", Text);
+                again(f, "r.a");
+                put(f, "r.a.b", "2", Text);
+                again(f, "r.a");
+                put(f, "r.a.c", "3", Text);
+            },
+            Want::Json(r#"{"r":{"a":[{"b":"1"},{"b":"2"},{"c":"3"}]}}"#),
+        ),
+        case(
+            "a repeat after another name joins the first element's key",
+            EXACT,
+            |f| {
+                put(f, "r.a.x", "1", Text);
+                put(f, "r.b", "2", Text);
+                again(f, "r.a");
+                put(f, "r.a.x", "3", Text);
+            },
+            Want::Json(r#"{"r":{"a":[{"x":"1"},{"x":"3"}],"b":"2"}}"#),
+        ),
+        case(
+            "a repeat inside a repeated element",
+            EXACT,
+            |f| {
+                put(f, "r.a.b", "1", Text);
+                again(f, "r.a.b");
+                put(f, "r.a.b", "2", Text);
+                again(f, "r.a");
+                put(f, "r.a.b", "3", Text);
+            },
+            Want::Json(r#"{"r":{"a":[{"b":["1","2"]},{"b":"3"}]}}"#),
+        ),
+        case(
+            "a repeated root key and a quoted one",
+            EXACT,
+            |f| {
+                put(f, r#"a["b.c"].@k"#, "1", Text);
+                again(f, r#"a["b.c"]"#);
+                put(f, r#"a["b.c"].@k"#, "2", Text);
+                again(f, "a");
+                put(f, "a.d", "3", Text);
+            },
+            Want::Json(r#"{"a":[{"b.c":[{"@k":"1"},{"@k":"2"}]},{"d":"3"}]}"#),
+        ),
+        case(
+            "a mark before the first element of its name",
+            EXACT,
+            |f| {
+                again(f, "a");
+                put(f, "a.x", "1", Text);
+            },
+            Want::Json(r#"{"a":{"x":"1"}}"#),
+        ),
+        case(
+            "a mark that ends inside a key",
+            EXACT,
+            |f| {
+                put(f, "D.@Name", "a", Text);
+                put(f, "D", "1", Text);
+                again(f, "D.@Na");
+                put(f, "D.@Name", "b", Text);
+                put(f, "D", "2", Text);
+            },
+            clash(1),
+        ),
+    ]
+}
+
 fn nested(depth: usize) -> String {
     format!("{}{}", "[".repeat(depth), "]".repeat(depth))
 }
 
 fn cases() -> Vec<Case> {
-    [names(), regrouped(), values(), shared_keys(), bad_values()]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        names(),
+        regrouped(),
+        repeated(),
+        values(),
+        shared_keys(),
+        bad_values(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn names() -> Vec<Case> {
@@ -695,6 +819,77 @@ fn a_record_is_written_as_one_json_object_or_named_why_not() {
     }
 }
 
+/// A copy and a retain keep a repeat with its element, and a rollback drops
+/// one, a mark left with no field after it too.
+#[test]
+fn a_repeat_goes_where_its_element_goes() {
+    let mut fields = Fields::new();
+    put(&mut fields, "D.@Name", "a", Hint::Text);
+    put(&mut fields, "D", "1", Hint::Text);
+    again(&mut fields, "D");
+    put(&mut fields, "D.@Name", "b", Hint::Text);
+    put(&mut fields, "D", "2", Hint::Text);
+    put(&mut fields, "E", "3", Hint::Text);
+    let json = |f: &Fields<'_>| {
+        let mut out = String::new();
+        f.write_json(EXACT, &mut out).map(|()| out)
+    };
+    let whole = r##"{"D":[{"@Name":"a","#text":"1"},{"@Name":"b","#text":"2"}],"E":"3"}"##;
+    assert_eq!(json(&fields).as_deref(), Ok(whole));
+    let mut copy = Fields::new();
+    copy.push_prefix("x.");
+    fields.write_to(&mut copy);
+    copy.pop_prefix();
+    assert_eq!(json(&copy), Ok(format!(r#"{{"x":{whole}}}"#)));
+    let mut kept = fields.clone();
+    kept.retain(|name, value| !(name == "D.@Name" && *value.bytes == *b"b"));
+    let first_lost = r##"{"D":[{"@Name":"a","#text":"1"},"2"],"E":"3"}"##;
+    assert_eq!(json(&kept).as_deref(), Ok(first_lost));
+    let mut gone = fields.clone();
+    gone.retain(|_, value| !matches!(&*value.bytes, b"b" | b"2"));
+    assert_eq!(
+        json(&gone).as_deref(),
+        Ok(r##"{"D":{"@Name":"a","#text":"1"},"E":"3"}"##)
+    );
+    let mut three = Fields::new();
+    for (k, v) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        if k != "a" {
+            again(&mut three, "D");
+        }
+        put(&mut three, "D.@Name", k, Hint::Text);
+        put(&mut three, "D", v, Hint::Text);
+    }
+    three.retain(|_, value| !matches!(&*value.bytes, b"b" | b"2"));
+    let ends = r##"{"D":[{"@Name":"a","#text":"1"},{"@Name":"c","#text":"3"}]}"##;
+    assert_eq!(json(&three).as_deref(), Ok(ends));
+    // An element that holds no field, and a mark before a field outside its name, start nothing.
+    let mut empty = Fields::new();
+    put(&mut empty, "D", "1", Hint::Text);
+    put(&mut empty, "F.x", "0", Hint::Text);
+    again(&mut empty, "D");
+    again(&mut empty, "D");
+    put(&mut empty, "D.@Name", "c", Hint::Text);
+    put(&mut empty, "D", "3", Hint::Text);
+    again(&mut empty, "D");
+    put(&mut empty, "F.x", "2", Hint::Text);
+    let held = r##"{"D":["1",{"@Name":"c","#text":"3"}],"F":{"x":["0","2"]}}"##;
+    assert_eq!(json(&empty).as_deref(), Ok(held));
+    for rolled in [true, false] {
+        let mut back = Fields::new();
+        put(&mut back, "D.@Name", "a", Hint::Text);
+        put(&mut back, "D", "1", Hint::Text);
+        let mark = back.mark();
+        again(&mut back, "D");
+        if rolled {
+            put(&mut back, "D.@Name", "z", Hint::Text);
+        }
+        back.rollback(mark);
+        put(&mut back, "D.@Name", "b", Hint::Text);
+        put(&mut back, "D", "2", Hint::Text);
+        assert_eq!(json(&back), Err(FieldsJsonError::Clash { field: 1 }));
+    }
+}
+
 /// Text that spells JSON in part and that `serde_json` refuses.
 const REFUSED_JSON: [&str; 13] = [
     "\"\\ud800\"",
@@ -835,9 +1030,47 @@ fn same(read: &serde_json::Value, written: &serde_json::Value) -> bool {
     }
 }
 
-/// The value `path` names in `doc`, one key a step.
-fn descend<'d>(doc: &'d serde_json::Value, path: &[String]) -> Option<&'d serde_json::Value> {
-    path.iter().try_fold(doc, |at, key| at.get(key))
+/// The values `path` names in `doc`, one key a step. A list a repeated
+/// element was written as is walked into, each element in turn, and `#text`
+/// of an element written as its value alone is that value.
+fn descend<'d>(doc: &'d serde_json::Value, path: &[String], out: &mut Vec<&'d serde_json::Value>) {
+    let Some((key, rest)) = path.split_first() else {
+        out.push(doc);
+        return;
+    };
+    match doc {
+        serde_json::Value::Object(object) => {
+            if let Some(at) = object.get(key) {
+                descend(at, rest, out);
+            }
+        }
+        serde_json::Value::Array(elements) => {
+            for element in elements {
+                descend(element, path, out);
+            }
+        }
+        value if key == "#text" && rest.is_empty() => out.push(value),
+        _ => {}
+    }
+}
+
+/// What `path` names in `doc`: its one value, or the values of each element
+/// it was written in, in order.
+fn written_at(doc: &serde_json::Value, path: &[String]) -> Option<serde_json::Value> {
+    let mut found = Vec::new();
+    descend(doc, path, &mut found);
+    match found.as_slice() {
+        [] => None,
+        [one] => Some((*one).clone()),
+        many => Some(serde_json::Value::Array(
+            many.iter()
+                .flat_map(|value| match value {
+                    serde_json::Value::Array(values) => values.clone(),
+                    value => vec![(*value).clone()],
+                })
+                .collect(),
+        )),
+    }
 }
 
 /// `fields` written under `reading` is one object with a value for each name,
@@ -867,8 +1100,8 @@ fn reads_back(fields: &Fields<'_>, reading: NumberReading) -> Result<(), String>
         if paths.iter().any(|other| below(other, path)) {
             at.push("#text".to_owned());
         }
-        let written = descend(&doc, &at).ok_or_else(|| format!("{name} is not in {json}"))?;
-        if !same(&read, written) {
+        let written = written_at(&doc, &at).ok_or_else(|| format!("{name} is not in {json}"))?;
+        if !same(&read, &written) {
             return Err(format!("{name} reads {read} and is written {written}"));
         }
     }
@@ -980,12 +1213,20 @@ fn every_corpus_record_a_stock_chain_parses_writes_and_reads_back() {
                     }
                     let mut json = String::new();
                     match fields.write_json(reading, &mut json) {
-                        Ok(()) => match reads_back(&fields, reading) {
-                            Ok(()) => written += 1,
-                            Err(e) => {
-                                faults.push(format!("{chain} {reading:?} on {}: {e}", r.at()));
+                        Ok(()) => {
+                            let whole_xml = chain == "xml" && input.len() == r.bytes.len();
+                            let agrees = || {
+                                crate::sub::formats::format::xml::agrees_with_to_json(input, &json)
+                            };
+                            match reads_back(&fields, reading)
+                                .and_then(|()| if whole_xml { agrees() } else { Ok(()) })
+                            {
+                                Ok(()) => written += 1,
+                                Err(e) => {
+                                    faults.push(format!("{chain} {reading:?} on {}: {e}", r.at()));
+                                }
                             }
-                        },
+                        }
                         Err(e) if explained(&fields, e) => {
                             let at = match e {
                                 FieldsJsonError::Clash { field }
@@ -1007,13 +1248,8 @@ fn every_corpus_record_a_stock_chain_parses_writes_and_reads_back() {
     assert!(faults.is_empty(), "{faults:#?}");
     eprintln!("written and read back {written}, refused {refused:#?}");
     // The checked-in corpus alone writes 14,542, so the floor holds in CI.
-    let refusals: usize = refused.values().sum();
     assert!(written > 14_000, "{written} records written");
-    assert!(
-        refusals * 100 < written,
-        "{refusals} refused of {written}: a few are expected, such as a repeated name with names \
-         below it (XML repeats, EventData.Data), which write_json refuses rather than group"
-    );
+    assert!(refused.is_empty(), "{refused:#?}");
 }
 
 /// A string as `string_pieces` writes it, the escapes that a scan for them
