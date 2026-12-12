@@ -729,38 +729,39 @@ Against what a developer would otherwise call on the same words: `regex::Regex::
 | 256 | 4.49M | 7.06M | 1.60M | 1.59M | | | | |
 
 - The build costs 2.6-4.6% more than with no planner, which built 17, 32 and 64 words in 243K, 472K and 886K. The plan itself costs 0.54M greedy and 3.1M with two passes at 64 words.
-- aho-corasick's default scan beats grippo on the hit rows, 119,511 against 164,973 instructions at 32 words. It reports matches by the standard kind, not leftmost-first. Built leftmost-first it takes 232,937.
+- aho-corasick's default scan beat this Teddy on the hit rows, 119,511 against 164,973 instructions at 32 words. It reports matches by the standard kind, not leftmost-first. Built leftmost-first it takes 232,937. [A dense literal set](#a-dense-literal-set) takes the hit rows under it.
 - At 256 words aho-corasick builds in a third of grippo's instructions. regex-syntax's parse of the alternation alone takes 2.54M. 256 words skip the planner, since Teddy takes 64 patterns at most.
 
 ## A dense literal set
 
-Teddy skips text between matches, but where matches sit a few bytes apart each search pays its start-up and its false candidates for a short skip. So an iterator over a set of more than 8 patterns switches to a walk of aho-corasick's DFA, a byte at a time with no prefilter, once 2 matches in a row start within 32 bytes of where their search began. It hands back to Teddy once the walk has gone 32 bytes with no match and the DFA sits in its start state, where no literal is part way through. The DFA is built at the first switch, so a set that never sees dense text never builds it. A set of 8 or fewer has a Teddy bucket a pattern and raises no false candidates, so it never switches. Single `find` and `is_match` calls stay on Teddy.
+Teddy skips text between matches, but where matches sit a few bytes apart each search pays its start-up and its false candidates for a short skip. An iterator over a set of more than 8 patterns walks aho-corasick's DFA instead, a byte at a time with no prefilter, while matches come dense. A set of 8 or fewer has a Teddy bucket a pattern and raises no false candidates, so it never walks: 8 sshd words take 46,150 instructions on Teddy and 61,802 walked. Single `find` and `is_match` calls stay on Teddy.
 
-The same rows as above, base the planner's head, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
+- The fill: a match starting `g` bytes into its Teddy search, with `g` under 16, adds `16 - g`, and a match further in empties it. The iterator walks once the fill reaches 24, about 2 or 3 close matches in a row.
+- The hand-back: the walk hands back at the first byte in the DFA's start state past a deadline, 4 bytes after the last match, plus 4 for each match found, up to 32. The start state holds no part of a literal, so Teddy resumes there and finds what the walk would.
+- A walk that finds nothing doubles the fill the iterator needs, so sparse text stops walking.
+- The DFA is built once the scan's iterators have filled 1024 times, so a one-off dense search stays on Teddy and never builds it.
+- The walk runs out of line, one call a dense run, so a scan that never walks keeps the Teddy loop it had.
+
+Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run on the build host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
 
 | Row | Before | After | aho-corasick default |
 | --- | --- | --- | --- |
-| 17 words, hit | 99,685 | 94,473 | 108,451 |
-| 32 words, hit | 164,974 | 104,517 | 119,511 |
-| 64 words, hit | 210,777 | 107,716 | 123,151 |
-| 17 words, hit, a line at a time | 110,229 | 100,697 | 104,131 |
-| 32 words, hit, a line at a time | 171,285 | 110,523 | 113,332 |
-| 64 words, hit, a line at a time | 210,819 | 116,272 | 116,362 |
-| 8 words without case, hit | 119,833 | 99,639 | |
+| 17 words, hit | 99,685 | 91,558 | 108,451 |
+| 32 words, hit | 164,974 | 79,841 | 119,511 |
+| 64 words, hit | 210,777 | 81,620 | 123,151 |
+| 17 words, hit, a line at a time | 110,264 | 88,771 | 104,131 |
+| 32 words, hit, a line at a time | 171,320 | 95,064 | 113,332 |
+| 64 words, hit, a line at a time | 210,854 | 98,619 | 116,362 |
+| 32 words, 3 that hit about twice a line | 34,470 | 33,661 | 71,071 |
+| 32 words, 4 that hit in a run a line | 68,749 | 61,476 | 82,411 |
+| 32 words, 2 that hit side by side | 37,058 | 36,502 | 71,071 |
+| 32 words, hit, 256 KiB with every match in the first 4 KiB | 723,031 | 638,178 | |
+| 8 words without case, hit | 119,833 | 102,703 | |
 
-The walk costs where matches come in short bursts on sparse text:
-
-| Row | Before | After |
-| --- | --- | --- |
-| 32 words, 3 that hit about twice a line | 34,470 | 43,004 |
-| 32 words, 4 that hit in a run a line | 68,749 | 70,846 |
-| 17, 32, 64 firewall words on one firewall line | 1,887, 3,138, 6,436 | 1,971, 3,443, 6,784 |
-| 17, 32, 64 firewall words on 4 KB of an nginx log | 8,731, 27,646, 33,174 | 9,075, 28,414, 34,566 |
-| `and \|or ` without case | 6,813 | 7,068 |
-
-- A miss pays 13 to 14 instructions an iterator, under 0.2% of every whole-head miss row and 1.2% searched a line at a time. Builds move under 0.5%.
-- The nginx rows and `and |or ` lose the same 3-4% at every setting tried, all of it in the iterator's own loop, so it is a cost each match pays rather than a walk. The 32-word sparse row's 25% is walks of 32 bytes that find nothing.
-- Settings tried: a streak of 2, 3 and 4 by 16 and 32 bytes, and a hand-back after 4, 8, 16 and 32 bytes. A hand-back after 8 bytes keeps the sparse row to +11% but leaves every line-at-a-time row over aho-corasick's.
+- Every other strmatch row moves under 2%, misses included: 32 words missing a line at a time pays 36 instructions, +0.15%.
+- A cold job builds the set and searches once. The sshd head moves +0.6% to +1.0% and never builds the DFA. 64 KiB of it builds the DFA part way through and drops 11%, to 3.41M against aho-corasick's 2.68M.
+- A `for` loop takes each match from `next`, a call into the walk a match: 32 words, hit takes 125,842, down 35%.
+- The DFA alone builds in 454K, 733K and 1.72M instructions for 17, 32 and 64 words.
 
 ## The driver
 
