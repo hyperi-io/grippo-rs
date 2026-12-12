@@ -1,0 +1,104 @@
+[
+  {
+    "name": "columnar",
+    "input": "{\"a\":[{\"x\":1,\"y\":2},{\"x\":3,\"y\":4}]}",
+    "toml": "a = [{x = 1, y = 2}, {x = 3, y = 4}]",
+    "text": { "a": "[{\"x\":1,\"y\":2},{\"x\":3,\"y\":4}]" },
+    "miss": ["a.x"],
+    "write": "{\"a\":[{\"x\":1,\"y\":2},{\"x\":3,\"y\":4}]}"
+  },
+  {
+    "name": "merge",
+    "input": "{\"a\":[{\"x\":1},{\"y\":2}]}",
+    "toml": "a = [{x = 1}, {y = 2}]",
+    "text": { "a": "[{\"x\":1},{\"y\":2}]" },
+    "miss": ["a.x"],
+    "write": "{\"a\":[{\"x\":1},{\"y\":2}]}"
+  },
+  {
+    "name": "nested",
+    "input": "{\"a\":[1,2],\"b\":{\"c\":[{\"d\":\"e\"},{\"d\":\"f\"}]}}",
+    "toml": "a = [1, 2]\n[b]\nc = [{d = \"e\"}, {d = \"f\"}]",
+    "text": { "a": "[1,2]", "b.c": "[{\"d\":\"e\"},{\"d\":\"f\"}]", "b": "{\"c\":[{\"d\":\"e\"},{\"d\":\"f\"}]}" },
+    "miss": ["b.c.d"],
+    "write": "{\"a\":[1,2],\"b\":{\"c\":[{\"d\":\"e\"},{\"d\":\"f\"}]}}"
+  },
+  {
+    "name": "one object",
+    "input": "{\"a\":[{\"x\":1}]}",
+    "toml": "a = [{x = 1}]",
+    "text": { "a": "[{\"x\":1}]" },
+    "miss": ["a.x"],
+    "write": "{\"a\":[{\"x\":1}]}"
+  },
+  {
+    "name": "one scalar",
+    "input": "{\"a\":[1]}",
+    "toml": "a = [1]",
+    "text": { "a": "[1]" },
+    "miss": [],
+    "write": "{\"a\":[1]}"
+  },
+  {
+    "name": "empty list",
+    "input": "{\"a\":[]}",
+    "toml": "a = []",
+    "text": { "a": "[]" },
+    "miss": [],
+    "write": "{\"a\":[]}"
+  },
+  {
+    "name": "empty object",
+    "input": "{\"a\":{}}",
+    "toml": "[a]",
+    "text": { "a": "{}" },
+    "miss": [],
+    "write": "{\"a\":{}}"
+  },
+  {
+    "name": "nested lists",
+    "input": "{\"a\":[[1,2],[3]]}",
+    "toml": "a = [[1, 2], [3]]",
+    "text": { "a": "[[1,2],[3]]" },
+    "miss": [],
+    "write": "{\"a\":[[1,2],[3]]}"
+  },
+  {
+    "name": "mixed",
+    "input": "{\"a\":[1,{\"x\":2},3]}",
+    "toml": "a = [1, {x = 2}, 3]",
+    "text": { "a": "[1,{\"x\":2},3]" },
+    "miss": ["a.x"],
+    "write": "{\"a\":[1,{\"x\":2},3]}"
+  },
+  {
+    "name": "key written twice",
+    "input": "{\"a\":[{\"x\":1},{\"x\":2}],\"a\":[{\"x\":3}]}",
+    "text": { "a": "[[{\"x\":1},{\"x\":2}],[{\"x\":3}]]" },
+    "miss": ["a.x"],
+    "write": "{\"a\":[[{\"x\":1},{\"x\":2}],[{\"x\":3}]]}"
+  },
+  {
+    "name": "null element",
+    "input": "{\"a\":[1,null]}",
+    "text": { "a": "[1,null]" },
+    "miss": [],
+    "write": "{\"a\":[1,null]}"
+  },
+  {
+    "name": "scalar list",
+    "input": "{\"a\":[1,\"b\",true]}",
+    "toml": "a = [1, \"b\", true]",
+    "text": { "a": "[1,\"b\",true]" },
+    "miss": [],
+    "write": "{\"a\":[1,\"b\",true]}"
+  },
+  {
+    "name": "protobuf int64",
+    "input": "{\"attributes\":[{\"key\":\"n\",\"value\":{\"intValue\":\"42\"}}]}",
+    "otlp": "logs.v1.LogRecord",
+    "text": { "attributes": "[{\"key\":\"n\",\"value\":{\"intValue\":\"42\"}}]" },
+    "miss": ["attributes.key"],
+    "write": "{\"attributes\":[{\"key\":\"n\",\"value\":{\"intValue\":\"42\"}}]}"
+  }
+]

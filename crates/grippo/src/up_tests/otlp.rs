@@ -39,10 +39,17 @@ fn frames<'a>(c: &FramingConfig, input: &'a [u8]) -> Result<Vec<Frame<'a>>, Fram
 fn rows(p: &dyn crate::parse::Parser, bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     let mut out = crate::parse::Fields::new();
     p.parse(bytes, &mut out).unwrap();
-    let mut rows: Vec<(String, Vec<u8>)> = out
-        .iter()
-        .map(|(n, v)| (n.to_owned(), v.bytes.to_vec()))
-        .collect();
+    // A JSON field is compared as its value: the JSON form keeps its
+    // source's spacing.
+    let value = |v: &crate::parse::FieldValue<'_>| match v.hint {
+        crate::Hint::Json => {
+            serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&v.bytes).unwrap())
+                .unwrap()
+        }
+        _ => v.bytes.to_vec(),
+    };
+    let mut rows: Vec<(String, Vec<u8>)> =
+        out.iter().map(|(n, v)| (n.to_owned(), value(&v))).collect();
     rows.sort();
     rows
 }
@@ -80,8 +87,9 @@ fn wire() -> Vec<u8> {
 }
 
 /// The same export as OTLP/JSON and as protobuf: each protobuf frame,
-/// read by `Protobuf::otlp`, writes exactly the fields `ndjson` writes for
-/// its JSON twin, and so do the resource and scope.
+/// read by `Protobuf::otlp`, writes the fields `ndjson` writes for its JSON
+/// twin, a JSON field holding the same value, and so do the resource and
+/// scope.
 #[cfg(feature = "format-ndjson")]
 #[test]
 fn a_protobuf_export_reads_as_its_json_twin_does() {
@@ -112,8 +120,8 @@ fn a_protobuf_export_reads_as_its_json_twin_does() {
     let second = rows(&record, &from_wire[1].bytes);
     assert!(
         second.contains(&(
-            "attributes.value.bytesValue".to_owned(),
-            b"AQID/w==".to_vec()
+            "attributes".to_owned(),
+            br#"[{"key":"raw","value":{"bytesValue":"AQID/w=="}}]"#.to_vec()
         )),
         "{second:?}"
     );

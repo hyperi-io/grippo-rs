@@ -35,7 +35,7 @@ use std::process::ExitCode;
 
 use grippo::format::ndjson::Ndjson;
 use grippo::parse::{Fields, Parser};
-use instr::{Arm, Iteration};
+use instr::{Arm, Iteration, leaves};
 use sinks::{Count, HELD, RowSink, Schema, Store};
 
 /// A shape of record: how many fields, and flat or nested.
@@ -64,6 +64,15 @@ const SHAPES: [Shape; 3] = [
     },
 ];
 
+/// Whether `value` is, or its arrays hold, an object with a value in it.
+fn holds_object(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(_) => leaves(value) > 0,
+        serde_json::Value::Array(items) => items.iter().any(holds_object),
+        _ => false,
+    }
+}
+
 /// Each JSON record of the corpus that has the shape.
 fn records(shape: &Shape) -> Vec<Vec<u8>> {
     let ndjson = Ndjson::new();
@@ -73,8 +82,15 @@ fn records(shape: &Shape) -> Vec<Vec<u8>> {
         if ndjson.parse(r.bytes, &mut fields).is_err() {
             return;
         }
-        let nested = fields.iter().any(|(name, _)| name.contains('.'));
-        if nested == shape.nested && shape.fields.contains(&fields.len()) {
+        let Ok(serde_json::Value::Object(members)) = serde_json::from_slice(r.bytes) else {
+            return;
+        };
+        let nested = members.values().any(holds_object);
+        if nested == shape.nested
+            && shape
+                .fields
+                .contains(&leaves(&serde_json::Value::Object(members)))
+        {
             out.push(r.bytes.to_vec());
         }
     });

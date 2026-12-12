@@ -6,8 +6,12 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! One JSON object per record. Nested keys join with `.`, an array writes each
-//! scalar under its key as a list, and `null` writes nothing.
+//! One JSON object per record. Nested keys join with `.` and `null` writes
+//! nothing.
+//!
+//! An array of two or more scalars writes each under its key as a list. Any
+//! other array, and an empty object below the root, is one [`Hint::Json`]
+//! field of its text, so its elements stay apart.
 //!
 //! A key holding `.`, `[`, `]` or `"` is written quoted, as [`crate::path`]
 //! reads it: `{"a.b":1}` writes `["a.b"]`, and `{"a":{"b":1}}` writes `a.b`.
@@ -109,7 +113,10 @@ pub struct NdjsonConfig {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub enum Arrays {
-    /// Each element under the array's key, objects inside joined with `.`.
+    /// Two or more scalars, or objects [`Objects::Json`] writes whole, each
+    /// under the array's key. Any other array, with an array or a `null` in
+    /// it, an object [`Objects::Flatten`] would flatten, or fewer than two
+    /// elements, as [`Arrays::Json`] writes it.
     #[default]
     Each,
     /// The whole array as one [`Hint::Json`] field: its text as the record
@@ -597,11 +604,13 @@ impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
         if depth == MAX_DEPTH {
             return Err(cx.stop(Fail::Depth));
         }
-        let whole = cx.objects != Objects::Flatten && lead != Lead::Top && cx.quiet == 0;
+        let below = lead != Lead::Top && cx.quiet == 0;
         let start = cx.peek().map(|_| cx.pos);
         if !cx.eat(b'{') {
             return Err(cx.stop(Fail::Desync));
         }
+        // An empty object is written whole too, since it has no key to flatten.
+        let whole = below && (cx.objects != Objects::Flatten || cx.peek() == Some(b'}'));
         cx.quiet += u8::from(whole);
         let mut entries = |cx: &mut Cx<'s, 'de>| -> Result<(), A::Error> {
             while let Some(name) = map.next_key_seed(KeySeed { cx: &mut *cx })? {
@@ -639,38 +648,79 @@ impl<'s, 'de> Visitor<'de> for Val<'_, 's, 'de> {
         }
     }
 
+    /// With [`Arrays::Each`], two or more scalars, or objects [`Objects::Json`]
+    /// writes whole, are written element by element, as a list under `key`.
+    /// Any other array is written whole, as
+    /// [`Arrays::Json`] writes it, since names alone can't keep its elements
+    /// apart: the fields its first elements wrote are taken back.
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         let Self { cx, key, depth, .. } = self;
         if depth == MAX_DEPTH {
             return Err(cx.stop(Fail::Depth));
         }
-        let whole = cx.arrays != Arrays::Each && cx.quiet == 0;
+        let mut whole = cx.arrays != Arrays::Each && cx.quiet == 0;
         let start = cx.peek().map(|_| cx.pos);
         if !cx.eat(b'[') {
             return Err(cx.stop(Fail::Desync));
         }
         cx.quiet += u8::from(whole);
+        // Where a list's fields start, while its elements may still be written one by one.
+        let mut list = (cx.quiet == 0).then(|| (cx.out.mark(), cx.names));
+        let mut scalars = 0_usize;
+        let mut objects = false;
         let walked: Result<(), A::Error> = (|| {
-            while seq
-                .next_element_seed(Val {
+            loop {
+                cx.eat(b',');
+                let next = cx.peek();
+                objects |= next == Some(b'{');
+                // An object written whole, under `Objects::Json`, is an element
+                // of a list as a scalar is.
+                let breaks = match next {
+                    Some(b'[' | b'n') => true,
+                    Some(b'{') => cx.objects == Objects::Flatten,
+                    _ => false,
+                };
+                if let Some((mark, names)) = list
+                    && breaks
+                {
+                    cx.out.rollback(mark);
+                    cx.names = names;
+                    list = None;
+                    whole = true;
+                    cx.quiet += 1;
+                }
+                scalars += usize::from(next != Some(b']'));
+                let element = Val {
                     cx: &mut *cx,
                     key,
                     lead: Lead::Element,
                     depth: depth + 1,
-                })?
-                .is_some()
-            {}
-            Ok(())
+                };
+                if seq.next_element_seed(element)?.is_none() {
+                    return Ok(());
+                }
+            }
         })();
         cx.quiet -= u8::from(whole);
         walked?;
         if !cx.eat(b']') {
             return Err(cx.stop(Fail::Desync));
         }
+        if let Some((mark, names)) = list
+            && scalars < 2
+        {
+            cx.out.rollback(mark);
+            cx.names = names;
+            whole = true;
+        }
         match start {
             Some(start) if whole => {
                 let text = &cx.input[start..cx.pos];
-                cx.write_whole(key, text, cx.arrays == Arrays::JsonCompact)
+                // An array with an object in it is compacted as
+                // `Objects::JsonCompact` compacts its objects.
+                let compacted = cx.arrays == Arrays::JsonCompact
+                    || (objects && cx.arrays == Arrays::Each && cx.objects == Objects::JsonCompact);
+                cx.write_whole(key, text, compacted)
             }
             _ => Ok(()),
         }
@@ -783,9 +833,13 @@ impl Parser for Ndjson {
         "ndjson"
     }
 
-    /// The stock settings: arrays element by element, nulls skipped.
+    /// The stock settings: arrays element by element, objects flattened,
+    /// nulls skipped.
     fn is_stock(&self) -> bool {
-        self.arrays == Arrays::Each && self.nulls == Nulls::Skip && !self.gelf
+        self.arrays == Arrays::Each
+            && self.objects == Objects::Flatten
+            && self.nulls == Nulls::Skip
+            && !self.gelf
     }
 
     fn tier(&self) -> Tier {
@@ -1154,6 +1208,17 @@ mod tests {
             ),
             (
                 Ndjson::new().objects(Objects::JsonCompact),
+                r#"{"p":[ {"z": 1} ],"q":[ {"y": 2}, {"x": 3} ],"r":[ 1.50, null ],"s":[1e400]}"#,
+                &[
+                    ("p", r#"[{"z":1}]"#, Hint::Json),
+                    ("q", r#"{"y":2}"#, Hint::Json),
+                    ("q", r#"{"x":3}"#, Hint::Json),
+                    ("r", "[ 1.50, null ]", Hint::Json),
+                    ("s", "[1e400]", Hint::Json),
+                ],
+            ),
+            (
+                Ndjson::new().objects(Objects::JsonCompact),
                 r#"{"o":{ "z":1, "b":[ ] },"s":{"k":"\u00e9"}}"#,
                 &[
                     ("o", r#"{"b":[],"z":1}"#, Hint::Json),
@@ -1209,7 +1274,11 @@ mod tests {
         let cases: &[(&str, &[(&str, &str, Hint)])] = &[
             (
                 r#"{"a":[1,2],"n":null,"o":{}}"#,
-                &[("a", "[1,2]", Hint::Json), ("n", "null", Hint::Json)],
+                &[
+                    ("a", "[1,2]", Hint::Json),
+                    ("n", "null", Hint::Json),
+                    ("o", "{}", Hint::Json),
+                ],
             ),
             (
                 r#"{"h":{"ip":[ "10.0.0.1" , {"x":[null]} ],"z":null},"t":"x"}"#,
@@ -1323,7 +1392,9 @@ mod tests {
     }
 
     /// Write `key`'s value from its raw text, parsing nested text again: a
-    /// scalar as a field, an object under `key.`, an array element by element.
+    /// scalar as a field, an object under `key.`, an array of two or more
+    /// non-null scalars element by element, and any other array or an empty
+    /// object as its own text.
     fn walk<'a>(
         key: &str,
         raw: &'a serde_json::value::RawValue,
@@ -1342,6 +1413,10 @@ mod tests {
         match text.as_bytes().first() {
             Some(b'{') => {
                 let Entries(entries) = serde_json::from_str(text)?;
+                if entries.is_empty() {
+                    out.field(key, FieldValue::borrowed(text.as_bytes(), Hint::Json));
+                    return Ok(());
+                }
                 out.push_prefix(key);
                 out.push_prefix(".");
                 for (k, v) in entries {
@@ -1352,6 +1427,12 @@ mod tests {
             }
             Some(b'[') => {
                 let items: Vec<&RawValue> = serde_json::from_str(text)?;
+                let scalar =
+                    |item: &&RawValue| !matches!(item.get().as_bytes()[0], b'{' | b'[' | b'n');
+                if items.len() < 2 || !items.iter().all(scalar) {
+                    out.field(key, FieldValue::borrowed(text.as_bytes(), Hint::Json));
+                    return Ok(());
+                }
                 for item in items {
                     walk_part(key, item, out)?;
                 }

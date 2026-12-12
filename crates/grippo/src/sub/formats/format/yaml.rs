@@ -7,8 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! One YAML document an input, its fields named as `ndjson` names a JSON
-//! record's: a nested key joins its parents with `.`, a list writes each
-//! element under its key, and `null` writes nothing.
+//! record's: a nested key joins its parents with `.`, a list is written as
+//! `ndjson` writes an array, and a `null` value writes nothing.
 //!
 //! YAML is config, read once, so it goes through noyalib rather than one of
 //! grippo's own scanners: it doesn't need the speed. noyalib reads YAML 1.2,
@@ -75,7 +75,7 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: BorrowedValue<'a>) -> Result<(), Par
             for item in items {
                 walk(tree, item)?;
             }
-            tree.close();
+            tree.close()?;
         }
         BorrowedValue::Mapping(map) => {
             tree.open_map()?;
@@ -83,7 +83,7 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: BorrowedValue<'a>) -> Result<(), Par
                 tree.key(key);
                 walk(tree, item)?;
             }
-            tree.close();
+            tree.close()?;
         }
     }
     Ok(())
@@ -198,17 +198,26 @@ mod tests {
     #[test]
     fn numbers_are_written_natively() {
         use Num::{Float, Int};
-        let doc = b"a: 1\nb: -2\nc: 1.50\nd: .inf\ne: true\nf: s\ng: 0x1F\nh: [3, {i: 4.5}]\n";
+        let doc =
+            b"a: 1\nb: -2\nc: 1.50\nd: .inf\ne: true\nf: s\ng: 0x1F\nh: [3, 4]\ni: {j: 4.5}\n";
         let numbers = crate::sub::formats::format::native_sink::agree(&Yaml::new(), doc);
         assert_eq!(
             numbers,
-            [Int(1), Int(-2), Float(1.5), Int(31), Int(3), Float(4.5)]
+            [
+                Int(1),
+                Int(-2),
+                Float(1.5),
+                Int(31),
+                Int(3),
+                Int(4),
+                Float(4.5)
+            ]
         );
     }
 
     #[test]
     fn documents_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text};
+        use Hint::{Bool, Float, Int, Json, Text};
         type Want = Result<&'static [(&'static str, &'static str, Hint)], &'static str>;
         let cases: &[(&str, Want)] = &[
             (
@@ -228,10 +237,7 @@ mod tests {
                 "a.b: 1\nlist:\n  - {x: 1}\n  - [2, [3]]\n  - !!str 4\nlit: |\n  two\n  lines\n",
                 Ok(&[
                     ("[\"a.b\"]", "1", Int),
-                    ("list.x", "1", Int),
-                    ("list", "2", Int),
-                    ("list", "3", Int),
-                    ("list", "4", Text),
+                    ("list", r#"[{"x":1},[2,[3]],"4"]"#, Json),
                     ("lit", "two\nlines\n", Text),
                 ]),
             ),

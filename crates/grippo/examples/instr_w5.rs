@@ -33,9 +33,9 @@ mod sinks;
 use std::process::ExitCode;
 
 use grippo::format::ndjson::Ndjson;
-use grippo::parse::{Fields, Hint, Parser};
+use grippo::parse::{Fields, Parser};
 use grippo::record::{Json, Record};
-use instr::{Arm, Iteration};
+use instr::{Arm, Iteration, leaves};
 use sinks::{Count, HELD, RowSink, Schema, Store};
 
 /// A corpus JSON record, with what makes it hostile.
@@ -55,23 +55,36 @@ fn corpus_records() -> Vec<Rec> {
         if ndjson.parse(r.bytes, &mut fields).is_err() {
             return;
         }
-        let numbers = fields
-            .iter()
-            .filter(|(_, v)| matches!(v.hint, Hint::Int | Hint::Float))
-            .count();
-        let key = fields
-            .name_at(fields.len() / 2)
-            .map(|name| name.split('.').next().unwrap_or_default().to_owned());
+        let Ok(serde_json::Value::Object(members)) = serde_json::from_slice(r.bytes) else {
+            return;
+        };
+        let values: Vec<usize> = members.values().map(leaves).collect();
+        let total: usize = values.iter().sum();
+        let mut seen = 0;
+        let key = members.keys().zip(&values).find_map(|(key, n)| {
+            seen += n;
+            (seen > total / 2).then(|| key.clone())
+        });
         if let Some(key) = key {
             out.push(Rec {
                 bytes: r.bytes.to_vec(),
-                fields: fields.len(),
-                numbers,
+                fields: total,
+                numbers: members.values().map(numbers_in).sum(),
                 key,
             });
         }
     });
     out
+}
+
+/// How many numbers `value` holds, through every object and array.
+fn numbers_in(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Number(_) => 1,
+        serde_json::Value::Array(items) => items.iter().map(numbers_in).sum(),
+        serde_json::Value::Object(members) => members.values().map(numbers_in).sum(),
+        _ => 0,
+    }
 }
 
 /// The 16 records ranked first by `score`, as bytes with the key to read.
@@ -91,8 +104,8 @@ fn numbers() -> Vec<(Vec<u8>, String)> {
     )
 }
 
-/// Records with the most fields. Each key read holds an object, so a read
-/// asks its kind and builds no text.
+/// Records with the most values. The key read is the top-level key that holds
+/// the record's middle value.
 fn wide() -> Vec<(Vec<u8>, String)> {
     worst(|r| r.fields, |r| r.fields >= 100)
 }

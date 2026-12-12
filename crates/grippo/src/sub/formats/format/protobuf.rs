@@ -9,8 +9,8 @@
 //! One protobuf message an input, read by a descriptor set from config.
 //!
 //! Fields are named by their field names as `ndjson` names a JSON record's: a
-//! nested message joins its parent with `.`, and a repeated field writes each
-//! element under its name.
+//! nested message joins its parent with `.`, and a repeated field is written
+//! as `ndjson` writes an array.
 //!
 //! Protobuf is binary, so it goes through prost-reflect rather than a walker
 //! of grippo's own. The descriptor set is the bytes `protoc
@@ -241,9 +241,9 @@ fn walk(
             tree.scalar(FieldValue::borrowed(text, Hint::Bool))?;
         }
         Value::I32(n) => tree.number(Number::Int(i64::from(*n)))?,
-        Value::I64(n) => tree.number(Number::Int(*n))?,
+        Value::I64(n) => tree.wide_number(Number::Int(*n))?,
         Value::U32(n) => tree.number(Number::Int(i64::from(*n)))?,
-        Value::U64(n) => tree.number(Number::from_u64(*n))?,
+        Value::U64(n) => tree.wide_number(Number::from_u64(*n))?,
         Value::F32(f) => float(tree, f64::from(*f))?,
         Value::F64(f) => float(tree, *f)?,
         Value::String(s) => tree.copy(s.as_bytes(), Hint::Text)?,
@@ -269,14 +269,14 @@ fn walk(
         Value::Message(m) => {
             tree.open_map()?;
             message(tree, m, naming)?;
-            tree.close();
+            tree.close()?;
         }
         Value::List(items) => {
             tree.open_list()?;
             for item in items {
                 walk(tree, item, kind, naming, id)?;
             }
-            tree.close();
+            tree.close()?;
         }
         Value::Map(entries) => {
             let value_kind = match kind {
@@ -290,7 +290,7 @@ fn walk(
                 tree.key(Cow::Owned(map_key(key)));
                 walk(tree, item, &value_kind, naming, false)?;
             }
-            tree.close();
+            tree.close()?;
         }
     }
     Ok(())
