@@ -21,9 +21,13 @@ use proptest::prelude::*;
 
 use super::answers::{kind, samples};
 use super::kernel::probe::{self, Id};
-use super::kernel::{Digits, Kernel, Tail, Wall, Zone, epoch_day, instant, iso_head};
+use super::kernel::{
+    Digits, Kernel, Refusal, Tail, Wall, Zone, count_float, count_int, count_uint, day_of, instant,
+    iso_head, stamp_of, whole_float, whole_int, whole_uint,
+};
 use super::{
-    IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, parse,
+    EpochUnit, IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule,
+    date_fits, parse, time_fits,
 };
 
 fn java(pattern: &str) -> TimeFormat {
@@ -534,6 +538,62 @@ fn a_kernel_answers_as_the_general_reader_does() {
     println!("{checked} readings compared, {shifted} ISO texts Range where they were Shape");
     assert!(differ.is_empty(), "{}", differ.join("\n"));
     assert!(shifted > 0, "the listed ISO difference is never exercised");
+}
+
+/// A field a kernel refuses is the range error of that field, with the message of that field, and
+/// of two bad fields the first in the order month, day, hour, minute, second.
+#[test]
+fn a_kernel_refuses_a_field_with_the_range_error_of_that_field() {
+    const MONTH: &str = "month out of range 1..=12";
+    const DAY: &str = "day past the end of its month";
+    const HOUR: &str = "hour out of range 0..=23";
+    const MINUTE: &str = "minute out of range 0..=59";
+    const SECOND: &str = "second out of range 0..=59";
+    let d = TimeDefaults {
+        year: Some(2026),
+        ..TimeDefaults::default()
+    };
+    let iso = TimeFormat::Iso(IsoProfile::GROK);
+    let ymd = java("yyyy-MM-dd HH:mm:ss");
+    let ymd_fraction = java("yyyy-MM-dd HH:mm:ss.SSS");
+    let jiff_ymd = strptime(StrptimeDialect::Jiff, "%Y-%m-%d %H:%M:%S");
+    let rows: [(&TimeFormat, &str, &str); 27] = [
+        (&iso, "2026-13-09T12:00:00Z", MONTH),
+        (&iso, "2026-00-09T12:00:00Z", MONTH),
+        (&iso, "2026-02-30T12:00:00Z", DAY),
+        (&iso, "2026-12-00T12:00:00Z", DAY),
+        (&iso, "2026-12-09T24:00:00Z", HOUR),
+        (&iso, "2026-12-09T12:60:00Z", MINUTE),
+        (&iso, "2026-13-32T25:61:00Z", MONTH),
+        (&ymd, "2026-13-09 12:00:00", MONTH),
+        (&ymd, "2026-02-30 12:00:00", DAY),
+        (&ymd, "2026-12-09 24:00:00", HOUR),
+        (&ymd, "2026-12-09 12:60:00", MINUTE),
+        (&ymd, "2026-12-09 12:00:61", SECOND),
+        (&ymd, "2026-13-32 25:61:61", MONTH),
+        (&ymd, "2026-12-32 25:61:61", DAY),
+        (&ymd, "2026-12-09 25:61:61", HOUR),
+        (&ymd, "2026-12-09 12:61:61", MINUTE),
+        (&ymd_fraction, "2026-02-29 12:00:00.123", DAY),
+        (&ymd_fraction, "2026-12-09 12:00:61.123", SECOND),
+        (&jiff_ymd, "2026-02-30 12:00:00", DAY),
+        (&jiff_ymd, "2026-12-09 12:00:61", SECOND),
+        (&TimeFormat::HttpDate, "09/Dec/2026:24:00:00 +1100", HOUR),
+        (&TimeFormat::HttpDate, "31/Nov/2026:12:00:00 +1100", DAY),
+        (&TimeFormat::HttpDate, "09/Dec/2026:12:00:61 +1100", SECOND),
+        (&TimeFormat::Rfc2822, "Wed, 09 Dec 2026 24:00:00 GMT", HOUR),
+        (&TimeFormat::Rfc2822, "Mon, 31 Nov 2026 12:00:00 GMT", DAY),
+        (&TimeFormat::Syslog, "Nov 31 12:00:00", DAY),
+        (&TimeFormat::Syslog, "Dec  9 12:60:00", MINUTE),
+    ];
+    for (format, text, want) in rows {
+        let got = parse(format, text.as_bytes(), &d).map_err(|e| e.to_string());
+        assert_eq!(
+            got.map(|_| ()).as_ref().map_err(String::as_str),
+            Err(want),
+            "{format:?} on {text:?}"
+        );
+    }
 }
 
 /// An ISO head read a field at a time: four or two ASCII digits between the literals, with byte
@@ -1358,7 +1418,7 @@ fn the_epoch_day_is_jiffs_for_every_month_of_every_year() {
         for month in 0..=13 {
             for day in [0, 1, 27, 28, 29, 30, 31, 32] {
                 assert_eq!(
-                    epoch_day(year, month, day),
+                    day_of(year, month, day).ok(),
                     days_by_jiff(year, month, day),
                     "{year:04}-{month:02}-{day:02}"
                 );
@@ -1367,6 +1427,246 @@ fn the_epoch_day_is_jiffs_for_every_month_of_every_year() {
         }
     }
     assert!(dates > 2_000_000, "{dates}");
+}
+
+/// The refusal `instant` gives for fields it can't place, in the order the readers rank them: a
+/// date the year lacks, then a year jiff can't hold, then a clock the day lacks, then the rest.
+fn refusal_by_rule(w: Wall, placed: Option<Timestamp>) -> Option<Refusal> {
+    let second = if w.second == 60 { 59 } else { w.second };
+    if !date_fits(w.year, w.month, w.day) {
+        Some(Refusal::Date)
+    } else if !(-9_999..=9_999).contains(&w.year) {
+        Some(Refusal::Other)
+    } else if !time_fits(w.hour, w.minute, second) {
+        Some(Refusal::Time)
+    } else if placed.is_none() {
+        Some(Refusal::Other)
+    } else {
+        None
+    }
+}
+
+/// A bad month, a day the month lacks, a bad hour, minute and second, both a bad date and a bad
+/// clock, a year jiff can't hold alone and with a bad date or clock, a leap second and the years
+/// either side of 1900, 2000 and 2100: each is refused for the reason the rule gives.
+#[test]
+fn an_instant_is_refused_for_the_reason_the_readers_rank_first() {
+    let off = Offset::from_hours(10).unwrap();
+    let mut refused = [0_usize; 3];
+    for year in [
+        -10_000, -9_999, 0, 1900, 2000, 2024, 2026, 2100, 9_999, 10_000, 40_000,
+    ] {
+        for month in [-1, 0, 1, 2, 4, 12, 13] {
+            for day in [-1, 0, 1, 28, 29, 30, 31, 32] {
+                for (hour, minute, second) in [
+                    (0, 0, 0),
+                    (23, 59, 59),
+                    (23, 59, 60),
+                    (24, 0, 0),
+                    (-1, 0, 0),
+                    (0, 60, 0),
+                    (0, -1, 0),
+                    (0, 0, 61),
+                    (0, 0, -1),
+                    (25, 61, 61),
+                ] {
+                    let w = Wall {
+                        year,
+                        month,
+                        day,
+                        hour,
+                        minute,
+                        second,
+                        nanos: 0,
+                    };
+                    let got = instant(w, Zone::Text(off));
+                    let want = refusal_by_rule(w, instant_by_jiff(w, off));
+                    assert_eq!(got.err(), want, "{w:?}");
+                    if let Some(r) = want {
+                        refused[r as usize] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused.iter().all(|&n| n > 100), "{refused:?}");
+}
+
+/// A syslog stamp whose defaults hold a year jiff can't, with a clock the day lacks, a good clock
+/// and a date the month lacks, reads as the general reader reads it, error text included.
+#[test]
+fn a_year_jiff_cannot_hold_reads_as_the_general_reader_reads_it() {
+    let text = |read: Result<Stamp, TimeError>| read.map_err(|e| format!("{e:?}: {e}"));
+    for year in [10_000, 12_345, -10_000, i16::MAX, i16::MIN] {
+        let d = TimeDefaults {
+            year: Some(year),
+            ..TimeDefaults::default()
+        };
+        for stamp in [
+            "Dec  9 12:00:00",
+            "Dec  9 25:00:00",
+            "Dec  9 12:60:00",
+            "Dec  9 12:00:61",
+            "Nov 31 12:00:00",
+            "Nov 31 25:00:00",
+            "Feb 29 12:00:00",
+        ] {
+            let kernel = text(parse(&TimeFormat::Syslog, stamp.as_bytes(), &d));
+            let general =
+                probe::without_kernels(|| text(parse(&TimeFormat::Syslog, stamp.as_bytes(), &d)));
+            assert_eq!(kernel, general, "{year} {stamp}");
+        }
+    }
+}
+
+/// `stamp_of` holds the bounds of jiff's `Timestamp`, and gives the instant `Timestamp::new` gives
+/// for every second and nanosecond either side of them.
+#[test]
+fn stamp_of_is_jiffs_timestamp_new() {
+    assert_eq!(
+        stamp_of(Timestamp::MIN.as_second(), 0),
+        Some(Timestamp::MIN)
+    );
+    assert_eq!(
+        stamp_of(Timestamp::MAX.as_second(), 999_999_999),
+        Some(Timestamp::MAX)
+    );
+    assert_eq!(stamp_of(Timestamp::MIN.as_second() - 1, 0), None);
+    assert_eq!(stamp_of(Timestamp::MAX.as_second() + 1, 0), None);
+    let (min, max) = (Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
+    for second in [
+        i64::MIN,
+        min - 1,
+        min,
+        min + 1,
+        -1,
+        0,
+        1,
+        max - 1,
+        max,
+        max + 1,
+        i64::MAX,
+    ] {
+        for nanos in [0, 1, 500_000_000, 999_999_999] {
+            assert_eq!(
+                stamp_of(second, nanos),
+                Timestamp::new(second, nanos).ok(),
+                "{second} {nanos}"
+            );
+        }
+        for nanos in [-1, 1_000_000_000, i32::MIN, i32::MAX] {
+            assert_eq!(stamp_of(second, nanos), None, "{second} {nanos}");
+        }
+    }
+}
+
+/// The units `whole_int` and `whole_uint` read by a constructor of their own.
+const WHOLE: [EpochUnit; 3] = [EpochUnit::Seconds, EpochUnit::Millis, EpochUnit::Micros];
+
+/// The counts at the ends of jiff's range in each unit, either side, and the limits of the
+/// integer types.
+fn bound_counts() -> Vec<i64> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+    let mut counts = vec![0, 1, -1, i64::MIN, i64::MAX, i64::MIN + 1, i64::MAX - 1];
+    for end in [
+        min.as_second(),
+        max.as_second(),
+        min.as_millisecond(),
+        max.as_millisecond(),
+        min.as_microsecond(),
+        max.as_microsecond(),
+    ] {
+        counts.extend([end - 2, end - 1, end, end + 1, end + 2]);
+    }
+    counts
+}
+
+/// A count in seconds, milliseconds or microseconds is read by jiff's constructor for the unit to
+/// the instant the count kernel gives, at the ends of jiff's range in each unit and past them. A
+/// count in any other unit is left to the kernel.
+#[test]
+fn a_whole_count_is_the_count_kernels() {
+    for n in bound_counts() {
+        for unit in WHOLE {
+            assert_eq!(whole_int(unit, n), count_int(unit, n), "{unit:?} {n}");
+            if let Ok(u) = u64::try_from(n) {
+                assert_eq!(whole_uint(unit, u), count_uint(unit, u), "{unit:?} {u}");
+            }
+        }
+        for unit in [
+            EpochUnit::Nanos,
+            EpochUnit::Auto,
+            EpochUnit::FileTime,
+            EpochUnit::DotNetTicks,
+        ] {
+            assert_eq!(whole_int(unit, n), None, "{unit:?} {n}");
+        }
+    }
+    for u in [u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1] {
+        for unit in WHOLE {
+            assert_eq!(whole_uint(unit, u), count_uint(unit, u), "{unit:?} {u}");
+        }
+        for unit in [EpochUnit::Nanos, EpochUnit::Auto, EpochUnit::FileTime] {
+            assert_eq!(whole_uint(unit, u), None, "{unit:?} {u}");
+        }
+    }
+}
+
+/// A float of seconds is read by the constructor of its band's size to the instant the count
+/// kernel gives: 6, 3 and no places, positive and negative, at the ends of the bands and of jiff's
+/// range, and the doubles that are no short decimal.
+#[test]
+fn a_whole_float_is_the_count_kernels() {
+    let mut floats = vec![
+        0.0,
+        -0.0,
+        1.5,
+        -1.5,
+        1_700_000_000.123_456,
+        -1_700_000_000.123_456,
+        1_700_000_000_000.123,
+        -1_700_000_000.123,
+        1_700_000_000.0,
+        -1_700_000_000.0,
+        1_700_000_000.123_456_7,
+        0.1 + 0.2,
+        253_402_207_200.999,
+        253_402_207_201.0,
+        -377_705_023_201.0,
+        -377_705_023_201.001,
+        -377_705_023_200.999,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+    ];
+    for edge in [2_f64.powi(33), 2_f64.powi(43), 2_f64.powi(53)] {
+        for f in [
+            edge.next_down(),
+            edge,
+            edge.next_up(),
+            edge + 0.5,
+            edge - 0.5,
+        ] {
+            floats.extend([f, -f]);
+        }
+    }
+    for f in floats {
+        assert_eq!(
+            whole_float(EpochUnit::Seconds, f),
+            count_float(EpochUnit::Seconds, f),
+            "{f}"
+        );
+        for unit in [
+            EpochUnit::Millis,
+            EpochUnit::Micros,
+            EpochUnit::Nanos,
+            EpochUnit::Auto,
+        ] {
+            assert_eq!(whole_float(unit, f), None, "{unit:?} {f}");
+        }
+    }
 }
 
 proptest! {
@@ -1387,7 +1687,7 @@ proptest! {
     ) {
         let w = Wall { year, month, day, hour, minute, second, nanos };
         let off = Offset::from_seconds(off_seconds).unwrap();
-        let got = instant(w, Zone::Text(off));
+        let got = instant(w, Zone::Text(off)).ok();
         prop_assert_eq!(got.map(|s| s.timestamp), instant_by_jiff(w, off));
         prop_assert!(got.is_none_or(|s| s.stamp().offset == Some(off)));
     }
@@ -1405,7 +1705,7 @@ proptest! {
         let w = Wall { year, month, day, hour, minute: 59, second: 59, nanos: 999_999_999 };
         let off = Offset::from_seconds(off_seconds).unwrap();
         prop_assert_eq!(
-            instant(w, Zone::Text(off)).map(|s| s.timestamp),
+            instant(w, Zone::Text(off)).ok().map(|s| s.timestamp),
             instant_by_jiff(w, off)
         );
     }

@@ -3073,6 +3073,65 @@ fn strict_readings_refuse_what_the_java_reference_refuses() {
     );
 }
 
+/// What an ISO profile makes of a text with a date alone, a date joined to a time by `T`, `t` and a
+/// space, and a text that is neither: the instant or the error's text. The texts are 9, 10 and 11
+/// bytes, a date the month lacks, and bytes that are no date.
+#[test]
+fn an_iso_text_with_a_date_alone_or_no_time_is_read_or_refused_by_profile() {
+    const NOT_ISO: &str = "not an ISO 8601 timestamp";
+    const DAY: &str = "day past the end of its month";
+    const MONTH: &str = "month out of range 1..=12";
+    let (grok, java, strict) = (
+        IsoProfile::GROK,
+        IsoProfile::JAVA_STRICT,
+        IsoProfile::STRICT,
+    );
+    let rows: [(IsoProfile, &[u8], Result<&str, &str>); 26] = [
+        (java, b"2026-11-30", Ok("2026-11-30T00:00:00Z")),
+        (grok, b"2026-11-30", Err(NOT_ISO)),
+        (strict, b"2026-11-30", Err(NOT_ISO)),
+        (java, b"2026-02-30", Err(DAY)),
+        (java, b"2026-02-29", Err(DAY)),
+        (java, b"2024-02-29", Ok("2024-02-29T00:00:00Z")),
+        (java, b"2026-13-01", Err(MONTH)),
+        (java, b"2026-00-01", Err(MONTH)),
+        (java, b"2026-12-00", Err(DAY)),
+        (java, b"2026-11-3", Err(NOT_ISO)),
+        (java, b"2026-11-300", Err(NOT_ISO)),
+        (java, b"2026-11-30t", Err(NOT_ISO)),
+        (java, b"2026-11-30 ", Err(NOT_ISO)),
+        (java, b"2026-11-30T", Err(NOT_ISO)),
+        (grok, b"2026-11-30T", Err(NOT_ISO)),
+        (java, b"2026-11-30t10:00:00", Err(NOT_ISO)),
+        (java, b"2026-11-30 10:00:00", Err(NOT_ISO)),
+        (grok, b"2026-11-30t10:00:00", Ok("2026-11-30T10:00:00Z")),
+        (grok, b"2026-11-30 10:00:00", Ok("2026-11-30T10:00:00Z")),
+        (java, b"2026-11-30T10:00:00", Ok("2026-11-30T10:00:00Z")),
+        (java, b"2026/11/30", Err(NOT_ISO)),
+        (java, b"2026113000", Err(NOT_ISO)),
+        (java, b"abcd-ef-gh", Err(NOT_ISO)),
+        (
+            java,
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff",
+            Err(NOT_ISO),
+        ),
+        (java, b"", Err(NOT_ISO)),
+        (grok, b"2026-11-3", Err(NOT_ISO)),
+    ];
+    let defaults = TimeDefaults::default();
+    for (profile, text, want) in rows {
+        let got = parse(&TimeFormat::Iso(profile), text, &defaults)
+            .map(|stamp| stamp.timestamp.to_string())
+            .map_err(|e| e.to_string());
+        assert_eq!(
+            got.as_deref().map_err(String::as_str),
+            want,
+            "{profile:?} on {:?}",
+            String::from_utf8_lossy(text)
+        );
+    }
+}
+
 proptest::proptest! {
     /// The `u64` epoch path gives the 128-bit path's answer, errors included.
     #[test]
@@ -3190,6 +3249,12 @@ fn float_cases() -> Vec<f64> {
         1_000_000_000_001.0,
         1_000_000_000_000_000.0,
         1_000_000_000_000_000.5,
+        // Either side of the instant range's ends, in the band of 3 places.
+        253_402_207_200.999,
+        253_402_207_201.0,
+        377_705_023_201.0,
+        377_705_023_201.001,
+        377_705_023_200.999,
         0.0,
         0.5,
         0.123_456,

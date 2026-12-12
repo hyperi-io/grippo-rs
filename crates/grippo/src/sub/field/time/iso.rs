@@ -8,10 +8,10 @@
 
 use jiff::tz::Offset;
 
-use super::kernel::{self, Wall, Zone, instant};
+use super::kernel::{self, Refusal, Wall, Zone, instant};
 use super::{
     Stamp, TimeDefaults, TimeError, ZoneRead, check_fields, civil, date_fits, date_range,
-    digits_at, nanos, num, offset, place, run,
+    digits_at, nanos, num, offset, place, run, time_range,
 };
 
 /// What a [`TimeFormat::Iso`](super::TimeFormat::Iso) reading takes past
@@ -113,8 +113,8 @@ impl IsoProfile {
     };
 }
 
-/// Read `h` as `p` says. A text with no date and time joined at byte 10 goes straight to
-/// [`date_only`], so it pays for no frame.
+/// Read `h` as `p` says. A text that is neither a date and time joined at byte 10 nor a date
+/// alone is [`not_iso`], a jump, so it pays for no frame.
 #[allow(
     clippy::inline_always,
     reason = "the entry is a byte test and a jump, and a call that stays costs more than it does"
@@ -124,8 +124,16 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
     match h.get(10) {
         Some(b'T') => timed(h, d, p),
         Some(b't' | b' ') if p.loose_separator => timed(h, d, p),
-        _ => date_only(h, d, p),
+        None if p.time_optional && h.len() == 10 => date_only(h, d),
+        _ => not_iso(),
     }
+}
+
+/// The refusal of a text that is neither a date and time joined at byte 10 nor a date alone.
+#[cold]
+#[inline(never)]
+const fn not_iso() -> Result<Stamp, TimeError> {
+    Err(TimeError::Shape("an ISO 8601 timestamp"))
 }
 
 /// [`parse`] for a text whose byte 10 joins a date and a time.
@@ -251,17 +259,16 @@ fn fraction(h: &[u8]) -> Option<(i32, &[u8])> {
     Some((nanos, &h[kernel::FRACTION_AT + digits..]))
 }
 
-/// A date alone, where the profile reads one, else not a timestamp.
+/// A date alone, the 10 bytes [`parse`] found, as midnight in the defaults' zone.
 #[inline(never)]
-fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
-    let date = h.len() == 10
-        && digits_at(h, 0, 4)
+fn date_only(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
+    let date = digits_at(h, 0, 4)
         && h[4] == b'-'
         && digits_at(h, 5, 2)
         && h[7] == b'-'
         && digits_at(h, 8, 2);
-    if !(p.time_optional && date) {
-        return Err(TimeError::Shape("an ISO 8601 timestamp"));
+    if !date {
+        return not_iso();
     }
     let wall = Wall {
         year: num(&h[0..4]),
@@ -272,8 +279,11 @@ fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeErr
         second: 0,
         nanos: 0,
     };
-    let Some(placed) = instant(wall, Zone::Default(d)) else {
-        return general(
+    match instant(wall, Zone::Default(d)) {
+        Ok(placed) => Ok(placed.stamp()),
+        Err(Refusal::Date) => date_range(wall.month),
+        // Midnight has no clock to refuse, so what is left is the zone's or the year's.
+        Err(Refusal::Time | Refusal::Other) => general(
             wall.year,
             wall.month,
             wall.day,
@@ -283,9 +293,8 @@ fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeErr
             wall.nanos,
             None,
             d,
-        );
-    };
-    Ok(placed.stamp())
+        ),
+    }
 }
 
 /// The offset after the clock, if the text has one, and the text's end there.
@@ -331,30 +340,35 @@ fn zone_tail(h: &[u8], i: usize, p: IsoProfile) -> Result<Option<Offset>, TimeEr
 #[inline(always)]
 fn finish(wall: Wall, zone: Option<Offset>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let at = zone.map_or(Zone::Default(d), Zone::Text);
-    if let Some(placed) = instant(wall, at) {
-        #[cfg(test)]
-        {
-            if kernel::on() {
-                kernel::probe::count(kernel::probe::Id::IsoHead);
+    match instant(wall, at) {
+        Ok(placed) => {
+            #[cfg(test)]
+            {
+                if kernel::on() {
+                    kernel::probe::count(kernel::probe::Id::IsoHead);
+                }
             }
+            Ok(placed.stamp())
         }
-        return Ok(placed.stamp());
+        Err(Refusal::Date) => date_range(wall.month),
+        Err(Refusal::Time) => time_range(wall.hour, wall.minute),
+        Err(Refusal::Other) => general(
+            wall.year,
+            wall.month,
+            wall.day,
+            wall.hour,
+            wall.minute,
+            wall.second,
+            wall.nanos,
+            zone,
+            d,
+        ),
     }
-    general(
-        wall.year,
-        wall.month,
-        wall.day,
-        wall.hour,
-        wall.minute,
-        wall.second,
-        wall.nanos,
-        zone,
-        d,
-    )
 }
 
-/// The fields `instant` refused, read as the general reader reads them: its range errors, and
-/// jiff's for an instant out of its range.
+/// The fields [`instant`] refused for a reason other than a field out of range, read as the general
+/// reader reads them: jiff's error for an instant out of its range, and the zone's rule for a gap
+/// or fold.
 #[cold]
 #[inline(never)]
 #[allow(
