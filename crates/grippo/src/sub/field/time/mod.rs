@@ -401,14 +401,25 @@ pub fn parse(
     defaults: &TimeDefaults,
 ) -> Result<Stamp, TimeError> {
     match format {
+        // ISO is the common format, so `parse` reads it and the rest is a jump from there.
         TimeFormat::Iso(profile) => iso::parse(input, defaults, *profile),
-        TimeFormat::HttpDate => Kernel::Clf26
-            .read(input, defaults)
-            .or_else(|| httpdate(input, defaults)),
-        TimeFormat::Syslog => Kernel::Syslog15
-            .read(input, defaults)
-            .or_else(|| syslog(input, defaults)),
-        TimeFormat::Epoch(EpochUnit::FileTime) => Ok(Stamp::counted(filetime(input)?)),
+        _ => parse_other(format, input, defaults),
+    }
+}
+
+// Each format's reader is a function of its own or a call to a kernel, so this is a jump to
+// one of them and the registers a reader saves are saved by that reader.
+#[inline(never)]
+fn parse_other(
+    format: &TimeFormat,
+    input: &[u8],
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    match format {
+        TimeFormat::Iso(_) => unreachable!("invariant: parse reads ISO itself"),
+        TimeFormat::HttpDate => Kernel::Clf26.read_or(input, defaults, format),
+        TimeFormat::Syslog => Kernel::Syslog15.read_or(input, defaults, format),
+        TimeFormat::Epoch(EpochUnit::FileTime) => read_filetime(input),
         TimeFormat::Epoch(EpochUnit::DotNetTicks) => dotnet_ticks(input, defaults),
         TimeFormat::Epoch(
             unit @ (EpochUnit::Seconds
@@ -416,81 +427,81 @@ pub fn parse(
             | EpochUnit::Micros
             | EpochUnit::Nanos
             | EpochUnit::Auto),
-        ) => match epoch(input, *unit) {
-            Ok(at) => Ok(Stamp::counted(at)),
-            Err(err @ TimeError::Shape(_)) => epoch_text(format, input, defaults, err),
-            Err(err) => Err(err),
-        },
-        TimeFormat::Epoch(unit) => Ok(Stamp::counted(epoch::linear(input, *unit)?)),
+        ) => read_epoch(format, input, *unit, defaults),
+        TimeFormat::Epoch(unit) => read_linear(input, *unit),
         TimeFormat::MsJsonDate => ms_json_date(input),
-        TimeFormat::Tai64n => Ok(Stamp::counted(tai64n(input)?)),
-        TimeFormat::Java(pattern) => pattern.parse(input, defaults),
+        TimeFormat::Tai64n => read_tai64n(input),
+        TimeFormat::Java(pattern) => pattern.kernel().map_or_else(
+            || pattern.general(input, defaults),
+            |kernel| kernel.read_or(input, defaults, format),
+        ),
         TimeFormat::Chrono(format) => format.parse(input, defaults),
-        TimeFormat::Rfc2822 => Kernel::Rfc2822Fixed
-            .read(input, defaults)
-            .or_else(|| rfc2822(input)),
-        TimeFormat::Strptime(fmt) => {
-            if let Some(answer) = fmt
-                .kernel()
-                .and_then(|kernel| kernel.read(input, defaults).answer())
-            {
-                return answer;
-            }
-            let compiled = fmt.steps();
-            let fmt = fmt.as_str();
-            let mut tm = match compiled {
-                Some(steps) => strptime::read(steps, input)?,
-                None => {
-                    jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?
-                }
-            };
-            if tm.year().is_none() && tm.month().is_some() {
-                let month = tm.month().unwrap_or(1);
-                let day = tm.day().unwrap_or(1);
-                let zone = tm
-                    .offset()
-                    .map(ZoneRead::Fixed)
-                    .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
-                let year = year_for(defaults, zone, month, day)?;
-                tm.set_year(Some(year)).map_err(TimeError::read)?;
-            } else if tm.hour().is_some()
-                && tm.year().is_none()
-                && tm.day().is_none()
-                && tm.day_of_year().is_none()
-                && let Some(date) = scope().date
-            {
-                tm.set_year(Some(date.year())).map_err(TimeError::read)?;
-                tm.set_month(Some(date.month())).map_err(TimeError::read)?;
-                tm.set_day(Some(date.day())).map_err(TimeError::read)?;
-            }
-            if let Some(ts) = tm.timestamp() {
-                // jiff drops a fraction parsed beside `%s`, as in `%s.%6f`. The
-                // fraction takes the seconds' sign, and `-0` has none to read,
-                // so it is the text's leading `-` when `%s` opens the format.
-                let ns = i64::from(tm.subsec_nanosecond().unwrap_or(0));
-                let minus_zero =
-                    ts.as_second() == 0 && fmt.starts_with("%s") && input.first() == Some(&b'-');
-                let ns = if ts.as_second() < 0 || minus_zero {
-                    -ns
-                } else {
-                    ns
-                };
-                let ts = ts
-                    .checked_add(jiff::SignedDuration::from_nanos(ns))
-                    .map_err(TimeError::read)?;
-                Ok(Stamp::counted(ts))
-            } else {
-                // An unknown zone name outranks a bad date, as jiff ranks them.
-                if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
-                    let tz = tzdb::named_zone(name, Spelling::AnyCase)
-                        .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
-                    return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
-                }
-                let zone = tm.offset().map(ZoneRead::Fixed);
-                place(tm.to_datetime().map_err(TimeError::read)?, zone, defaults)
-            }
-        }
+        TimeFormat::Rfc2822 => Kernel::Rfc2822Fixed.read_or(input, defaults, format),
+        TimeFormat::Strptime(fmt) => fmt.kernel().map_or_else(
+            || strptime::general(fmt, input, defaults),
+            |kernel| kernel.read_or(input, defaults, format),
+        ),
     }
+}
+
+/// The general reader of a format that has a kernel, for a text the kernel leaves.
+#[inline(never)]
+fn general(format: &TimeFormat, input: &[u8], defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
+    #[cfg(test)]
+    kernel::probe::miss();
+    match format {
+        TimeFormat::HttpDate => httpdate(input, defaults),
+        TimeFormat::Syslog => syslog(input, defaults),
+        TimeFormat::Rfc2822 => rfc2822(input),
+        TimeFormat::Strptime(fmt) => strptime::general(fmt, input, defaults),
+        TimeFormat::Java(pattern) => pattern.general(input, defaults),
+        _ => unreachable!("invariant: a kernel misses to the general reader of its own format"),
+    }
+}
+
+#[inline(never)]
+fn read_filetime(input: &[u8]) -> Result<Stamp, TimeError> {
+    Ok(Stamp::counted(filetime(input)?))
+}
+
+#[inline(never)]
+fn read_epoch(
+    format: &TimeFormat,
+    input: &[u8],
+    unit: EpochUnit,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    let Some(at) = kernel::count_text(input, unit) else {
+        return epoch_general(format, input, unit, defaults);
+    };
+    Ok(Stamp::counted(at))
+}
+
+/// [`read_epoch`] for the text the count kernel leaves: a fraction, a `+`, an exponent, a count
+/// of other lengths and every error. It is a call of its own so the kernel's path keeps no
+/// registers for it.
+#[inline(never)]
+fn epoch_general(
+    format: &TimeFormat,
+    input: &[u8],
+    unit: EpochUnit,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    match epoch(input, unit) {
+        Ok(at) => Ok(Stamp::counted(at)),
+        Err(err @ TimeError::Shape(_)) => epoch_text(format, input, defaults, err),
+        Err(err) => Err(err),
+    }
+}
+
+#[inline(never)]
+fn read_linear(input: &[u8], unit: EpochUnit) -> Result<Stamp, TimeError> {
+    Ok(Stamp::counted(epoch::linear(input, unit)?))
+}
+
+#[inline(never)]
+fn read_tai64n(input: &[u8]) -> Result<Stamp, TimeError> {
+    Ok(Stamp::counted(tai64n(input)?))
 }
 
 /// Convert `value` in `format`, as [`parse`] converts text.
@@ -503,6 +514,7 @@ pub fn parse(
 ///
 /// As [`parse`], and [`TimeError::Shape`] for a bool, a null, a list or a map,
 /// and for a float too long to print in 32 bytes.
+#[inline]
 pub fn parse_value(
     format: &TimeFormat,
     value: &Value<'_>,
@@ -514,7 +526,25 @@ pub fn parse_value(
 }
 
 /// [`parse_value`], where `read` reads the text a value is read as.
+#[inline]
 fn read_value(
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
+) -> Result<Stamp, TimeError> {
+    if let TimeFormat::Epoch(unit) = format
+        && let Some(at) = kernel::count_value(*unit, value)
+    {
+        return Ok(Stamp::counted(at));
+    }
+    value_general(format, value, defaults, read)
+}
+
+/// [`read_value`] where the count kernel leaves the value to this: any other format, a Windows
+/// unit, a float that isn't a short decimal, a string, and every error.
+#[inline(never)]
+fn value_general(
     format: &TimeFormat,
     value: &Value<'_>,
     defaults: &TimeDefaults,
@@ -1185,27 +1215,17 @@ const POW10: [u64; 10] = [
 /// The digits of a second a count of `mag` in `unit` is: 0 for seconds, 3,
 /// 6 or 9 for the finer units, with [`EpochUnit::Auto`] sized by `mag`.
 fn scale(unit: EpochUnit, neg: bool, mag: u64) -> Result<usize, TimeError> {
-    Ok(match unit {
-        EpochUnit::Seconds => 0,
-        EpochUnit::Millis => 3,
-        EpochUnit::Micros => 6,
-        EpochUnit::Auto if mag <= 1_000_000_000_000 => 0,
-        EpochUnit::Auto if mag <= 1_000_000_000_000_000 => 3,
-        EpochUnit::Auto if !neg && (EIGHTEEN_DIGITS..1_000_000_000_000_000_000).contains(&mag) => {
-            return Err(TimeError::UnitNeeded);
-        }
-        EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
-        EpochUnit::Nanos | EpochUnit::Auto => 9,
-        EpochUnit::FileTime
-        | EpochUnit::DotNetTicks
-        | EpochUnit::WebKit
-        | EpochUnit::Cocoa
-        | EpochUnit::HfsPlus
-        | EpochUnit::Excel1904
-        | EpochUnit::JulianDay
-        | EpochUnit::ModifiedJulianDay
-        | EpochUnit::OleDate => unreachable!("invariant: parse reads the other units apart"),
-    })
+    if !matches!(
+        unit,
+        EpochUnit::Seconds
+            | EpochUnit::Millis
+            | EpochUnit::Micros
+            | EpochUnit::Nanos
+            | EpochUnit::Auto
+    ) {
+        unreachable!("invariant: parse reads the other units apart");
+    }
+    kernel::second_digits(unit, neg, mag).ok_or(TimeError::UnitNeeded)
 }
 
 /// `mag` units of `scale` digits and `frac` nanoseconds, negated when `neg`.
@@ -1308,6 +1328,7 @@ fn filetime_at(ticks: i128) -> Result<Timestamp, TimeError> {
 }
 
 /// .NET ticks: the wall clock since 0001-01-01, placed in `d`'s zone.
+#[inline(never)]
 fn dotnet_ticks(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     dotnet_at(windows_ticks(h, "a .NET tick count")?, d)
 }
@@ -1319,6 +1340,7 @@ fn dotnet_at(ticks: i128, d: &TimeDefaults) -> Result<Stamp, TimeError> {
 }
 
 /// `/Date(ms)/` or `/Date(ms+hhmm)/`, each `/` with or without its `\`.
+#[inline(never)]
 fn ms_json_date(h: &[u8]) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("a JSON /Date()/ timestamp");
     let inner = h

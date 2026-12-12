@@ -12,7 +12,8 @@
 //! time and dispatches to that tier's engine at match time:
 //!
 //! - **Byte** (<= 30 ns) -- direct byte ops: `memchr` / `memchr2` /
-//!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`.
+//!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`, and a table
+//!   scan for ASCII class runs at either end (`^\d\d`, `\w+=\S+$`).
 //! - **Literal** (<= 200 ns) -- single multi-byte literal:
 //!   `memmem::Finder` / multi-byte `starts_with` / `ends_with` / `==`.
 //! - **`LiteralSet`** (<= 500 ns) -- `aho-corasick` over >= 2 literals,
@@ -87,6 +88,7 @@ mod charset;
 mod classify;
 mod dialect;
 mod direct;
+mod endrun;
 #[cfg(feature = "glob")]
 mod glob;
 mod js;

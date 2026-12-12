@@ -25,7 +25,11 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
-use super::{Stamp, TimeDefaults, TimeError, check_fields, year_for};
+use super::{
+    EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, TimeFormat, check_fields,
+    general, year_for,
+};
+use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
 
 /// The instant a kernel placed, in 24 bytes where a [`Stamp`] takes 32. It becomes a stamp where
@@ -57,28 +61,19 @@ pub(super) enum Read {
     ProvenReject(TimeError),
 }
 
-impl Read {
-    /// The kernel's answer, or none where the general reader has to read the text.
-    #[inline(always)]
-    pub(super) fn answer(self) -> Option<Result<Stamp, TimeError>> {
-        match self {
-            Self::Hit(stamp) => Some(Ok(stamp)),
-            Self::ProvenReject(e) => Some(Err(e)),
-            Self::Miss => None,
-        }
-    }
-
-    /// The kernel's answer, or `general`'s where the kernel missed.
-    #[inline(always)]
-    pub(super) fn or_else(
-        self,
-        general: impl FnOnce() -> Result<Stamp, TimeError>,
-    ) -> Result<Stamp, TimeError> {
-        match self {
-            Self::Hit(stamp) => Ok(stamp),
-            Self::ProvenReject(e) => Err(e),
-            Self::Miss => general(),
-        }
+/// `read` as the result, or the general reader's where the kernel missed. It is inlined into each
+/// kernel's entry, so a hit or a refusal is written to the caller's result once.
+#[inline(always)]
+fn settle(
+    read: Read,
+    input: &[u8],
+    d: &TimeDefaults,
+    format: &TimeFormat,
+) -> Result<Stamp, TimeError> {
+    match read {
+        Read::Hit(stamp) => Ok(stamp),
+        Read::ProvenReject(e) => Err(e),
+        Read::Miss => general(format, input, d),
     }
 }
 
@@ -113,6 +108,7 @@ pub(super) enum Tail {
 
 /// A fixed layout a format is read as, with the few literal bytes it checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub(super) enum Kernel {
     /// `yyyy-MM-dd HH:mm:ss`: `date` between the date's fields and `split` before the time.
     YmdHms { date: u8, split: u8 },
@@ -135,31 +131,52 @@ pub(super) enum Kernel {
 }
 
 impl Kernel {
-    /// Read `input` as this layout. Each reader is a function of its own, so this is a jump and a
-    /// kernel doesn't pay for the registers the largest one saves.
-    #[inline]
-    pub(super) fn read(self, input: &[u8], d: &TimeDefaults) -> Read {
-        #[cfg(test)]
-        {
-            if !probe::enabled() {
-                return Read::Miss;
-            }
+    /// Read `input` as this layout, or as `format`'s general reader for a text the layout doesn't
+    /// take. Each layout is a function of its own that writes the result once, so this is a jump.
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn read_or(
+        self,
+        input: &[u8],
+        d: &TimeDefaults,
+        format: &TimeFormat,
+    ) -> Result<Stamp, TimeError> {
+        self.dispatch(input, d, format)
+    }
+
+    #[cfg(test)]
+    pub(super) fn read_or(
+        self,
+        input: &[u8],
+        d: &TimeDefaults,
+        format: &TimeFormat,
+    ) -> Result<Stamp, TimeError> {
+        if !probe::enabled() {
+            return general(format, input, d);
         }
-        let read = match self {
-            Self::YmdHms { date, split } => ymd_hms(input, date, split, d),
-            Self::YmdHmsFraction { .. } => ymd_hms_fraction(input, self, d),
-            Self::YmdHmsZone { date, split } => ymd_hms_zone(input, date, split),
-            Self::Syslog15 => syslog15(input, d),
-            Self::Clf26 => clf26(input),
-            Self::Rfc2822Fixed => rfc2822_fixed(input),
-        };
-        #[cfg(test)]
-        {
-            if matches!(read, Read::Hit(_)) {
-                probe::count(self.id());
-            }
+        probe::forget_miss();
+        let result = self.dispatch(input, d, format);
+        if result.is_ok() && !probe::missed() {
+            probe::count(self.id());
         }
-        read
+        result
+    }
+
+    #[inline(always)]
+    fn dispatch(
+        self,
+        input: &[u8],
+        d: &TimeDefaults,
+        format: &TimeFormat,
+    ) -> Result<Stamp, TimeError> {
+        match self {
+            Self::YmdHms { .. } => ymd_hms_or(input, self, d, format),
+            Self::YmdHmsFraction { .. } => ymd_hms_fraction_or(input, self, d, format),
+            Self::YmdHmsZone { .. } => ymd_hms_zone_or(input, self, d, format),
+            Self::Syslog15 => syslog15_or(input, d, format),
+            Self::Clf26 => clf26_or(input, d, format),
+            Self::Rfc2822Fixed => rfc2822_fixed_or(input, d, format),
+        }
     }
 
     #[cfg(test)]
@@ -570,6 +587,7 @@ fn clock(b: &[u8; 8]) -> Option<(i64, i64, i64)> {
     let word = u64::from_le_bytes(*b) ^ 0x3030_3A30_303A_3030;
     let bad = (word.wrapping_add(0x0606_0006_0600_0606) | word) & 0xF0F0_FFF0_F0FF_F0F0;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = word.wrapping_mul(PAIR);
@@ -591,6 +609,7 @@ fn head16(b: &[u8; 16], date: u8) -> Option<(i64, i64, i64, i64, i64)> {
     let bad = ((lo.wrapping_add(0x0006_0600_0606_0606) | lo) & 0xFFF0_F0FF_F0F0_F0F0)
         | ((hi.wrapping_add(0x0606_0006_0600_0606) | hi) & 0xF0F0_FFF0_F000_F0F0);
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     // The byte at 10 is left out of the product, or its value carries into the hour.
@@ -645,8 +664,226 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
     Some((value + ninth, 8 + extra))
 }
 
+/// Eight ASCII digits as digit values, one to a byte, or none where a byte is not a digit.
+#[inline(always)]
+const fn digit_lanes(b: &[u8; 8]) -> Option<u64> {
+    let lanes = u64::from_le_bytes(*b) ^ digits::ZEROS;
+    if digits::not_digits(lanes) != 0 {
+        std::hint::cold_path();
+        return None;
+    }
+    Some(lanes)
+}
+
+/// The digits of a second a count of `mag` in `unit` has: 0 for seconds, 3, 6 or 9 for the finer
+/// units, with [`EpochUnit::Auto`] sized by `mag`. None for the Windows units and for the 18-digit
+/// count `Auto` leaves to be named.
+#[inline(always)]
+pub(super) fn second_digits(unit: EpochUnit, neg: bool, mag: u64) -> Option<usize> {
+    Some(match unit {
+        EpochUnit::Seconds => 0,
+        EpochUnit::Millis => 3,
+        EpochUnit::Micros => 6,
+        EpochUnit::Auto if mag <= 1_000_000_000_000 => 0,
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000 => 3,
+        EpochUnit::Auto if !neg && (EIGHTEEN_DIGITS..1_000_000_000_000_000_000).contains(&mag) => {
+            return None;
+        }
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
+        EpochUnit::Nanos | EpochUnit::Auto => 9,
+        EpochUnit::FileTime
+        | EpochUnit::DotNetTicks
+        | EpochUnit::WebKit
+        | EpochUnit::Cocoa
+        | EpochUnit::HfsPlus
+        | EpochUnit::Excel1904
+        | EpochUnit::JulianDay
+        | EpochUnit::ModifiedJulianDay
+        | EpochUnit::OleDate => return None,
+    })
+}
+
+/// `mag` units of `digits` second digits and `frac` nanoseconds past them, negated when `neg`, as
+/// the general reader places them. None where that has an error to give.
+#[inline(always)]
+fn at_scale(neg: bool, mag: u64, digits: usize, frac: u64) -> Option<Timestamp> {
+    let (second, sub) = match digits {
+        0 => (mag, 0),
+        3 => (mag / 1_000, mag % 1_000 * 1_000_000),
+        6 => (mag / 1_000_000, mag % 1_000_000 * 1_000),
+        _ => (mag / 1_000_000_000, mag % 1_000_000_000),
+    };
+    let second = i64::try_from(second).ok()?;
+    let nanos = i32::try_from(sub + frac).ok()?;
+    if neg {
+        Timestamp::new(-second, -nanos).ok()
+    } else {
+        Timestamp::new(second, nanos).ok()
+    }
+}
+
+/// `mag` whole units of one size, built by the constructor `from` for that unit. `range` is the
+/// constructor's own bounds and is tested first, so the call builds no error and a read that fails
+/// here keeps no registers live across one.
+#[inline(always)]
+fn whole(
+    mag: u64,
+    range: (i64, i64),
+    from: fn(i64) -> Result<Timestamp, jiff::Error>,
+) -> Option<Timestamp> {
+    let n = i64::try_from(mag).ok()?;
+    if n < range.0 || n > range.1 {
+        return None;
+    }
+    from(n).ok()
+}
+
+/// [`at_scale`] for a positive `mag` of units with no fraction, by jiff's constructor for the unit
+/// where it has one, which needs none of `Timestamp::new`'s balancing of the signs of its two
+/// parts.
+#[inline(always)]
+fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+    match digits {
+        0 => whole(
+            mag,
+            (min.as_second(), max.as_second()),
+            Timestamp::from_second,
+        ),
+        3 => whole(
+            mag,
+            (min.as_millisecond(), max.as_millisecond()),
+            Timestamp::from_millisecond,
+        ),
+        6 => whole(
+            mag,
+            (min.as_microsecond(), max.as_microsecond()),
+            Timestamp::from_microsecond,
+        ),
+        _ => at_scale(false, mag, digits, 0),
+    }
+}
+
+/// `a` as a whole part and the places of a fraction counted in `1 / pow`, where the decimal that
+/// many places long is what `{}` prints for `a`.
+///
+/// `m` and `pow` are exact doubles below 2^53, so the division gives the double nearest the
+/// decimal `m / pow`, and it equals `a` only where that decimal reads back as `a`. Doubles in a
+/// band are closer together than `1 / pow`, so at most one multiple of `1 / pow` reads back as `a`,
+/// and `{}` prints the shortest decimal that does, which is that one. A wrong `m` from the
+/// rounding only fails the test, as an odd whole double from 2^52 up does, and the general reader
+/// takes it.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp,
+    clippy::suboptimal_flops,
+    reason = "m and pow are below 2^53 so every cast is exact, the comparison is the test, and mul_add is a libm call on a build with no FMA"
+)]
+#[inline(always)]
+fn band(a: f64, pow: u64) -> Option<(u64, u64)> {
+    let p = pow as f64;
+    let m = (a * p + 0.5) as i64;
+    if m as f64 / p != a {
+        return None;
+    }
+    let m = u64::try_from(m).ok()?;
+    Some((m / pow, m % pow))
+}
+
+/// `f` as sign, whole part, fraction and the places the fraction has, where the text `{}` prints
+/// for it is that decimal. None for NaN, an infinity, a double with more places than its band
+/// keeps and a double from 2^53 up, which the general reader takes.
+///
+/// A band keeps 6 places below 2^33, 3 below 2^43 and none below 2^53. In each, doubles are
+/// closer together than the last place.
+#[inline(always)]
+fn decimal_of(f: f64) -> Option<(bool, u64, u64, usize)> {
+    let a = f.abs();
+    let (whole, frac, places) = if a < 8_589_934_592.0 {
+        let (whole, frac) = band(a, 1_000_000)?;
+        (whole, frac, 6)
+    } else if a < 8_796_093_022_208.0 {
+        let (whole, frac) = band(a, 1_000)?;
+        (whole, frac, 3)
+    } else if a < 9_007_199_254_740_992.0 {
+        let (whole, frac) = band(a, 1)?;
+        (whole, frac, 0)
+    } else {
+        return None;
+    };
+    Some((f.is_sign_negative(), whole, frac, places))
+}
+
+/// A number a record holds, as the instant [`parse_value`](super::parse_value) reads from its
+/// printed digits, where this settles it. None leaves the value to the general reader, errors
+/// included: a Windows unit, `Auto`'s 18-digit count, an instant out of jiff's range, a float that
+/// isn't a short decimal and anything that isn't a number.
+#[inline]
+pub(super) fn count_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    match *value {
+        Value::Int(n) => {
+            let (neg, mag) = (n < 0, n.unsigned_abs());
+            at_scale(neg, mag, second_digits(unit, neg, mag)?, 0)
+        }
+        Value::UInt(n) => at_scale(false, n, second_digits(unit, false, n)?, 0),
+        Value::Float(f) => {
+            let (neg, whole, frac, places) = decimal_of(f)?;
+            let digits = second_digits(unit, neg, whole)?;
+            // The unit keeps `9 - digits` places of the fraction, as the text reader does.
+            let kept = 9 - digits;
+            let frac = if kept >= places {
+                frac * POW10[kept - places]
+            } else {
+                frac / POW10[places - kept]
+            };
+            at_scale(neg, whole, digits, frac)
+        }
+        _ => None,
+    }
+}
+
+/// The instant of the epoch count `h`, where it is 8 to 16 digits to the end of the text: two
+/// eight-digit words, the first eight bytes and the last eight, which overlap where there are
+/// fewer than sixteen. None leaves any other text to the general reader: a sign, a fraction or
+/// a count of another length.
+#[inline]
+pub(super) fn count_text(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let len = h.len();
+    if !(8..=16).contains(&len) {
+        return None;
+    }
+    let head = digit_lanes(h.first_chunk::<8>()?)?;
+    // The last word's first `16 - len` lanes are the head's last, so they are cleared.
+    let tail = digit_lanes(h.last_chunk::<8>()?)?
+        & u64::MAX
+            .checked_shl(u32::try_from(8 * (16 - len)).ok()?)
+            .unwrap_or(0);
+    let whole = digits::value(head) * POW10[len - 8] + digits::value(tail);
+    at_whole(whole, second_digits(unit, false, whole)?)
+}
+
 #[inline(never)]
-fn ymd_hms(input: &[u8], date: u8, split: u8, d: &TimeDefaults) -> Read {
+fn ymd_hms_or(
+    input: &[u8],
+    kernel: Kernel,
+    d: &TimeDefaults,
+    format: &TimeFormat,
+) -> Result<Stamp, TimeError> {
+    settle(ymd_hms(input, kernel, d), input, d, format)
+}
+
+#[inline(always)]
+fn ymd_hms(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
+    let Kernel::YmdHms { date, split } = kernel else {
+        return Read::Miss;
+    };
     let Ok(b) = <&[u8; 19]>::try_from(input) else {
         return Read::Miss;
     };
@@ -654,6 +891,16 @@ fn ymd_hms(input: &[u8], date: u8, split: u8, d: &TimeDefaults) -> Read {
 }
 
 #[inline(never)]
+fn ymd_hms_fraction_or(
+    input: &[u8],
+    kernel: Kernel,
+    d: &TimeDefaults,
+    format: &TimeFormat,
+) -> Result<Stamp, TimeError> {
+    settle(ymd_hms_fraction(input, kernel, d), input, d, format)
+}
+
+#[inline(always)]
 fn ymd_hms_fraction(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
     let Kernel::YmdHmsFraction {
         date,
@@ -691,7 +938,20 @@ fn ymd_hms_fraction(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
 }
 
 #[inline(never)]
-fn ymd_hms_zone(input: &[u8], date: u8, split: u8) -> Read {
+fn ymd_hms_zone_or(
+    input: &[u8],
+    kernel: Kernel,
+    d: &TimeDefaults,
+    format: &TimeFormat,
+) -> Result<Stamp, TimeError> {
+    settle(ymd_hms_zone(input, kernel), input, d, format)
+}
+
+#[inline(always)]
+fn ymd_hms_zone(input: &[u8], kernel: Kernel) -> Read {
+    let Kernel::YmdHmsZone { date, split } = kernel else {
+        return Read::Miss;
+    };
     let Some((head, [b' ', name @ ..])) = input.split_first_chunk::<19>() else {
         return Read::Miss;
     };
@@ -718,6 +978,11 @@ fn no_year(e: TimeError, day: i64, (hour, minute, second): (i64, i64, i64)) -> R
 }
 
 #[inline(never)]
+fn syslog15_or(input: &[u8], d: &TimeDefaults, format: &TimeFormat) -> Result<Stamp, TimeError> {
+    settle(syslog15(input, d), input, d, format)
+}
+
+#[inline(always)]
 fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
     let Ok(b) = <&[u8; 15]>::try_from(input) else {
         return Read::Miss;
@@ -774,6 +1039,7 @@ pub(super) fn offset_colon(sign: u8, h: &[u8]) -> Option<Offset> {
     let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3A30_3000_0000;
     let bad = (word.wrapping_add(0x0606_0006_0600_0000) | word) & 0xF0F0_FFF0_F000_0000;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = (word & 0xFFFF_FFFF_FF00_0000).wrapping_mul(PAIR);
@@ -786,6 +1052,7 @@ fn offset_plain(sign: u8, h: &[u8]) -> Option<Offset> {
     let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3030_0000_0000;
     let bad = (word.wrapping_add(0x0606_0606_0000_0000) | word) & 0xF0F0_F0F0_0000_0000;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = (word & 0xFFFF_FFFF_0000_0000).wrapping_mul(PAIR);
@@ -799,6 +1066,11 @@ pub(super) fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> 
 }
 
 #[inline(never)]
+fn clf26_or(input: &[u8], d: &TimeDefaults, format: &TimeFormat) -> Result<Stamp, TimeError> {
+    settle(clf26(input), input, d, format)
+}
+
+#[inline(always)]
 fn clf26(input: &[u8]) -> Read {
     let Ok(b) = <&[u8; 26]>::try_from(input) else {
         return Read::Miss;
@@ -852,6 +1124,15 @@ const fn obsolete_zone(zone: &[u8]) -> Option<Offset> {
 }
 
 #[inline(never)]
+fn rfc2822_fixed_or(
+    input: &[u8],
+    d: &TimeDefaults,
+    format: &TimeFormat,
+) -> Result<Stamp, TimeError> {
+    settle(rfc2822_fixed(input), input, d, format)
+}
+
+#[inline(always)]
 fn rfc2822_fixed(input: &[u8]) -> Read {
     let Some((b, zone)) = input.split_first_chunk::<26>() else {
         return Read::Miss;
@@ -947,6 +1228,20 @@ pub(super) mod probe {
     thread_local! {
         static OFF: Cell<bool> = const { Cell::new(false) };
         static HITS: Cell<[u32; IDS]> = const { Cell::new([0; IDS]) };
+        static MISSED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Note that a general reader read a text a kernel left.
+    pub(in crate::sub::field::time) fn miss() {
+        MISSED.set(true);
+    }
+
+    pub(in crate::sub::field::time) fn forget_miss() {
+        MISSED.set(false);
+    }
+
+    pub(in crate::sub::field::time) fn missed() -> bool {
+        MISSED.get()
     }
 
     pub(in crate::sub::field::time) fn enabled() -> bool {
