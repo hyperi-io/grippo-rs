@@ -11,8 +11,8 @@
 //! only the bench call, and [`run`] hands the case back inside [`Done`], so
 //! neither building nor freeing the setup reaches the count. [`teardown`] runs
 //! after counting stops: it checks the completion count, the result digest and
-//! the thread set, then prints one `BENCH_ROW ` JSON line, and appends it to `BENCH_ROWS_FILE` when
-//! the run sets one.
+//! the thread set, then appends one `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets
+//! one. Stdout carries no row.
 
 #![allow(
     clippy::panic,
@@ -627,9 +627,9 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
 /// A bench's `teardown`, run after counting stops.
 ///
 /// It checks the completion count against N x B, the digest against the fixture's, and the thread set
-/// against setup's and the arm's declared names, then prints the arm's observed `BENCH_ROW ` line.
-/// A run that sets `BENCH_ROWS_FILE` also gets the line appended there, because Gungraun captures
-/// a perf run's stdout. An unset or empty one records no row and says so once in each process.
+/// against setup's and the arm's declared names, then appends the arm's observed `BENCH_ROW ` line
+/// to `BENCH_ROWS_FILE`, because Gungraun captures a perf run's stdout. Stdout carries no row, so
+/// a run with that variable unset or empty records none and says so once in each process.
 ///
 /// # Panics
 ///
@@ -640,18 +640,15 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
 )]
 pub fn teardown(done: Done) {
     match verify(&done, &tasks()) {
-        Ok(row) => {
-            println!("{row}");
-            match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
-                Some(path) => OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                    .and_then(|mut file| append_row(&mut file, &row))
-                    .unwrap_or_else(|e| panic!("{}: {e}", Path::new(&path).display())),
-                None => ROWS_UNSET.call_once(|| eprintln!("{ROWS_VAR} unset: rows not recorded")),
-            }
-        }
+        Ok(row) => match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
+            Some(path) => OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| append_row(&mut file, &row))
+                .unwrap_or_else(|e| panic!("{}: {e}", Path::new(&path).display())),
+            None => ROWS_UNSET.call_once(|| eprintln!("{ROWS_VAR} unset: rows not recorded")),
+        },
         Err(why) => panic!("{why}"),
     }
 }
