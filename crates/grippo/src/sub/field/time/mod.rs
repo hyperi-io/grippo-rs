@@ -417,8 +417,8 @@ fn parse_other(
 ) -> Result<Stamp, TimeError> {
     match format {
         TimeFormat::Iso(_) => unreachable!("invariant: parse reads ISO itself"),
-        TimeFormat::HttpDate => Kernel::Clf26.read_or(input, defaults, format),
-        TimeFormat::Syslog => Kernel::Syslog15.read_or(input, defaults, format),
+        TimeFormat::HttpDate => Kernel::Clf26.read(format, input, defaults),
+        TimeFormat::Syslog => Kernel::Syslog15.read(format, input, defaults),
         TimeFormat::Epoch(EpochUnit::FileTime) => read_filetime(input),
         TimeFormat::Epoch(EpochUnit::DotNetTicks) => dotnet_ticks(input, defaults),
         TimeFormat::Epoch(
@@ -433,18 +433,19 @@ fn parse_other(
         TimeFormat::Tai64n => read_tai64n(input),
         TimeFormat::Java(pattern) => pattern.kernel().map_or_else(
             || pattern.general(input, defaults),
-            |kernel| kernel.read_or(input, defaults, format),
+            |kernel| kernel.read(format, input, defaults),
         ),
         TimeFormat::Chrono(format) => format.parse(input, defaults),
-        TimeFormat::Rfc2822 => Kernel::Rfc2822Fixed.read_or(input, defaults, format),
+        TimeFormat::Rfc2822 => Kernel::Rfc2822Fixed.read(format, input, defaults),
         TimeFormat::Strptime(fmt) => fmt.kernel().map_or_else(
             || strptime::general(fmt, input, defaults),
-            |kernel| kernel.read_or(input, defaults, format),
+            |kernel| kernel.read(format, input, defaults),
         ),
     }
 }
 
 /// The general reader of a format that has a kernel, for a text the kernel leaves.
+#[cold]
 #[inline(never)]
 fn general(format: &TimeFormat, input: &[u8], defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
     #[cfg(test)]
@@ -533,12 +534,81 @@ fn read_value(
     defaults: &TimeDefaults,
     read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
 ) -> Result<Stamp, TimeError> {
-    if let TimeFormat::Epoch(unit) = format
-        && let Some(at) = kernel::count_value(*unit, value)
-    {
-        return Ok(Stamp::counted(at));
+    if let TimeFormat::Epoch(unit) = format {
+        match value {
+            Value::Int(n) => return epoch_int(*unit, *n, format, value, defaults),
+            Value::UInt(n) => return epoch_uint(*unit, *n, format, value, defaults),
+            Value::Float(f) => return epoch_float(*unit, *f, format, value, defaults),
+            _ => {}
+        }
     }
     value_general(format, value, defaults, read)
+}
+
+/// The count kernel's answer for a number under an epoch unit, or [`value_general`]'s where it
+/// leaves the number. The three readers below are calls of their own so each is a jump from
+/// [`read_value`] and none pays for the registers another saves.
+#[allow(
+    clippy::inline_always,
+    reason = "a call that stays costs more than the test it wraps, and each caller is a jump"
+)]
+#[inline(always)]
+fn counted_or_general(
+    at: Option<Timestamp>,
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    let Some(at) = at else {
+        return value_text(format, value, defaults);
+    };
+    Ok(Stamp::counted(at))
+}
+
+/// [`value_general`] reading the text with [`parse`]. Three arguments and a result slot, so the
+/// readers above leave to it by a jump and hold no frame.
+#[inline(never)]
+fn value_text(
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    value_general(format, value, defaults, |text| {
+        parse(format, text, defaults)
+    })
+}
+
+#[inline(never)]
+fn epoch_int(
+    unit: EpochUnit,
+    n: i64,
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    counted_or_general(kernel::count_int(unit, n), format, value, defaults)
+}
+
+#[inline(never)]
+fn epoch_uint(
+    unit: EpochUnit,
+    n: u64,
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    counted_or_general(kernel::count_uint(unit, n), format, value, defaults)
+}
+
+#[inline(never)]
+fn epoch_float(
+    unit: EpochUnit,
+    f: f64,
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    counted_or_general(kernel::count_float(unit, f), format, value, defaults)
 }
 
 /// [`read_value`] where the count kernel leaves the value to this: any other format, a Windows
@@ -774,26 +844,46 @@ struct SecondRange;
 fn check_fields(y: i64, mo: i64, d: i64, hms: (i64, i64, i64)) -> Result<(), TimeError> {
     let (h, mi, s) = hms;
     check_date(y, mo, d)?;
-    if !(0..24).contains(&h) {
-        return Err(TimeError::Range(Box::new(HourRange)));
-    }
-    if !(0..60).contains(&mi) {
-        return Err(TimeError::Range(Box::new(MinuteRange)));
-    }
-    if !(0..60).contains(&s) {
-        return Err(TimeError::Range(Box::new(SecondRange)));
-    }
-    Ok(())
+    check_time(h, mi, s)
 }
 
 /// A month and day that `y` has. A year jiff can't hold is left to jiff.
 #[inline]
 fn check_date(y: i64, mo: i64, d: i64) -> Result<(), TimeError> {
-    // A day up to 28 is in every month, so the usual date skips the month's length.
-    if (1..=12).contains(&mo) && d >= 1 && (d <= 28 || d <= last_day(y, mo)) {
+    if date_fits(y, mo, d) {
         return Ok(());
     }
     date_range(mo)
+}
+
+/// An hour, minute and second a clock has.
+#[inline]
+fn check_time(h: i64, mi: i64, s: i64) -> Result<(), TimeError> {
+    if time_fits(h, mi, s) {
+        return Ok(());
+    }
+    time_range(h, mi)
+}
+
+/// Whether year `y` has month `mo` and day `d`.
+#[allow(
+    clippy::inline_always,
+    reason = "a few compares, and a call that stays costs more than they do"
+)]
+#[inline(always)]
+fn date_fits(y: i64, mo: i64, d: i64) -> bool {
+    // A day up to 28 is in every month, so the usual date skips the month's length.
+    (1..=12).contains(&mo) && d >= 1 && (d <= 28 || d <= last_day(y, mo))
+}
+
+/// Whether a clock has hour `h`, minute `mi` and second `s`.
+#[allow(
+    clippy::inline_always,
+    reason = "a few compares, and a call that stays costs more than they do"
+)]
+#[inline(always)]
+fn time_fits(h: i64, mi: i64, s: i64) -> bool {
+    (0..24).contains(&h) & (0..60).contains(&mi) & (0..60).contains(&s)
 }
 
 /// The last day of month `mo` (1..=12) in year `y`.
@@ -807,14 +897,28 @@ const fn last_day(y: i64, mo: i64) -> i64 {
     }
 }
 
-// Out of line and only ever returned, so the inlined caller keeps no value live across it.
+// Out of line and only ever returned, so the inlined caller keeps no value live across it, and
+// generic so a reader of any result returns it as its own.
 #[cold]
 #[inline(never)]
-fn date_range(mo: i64) -> Result<(), TimeError> {
+fn date_range<T>(mo: i64) -> Result<T, TimeError> {
     if (1..=12).contains(&mo) {
         Err(TimeError::Range(Box::new(DayRange)))
     } else {
         Err(TimeError::Range(Box::new(MonthRange)))
+    }
+}
+
+/// [`date_range`] for a clock: the hour if it is out, else the minute, else the second.
+#[cold]
+#[inline(never)]
+fn time_range<T>(h: i64, mi: i64) -> Result<T, TimeError> {
+    if !(0..24).contains(&h) {
+        Err(TimeError::Range(Box::new(HourRange)))
+    } else if !(0..60).contains(&mi) {
+        Err(TimeError::Range(Box::new(MinuteRange)))
+    } else {
+        Err(TimeError::Range(Box::new(SecondRange)))
     }
 }
 
@@ -1378,7 +1482,7 @@ fn num_wide(digits: &[u8]) -> i128 {
 const TAI64_UNIX: i128 = (1 << 62) + 10;
 
 fn tai64n(h: &[u8]) -> Result<Timestamp, TimeError> {
-    let hex = h.strip_prefix(b"@").unwrap_or(h);
+    let hex = h.trim_prefix(b"@");
     let value = |digits: &[u8]| {
         digits.iter().try_fold(0_i128, |n, &b| {
             Some(n * 16 + i128::from(char::from(b).to_digit(16)?))

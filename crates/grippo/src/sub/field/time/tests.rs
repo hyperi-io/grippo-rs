@@ -417,6 +417,8 @@ fn iso8601_reads_and_refuses_as_the_loader_does() {
         ("", "Shape"),
         ("2026-04-07", "Shape"),
         ("2026-04-07X07:03:00", "Shape"),
+        ("2026-04-07T", "Shape"),
+        ("2026-04-07T07", "Shape"),
         ("2026-13-07 07:03:00", "Range"),
         ("2026-02-29 07:03:00", "Range"),
         ("2026-04-31 07:03:00", "Range"),
@@ -4414,6 +4416,14 @@ fn each_iso_preset_reads_apart_from_the_others() {
         ("2026-11-30Z", [false, false, false]),
         ("2026-11-3", [false, false, false]),
         ("2026-02-30", [false, false, false]),
+        // A join at byte 10 with too little after it, or a byte there that is none.
+        ("2026-11-30t", [false, false, false]),
+        ("2026-11-30 ", [false, false, false]),
+        ("2026-11-30T1", [false, false, false]),
+        ("2026-11-30T10:0", [false, false, false]),
+        ("2026-11-30X10:00:00Z", [false, false, false]),
+        ("2026-13-30T10:00:00Z", [false, false, false]),
+        ("2026-11-31T10:00:00Z", [false, false, false]),
     ] {
         for (preset, want) in presets.iter().zip(want) {
             let got = parse(&TimeFormat::Iso(*preset), text.as_bytes(), &d).is_ok();
