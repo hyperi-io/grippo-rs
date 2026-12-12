@@ -375,7 +375,7 @@ fn regex_fields(patterns: &[&str], line: &[u8]) -> Option<(Vec<(String, Vec<u8>)
 /// The `cold-*` arms: the pattern list and the RFC 5424 pattern each built from its text and
 /// run on one line, beside the regex crate on the expanded text. A regex job holds regex text
 /// as its config, so the expansion is not in the count, and setup holds each `-regex` arm to
-/// grok's field names and bytes.
+/// grok's field names and bytes. Setup holds each grok arm to its regex arm's answer.
 fn cold_arms(arms: &mut Vec<Arm>) {
     let sshd = line_with(
         "loghub-2k",
@@ -400,7 +400,11 @@ fn cold_arms(arms: &mut Vec<Arm>) {
         assert_eq!(ours, theirs, "cold-list");
         list()
     });
-    cold::push(arms, "cold-list", None, list);
+    let theirs = cold::want(move || {
+        let texts = expanded(&PATTERNS);
+        build_and_search(&texts, sshd).expect("a pattern matches the line")
+    });
+    cold::push(arms, "cold-list", Some(theirs), list);
     cold::push_with(arms, "cold-list-regex", Some(want), move || {
         let texts = expanded(&PATTERNS);
         Box::new(move || build_and_search(&texts, sshd).expect("a pattern matches the line"))
@@ -412,7 +416,11 @@ fn cold_arms(arms: &mut Vec<Arm>) {
         assert_eq!(ours, theirs, "cold-5424");
         stock()
     });
-    cold::push(arms, "cold-5424", None, stock);
+    let theirs = cold::want(move || {
+        let texts = expanded(&[RFC5424]);
+        build_and_search(&texts, syslog).expect("the pattern matches the line")
+    });
+    cold::push(arms, "cold-5424", Some(theirs), stock);
     cold::push_with(arms, "cold-5424-regex", Some(want), move || {
         let texts = expanded(&[RFC5424]);
         Box::new(move || build_and_search(&texts, syslog).expect("the pattern matches the line"))

@@ -16,7 +16,9 @@
 //! process: that init and the call.
 //!
 //! What a call must give is a [`Want`], which only a `name` arm's setup runs, so a
-//! `name-first` arm starts with no matcher built or used.
+//! `name-first` arm starts with no matcher built or used. It makes the call its `name` arm
+//! has held to that answer. Every `name` arm, grippo's and its reference's, takes its answer
+//! from the other side of the comparison, or from an independent std computation.
 
 #![allow(dead_code, reason = "each workload uses its own part")]
 

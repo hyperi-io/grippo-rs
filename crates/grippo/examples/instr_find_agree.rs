@@ -25,9 +25,10 @@
 //!
 //! `cold-reads-{N}` registers N root paths (8 or 250 or 1000), 8 of them keys of one 2 to
 //! 4 KiB corpus record, builds the set and reads those 8 through a stage that calls `fill`
-//! first, as a short-lived job does. `-sonic` reads the same 8 with a sonic-rs `get` each,
-//! which has nothing to build, `-sonic-each` asks it all N, and `-sonic-many` asks all N
-//! in one `get_many` pass. Setup holds each to the bytes of the 8 values grippo reads.
+//! first, as a short-lived job does. At 8, `-sonic` reads the same paths with a sonic-rs `get`
+//! each, which has nothing to build. Past 8, `-sonic-each` asks sonic-rs all N with a `get`
+//! each. `-sonic-many` asks all N in one `get_many` pass. Setup holds each to the bytes of
+//! the 8 values grippo reads, and grippo to the bytes sonic-rs reads.
 //! `warm-reads-fill-{N}` is the fill alone on a set built in setup. `cold-*-first` is the
 //! first call of a fresh process, a static's one-time init included: read it at `N` of 1.
 //! The record is a named corpus file read with std alone, so that call is the first grippo
@@ -388,23 +389,29 @@ fn grippo_reads(n: usize) -> cold::Call {
 }
 
 /// The `cold-reads-*` arms: a set of `n` root paths built and one record read through it,
-/// beside sonic-rs on the same 8 keys. Setup holds each sonic-rs arm to the values grippo
-/// reads.
+/// beside sonic-rs asked the same `n` paths. Setup holds each sonic-rs arm to the values grippo
+/// reads and grippo to the values sonic-rs reads.
 fn cold_arms(arms: &mut Vec<Arm>) {
     for n in [8, 250, 1000] {
         let name = format!("cold-reads-{n}");
         let want = cold::want(move || grippo_reads(n)());
-        cold::push_with(arms, &name, None, move || grippo_reads(n));
-        cold::push_with(
-            arms,
-            &format!("{name}-sonic"),
-            Some(want.clone()),
-            move || {
-                let (bytes, keys) = cold_record();
-                Box::new(move || found_digest(keys.iter().map(|k| sonic_digest(bytes, k))))
-            },
-        );
-        if n > MOST {
+        let theirs = cold::want(move || {
+            let (bytes, keys) = cold_record();
+            found_digest(keys.iter().map(|k| sonic_digest(bytes, k)))
+        });
+        cold::push_with(arms, &name, Some(theirs), move || grippo_reads(n));
+        if n == MOST {
+            // The 8 paths grippo registers, a `get` each.
+            cold::push_with(
+                arms,
+                &format!("{name}-sonic"),
+                Some(want.clone()),
+                move || {
+                    let (bytes, keys) = cold_record();
+                    Box::new(move || found_digest(keys.iter().map(|k| sonic_digest(bytes, k))))
+                },
+            );
+        } else {
             // Every one of the N paths asked of sonic-rs, a `get` each.
             cold::push_with(
                 arms,

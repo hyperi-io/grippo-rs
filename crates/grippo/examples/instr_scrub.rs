@@ -52,8 +52,10 @@
 //! - `cold-*-first`: the first call of a fresh process, a static's one-time init
 //!   included: read it at `N` of 1.
 //!
-//! Setup holds the bytes each hand arm leaves to the scrubber's. The hand arms leave out the
-//! entropy floor, the allowlists and the PII checks, so they do less than the scrubber.
+//! Setup holds the bytes each hand arm leaves to the scrubber's, and the scrubber's to the
+//! hand set's on the line with a token and to the line itself on the clean one. The hand arms
+//! leave out the entropy floor, the allowlists and the PII checks, so they do less than the
+//! scrubber, and a rule that finds nothing allocates nothing in them as in the scrubber.
 //!
 //! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
@@ -71,6 +73,7 @@ mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::process::ExitCode;
 
@@ -488,22 +491,35 @@ fn hand_regex(pattern: &str) -> Regex {
         .unwrap()
 }
 
-/// `text` with each rule of `hits` built and applied in turn, its id the token it leaves.
-fn hand_apply(rules: &[HandRule], hits: impl IntoIterator<Item = usize>, text: &[u8]) -> Vec<u8> {
-    let mut out = text.to_vec();
+/// A hand scrubber: the rules built from the config's text, then `text` through them, borrowed
+/// when no rule masked anything.
+type HandScrub = for<'t> fn(&[HandRule], &'t [u8]) -> Cow<'t, [u8]>;
+
+/// `text` with each rule of `hits` built and applied in turn, its id the token it leaves. A rule
+/// that finds nothing allocates nothing, as the scrubber's `None` does.
+fn hand_apply<'t>(
+    rules: &[HandRule],
+    hits: impl IntoIterator<Item = usize>,
+    text: &'t [u8],
+) -> Cow<'t, [u8]> {
+    let mut out = Cow::Borrowed(text);
     for at in hits {
         let rule = &rules[at];
         let found = hand_regex(&rule.pattern);
+        if !found.is_match(&out) {
+            continue;
+        }
         let token = format!("[{}_REDACTED]", rule.id.to_uppercase().replace('-', "_"));
-        out = found
+        let masked = found
             .replace_all(&out, NoExpand(token.as_bytes()))
             .into_owned();
+        out = Cow::Owned(masked);
     }
     out
 }
 
 /// `text` scrubbed by a `RegexSet` over every rule's regex, built as [`hand_regex`] builds one.
-fn hand_set_scrub(rules: &[HandRule], text: &[u8]) -> Vec<u8> {
+fn hand_set_scrub<'t>(rules: &[HandRule], text: &'t [u8]) -> Cow<'t, [u8]> {
     let set = RegexSetBuilder::new(rules.iter().map(|r| r.pattern.as_str()))
         .unicode(false)
         .size_limit(2 << 30)
@@ -514,7 +530,7 @@ fn hand_set_scrub(rules: &[HandRule], text: &[u8]) -> Vec<u8> {
 
 /// `text` scrubbed as gitleaks reads it: an aho-corasick scan of every rule's literals, then
 /// only the rules whose literal is in the text built and applied.
-fn hand_gated_scrub(rules: &[HandRule], text: &[u8]) -> Vec<u8> {
+fn hand_gated_scrub<'t>(rules: &[HandRule], text: &'t [u8]) -> Cow<'t, [u8]> {
     let (mut words, mut owners) = (Vec::new(), Vec::new());
     for (at, rule) in rules.iter().enumerate() {
         for word in &rule.keywords {
@@ -545,21 +561,27 @@ fn scrubbed(text: &[u8]) -> u64 {
 
 /// A hand scrubber built from the bundled config's text, then `text` through it, as a digest
 /// of the bytes it leaves.
-fn hand_scrubbed(scrub: fn(&[HandRule], &[u8]) -> Vec<u8>, text: &[u8]) -> u64 {
+fn hand_scrubbed(scrub: HandScrub, text: &[u8]) -> u64 {
     cold::digest(&scrub(&hand_rules(), text))
 }
 
-/// The `cold-scrub` arms. The hand arms read the same config text as the scrubber, and
-/// setup holds the bytes each leaves to the scrubber's.
+/// The `cold-scrub` arms. The hand arms read the same config text as the scrubber, and setup
+/// holds each side's bytes to the other's. It also holds the scrubber to masking the line that
+/// holds a token and to leaving the clean line as it was.
 fn cold_arms(arms: &mut Vec<Arm>) {
     let hit: &'static [u8] =
         Vec::leak(line(7, &format!("auth failed token {}", token())).into_bytes());
-    cold::push(arms, "cold-scrub", None, move || scrubbed(hit));
+    let masked = cold::want(move || {
+        assert_ne!(
+            scrubbed(hit),
+            cold::digest(hit),
+            "the scrubber left the token in the line"
+        );
+        hand_scrubbed(hand_set_scrub, hit)
+    });
+    cold::push(arms, "cold-scrub", Some(masked), move || scrubbed(hit));
     for (name, scrub) in [
-        (
-            "cold-scrub-hand",
-            hand_set_scrub as fn(&[HandRule], &[u8]) -> Vec<u8>,
-        ),
+        ("cold-scrub-hand", hand_set_scrub as HandScrub),
         ("cold-scrub-gated", hand_gated_scrub),
     ] {
         let want = cold::want(move || scrubbed(hit));
@@ -567,7 +589,18 @@ fn cold_arms(arms: &mut Vec<Arm>) {
     }
     // A line with no keyword: the gated hand scrubber, then grippo's.
     let clean: &'static [u8] = Vec::leak(line(7, "upstream ok").into_bytes());
-    cold::push(arms, "cold-scrub-clean", None, move || scrubbed(clean));
+    let untouched = cold::want(move || {
+        let want = hand_scrubbed(hand_gated_scrub, clean);
+        assert_eq!(
+            want,
+            cold::digest(clean),
+            "a hand rule masked the clean line"
+        );
+        want
+    });
+    cold::push(arms, "cold-scrub-clean", Some(untouched), move || {
+        scrubbed(clean)
+    });
     let want = cold::want(move || scrubbed(clean));
     cold::push(arms, "cold-scrub-gated-clean", Some(want), move || {
         hand_scrubbed(hand_gated_scrub, clean)
