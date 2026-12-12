@@ -38,7 +38,7 @@ pub const CORPUS_VAR: &str = "BENCH_CORPUS";
 
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
-const INVENTORY: &str = "instr-inventory";
+const INVENTORY: &str = "instr-inventory.jsonl";
 
 /// One record or prepare iteration: the work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -225,17 +225,16 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 
 /// The config every group's `main!` takes.
 ///
-/// It runs in the parent process only, so it also writes `instr-inventory-<executable>.jsonl`, one
-/// `BENCH_ROW ` line an arm of `workloads` (a label such as `W1`, and its arms), into the run's output
-/// directory. That is Gungraun's home, which a saved executable run outside cargo must be given with
-/// `--home`. Each bench executable has its own file, written whole by a rename, so executables
-/// sharing a home never read or clobber each other's inventory.
+/// It runs in the parent process only, so it also writes `instr-inventory.jsonl`, one `BENCH_ROW `
+/// line an arm of `workloads` (a label such as `W1`, and its arms), into the run's output directory.
+/// That is Gungraun's home, which a saved executable run outside cargo must be given with `--home`.
+/// The file is written whole by a rename, so a reader never sees half of it.
 ///
 /// # Panics
 ///
-/// When a workload doesn't have exactly one control arm, two of its arms share a row id, no home or
-/// executable name can be found, or the output directory or the inventory can't be written, so no
-/// run starts without a complete inventory.
+/// When a workload doesn't have exactly one control arm, two of its arms share a row id, no home can
+/// be found, or the output directory or the inventory can't be written, so no run starts without a
+/// complete inventory.
 #[must_use]
 pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBenchmarkConfig {
     if let Err(why) = declared(workloads) {
@@ -250,14 +249,9 @@ pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBe
     }
     config.pass_through_env(CORPUS_VAR);
     let args: Vec<String> = std::env::args().collect();
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("the bench executable: {e}"));
-    let stem = exe
-        .file_stem()
-        .expect("an executable name")
-        .to_string_lossy();
     let dir = home(&args);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let path = dir.join(format!("{INVENTORY}-{stem}.jsonl"));
+    let path = dir.join(INVENTORY);
     let part = path.with_extension("jsonl.part");
     std::fs::write(&part, inventory(&class, workloads))
         .and_then(|()| std::fs::rename(&part, &path))
