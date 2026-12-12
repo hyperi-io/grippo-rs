@@ -7,10 +7,10 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! A kernel reads one fixed layout from bytes at fixed positions and places it by integer
-//! arithmetic. It answers [`Read::Hit`] with the stamp the general reader gives, [`Read::Miss`]
-//! for any text it doesn't recognise, which the format's general reader then reads untouched, or
-//! [`Read::ProvenReject`] for a field out of range, where the general reader refuses in the same
-//! category.
+//! arithmetic. It returns the stamp the general reader gives, or the range error the general
+//! reader gives for a field out of range. A text it doesn't recognise it hands to the format's
+//! general reader untouched, as a tail call, so the answer is written once, into the caller's
+//! return slot.
 
 #![allow(
     clippy::inline_always,
@@ -25,7 +25,11 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
-use super::{Stamp, TimeDefaults, TimeError, check_fields, year_for};
+use super::{
+    EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, TimeFormat, date_fits,
+    date_range, general, time_fits, time_range, year_for,
+};
+use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
 
 /// The instant a kernel placed, in 24 bytes where a [`Stamp`] takes 32. It becomes a stamp where
@@ -46,38 +50,6 @@ impl Placed {
             Stamp::zoned(self.timestamp, self.effective)
         } else {
             Stamp::zone_less(self.timestamp, self.effective)
-        }
-    }
-}
-
-/// What a kernel made of a text.
-pub(super) enum Read {
-    Hit(Stamp),
-    Miss,
-    ProvenReject(TimeError),
-}
-
-impl Read {
-    /// The kernel's answer, or none where the general reader has to read the text.
-    #[inline(always)]
-    pub(super) fn answer(self) -> Option<Result<Stamp, TimeError>> {
-        match self {
-            Self::Hit(stamp) => Some(Ok(stamp)),
-            Self::ProvenReject(e) => Some(Err(e)),
-            Self::Miss => None,
-        }
-    }
-
-    /// The kernel's answer, or `general`'s where the kernel missed.
-    #[inline(always)]
-    pub(super) fn or_else(
-        self,
-        general: impl FnOnce() -> Result<Stamp, TimeError>,
-    ) -> Result<Stamp, TimeError> {
-        match self {
-            Self::Hit(stamp) => Ok(stamp),
-            Self::ProvenReject(e) => Err(e),
-            Self::Miss => general(),
         }
     }
 }
@@ -113,6 +85,7 @@ pub(super) enum Tail {
 
 /// A fixed layout a format is read as, with the few literal bytes it checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub(super) enum Kernel {
     /// `yyyy-MM-dd HH:mm:ss`: `date` between the date's fields and `split` before the time.
     YmdHms { date: u8, split: u8 },
@@ -135,31 +108,52 @@ pub(super) enum Kernel {
 }
 
 impl Kernel {
-    /// Read `input` as this layout. Each reader is a function of its own, so this is a jump and a
-    /// kernel doesn't pay for the registers the largest one saves.
-    #[inline]
-    pub(super) fn read(self, input: &[u8], d: &TimeDefaults) -> Read {
-        #[cfg(test)]
-        {
-            if !probe::enabled() {
-                return Read::Miss;
-            }
+    /// Read `input` as this layout, or as `format`'s general reader for a text the layout doesn't
+    /// take. Each layout is a function of its own that writes the result once, so this is a jump.
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn read(
+        self,
+        format: &TimeFormat,
+        input: &[u8],
+        d: &TimeDefaults,
+    ) -> Result<Stamp, TimeError> {
+        self.dispatch(format, input, d)
+    }
+
+    #[cfg(test)]
+    pub(super) fn read(
+        self,
+        format: &TimeFormat,
+        input: &[u8],
+        d: &TimeDefaults,
+    ) -> Result<Stamp, TimeError> {
+        if !probe::enabled() {
+            return general(format, input, d);
         }
-        let read = match self {
-            Self::YmdHms { date, split } => ymd_hms(input, date, split, d),
-            Self::YmdHmsFraction { .. } => ymd_hms_fraction(input, self, d),
-            Self::YmdHmsZone { date, split } => ymd_hms_zone(input, date, split),
-            Self::Syslog15 => syslog15(input, d),
-            Self::Clf26 => clf26(input),
-            Self::Rfc2822Fixed => rfc2822_fixed(input),
-        };
-        #[cfg(test)]
-        {
-            if matches!(read, Read::Hit(_)) {
-                probe::count(self.id());
-            }
+        probe::forget_miss();
+        let result = self.dispatch(format, input, d);
+        if result.is_ok() && !probe::missed() {
+            probe::count(self.id());
         }
-        read
+        result
+    }
+
+    #[inline(always)]
+    fn dispatch(
+        self,
+        format: &TimeFormat,
+        input: &[u8],
+        d: &TimeDefaults,
+    ) -> Result<Stamp, TimeError> {
+        match self {
+            Self::YmdHms { .. } => ymd_hms(format, input, self, d),
+            Self::YmdHmsFraction { .. } => ymd_hms_fraction(format, input, self, d),
+            Self::YmdHmsZone { .. } => ymd_hms_zone(format, input, self, d),
+            Self::Syslog15 => syslog15(format, input, d),
+            Self::Clf26 => clf26(format, input, d),
+            Self::Rfc2822Fixed => rfc2822_fixed(format, input, d),
+        }
     }
 
     #[cfg(test)]
@@ -442,22 +436,29 @@ pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Placed> {
     }
     let local =
         epoch_day(w.year, w.month, w.day)? * 86_400 + w.hour * 3_600 + w.minute * 60 + second;
-    let at = |off: Offset| Timestamp::new(local - i64::from(off.seconds()), w.nanos).ok();
     let (off, text) = match zone {
         Zone::Text(off) => (off, true),
         Zone::Default(d) => (
             match fixed(&d.zone) {
                 Some(off) => off,
-                None => in_named(&d.zone, w, second)?,
+                None => in_named(
+                    &d.zone, w.year, w.month, w.day, w.hour, w.minute, second, w.nanos,
+                )?,
             },
             false,
         ),
     };
     Some(Placed {
-        timestamp: at(off)?,
+        timestamp: at(local, w.nanos, off)?,
         effective: off,
         text,
     })
+}
+
+/// The instant `local` seconds and `nanos` are at offset `off`.
+#[inline(always)]
+fn at(local: i64, nanos: i32, off: Offset) -> Option<Timestamp> {
+    Timestamp::new(local - i64::from(off.seconds()), nanos).ok()
 }
 
 /// Days from 1970-01-01 to a date, or none for a year outside jiff's -9999 to 9999, a month outside
@@ -500,18 +501,32 @@ fn fixed(zone: &TimeZone) -> Option<Offset> {
     zone.to_fixed_offset().ok()
 }
 
-/// The offset a named zone has at `w`, which jiff finds by the zone's rules, or none where the local
-/// time is in a gap or fold. Kept apart so the arithmetic path holds one copy of civil construction.
+/// The offset a named zone has at the fields, which jiff finds by the zone's rules, or none where the
+/// local time is in a gap or fold. Kept apart so the arithmetic path holds one copy of civil
+/// construction, and it takes the fields as numbers so the caller keeps them in registers.
 #[inline(never)]
-fn in_named(zone: &TimeZone, w: Wall, second: i64) -> Option<Offset> {
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the fields as scalars keep the caller's Wall out of memory"
+)]
+fn in_named(
+    zone: &TimeZone,
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    nanos: i32,
+) -> Option<Offset> {
     let dt = DateTime::new(
-        i16::try_from(w.year).ok()?,
-        i8::try_from(w.month).ok()?,
-        i8::try_from(w.day).ok()?,
-        i8::try_from(w.hour).ok()?,
-        i8::try_from(w.minute).ok()?,
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+        i8::try_from(hour).ok()?,
+        i8::try_from(minute).ok()?,
         i8::try_from(second).ok()?,
-        w.nanos,
+        nanos,
     )
     .ok()?;
     match zone.to_ambiguous_timestamp(dt).offset() {
@@ -520,21 +535,50 @@ fn in_named(zone: &TimeZone, w: Wall, second: i64) -> Option<Offset> {
     }
 }
 
-/// What a kernel makes of fields `instant` refused: a field out of range is the error the general
-/// reader's range check gives, and anything else is left to it.
+/// What a kernel makes of fields `instant` refused: the range error the general reader's check
+/// gives for a field out of range, and anything else is left to the general reader. Each is a tail
+/// call, so the error is written straight into the caller's return slot.
 #[cold]
 #[inline(never)]
-fn refuse(w: Wall) -> Read {
-    let second = if w.second == 60 { 59 } else { w.second };
-    match check_fields(w.year, w.month, w.day, (w.hour, w.minute, second)) {
-        Err(e) => Read::ProvenReject(e),
-        Ok(()) => Read::Miss,
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the fields as scalars keep the caller's Wall out of memory"
+)]
+fn refuse(
+    format: &TimeFormat,
+    input: &[u8],
+    d: &TimeDefaults,
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+) -> Result<Stamp, TimeError> {
+    let second = if second == 60 { 59 } else { second };
+    if !date_fits(year, month, day) {
+        return date_range(month);
     }
+    if !time_fits(hour, minute, second) {
+        return time_range(hour, minute);
+    }
+    general(format, input, d)
 }
 
 #[inline(always)]
-fn conclude(w: Wall, zone: Zone<'_>) -> Read {
-    instant(w, zone).map_or_else(|| refuse(w), |placed| Read::Hit(placed.stamp()))
+fn conclude(
+    format: &TimeFormat,
+    input: &[u8],
+    d: &TimeDefaults,
+    w: Wall,
+    zone: Zone<'_>,
+) -> Result<Stamp, TimeError> {
+    let Some(placed) = instant(w, zone) else {
+        return refuse(
+            format, input, d, w.year, w.month, w.day, w.hour, w.minute, w.second,
+        );
+    };
+    Ok(placed.stamp())
 }
 
 /// `YYYY-MM-DD`, `HH:MM` and `:SS`, with `date` and `split` between them, as fields.
@@ -570,6 +614,7 @@ fn clock(b: &[u8; 8]) -> Option<(i64, i64, i64)> {
     let word = u64::from_le_bytes(*b) ^ 0x3030_3A30_303A_3030;
     let bad = (word.wrapping_add(0x0606_0006_0600_0606) | word) & 0xF0F0_FFF0_F0FF_F0F0;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = word.wrapping_mul(PAIR);
@@ -591,6 +636,7 @@ fn head16(b: &[u8; 16], date: u8) -> Option<(i64, i64, i64, i64, i64)> {
     let bad = ((lo.wrapping_add(0x0006_0600_0606_0606) | lo) & 0xFFF0_F0FF_F0F0_F0F0)
         | ((hi.wrapping_add(0x0606_0006_0600_0606) | hi) & 0xF0F0_FFF0_F000_F0F0);
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     // The byte at 10 is left out of the product, or its value carries into the hour.
@@ -616,7 +662,7 @@ pub(super) const FRACTION_AT: usize = 20;
 /// The first eight digits are one word read there, or the last eight bytes of `h` shifted down
 /// where fewer remain. The first lane that isn't a digit ends them, and the shift fills with
 /// zeros, which aren't digits.
-#[inline]
+#[inline(always)]
 pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
     if h.len() <= FRACTION_AT {
         return None;
@@ -645,16 +691,258 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
     Some((value + ninth, 8 + extra))
 }
 
-#[inline(never)]
-fn ymd_hms(input: &[u8], date: u8, split: u8, d: &TimeDefaults) -> Read {
-    let Ok(b) = <&[u8; 19]>::try_from(input) else {
-        return Read::Miss;
+/// Eight ASCII digits as digit values, one to a byte, or none where a byte is not a digit.
+#[inline(always)]
+const fn digit_lanes(b: &[u8; 8]) -> Option<u64> {
+    let lanes = u64::from_le_bytes(*b) ^ digits::ZEROS;
+    if digits::not_digits(lanes) != 0 {
+        std::hint::cold_path();
+        return None;
+    }
+    Some(lanes)
+}
+
+/// The digits of a second a count of `mag` in `unit` has: 0 for seconds, 3, 6 or 9 for the finer
+/// units, with [`EpochUnit::Auto`] sized by `mag`. None for the Windows units and for the 18-digit
+/// count `Auto` leaves to be named.
+#[inline(always)]
+pub(super) fn second_digits(unit: EpochUnit, neg: bool, mag: u64) -> Option<usize> {
+    Some(match unit {
+        EpochUnit::Seconds => 0,
+        EpochUnit::Millis => 3,
+        EpochUnit::Micros => 6,
+        EpochUnit::Auto if mag <= 1_000_000_000_000 => 0,
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000 => 3,
+        EpochUnit::Auto if !neg && (EIGHTEEN_DIGITS..1_000_000_000_000_000_000).contains(&mag) => {
+            return None;
+        }
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
+        EpochUnit::Nanos | EpochUnit::Auto => 9,
+        EpochUnit::FileTime
+        | EpochUnit::DotNetTicks
+        | EpochUnit::WebKit
+        | EpochUnit::Cocoa
+        | EpochUnit::HfsPlus
+        | EpochUnit::Excel1904
+        | EpochUnit::JulianDay
+        | EpochUnit::ModifiedJulianDay
+        | EpochUnit::OleDate => return None,
+    })
+}
+
+/// `mag` units of `digits` second digits and `frac` nanoseconds past them, negated when `neg`, as
+/// the general reader places them. None where that has an error to give.
+#[inline(always)]
+fn at_scale(neg: bool, mag: u64, digits: usize, frac: u64) -> Option<Timestamp> {
+    let (second, sub) = match digits {
+        0 => (mag, 0),
+        3 => (mag / 1_000, mag % 1_000 * 1_000_000),
+        6 => (mag / 1_000_000, mag % 1_000_000 * 1_000),
+        _ => (mag / 1_000_000_000, mag % 1_000_000_000),
     };
-    head19(b, date, split).map_or(Read::Miss, |w| conclude(w, Zone::Default(d)))
+    let second = i64::try_from(second).ok()?;
+    let nanos = i32::try_from(sub + frac).ok()?;
+    if neg {
+        Timestamp::new(-second, -nanos).ok()
+    } else {
+        Timestamp::new(second, nanos).ok()
+    }
+}
+
+/// `mag` whole units of one size, built by the constructor `from` for that unit. `range` is the
+/// constructor's own bounds and is tested first, so the call builds no error and a read that fails
+/// here keeps no registers live across one.
+#[inline(always)]
+fn whole(
+    mag: u64,
+    range: (i64, i64),
+    from: fn(i64) -> Result<Timestamp, jiff::Error>,
+) -> Option<Timestamp> {
+    let n = i64::try_from(mag).ok()?;
+    if n < range.0 || n > range.1 {
+        return None;
+    }
+    from(n).ok()
+}
+
+/// [`at_scale`] for a positive `mag` of units with no fraction, by jiff's constructor for the unit
+/// where it has one, which needs none of `Timestamp::new`'s balancing of the signs of its two
+/// parts.
+#[inline(always)]
+fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+    match digits {
+        0 => whole(
+            mag,
+            (min.as_second(), max.as_second()),
+            Timestamp::from_second,
+        ),
+        3 => whole(
+            mag,
+            (min.as_millisecond(), max.as_millisecond()),
+            Timestamp::from_millisecond,
+        ),
+        6 => whole(
+            mag,
+            (min.as_microsecond(), max.as_microsecond()),
+            Timestamp::from_microsecond,
+        ),
+        _ => at_scale(false, mag, digits, 0),
+    }
+}
+
+/// `a` as a whole part and the places of a fraction counted in `1 / pow`, where the decimal that
+/// many places long is what `{}` prints for `a`.
+///
+/// `m` and `pow` are exact doubles below 2^53, so the division gives the double nearest the
+/// decimal `m / pow`, and it equals `a` only where that decimal reads back as `a`. Doubles in a
+/// band are closer together than `1 / pow`, so at most one multiple of `1 / pow` reads back as `a`,
+/// and `{}` prints the shortest decimal that does, which is that one. A wrong `m` from the
+/// rounding only fails the test, as an odd whole double from 2^52 up does, and the general reader
+/// takes it.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp,
+    clippy::suboptimal_flops,
+    reason = "m and pow are below 2^53 so every cast is exact, the comparison is the test, and mul_add is a libm call on a build with no FMA"
+)]
+#[inline(always)]
+fn band(a: f64, pow: u64) -> Option<(u64, u64)> {
+    let p = pow as f64;
+    let m = (a * p + 0.5) as i64;
+    if m as f64 / p != a {
+        return None;
+    }
+    let m = u64::try_from(m).ok()?;
+    Some((m / pow, m % pow))
+}
+
+/// `f` as sign, whole part, fraction and the places the fraction has, where the text `{}` prints
+/// for it is that decimal. None for NaN, an infinity, a double with more places than its band
+/// keeps and a double from 2^53 up, which the general reader takes.
+///
+/// A band keeps 6 places below 2^33, 3 below 2^43 and none below 2^53. In each, doubles are
+/// closer together than the last place.
+#[inline(always)]
+fn decimal_of(f: f64) -> Option<(bool, u64, u64, usize)> {
+    let a = f.abs();
+    let (whole, frac, places) = if a < 8_589_934_592.0 {
+        let (whole, frac) = band(a, 1_000_000)?;
+        (whole, frac, 6)
+    } else if a < 8_796_093_022_208.0 {
+        let (whole, frac) = band(a, 1_000)?;
+        (whole, frac, 3)
+    } else if a < 9_007_199_254_740_992.0 {
+        let (whole, frac) = band(a, 1)?;
+        (whole, frac, 0)
+    } else {
+        return None;
+    };
+    Some((f.is_sign_negative(), whole, frac, places))
+}
+
+/// An integer a record holds, as the instant [`parse_value`](super::parse_value) reads from its
+/// printed digits, where this settles it. None leaves the value to the general reader, errors
+/// included: a Windows unit, `Auto`'s 18-digit count and an instant out of jiff's range.
+#[inline(always)]
+pub(super) fn count_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let (neg, mag) = (n < 0, n.unsigned_abs());
+    at_scale(neg, mag, second_digits(unit, neg, mag)?, 0)
+}
+
+/// [`count_int`] for an unsigned integer.
+#[inline(always)]
+pub(super) fn count_uint(unit: EpochUnit, n: u64) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    at_scale(false, n, second_digits(unit, false, n)?, 0)
+}
+
+/// [`count_int`] for a float, which the kernel takes where it is a short decimal. Any other float
+/// is the general reader's.
+#[inline(always)]
+pub(super) fn count_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let (neg, whole, frac, places) = decimal_of(f)?;
+    let digits = second_digits(unit, neg, whole)?;
+    // The unit keeps `9 - digits` places of the fraction, as the text reader does.
+    let kept = 9 - digits;
+    let frac = if kept >= places {
+        frac * POW10[kept - places]
+    } else {
+        frac / POW10[places - kept]
+    };
+    at_scale(neg, whole, digits, frac)
+}
+
+/// [`count_int`], [`count_uint`] and [`count_float`] for a value of any kind: none for anything
+/// that isn't a number.
+#[cfg(test)]
+pub(super) fn count_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestamp> {
+    match *value {
+        Value::Int(n) => count_int(unit, n),
+        Value::UInt(n) => count_uint(unit, n),
+        Value::Float(f) => count_float(unit, f),
+        _ => None,
+    }
+}
+
+/// The instant of the epoch count `h`, where it is 8 to 16 digits to the end of the text: two
+/// eight-digit words, the first eight bytes and the last eight, which overlap where there are
+/// fewer than sixteen. None leaves any other text to the general reader: a sign, a fraction or
+/// a count of another length.
+#[inline]
+pub(super) fn count_text(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let len = h.len();
+    if !(8..=16).contains(&len) {
+        return None;
+    }
+    let head = digit_lanes(h.first_chunk::<8>()?)?;
+    // The last word's first `16 - len` lanes are the head's last, so they are cleared.
+    let tail = digit_lanes(h.last_chunk::<8>()?)?
+        & u64::MAX
+            .checked_shl(u32::try_from(8 * (16 - len)).ok()?)
+            .unwrap_or(0);
+    let whole = digits::value(head) * POW10[len - 8] + digits::value(tail);
+    at_whole(whole, second_digits(unit, false, whole)?)
 }
 
 #[inline(never)]
-fn ymd_hms_fraction(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
+fn ymd_hms(
+    format: &TimeFormat,
+    input: &[u8],
+    kernel: Kernel,
+    d: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    let Kernel::YmdHms { date, split } = kernel else {
+        return general(format, input, d);
+    };
+    let Some(w) = <&[u8; 19]>::try_from(input)
+        .ok()
+        .and_then(|b| head19(b, date, split))
+    else {
+        return general(format, input, d);
+    };
+    conclude(format, input, d, w, Zone::Default(d))
+}
+
+#[inline(never)]
+fn ymd_hms_fraction(
+    format: &TimeFormat,
+    input: &[u8],
+    kernel: Kernel,
+    d: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
     let Kernel::YmdHmsFraction {
         date,
         split,
@@ -663,16 +951,16 @@ fn ymd_hms_fraction(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
         tail,
     } = kernel
     else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let Some((head, [first, ..])) = input.split_first_chunk::<19>() else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let Some(mut w) = head19(head, date, split) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let Some((nanos, n)) = fraction(input) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let fits = match digits {
         Digits::Any => n <= 9,
@@ -684,46 +972,61 @@ fn ymd_hms_fraction(input: &[u8], kernel: Kernel, d: &TimeDefaults) -> Read {
         Tail::Zulu => after == b"Z",
     };
     if *first != mark || !fits || !ended {
-        return Read::Miss;
+        return general(format, input, d);
     }
     w.nanos = nanos;
-    conclude(w, Zone::Default(d))
+    conclude(format, input, d, w, Zone::Default(d))
 }
 
 #[inline(never)]
-fn ymd_hms_zone(input: &[u8], date: u8, split: u8) -> Read {
+fn ymd_hms_zone(
+    format: &TimeFormat,
+    input: &[u8],
+    kernel: Kernel,
+    d: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    let Kernel::YmdHmsZone { date, split } = kernel else {
+        return general(format, input, d);
+    };
     let Some((head, [b' ', name @ ..])) = input.split_first_chunk::<19>() else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     // No zone that is one offset is longer than four letters, so a longer name skips the lookup.
     if name.len() > 4 {
-        return Read::Miss;
+        return general(format, input, d);
     }
     let (Some(w), Some(off)) = (head19(head, date, split), super::java::fixed_zone(name)) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
-    conclude(w, Zone::Text(off))
+    conclude(format, input, d, w, Zone::Text(off))
 }
 
 /// With a field out of range, the formats that read this layout disagree on whether that error or
 /// a missing year comes first, so their general readers answer.
 #[cold]
 #[inline(never)]
-fn no_year(e: TimeError, day: i64, (hour, minute, second): (i64, i64, i64)) -> Read {
+fn no_year(
+    format: &TimeFormat,
+    input: &[u8],
+    d: &TimeDefaults,
+    e: TimeError,
+    day: i64,
+    (hour, minute, second): (i64, i64, i64),
+) -> Result<Stamp, TimeError> {
     if (1..=31).contains(&day) & (hour < 24) & (minute < 60) & (second <= 60) {
-        Read::ProvenReject(e)
+        Err(e)
     } else {
-        Read::Miss
+        general(format, input, d)
     }
 }
 
 #[inline(never)]
-fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
+fn syslog15(format: &TimeFormat, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let Ok(b) = <&[u8; 15]>::try_from(input) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     if (b[3] != b' ') | (b[6] != b' ') {
-        return Read::Miss;
+        return general(format, input, d);
     }
     let day = if b[4] == b' ' {
         two(b'0', b[5])
@@ -735,15 +1038,15 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
         day,
         b[7..].first_chunk::<8>().and_then(clock),
     ) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let (Ok(m), Ok(dd)) = (i8::try_from(month), i8::try_from(day)) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     // The year comes first, so a stamp with none to take is `NoYear` whatever else is wrong.
     let year = match year_for(d, None, m, dd) {
         Ok(year) => i64::from(year),
-        Err(e) => return no_year(e, day, (hour, minute, second)),
+        Err(e) => return no_year(format, input, d, e, day, (hour, minute, second)),
     };
     let w = Wall {
         year,
@@ -754,7 +1057,7 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
         second,
         nanos: 0,
     };
-    conclude(w, Zone::Default(d))
+    conclude(format, input, d, w, Zone::Default(d))
 }
 
 /// The offset of `hh` hours and `mm` minutes, negative for a `-` sign, up to 23:59.
@@ -774,6 +1077,7 @@ pub(super) fn offset_colon(sign: u8, h: &[u8]) -> Option<Offset> {
     let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3A30_3000_0000;
     let bad = (word.wrapping_add(0x0606_0006_0600_0000) | word) & 0xF0F0_FFF0_F000_0000;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = (word & 0xFFFF_FFFF_FF00_0000).wrapping_mul(PAIR);
@@ -786,6 +1090,7 @@ fn offset_plain(sign: u8, h: &[u8]) -> Option<Offset> {
     let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3030_0000_0000;
     let bad = (word.wrapping_add(0x0606_0606_0000_0000) | word) & 0xF0F0_F0F0_0000_0000;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = (word & 0xFFFF_FFFF_0000_0000).wrapping_mul(PAIR);
@@ -799,9 +1104,9 @@ pub(super) fn offset_hhmm(sign: u8, hh: [u8; 2], mm: [u8; 2]) -> Option<Offset> 
 }
 
 #[inline(never)]
-fn clf26(input: &[u8]) -> Read {
+fn clf26(format: &TimeFormat, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let Ok(b) = <&[u8; 26]>::try_from(input) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     if (b[2] != b'/')
         | (b[6] != b'/')
@@ -809,7 +1114,7 @@ fn clf26(input: &[u8]) -> Read {
         | (b[20] != b' ')
         | !matches!(b[21], b'+' | b'-')
     {
-        return Read::Miss;
+        return general(format, input, d);
     }
     let (Some(day), Some(month), Some(year), Some((hour, minute, second))) = (
         two(b[0], b[1]),
@@ -817,7 +1122,7 @@ fn clf26(input: &[u8]) -> Read {
         four([b[7], b[8], b[9], b[10]]),
         b[12..].first_chunk::<8>().and_then(clock),
     ) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let w = Wall {
         year,
@@ -831,9 +1136,9 @@ fn clf26(input: &[u8]) -> Read {
     // The formats that read this layout rank a bad offset and a bad date differently, so a bad offset
     // goes to the general reader.
     let Some(off) = offset_plain(b[21], input) else {
-        return Read::Miss;
+        return general(format, input, d);
     };
-    conclude(w, Zone::Text(off))
+    conclude(format, input, d, w, Zone::Text(off))
 }
 
 /// The offset of an obsolete zone name in the upper case: `UT`, `GMT`, the North American zones
@@ -852,9 +1157,9 @@ const fn obsolete_zone(zone: &[u8]) -> Option<Offset> {
 }
 
 #[inline(never)]
-fn rfc2822_fixed(input: &[u8]) -> Read {
+fn rfc2822_fixed(format: &TimeFormat, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let Some((b, zone)) = input.split_first_chunk::<26>() else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let numeric = match *zone {
         [sign @ (b'+' | b'-'), _, _, _, m1] if m1.is_ascii_digit() => Some(sign),
@@ -867,7 +1172,7 @@ fn rfc2822_fixed(input: &[u8]) -> Read {
         | (b[16] != b' ')
         | (b[25] != b' ')
     {
-        return Read::Miss;
+        return general(format, input, d);
     }
     let off = numeric.map_or_else(|| obsolete_zone(zone), |sign| offset_plain(sign, input));
     let (
@@ -886,7 +1191,7 @@ fn rfc2822_fixed(input: &[u8]) -> Read {
         b[17..].first_chunk::<8>().and_then(clock),
     )
     else {
-        return Read::Miss;
+        return general(format, input, d);
     };
     let w = Wall {
         year,
@@ -898,27 +1203,24 @@ fn rfc2822_fixed(input: &[u8]) -> Read {
         nanos: 0,
     };
     let Some(placed) = instant(w, Zone::Text(off)) else {
-        return refuse(w);
+        return refuse(
+            format, input, d, w.year, w.month, w.day, w.hour, w.minute, w.second,
+        );
     };
     // 1970-01-01 was a Thursday. A weekday the date doesn't have is left to the general reader.
     let local = placed.timestamp.as_second() + i64::from(off.seconds());
     if (local.div_euclid(86_400) + 4).rem_euclid(7) == weekday {
-        Read::Hit(placed.stamp())
+        Ok(placed.stamp())
     } else {
-        Read::Miss
+        general(format, input, d)
     }
 }
 
-/// The head of an ISO text, `YYYY-MM-DD`, then `T` (or `t` or a space where `loose`), then
-/// `HH:MM`, as year, month, day, hour and minute.
+/// The head of an ISO text, `YYYY-MM-DD`, a join at byte 10 the caller has tested, then `HH:MM`,
+/// as year, month, day, hour and minute.
 #[inline(always)]
-pub(super) fn iso_head(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64)> {
-    let b = h.first_chunk::<16>()?;
-    let joined = b[10] == b'T' || (loose && matches!(b[10], b't' | b' '));
-    if !joined {
-        return None;
-    }
-    head16(b, b'-')
+pub(super) fn iso_head(h: &[u8]) -> Option<(i64, i64, i64, i64, i64)> {
+    head16(h.first_chunk::<16>()?, b'-')
 }
 
 /// A test's view of the kernels: a switch that leaves the general readers alone, and a count of
@@ -947,6 +1249,20 @@ pub(super) mod probe {
     thread_local! {
         static OFF: Cell<bool> = const { Cell::new(false) };
         static HITS: Cell<[u32; IDS]> = const { Cell::new([0; IDS]) };
+        static MISSED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Note that a general reader read a text a kernel left.
+    pub(in crate::sub::field::time) fn miss() {
+        MISSED.set(true);
+    }
+
+    pub(in crate::sub::field::time) fn forget_miss() {
+        MISSED.set(false);
+    }
+
+    pub(in crate::sub::field::time) fn missed() -> bool {
+        MISSED.get()
     }
 
     pub(in crate::sub::field::time) fn enabled() -> bool {

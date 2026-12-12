@@ -417,6 +417,8 @@ fn iso8601_reads_and_refuses_as_the_loader_does() {
         ("", "Shape"),
         ("2026-04-07", "Shape"),
         ("2026-04-07X07:03:00", "Shape"),
+        ("2026-04-07T", "Shape"),
+        ("2026-04-07T07", "Shape"),
         ("2026-13-07 07:03:00", "Range"),
         ("2026-02-29 07:03:00", "Range"),
         ("2026-04-31 07:03:00", "Range"),
@@ -3119,6 +3121,377 @@ proptest::proptest! {
     }
 }
 
+/// The units a count kernel reads, which is every one but the Windows tick counts.
+const PLAIN_UNITS: [EpochUnit; 5] = [
+    EpochUnit::Seconds,
+    EpochUnit::Millis,
+    EpochUnit::Micros,
+    EpochUnit::Nanos,
+    EpochUnit::Auto,
+];
+
+/// A reading as the text a caller sees: the stamp, or the error's variant and message.
+fn shown(read: &Result<Stamp, TimeError>) -> String {
+    match read {
+        Ok(stamp) => format!("{stamp:?}"),
+        Err(e) => format!("{e:?}: {e}"),
+    }
+}
+
+/// [`parse_value`] of `value` in `unit` is what the general reader makes of it, error text and
+/// kind included. Whether the count kernel settled it.
+fn count_reads_as_general_does(unit: EpochUnit, value: &Value<'_>) -> bool {
+    let format = TimeFormat::Epoch(unit);
+    let defaults = TimeDefaults::default();
+    let read = parse_value(&format, value, &defaults);
+    let general = kernel::probe::without_kernels(|| {
+        shown(&value_general(&format, value, &defaults, |text| {
+            parse(&format, text, &defaults)
+        }))
+    });
+    assert_eq!(shown(&read), general, "{unit:?} {value:?}");
+    assert_eq!(
+        kernel::probe::without_kernels(|| shown(&parse_value(&format, value, &defaults))),
+        general,
+        "kernels off, {unit:?} {value:?}"
+    );
+    kernel::count_value(unit, value).is_some()
+}
+
+/// A deterministic stream of 64-bit words, `SplitMix64`.
+fn splitmix(mut state: u64) -> impl FnMut() -> u64 {
+    move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// Floats near each band's edge, the sizes that matter to `Auto`, and the ones that never read.
+fn float_cases() -> Vec<f64> {
+    let mut cases = vec![
+        1_700_000_000.0,
+        1_700_000_000.5,
+        1_700_000_000.123,
+        1_700_000_000.123_456,
+        1_700_000_000.123_456_7,
+        1_700_000_000.999_999,
+        1_700_000_000.999_999_9,
+        1_700_000_000_000.0,
+        1_700_000_000_000.123,
+        1_700_000_000_000.123_4,
+        1_700_000_000_000.5,
+        1_700_000_000_000_000.0,
+        1_700_000_000_000_000.5,
+        1_700_000_000_000_001.0,
+        1_000_000_000_000.0,
+        1_000_000_000_001.0,
+        1_000_000_000_000_000.0,
+        1_000_000_000_000_000.5,
+        0.0,
+        0.5,
+        0.123_456,
+        0.123_456_7,
+        0.000_001,
+        0.000_000_1,
+        1e-9,
+        12_345.123_456_789,
+        1.123_456_7,
+        0.123_456_789,
+        0.1 + 0.2,
+        f64::from_bits(1),
+        f64::MIN_POSITIVE,
+        f64::EPSILON,
+        1e16,
+        1e17,
+        1e18,
+        1e19,
+        1e22,
+        1e23,
+        1e300,
+        1.844_674_407_370_955_2e19,
+        9.223_372_036_854_776e18,
+        f64::MAX,
+        f64::NAN,
+        f64::INFINITY,
+    ];
+    for edge in [2_f64.powi(33), 2_f64.powi(43), 2_f64.powi(53)] {
+        cases.extend([
+            edge.next_down(),
+            edge,
+            edge.next_up(),
+            edge + 0.5,
+            edge - 0.5,
+            edge + 0.001,
+        ]);
+    }
+    let negatives: Vec<f64> = cases.iter().map(|f| -f).collect();
+    cases.extend(negatives);
+    cases
+}
+
+/// A float reads as the digits it prints do: stamp, error text and kind, on every plain unit.
+#[test]
+fn a_float_count_reads_as_its_printed_digits_do() {
+    let defaults = TimeDefaults::default();
+    let mut taken = 0;
+    for f in float_cases() {
+        for unit in PLAIN_UNITS {
+            taken += usize::from(count_reads_as_general_does(unit, &Value::Float(f)));
+        }
+        // The general reader gets a float through its text, so the two agree outright.
+        let text = format!("{f}");
+        if text.len() <= 32 {
+            let value = Value::Float(f);
+            let format = TimeFormat::Epoch(EpochUnit::Auto);
+            assert_eq!(
+                shown(&parse_value(&format, &value, &defaults)),
+                shown(&parse(&format, text.as_bytes(), &defaults)),
+                "{text}"
+            );
+        }
+    }
+    assert!(taken > 150, "the kernel took {taken} readings");
+
+    // The decimals a record holds, and every bit pattern the generator reaches.
+    let mut next = splitmix(0x5EED_0001);
+    let mut decimals = 0;
+    for _ in 0..100_000 {
+        let places = usize::try_from(next() % 10).unwrap_or(0);
+        let whole_digits = u32::try_from(next() % 16 + 1).unwrap_or(1);
+        let whole = next() % 10_u64.pow(whole_digits);
+        let frac = next() % 10_u64.pow(u32::try_from(places).unwrap_or(0));
+        let sign = if next().is_multiple_of(4) { "-" } else { "" };
+        let text = if places == 0 {
+            format!("{sign}{whole}")
+        } else {
+            format!("{sign}{whole}.{frac:0places$}")
+        };
+        let f: f64 = text.parse().unwrap_or(0.0);
+        for unit in PLAIN_UNITS {
+            decimals += usize::from(count_reads_as_general_does(unit, &Value::Float(f)));
+        }
+    }
+    assert!(decimals > 100_000, "the kernel took {decimals} decimals");
+    for _ in 0..100_000 {
+        let f = f64::from_bits(next());
+        for unit in PLAIN_UNITS {
+            count_reads_as_general_does(unit, &Value::Float(f));
+        }
+    }
+}
+
+/// The floats the kernel takes and the ones it leaves to the general reader.
+#[test]
+fn the_count_kernel_takes_short_decimals_only() {
+    // `Auto` reads each size as the unit it is, so every value here is an instant in range.
+    let auto = EpochUnit::Auto;
+    for f in [
+        1_700_000_000.0,
+        1_700_000_000.123_456,
+        -1_700_000_000.5,
+        1_700_000_000_000.123,
+        1_700_000_000_000_000.0,
+        0.0,
+        -0.0,
+        2_f64.powi(33),
+        2_f64.powi(43),
+        2_f64.powi(53) - 2.0,
+    ] {
+        assert!(kernel::count_value(auto, &Value::Float(f)).is_some(), "{f}");
+    }
+    for f in [
+        1_700_000_000.123_456_7,
+        1_700_000_000_000.123_4,
+        1_700_000_000_000_000.5,
+        0.1 + 0.2,
+        1e-7,
+        2_f64.powi(53),
+        1e300,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
+        assert!(kernel::count_value(auto, &Value::Float(f)).is_none(), "{f}");
+    }
+    // A string, a bool and the Windows units are the general reader's.
+    for (unit, value) in [
+        (auto, Value::Str("1700000000".into())),
+        (auto, Value::Bool(true)),
+        (auto, Value::Null),
+        (EpochUnit::FileTime, Value::Int(132_000_000_000_000_000)),
+        (EpochUnit::DotNetTicks, Value::UInt(638_000_000_000_000_000)),
+        (EpochUnit::FileTime, Value::Float(1.5)),
+    ] {
+        assert!(
+            kernel::count_value(unit, &value).is_none(),
+            "{unit:?} {value:?}"
+        );
+    }
+    let read = |f: f64| {
+        parse_value(
+            &TimeFormat::Epoch(auto),
+            &Value::Float(f),
+            &TimeDefaults::default(),
+        )
+    };
+    assert_eq!(
+        read(-0.0).map(|s| s.timestamp).ok(),
+        Some(Timestamp::UNIX_EPOCH)
+    );
+    assert_eq!(
+        read(-1.5).map(|s| s.timestamp).ok(),
+        Some(utc("1969-12-31T23:59:58.5Z"))
+    );
+}
+
+/// A count reads as the general reader reads it at every size that matters: zero, the units'
+/// range ends, `Auto`'s sizes, and the limits of both integer types.
+#[test]
+fn an_integer_count_reads_as_general_does() {
+    let mut counts = vec![0_i64, 1, -1, i64::MIN, i64::MAX];
+    let (min, max) = (Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
+    for places in [0_u32, 3, 6, 9] {
+        let unit = 10_i64.pow(places);
+        // Nanoseconds reach past `i64` at the instant range's ends, so those ends have no count.
+        for (end, step) in [(max, 1), (max, unit), (min, -1), (min, -unit)] {
+            if let Some(n) = end.checked_mul(unit).and_then(|n| n.checked_add(step)) {
+                counts.extend([n, n - step.signum()]);
+            }
+        }
+    }
+    for edge in [
+        1_000_000_000_000_i64,
+        1_000_000_000_000_000,
+        100_000_000_000_000_000,
+        1_000_000_000_000_000_000,
+    ] {
+        counts.extend([edge - 1, edge, edge + 1, -edge, 1 - edge, -edge - 1]);
+    }
+    let mut taken = 0;
+    for n in counts {
+        for unit in PLAIN_UNITS {
+            taken += usize::from(count_reads_as_general_does(unit, &Value::Int(n)));
+            if let Ok(u) = u64::try_from(n) {
+                taken += usize::from(count_reads_as_general_does(unit, &Value::UInt(u)));
+            }
+        }
+    }
+    for n in [u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1] {
+        for unit in PLAIN_UNITS {
+            count_reads_as_general_does(unit, &Value::UInt(n));
+        }
+    }
+    assert!(taken > 100, "the kernel took {taken} counts");
+}
+
+/// The text of a count reads as the general reader reads it, error text and kind included, and
+/// whether the count kernel settled it.
+fn count_text_reads_as_general_does(unit: EpochUnit, text: &[u8]) -> bool {
+    let format = TimeFormat::Epoch(unit);
+    let defaults = TimeDefaults::default();
+    let read = parse(&format, text, &defaults);
+    let general = kernel::probe::without_kernels(|| parse(&format, text, &defaults));
+    assert_eq!(
+        shown(&read),
+        shown(&general),
+        "{unit:?} {:?}",
+        String::from_utf8_lossy(text)
+    );
+    kernel::count_text(text, unit).is_some()
+}
+
+/// A count's text reads as the general reader reads it at every length from 1 to 20, with leading
+/// zeros, behind a minus sign, which the kernel leaves to the general reader, and with any byte
+/// value at any position of a count.
+#[test]
+fn a_count_text_reads_as_general_does() {
+    let mut taken = 0;
+    for unit in PLAIN_UNITS {
+        for len in 1..=20 {
+            let digits = &b"17000000001234567890"[..len];
+            let zeros = vec![b'0'; len];
+            for text in [digits, zeros.as_slice()] {
+                taken += usize::from(count_text_reads_as_general_does(unit, text));
+                let minus = [b"-", text].concat();
+                assert!(!count_text_reads_as_general_does(unit, &minus), "{minus:?}");
+            }
+        }
+        // Every byte value at each position of the shortest, a usual and the longest count.
+        for count in [&b"17000000"[..], b"1700000000123", b"1700000000123456"] {
+            for at in 0..count.len() {
+                for byte in 0..=u8::MAX {
+                    let mut text = count.to_vec();
+                    text[at] = byte;
+                    count_text_reads_as_general_does(unit, &text);
+                }
+            }
+        }
+        for text in [
+            &b"+1700000000"[..],
+            b"1700000000.5",
+            b"-1700000000.123456",
+            b"1700000000 ",
+            b" 1700000000",
+            b"1700000000\n",
+            b"--1700000000",
+            b"-",
+            b"",
+        ] {
+            assert!(!count_text_reads_as_general_does(unit, text), "{text:?}");
+        }
+    }
+    assert!(taken > 40, "the kernel took {taken} counts");
+}
+
+/// A text with more than one field out of range reports the first, in the order month, day, hour,
+/// minute, second, and a leap second is a valid 59.
+#[test]
+fn a_text_with_two_bad_fields_reports_the_first() {
+    let defaults = TimeDefaults::default();
+    let formats = [
+        strptime_jiff("%Y-%m-%d %H:%M:%S"),
+        TimeFormat::strptime(StrptimeDialect::Java, "yyyy-MM-dd HH:mm:ss").unwrap(),
+    ];
+    let rows: [(&str, Option<&str>); 11] = [
+        ("2026-13-01 25:00:00", Some("month out of range 1..=12")),
+        ("2026-13-32 25:61:61", Some("month out of range 1..=12")),
+        ("2026-02-30 25:61:61", Some("day past the end of its month")),
+        ("2026-02-29 25:61:61", Some("day past the end of its month")),
+        ("2026-04-31 10:30:00", Some("day past the end of its month")),
+        ("2024-02-29 25:61:61", Some("hour out of range 0..=23")),
+        ("2026-01-31 24:61:61", Some("hour out of range 0..=23")),
+        ("2026-01-31 10:60:61", Some("minute out of range 0..=59")),
+        ("2026-01-31 10:30:61", Some("second out of range 0..=59")),
+        ("2026-01-31 10:30:60", None),
+        ("2024-02-29 10:30:59", None),
+    ];
+    for format in &formats {
+        for (text, refused) in rows {
+            let read = parse(format, text.as_bytes(), &defaults);
+            match (read, refused) {
+                (Ok(_), None) => {}
+                (Err(TimeError::Range(e)), Some(message)) => {
+                    assert_eq!(e.to_string(), message, "{text}");
+                }
+                (read, _) => panic!("{text}: {read:?}"),
+            }
+        }
+    }
+    let iso = TimeFormat::Iso(IsoProfile::GROK);
+    for (text, message) in [
+        ("2026-13-01T25:00:00", "month out of range 1..=12"),
+        ("2026-02-30T25:61:61", "day past the end of its month"),
+    ] {
+        let Err(TimeError::Range(e)) = parse(&iso, text.as_bytes(), &defaults) else {
+            panic!("{text}");
+        };
+        assert_eq!(e.to_string(), message, "{text}");
+    }
+}
+
 /// What chrono 0.4.45 makes of `input` in `format`: nanoseconds since the
 /// epoch, and the offset the text named. Text with no offset is placed `tz`
 /// seconds east, as `Parsed::to_datetime_with_timezone` places it.
@@ -4043,6 +4416,14 @@ fn each_iso_preset_reads_apart_from_the_others() {
         ("2026-11-30Z", [false, false, false]),
         ("2026-11-3", [false, false, false]),
         ("2026-02-30", [false, false, false]),
+        // A join at byte 10 with too little after it, or a byte there that is none.
+        ("2026-11-30t", [false, false, false]),
+        ("2026-11-30 ", [false, false, false]),
+        ("2026-11-30T1", [false, false, false]),
+        ("2026-11-30T10:0", [false, false, false]),
+        ("2026-11-30X10:00:00Z", [false, false, false]),
+        ("2026-13-30T10:00:00Z", [false, false, false]),
+        ("2026-11-31T10:00:00Z", [false, false, false]),
     ] {
         for (preset, want) in presets.iter().zip(want) {
             let got = parse(&TimeFormat::Iso(*preset), text.as_bytes(), &d).is_ok();

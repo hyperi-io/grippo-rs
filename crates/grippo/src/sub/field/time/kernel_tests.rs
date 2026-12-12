@@ -536,11 +536,11 @@ fn a_kernel_answers_as_the_general_reader_does() {
     assert!(shifted > 0, "the listed ISO difference is never exercised");
 }
 
-/// An ISO head read a field at a time: four or two ASCII digits between the literals.
-fn head_by_bytes(h: &[u8], loose: bool) -> Option<(i64, i64, i64, i64, i64)> {
+/// An ISO head read a field at a time: four or two ASCII digits between the literals, with byte
+/// 10 left to the caller.
+fn head_by_bytes(h: &[u8]) -> Option<(i64, i64, i64, i64, i64)> {
     let b: &[u8; 16] = h.first_chunk()?;
-    let joined = b[10] == b'T' || (loose && matches!(b[10], b't' | b' '));
-    if b[4] != b'-' || b[7] != b'-' || b[13] != b':' || !joined {
+    if b[4] != b'-' || b[7] != b'-' || b[13] != b':' {
         return None;
     }
     let field = |s: &[u8]| {
@@ -573,26 +573,24 @@ fn an_iso_head_read_as_words_is_the_head_read_as_bytes() {
     ];
     let mut checked = 0_usize;
     for base in bases {
-        for loose in [false, true] {
-            let same = |text: &[u8]| {
-                assert_eq!(
-                    iso_head(text, loose),
-                    head_by_bytes(text, loose),
-                    "{:?} loose {loose}",
-                    String::from_utf8_lossy(text)
-                );
-            };
-            same(base);
-            for at in 0..base.len().min(16) {
-                for b in 0..=u8::MAX {
-                    same(&with(base, at, b));
+        let same = |text: &[u8]| {
+            assert_eq!(
+                iso_head(text),
+                head_by_bytes(text),
+                "{:?}",
+                String::from_utf8_lossy(text)
+            );
+        };
+        same(base);
+        for at in 0..base.len().min(16) {
+            for b in 0..=u8::MAX {
+                same(&with(base, at, b));
+                checked += 1;
+            }
+            for other in at + 1..base.len().min(16) {
+                for (x, y) in near.iter().flat_map(|&x| near.iter().map(move |&y| (x, y))) {
+                    same(&with(&with(base, at, x), other, y));
                     checked += 1;
-                }
-                for other in at + 1..base.len().min(16) {
-                    for (x, y) in near.iter().flat_map(|&x| near.iter().map(move |&y| (x, y))) {
-                        same(&with(&with(base, at, x), other, y));
-                        checked += 1;
-                    }
                 }
             }
         }
@@ -680,6 +678,13 @@ fn an_iso_tail_is_read_as_the_general_reader_reads_each_byte() {
         "2026-12-09T12:34:56+0000",
         "2026-12-09T12:34:56.123456789012-23:59",
         "2026-12-09T12:34:56.",
+        "2026-12-09T23:59:60Z",
+        "2026-02-28T23:59:59Z",
+        "2026-12-09T12:34",
+        "2026-12-09T",
+        "2026-12-09 ",
+        "2026-12-09",
+        "2026-02-28",
     ];
     for profile in [
         IsoProfile::GROK,
