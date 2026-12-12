@@ -37,6 +37,7 @@ from grippo import (
     COMPOSITE,
     MISSING,
     NULL,
+    Found,
     Marker,
     NumberText,
     _detached_calls,
@@ -327,8 +328,57 @@ def test_a_record_that_is_no_object_has_no_fields(record: str) -> None:
     assert read_path(record, ["a"]) is MISSING
 
 
-def test_a_key_an_object_repeats_reads_as_its_first() -> None:
-    assert read_path('{"d":1,"d":2}', ["d"]) == "1"
+@pytest.mark.parametrize(
+    ("record", "keys", "repeated"),
+    [
+        ('{"d":1,"d":2}', ["d"], "d"),
+        ('{"a":{"d":1,"d":2}}', ["a", "d"], "a.d"),
+        ('{"a":{"b":1},"a":{"b":2}}', ["a", "b"], "a"),
+        ('{"a":{"b":1},"a":{"c":3}}', ["a", "b"], "a"),
+        ('{"a":{"b":1},"a":{"c":3}}', ["a", "c"], "a"),
+        ('{"a":1,"a":{"b":2}}', ["a", "b"], "a"),
+        ('{"a":{"b":2},"a":1}', ["a", "b"], "a"),
+        # Keys compare decoded, and a repeat of the last key on the path counts.
+        ('{"a":1,"\\u0061":2}', ["a"], "a"),
+        ('{"a":{"b":1,"b":2,"c":3}}', ["a", "b"], "a.b"),
+        ('{"x":{"y":{"z":1,"z":2}}}', ["x", "y", "z"], "x.y.z"),
+    ],
+)
+def test_a_key_on_the_path_an_object_repeats_is_refused(
+    record: str, keys: list[str], repeated: str
+) -> None:
+    for text in (record, record.encode()):
+        with pytest.raises(ValueError, match=f"the key {re.escape(repeated)} repeats"):
+            read_path(text, keys)
+
+
+@pytest.mark.parametrize(
+    ("record", "keys", "want"),
+    [
+        ('{"d":1}', ["d"], "1"),
+        ('{"a":{"b":1}}', ["a", "b"], "1"),
+        # A repeat off the path, beside it or below it, isn't read.
+        ('{"a":1,"x":2,"x":3}', ["a"], "1"),
+        ('{"a":{"b":1,"y":1,"y":2}}', ["a", "b"], "1"),
+        ('{"a":{"b":1},"c":{"b":2},"c":{"b":3}}', ["a", "b"], "1"),
+        ('{"a":{"b":1,"c":{"d":1,"d":2}}}', ["a", "b"], "1"),
+        # One key in two objects is no repeat.
+        ('{"a":{"a":1},"b":{"a":2}}', ["a", "a"], "1"),
+        ('{"x":1,"x":2}', ["d"], MISSING),
+        ('{"a":1,"a":2}', ["b", "c"], MISSING),
+        ('{"a":"s"}', ["a", "b", "c"], MISSING),
+    ],
+)
+def test_a_repeat_off_the_path_is_not_read(
+    record: str, keys: list[str], want: Found
+) -> None:
+    assert read_path(record, keys) == want
+
+
+def test_a_repeated_key_names_its_path_and_never_a_value() -> None:
+    with pytest.raises(ValueError, match=r"a\.d") as refused:
+        read_path('{"a":{"d":"SECRET-1","d":"SECRET-2"}}', ["a", "d"])
+    assert "SECRET" not in str(refused.value)
 
 
 @pytest.mark.parametrize(

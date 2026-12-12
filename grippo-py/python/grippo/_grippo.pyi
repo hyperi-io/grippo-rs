@@ -335,13 +335,16 @@ def read_path(record: str | bytes, segments: Sequence[str]) -> Found:
     reads into a value that isn't an object, `NULL` for JSON null, and
     `COMPOSITE` for an object or an array. A string is its decoded text, a
     bool `true` or `false`, and a number a `NumberText` as `normalised_number`
-    prints it. A key an object repeats reads as its first.
+    prints it.
 
     Raises:
         TypeError: For a `record` that is neither `str` nor `bytes`, or
             `segments` that is one `str` or holds a non-`str`.
-        ValueError: For no segments, a record nested past 64 levels, or one
-            that is malformed where the path was read.
+        ValueError: For no segments, a record nested past 64 levels, one that
+            is malformed where the path was read, or a key on the path that its
+            object holds more than once. `json.loads` keeps the last of those
+            and grippo's lookups the first, so neither is read. The message
+            names the key's dotted path and never a value.
     """
 
 def normalised_number(text: str) -> str:

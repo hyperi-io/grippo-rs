@@ -10,7 +10,9 @@
 //! record, read by grippo's `Json` record, and a number's text as
 //! `serde_json` prints it.
 
-use grippo::json::{MAX_DEPTH, depth_within, number_form};
+use std::borrow::Cow;
+
+use grippo::json::{MAX_DEPTH, depth_within, number_form, read_keys};
 use grippo::record::{Json, Kind, Miss, Record};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::sync::PyOnceLock;
@@ -40,21 +42,55 @@ enum Read {
 }
 
 /// Why a record can't be read at a path.
-#[derive(Clone, Copy)]
 enum Fault {
     TooDeep,
     Malformed,
     Kind,
+    /// The dotted path to a key its object holds more than once.
+    Repeated(String),
 }
 
 impl Fault {
-    const fn message(self) -> &'static str {
+    fn message(&self) -> Cow<'static, str> {
         match self {
-            Self::TooDeep => "the record nests deeper than 64 levels",
-            Self::Malformed => "the record is malformed where the path was read",
-            Self::Kind => "the value is of a kind this binding can't read",
+            Self::TooDeep => Cow::Borrowed("the record nests deeper than 64 levels"),
+            Self::Malformed => Cow::Borrowed("the record is malformed where the path was read"),
+            Self::Kind => Cow::Borrowed("the value is of a kind this binding can't read"),
+            Self::Repeated(path) => Cow::Owned(format!(
+                "the key {path} repeats in its object, so a reader may take either value"
+            )),
         }
     }
+}
+
+/// The index in `segments` of the first key its object holds more than once, among the
+/// levels the path reaches.
+///
+/// Each level is read by grippo's `KeyIndex`, and a key repeats where it counts more than
+/// one. A level the path doesn't reach, a value that is no object or an object that
+/// doesn't read is left to the read of the path, which says what it finds.
+fn repeated<'a>(json: Json<'a>, bytes: &'a [u8], segments: &[String]) -> Option<usize> {
+    let mut level = bytes;
+    let mut below: Option<&'a str> = None;
+    for (i, key) in segments.iter().enumerate() {
+        match read_keys(level, |members| members.count(key)) {
+            Ok(count) if count > 1 => return Some(i),
+            Ok(_) => {}
+            Err(_) => return None,
+        }
+        if i + 1 == segments.len() {
+            break;
+        }
+        let step = &segments[i..=i];
+        let found = match below {
+            None => json.find(step),
+            Some(parent) => json.find_below(parent, step),
+        };
+        let at = found.ok()?;
+        below = Some(at);
+        level = at.as_bytes();
+    }
+    None
 }
 
 /// The value of `bytes` at `segments`, one key a step, into objects only.
@@ -64,6 +100,10 @@ fn read(bytes: &[u8], segments: &[String]) -> Result<Read, Fault> {
         return Err(Fault::TooDeep);
     }
     let json = Json::new(bytes);
+    // grippo takes the first of a repeated key and `json.loads` the last, so neither is read.
+    if let Some(i) = repeated(json, bytes, segments) {
+        return Err(Fault::Repeated(segments[..=i].join(".")));
+    }
     let at = match json.find(segments) {
         Ok(at) => at,
         Err(Miss::MissingRoot | Miss::MissingField | Miss::WrongParentType) => {
@@ -136,7 +176,7 @@ fn read_path<'py>(
         let bytes = json_bytes(record)?;
         let keys = keys(segments)?;
         let outcome = detached_over(py, bytes.len(), || read(&bytes, &keys))
-            .map_err(|fault| PyValueError::new_err(fault.message()))?;
+            .map_err(|fault| PyValueError::new_err(fault.message().into_owned()))?;
         let classes = found(py)?;
         Ok(match outcome {
             Read::Missing => classes.missing.bind(py).clone(),
