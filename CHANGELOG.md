@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.8](https://github.com/hyperi-io/grippo-rs/compare/v0.4.7...v0.4.8) (2026-12-12)
+
+### Bug Fixes
+
+* preserve object array elements in tree formats ([#195](https://github.com/hyperi-io/grippo-rs/issues/195)) ([c48dbcc](https://github.com/hyperi-io/grippo-rs/commit/c48dbcc56ab86669710048664c7ed07bf86a2bc6))
+
 ## [0.4.7](https://github.com/hyperi-io/grippo-rs/compare/v0.4.6...v0.4.7) (2026-12-12)
 
 ### Bug Fixes
