@@ -56,6 +56,9 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Map a layout table onto the word-read kernels | Looks a compiled strptime or Java layout up in one table of kernels, so a pattern that spells the CLF, syslog, RFC 2822 or `yyyy-MM-dd HH:mm:ss z` layout reads through the word-read kernels. | `field/time/kernel.rs` and `java.rs` | clf strptime 1,329.5 to 379.4, invalid_clf strptime 1,856.6 to 429.3, syslog_noyear Java 1,518.3 to 360.5, invalid_syslog Java 2,318.5 to 426.5, java_z 1,986.0 to 551.9, rfc2822_named 1,042.2 to 354.1 instructions | A format string that spells a layout a kernel reads, sent to the general reader |
 | Make each kernel an `inline(never)` function | Keeps `Kernel::read` a jump to its kernel. Inlined, LLVM hoists the constants the kernels share into `read` and adds two `add` fixups to every call. | `field/time/kernel.rs` | ymd_hms_utc 324.4 to 327.4 (+0.9%) with the kernels inlined, 321.4 outlined, 3.0 under the start (instructions) | A dispatch over several kernels compiled into one function |
 | Place a name's scope a level at a time and stop where it settles | Places each key against the scope paths and exceptions from the level above, keeps the levels the last name shared, and stops reading the path at the first level no rule can change below. XML builds an element's key list only when a name is read. | `scrub/scrub/scope.rs`, `scrub/scrub/mod.rs` and `record/record/xml.rs` | Scoped XML scrub, Callgrind net of setup: 452,980 to 390,045 instructions an event (-13.9%), 1.3% over the walk before scoped paths. The XML walk alone -1.4%, the unscoped scrub 0.0% and all four W4 steps +0.1% | A whole path rebuilt and matched against every rule for each name |
+| Format an integer with `format_into` | Writes a whole number into a `NumBuffer`, an uninitialised byte array on the stack, in place of `write!` through `fmt` or a divide-by-10 loop. | `core/number.rs` (`NumberText`), `record/record/fields.rs`, `field/time/mod.rs` and `render.rs`, `framing/io/write.rs` | `NumberText` Int 302.3 to 102.1 and UInt 353.0 to 147.0 instructions. RFC 3339 render 1,388.7 to 1,118.5, epoch ms 891.0 to 282.0, epoch s 854.0 to 392.0. Every native number a sink takes: `instr_msgpack` -1.16%, `instr_protobuf` -0.93%, `instr_fields_json` wide -1.00% and mid -0.50% | `write!(out, "{n}")` or a digit loop for an integer |
+| A run loop per stream split | Ends every whole record in a buffer in one loop with a kernel per split, and leaves the step machine only a frame it can't end there. | `framing/io/scan.rs`, in the Stream splits section below | MessagePack 992.0 to 818.0 instructions a record, 468.3 to 358.4 in chunks. Octet counting 279.7 to 160.4 in chunks. JSON splits -2.9% to -9.0% | A step built and matched for every record |
+| A table for a one-byte marker | Reads a MessagePack marker's head length, length width and kind from 256 entries built from `rmp::Marker::from_u8` at compile time. | `framing/frame/msgpack.rs` | Measured with the run loop, in the MessagePack rows above | A decoder call through `io::Read` for every marker |
 
 One technique has a decision and no measured win yet: nominating a dialect by its literal key. It moves into the table when a bench shows a gain.
 
@@ -833,6 +836,60 @@ Before the string scan a json-file line cost 14,413.9 instructions, because the 
 | json-file | 1.8 GiB/s | 22.7 GiB/s |
 
 A JSON split runs at a fifth of the floor. The byte scan ran near 1 GB/s, unpinned. The json-file row predates the string scan above, which cut its instructions by 75%.
+
+## Stream splits against hand-written code
+
+Each stream split ends the whole records in a buffer in one loop inside the scanner, with a kernel per split. A frame over the cap, cut short, malformed or not yet ended goes to the step machine. LF and NUL keep a loop of their own: through the shared one `lf-chunk` cost 2.6% more than before, on its own 1.8%.
+
+`instr_msgpack_frame` splits Fluent Bit's 10,000 records (`apache_10k.mp`, 993,663 bytes). `rmp-serde` reads each value into serde's `IgnoredAny`. `marker` walks `rmp::decode::read_marker` by hand and checks nothing else. A `-chunk` arm reads 320 records a call, and a `-cut` arm the stream in 4,096-byte reads, rmp-serde holding a cut record and reading it again from its start. Per record: instructions in Callgrind against a580f9ee2, cycles pinned on the bench host, 3 repeats, 12 Dec 2026:
+
+| Arm | Instructions before | Instructions | Cycles |
+| --- | --- | --- | --- |
+| `split` | 992.0 | 818.0 | 229.8 |
+| `split-reuse` | 717.0 | 642.0 | 143.1 |
+| `split-chunk` | 468.3 | 358.4 | 89.0 |
+| `split-cut` | 483.8 | 378.6 | 96.4 |
+| `rmp-serde` | | 1,053.7 | 242.9 |
+| `rmp-serde-chunk` | | 1,000.8 | 230.7 |
+| `rmp-serde-cut` | | 1,034.2 | 238.8 |
+| `marker` | | 287.0 | 74.7 |
+| `marker-chunk` | | 243.1 | 68.3 |
+
+The split beats rmp-serde on every arm, by 6% a record a call and 2.6 times in chunks. In chunks it costs 1.3 times the marker walk.
+
+`instr_json_frame` frames the corpus's syslog lines through `lf`, `nul` and `counted` (octet counting), and its JSON objects through `concat`, `seq` and `array`. The rivals are a `memchr` loop for LF, NUL and RS, a digit parse and a slice for octet counting, serde_json's `StreamDeserializer` into `IgnoredAny` and a bracket count outside strings for `concat`, and a serde_json sequence visitor over `RawValue`s for `array`. Same runs:
+
+| Arm | Instructions before | Instructions | Cycles |
+| --- | --- | --- | --- |
+| `lf` | 884.2 | 549.2 | 147.6 |
+| `lf-reuse` | 576.2 | 411.2 | 112.9 |
+| `lf-chunk` | 135.0 | 137.4 | 54.5 |
+| `lf-memchr` | | 136.2 | 32.4 |
+| `lf-memchr-chunk` | | 71.0 | 26.3 |
+| `nul` | 856.2 | 536.2 | 148.2 |
+| `nul-reuse` | 568.2 | 401.2 | 111.0 |
+| `nul-chunk` | 132.0 | 133.4 | 53.1 |
+| `nul-memchr-chunk` | | 71.0 | 26.0 |
+| `counted` | 709.2 | 555.0 | 144.9 |
+| `counted-reuse` | 575.2 | 420.0 | 113.6 |
+| `counted-chunk` | 279.7 | 160.4 | 54.3 |
+| `counted-hand` | | 112.3 | 30.0 |
+| `counted-hand-chunk` | | 73.3 | 30.5 |
+| `concat` | 3,635.5 | 3,405.7 | 742.9 |
+| `concat-reuse` | 3,501.5 | 3,270.7 | 677.6 |
+| `concat-chunk` | 3,223.7 | 3,087.5 | 648.9 |
+| `concat-serde-chunk` | | 16,215.6 | 4,077.1 |
+| `concat-hand-chunk` | | 31,842.0 | 7,358.4 |
+| `seq` | 3,968.6 | 3,625.6 | 802.3 |
+| `seq-reuse` | 3,834.6 | 3,490.6 | 742.9 |
+| `seq-chunk` | 3,474.6 | 3,339.0 | 710.1 |
+| `seq-hand-chunk` | | 298.2 | 107.4 |
+| `array` | 3,731.1 | 3,621.1 | 812.2 |
+| `array-reuse` | 3,894.1 | 3,745.1 | 816.9 |
+| `array-chunk` | 3,272.9 | 3,122.9 | 656.8 |
+| `array-serde-chunk` | | 33,831.3 | 9,555.0 |
+
+The JSON splits beat serde_json 6.3 times for `concat` and 14.5 times for `array` in chunks. LF, NUL and octet counting cost about twice their hand loops in chunks, and `seq` 6.6 times a `memchr` split at RS that never finds where a value ends. Those four are losses to fix. The JSON corpus holds fewer than 320 objects, so a chunk repeats them. `seq-hand-chunk` instructions come from the pinned run. The `pointer` and json-file rows above didn't move.
 
 ## key=value delimiters of several bytes
 

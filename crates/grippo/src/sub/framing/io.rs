@@ -164,6 +164,14 @@ impl Feed {
         }
     }
 
+    /// Start a new stream of `config`, as [`Self::new`] does, keeping the
+    /// buffers.
+    pub(crate) fn restart(&mut self, config: &StreamConfig) {
+        self.scanner.reset();
+        self.held.clear();
+        self.text = Text::new(config.encoding);
+    }
+
     /// Bytes held of a frame cut across inputs.
     #[doc(hidden)]
     pub const fn held(&self) -> usize {

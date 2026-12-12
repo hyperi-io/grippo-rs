@@ -210,6 +210,9 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
     let groups = groups(pattern, &plan, literal_hits, &hir, &engine, chars)?;
     let non_empty = hir.properties().minimum_len().is_some_and(|len| len > 0);
     let plan = match ends {
+        // Each `$` holds at the end alone, so the plan reading it as the end
+        // answers every haystack.
+        Some(ends) if reads_whole(&ends) => plan,
         Some(ends) => {
             let end = end_set.or_else(|| plan.end_literals());
             line_end(pattern, plan, end, &groups, &ends, chars, non_empty)?
@@ -292,6 +295,22 @@ fn line_end(
         terminators: ends.terminators,
         cut,
     })))
+}
+
+/// [`JavaEnds::whole`], unless a test has turned it off to build the
+/// marked search it replaces.
+fn reads_whole(ends: &JavaEnds) -> bool {
+    #[cfg(test)]
+    if WHOLE_OFF.with(std::cell::Cell::get) {
+        return false;
+    }
+    ends.whole()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Builds a whole pattern as a [`LineEnd`] with its marked search.
+    pub(super) static WHOLE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn dialect_error(pattern: &str, hint: &'static str) -> BuildError {
