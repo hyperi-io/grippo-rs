@@ -8,6 +8,11 @@
 
 //! `events-json` writes each Sysmon event of the corpus, parsed once, with
 //! `Fields::write_json`, and `events-write-to` copies it with `Fields::write_to`.
+//! `events-parse` parses each event into reused buffers and writes nothing.
+//! `events-clone-pairs`, `renamed-clone-pairs-N` and `deep-clone-pairs-N` clone
+//! the same fields as a `Vec` of name and text `String`s, the copy a developer
+//! holding the record that way makes. `events-out-bytes` and `renamed-out-bytes-N`
+//! return the name and value bytes `write_to` copies.
 //! `events-retain` parses an event, drops its `Keywords` and writes it.
 //! `renamed-json-N` and `renamed-write-to-N` do the same over `N` sibling
 //! elements each repeated once, with every repeat renamed out of its element.
@@ -32,7 +37,7 @@ use std::process::ExitCode;
 
 use grippo::format::xml::Xml;
 use grippo::number::NumberReading::Exact;
-use grippo::parse::{Fields, Parser};
+use grippo::parse::{FieldBuffers, Fields, Parser};
 use instr::{Arm, Iteration};
 
 /// The sizes the renamed arms run at, the second 8 times the first.
@@ -112,7 +117,45 @@ fn write_to(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) 
         Box::new(move |i: usize| {
             let mut copy = Fields::new();
             records[i % records.len()].write_to(&mut copy);
-            copy.len() as u64
+            std::hint::black_box(&copy).len() as u64
+        }) as Iteration
+    })
+}
+
+/// The fields of each record as the `(name, text)` pairs a developer holds,
+/// cloned each time.
+fn clone_pairs(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
+    Arm::new(name, move || {
+        let held: Vec<Vec<(String, String)>> = records()
+            .iter()
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|(name, v)| {
+                        (
+                            name.to_owned(),
+                            String::from_utf8_lossy(&v.bytes).into_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        Box::new(move |i: usize| std::hint::black_box(held[i % held.len()].clone()).len() as u64)
+            as Iteration
+    })
+}
+
+/// The name and value bytes `write_to` copies of each record.
+fn out_bytes(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
+    Arm::new(name, move || {
+        let records = records();
+        Box::new(move |i: usize| {
+            let mut copy = Fields::new();
+            records[i % records.len()].write_to(&mut copy);
+            std::hint::black_box(&copy)
+                .iter()
+                .map(|(name, v)| (name.len() + v.bytes.len()) as u64)
+                .sum()
         }) as Iteration
     })
 }
@@ -121,6 +164,20 @@ fn main() -> ExitCode {
     let mut arms = vec![
         json("events-json".into(), all_events),
         write_to("events-write-to".into(), all_events),
+        Arm::new("events-parse", || {
+            let recs = events();
+            let mut buffers = FieldBuffers::new();
+            Box::new(move |i: usize| {
+                let doc = &recs[i % recs.len()];
+                let mut fields = std::mem::take(&mut buffers).open(doc);
+                Xml::new().parse(doc, &mut fields).unwrap();
+                let n = fields.len() as u64;
+                buffers = fields.close();
+                n
+            }) as Iteration
+        }),
+        clone_pairs("events-clone-pairs".into(), all_events),
+        out_bytes("events-out-bytes".into(), all_events),
         Arm::new("events-retain", || {
             let recs = events();
             let mut out = String::new();
@@ -139,6 +196,15 @@ fn main() -> ExitCode {
             renamed(n)
         }));
         arms.push(write_to(format!("deep-write-to-{n}"), move || deep(n)));
+        arms.push(clone_pairs(format!("renamed-clone-pairs-{n}"), move || {
+            renamed(n)
+        }));
+        arms.push(clone_pairs(format!("deep-clone-pairs-{n}"), move || {
+            deep(n)
+        }));
+        arms.push(out_bytes(format!("renamed-out-bytes-{n}"), move || {
+            renamed(n)
+        }));
     }
     instr::run("instr_xml_repeats", &arms)
 }
