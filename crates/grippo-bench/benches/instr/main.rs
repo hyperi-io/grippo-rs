@@ -22,6 +22,7 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::missing_panics_doc,
+    clippy::panic,
     reason = "a case that fails to build is a bench bug"
 )]
 
@@ -32,6 +33,8 @@ mod pending;
 #[cfg(target_os = "linux")]
 #[path = "../../../grippo/benches/common/sinks.rs"]
 mod sinks;
+#[cfg(target_os = "linux")]
+mod sizes;
 #[cfg(target_os = "linux")]
 mod w1;
 #[cfg(target_os = "linux")]
@@ -101,9 +104,10 @@ fn workloads() -> Vec<Workload<'static>> {
     table
 }
 
-/// Every id on the pending list names an arm, so a renamed or dropped arm can't leave a stale entry.
+/// Every id on the pending list and in the size table names an arm, so a renamed or dropped arm
+/// can't leave a stale entry.
 #[cfg(target_os = "linux")]
-fn check_pending(table: &[Workload<'_>]) {
+fn check_ids(table: &[Workload<'_>]) {
     let ids: Vec<String> = table
         .iter()
         .flat_map(|(label, _, arms)| arms.iter().map(|arm| row_id(label, arm.name())))
@@ -114,6 +118,7 @@ fn check_pending(table: &[Workload<'_>]) {
             "{id} is on the pending list but names no arm"
         );
     }
+    sizes::check(&ids);
 }
 
 /// A workload's arms and the control every workload carries.
@@ -177,7 +182,7 @@ fn setup_w7(name: &str) -> Case {
 fn config() -> LibraryBenchmarkConfig {
     let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
     let table = workloads();
-    check_pending(&table);
+    check_ids(&table);
     let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &table, checkout);
     config.pass_through_env(LOCAL_VAR);
     config

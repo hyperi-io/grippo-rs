@@ -30,10 +30,8 @@ use grippo::scrub::Scrubber;
 use grippo::strmatch::StrMatcherSet;
 use grippo_testkit::corpus;
 
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, declare_reset, declare_state, digest_of, select};
-
-/// Iterations each arm counts.
-const N: usize = 200_000;
 
 const LITERALS: usize = 1008;
 
@@ -98,7 +96,7 @@ const ARMS: [&str; 5] = ["frame", "parse", "literals", "has", "scrub"];
 /// Each step's machinery is built for the arms that run it only, since compiling
 /// it varies by a few instructions in a million and would blur the arms before it.
 fn arm(level: usize) -> Arm {
-    Arm::new(ARMS[level], N, move || {
+    sizes::arm("W3", ARMS[level], move || {
         let recs = lines();
         let plan = plan(true);
         let state = Rc::new(RefCell::new(FrameState::default()));

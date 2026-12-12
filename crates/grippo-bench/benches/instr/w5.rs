@@ -21,10 +21,8 @@ use grippo::record::{Json, Record};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, select_all, warm_throwaway};
-
-/// Iterations each arm counts.
-const N: usize = 100_000;
 
 /// A corpus JSON record, with what makes it hostile.
 struct Rec {
@@ -90,7 +88,7 @@ fn wide() -> Vec<(Vec<u8>, String)> {
 #[must_use]
 pub fn arms() -> Vec<Arm> {
     vec![
-        Arm::new("numbers-count", N, || {
+        sizes::arm("W5", "numbers-count", || {
             let recs = numbers();
             let ndjson = Ndjson::new();
             Box::new(move |i: usize| {
@@ -100,7 +98,7 @@ pub fn arms() -> Vec<Arm> {
             }) as Iteration
         })
         .interference_sensitive(false),
-        Arm::new("numbers-typed", N, || {
+        sizes::arm("W5", "numbers-typed", || {
             let recs = numbers();
             let ndjson = Ndjson::new();
             let parsed: Vec<Fields<'_>> = recs
@@ -127,7 +125,7 @@ pub fn arms() -> Vec<Arm> {
         })
         .non_resettable()
         .interference_sensitive(false),
-        Arm::new("wide-fields", N, || {
+        sizes::arm("W5", "wide-fields", || {
             let recs = wide();
             let ndjson = Ndjson::new();
             Box::new(move |i: usize| {
@@ -140,7 +138,7 @@ pub fn arms() -> Vec<Arm> {
             })
         })
         .interference_sensitive(false),
-        Arm::new("wide-json", N, || {
+        sizes::arm("W5", "wide-json", || {
             let recs = wide();
             Box::new(move |i: usize| {
                 let (bytes, key) = &recs[i % recs.len()];
@@ -150,7 +148,7 @@ pub fn arms() -> Vec<Arm> {
             })
         })
         .interference_sensitive(false),
-        Arm::new("held-store", N, || {
+        sizes::arm("W5", "held-store", || {
             let recs = wide();
             let ndjson = Ndjson::new();
             let mut held = Store::new();

@@ -21,10 +21,8 @@ use grippo::parse::{Fields, Parser};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, select, warm_throwaway};
-
-/// Iterations each arm counts.
-const N: usize = 200_000;
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]
@@ -72,7 +70,7 @@ fn records(shape: &Shape) -> Vec<Vec<u8>> {
 }
 
 fn arm(shape: Shape, sink: &'static str) -> Arm {
-    let arm = Arm::new(format!("{}-{sink}", shape.name), N, move || {
+    let arm = sizes::arm("W1", format!("{}-{sink}", shape.name), move || {
         let recs = records(&shape);
         let ndjson = Ndjson::new();
         let n = recs.len();

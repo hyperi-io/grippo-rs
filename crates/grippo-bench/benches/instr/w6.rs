@@ -37,10 +37,8 @@ use prost::Message;
 use prost_reflect::DynamicMessage;
 
 use crate::sinks::{Kind, RowSink, Schema};
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
-
-/// Iterations each arm counts.
-const N: usize = 20_000;
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
@@ -188,7 +186,7 @@ fn source(name: &str) -> (Vec<Vec<u8>>, Vec<Box<dyn Parser>>) {
 }
 
 fn arm(name: &'static str, sink: &'static str) -> Arm {
-    let arm = Arm::new(format!("{name}-{sink}"), N, move || {
+    let arm = sizes::arm("W6", format!("{name}-{sink}"), move || {
         let (records, parsers) = source(name);
         eprintln!("instr_w6 {name}: {} records", records.len());
         let parsed: Vec<Fields<'_>> = records

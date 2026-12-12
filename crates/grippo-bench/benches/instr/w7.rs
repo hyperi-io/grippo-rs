@@ -44,10 +44,8 @@ use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, Kind, Schema};
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, select, select_all};
-
-/// Iterations each arm counts.
-const N: usize = 200_000;
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.
@@ -258,7 +256,7 @@ impl Source {
 /// record. `firstloop`: the same twelve as separate programs run in order,
 /// stopping at the first that takes the record.
 fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
-    Arm::new(format!("{family}-{}", kind.name()), N, move || {
+    sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
         let source = Source::new(kind);
         let texts = texts(family, kind, &source.flat);
         let first = family.starts_with("first");
@@ -350,7 +348,7 @@ fn rows_then_programs<'a, R: Record<'a>>(
 /// integer column, on one stage, with the rows read first. `rowslast`: the
 /// rows on the first record's last field.
 fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
-    Arm::new(format!("{family}-{}", kind.name()), N, move || {
+    sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
         let source = Source::new(kind);
         let flat = &source.flat;
         let field = if family == "rowslast" {
@@ -451,7 +449,7 @@ fn shortest_flat() -> Vec<Vec<u8>> {
 }
 
 fn size_arm(name: &'static str) -> Arm {
-    Arm::new(name, N, move || {
+    sizes::arm("W7", name, move || {
         let ndjson = Ndjson::new();
         let iteration: Iteration = match name {
             "big-syslog" => {
@@ -564,7 +562,7 @@ fn corpus_rules() -> Vec<String> {
 
 /// `compile-routing`: the rules of [`corpus_rules`] compiled as one set.
 fn compile_arm() -> Arm {
-    Arm::new("compile-routing", 5, || {
+    sizes::arm("W7", "compile-routing", || {
         let texts = corpus_rules();
         assert!(ProgramSet::compile(&texts, &Options::default()).is_ok());
         Box::new(move |_| u64::from(ProgramSet::compile(&texts, &Options::default()).is_ok()))
@@ -597,7 +595,7 @@ pub fn filters() -> Vec<Arm> {
     arms
 }
 
-/// The routing set's compile, its own bench function because it counts 5 iterations, not 200,000.
+/// The routing set's compile.
 #[must_use]
 pub fn compile() -> Vec<Arm> {
     vec![compile_arm()]

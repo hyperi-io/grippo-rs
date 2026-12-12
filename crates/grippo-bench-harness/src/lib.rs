@@ -15,8 +15,7 @@
 //! one-iteration digest times N, the thread identities and the CPU slots, then appends one
 //! `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets one. Stdout carries no row. The row
 //! has the `/proc/stat` ticks of each pinned CPU and its SMT sibling between setup and teardown,
-//! the counted run's noise, the host it ran on, and `floor`, what one empty iteration of the counted
-//! loop reads on that host.
+//! the counted run's noise, and the host it ran on.
 
 #![allow(
     clippy::panic,
@@ -34,7 +33,7 @@ use std::fs::OpenOptions;
 use std::hint::black_box;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Once};
 
 use gungraun::LibraryBenchmarkConfig;
 use serde_json::{Value, json};
@@ -306,8 +305,6 @@ struct Warm {
     count: Option<u64>,
     /// A non-resettable arm whose lazy init setup couldn't warm.
     cold: bool,
-    /// What one empty iteration of the counted loop reads on this host, none with no counter.
-    floor: Option<u64>,
 }
 
 /// The bound on the slices setup builds: a quarter of the run's memory, and where that came from.
@@ -1033,7 +1030,6 @@ pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
     }
     let bits = if rows { pmu_bits() } else { 0 };
     warm_up(&mut case, rows, &tasks, bits).unwrap_or_else(|why| panic!("{why}"));
-    case.warm.floor = rows.then(|| floor_count(bits));
     case.noise = noise_start(&pin::cpus(), rows);
     case
 }
@@ -1121,25 +1117,9 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case 
         warm: Warm {
             count: declared.throwaway_count,
             cold,
-            floor: None,
         },
         cap,
     }
-}
-
-/// The instructions the counter reads for one empty iteration of the counted loop: the loop's entry
-/// and exit and the counter's own switch. Every arm and its sink-only arm pays it alike, so the net
-/// row cancels it. It differs by host, so it is read once a process and recorded with each row.
-fn floor_count(bits: u64) -> u64 {
-    static FLOOR: OnceLock<u64> = OnceLock::new();
-    *FLOOR.get_or_init(|| {
-        let tid = sys::current_tid();
-        let mut empty: Iteration = Box::new(|_| 0);
-        sys::count_instructions(&[tid], tid, bits, || {
-            black_box(records::<false>(&mut empty, 1, 0, None));
-        })
-        .unwrap_or_else(|why| panic!("the floor read: {why}"))
-    })
 }
 
 /// One warm iteration of `body`, whose sink output is checked like any other iteration's.
@@ -1358,7 +1338,7 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
         "fingerprint": case.fingerprint, "count": completed, "digest": sum, "expect": case.expect,
         "digest_checked": case.expect.is_some(), "allocator": case.allocator, "threads": threads,
         "state_digest": case.state_start, "end_state_digest": (case.state)(),
-        "warm_count": case.warm.count, "cold": case.warm.cold, "floor": case.warm.floor,
+        "warm_count": case.warm.count, "cold": case.warm.cold,
         "slice_cap": case.cap.bytes, "slice_cap_source": case.cap.source,
         "view_id": "none",
     });
@@ -2124,13 +2104,6 @@ mod tests {
         assert_eq!(cpus.len(), mask.len(), "{row}");
         assert_eq!(row["warm_count"], json!(warm));
         assert_eq!(row["cold"], json!(false));
-        let floor = row["floor"]
-            .as_u64()
-            .expect("the floor, read with the counters");
-        assert!(
-            (1..5_000).contains(&floor),
-            "an empty iteration read {floor}"
-        );
         assert_ne!(row["host"]["cpu_model"], json!(""), "{row}");
         eprintln!("{row}");
         let slot = done.case.slot.as_deref().expect("the driver's slot");
@@ -2590,5 +2563,19 @@ mod tests {
         assert_eq!(root_from(Some("/v".into())), Ok("/v".into()));
         let why = root_from(None).expect_err("unset");
         assert!(why.contains(CORPUS_VAR), "{why}");
+    }
+
+    /// The verb reads its counter floor from `setup_only::bare` and asserts `setup_only::burnt` equals it.
+    #[test]
+    fn the_proof_bench_keeps_the_bare_and_burnt_ids() {
+        let proof = include_str!("../benches/proof.rs");
+        assert!(
+            proof.contains(r#"["bare", "burnt"]"#),
+            "the setup-only arms are no longer named bare and burnt"
+        );
+        for id in ["bare", "burnt"] {
+            let attribute = format!(r#"#[bench::{id}("{id}")]"#);
+            assert!(proof.contains(&attribute), "setup_only lost {attribute}");
+        }
     }
 }
