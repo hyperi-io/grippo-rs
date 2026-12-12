@@ -1275,7 +1275,7 @@ The arms that need what the foundation work adds aren't here: the same calls thr
 
 ## Timestamps against the crates
 
-A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 21 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The instruction counts ran on a shared x86-64 build host, and the ns on the bench host, a quiet i7-1255U (grippo at beta 10f5dd05c with the two kernel commits on top). The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
+A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 21 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The instruction counts ran on a shared x86-64 build host, and the ns on the bench host, a quiet i7-1255U. The ns columns are from the build before the count kernels, the one-jump dispatch and the cold-path marks, so they read high on the rows whose count has fallen since. The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
 
 Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0.10.4, time 0.3.55, speedate 0.18.0 and httpdate 1.0.3. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp, and an arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm and the hand reader are held to the millisecond.
 
@@ -1313,113 +1313,113 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 
 | Set | Arm | Instructions | ns, first run | ns, second run | Fewest instructions |
 | --- | --- | --- | --- | --- | --- |
-| iso_offset | grippo-iso-grok | 404 | 24 | 23 | yes |
+| iso_offset | grippo-iso-grok | 394 | 24 | 23 | yes |
 |  | jiff-1.0.3-timestamp | 746 | 42 | 42 |  |
 |  | chrono-0.4.45-rfc3339 | 544 | 33 | 33 |  |
 |  | time-0.3.55-rfc3339 | 446 | 22 | 22 |  |
 |  | speedate-0.18.0 | 516 | 28 | 28 |  |
-| iso_z | grippo-iso-grok | 385 | 23 | 23 | yes |
+| iso_z | grippo-iso-grok | 376 | 23 | 23 | yes |
 |  | jiff-1.0.3-timestamp | 707 | 42 | 42 |  |
 |  | chrono-0.4.45-rfc3339 | 495 | 32 | 32 |  |
 |  | time-0.3.55-rfc3339 | 404 | 20 | 20 |  |
 |  | speedate-0.18.0 | 460 | 27 | 27 |  |
-| ymd_hms_utc | grippo-java | 321 | 23 | 23 |  |
-|  | grippo-strptime-jiff | 318 | 23 | 23 | yes |
+| ymd_hms_utc | grippo-java | 287 | 23 | 23 | yes |
+|  | grippo-strptime-jiff | 287 | 23 | 23 | yes |
 |  | jiff-1.0.3-strtime | 1,301 | 75 | 75 |  |
 |  | chrono-0.4.45-parse_from_str | 2,452 | 204 | 197 |  |
 |  | chrono-0.4.45-items | 1,368 | 91 | 90 |  |
 |  | time-0.3.55-description | 1,280 | 79 | 79 |  |
 |  | speedate-0.18.0 | 364 | 23 | 23 |  |
-| ymd_hms_sydney | grippo-java | 636 | 44 | 44 |  |
-|  | grippo-strptime-jiff | 633 | 45 | 45 | yes |
+| ymd_hms_sydney | grippo-java | 552 | 44 | 44 | yes |
+|  | grippo-strptime-jiff | 552 | 45 | 45 | yes |
 |  | jiff-1.0.3-strtime | 1,456 | 96 | 96 |  |
 |  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 2,932 | 235 | 236 |  |
 |  | chrono-0.4.45-items+chrono-tz-0.10.4 | 1,848 | 134 | 134 |  |
-| syslog_noyear | grippo-syslog | 324 | 22 | 22 | yes |
-|  | grippo-java | 360 | 25 | 25 |  |
+| syslog_noyear | grippo-syslog | 280 | 22 | 22 | yes |
+|  | grippo-java | 294 | 25 | 25 |  |
 |  | jiff-1.0.3-strtime | 1,060 | 67 | 62 |  |
 |  | chrono-0.4.45-items | 1,185 | 77 | 79 |  |
-| clf | grippo-clf | 343 | 23 | 22 | yes |
-|  | grippo-strptime-jiff | 379 | 25 | 25 |  |
+| clf | grippo-clf | 309 | 23 | 22 | yes |
+|  | grippo-strptime-jiff | 323 | 25 | 25 |  |
 |  | jiff-1.0.3-strtime | 1,490 | 87 | 87 |  |
 |  | chrono-0.4.45-parse_from_str | 2,933 | 245 | 246 |  |
 |  | chrono-0.4.45-items | 1,649 | 118 | 118 |  |
 |  | time-0.3.55-description | 1,675 | 111 | 111 |  |
-| http_date | grippo-rfc2822 | 356 | 23 | 23 | yes |
+| http_date | grippo-rfc2822 | 346 | 23 | 23 | yes |
 |  | jiff-1.0.3-rfc2822 | 761 | 38 | 38 |  |
 |  | chrono-0.4.45-rfc2822 | 1,588 | 103 | 103 |  |
 |  | time-0.3.55-rfc2822 | 603 | 30 | 30 |  |
 |  | httpdate-1.0.3 | 755 | 42 | 42 |  |
-| epoch_s | grippo-epoch | 332 | 16 | 16 |  |
-|  | jiff-1.0.3-epoch | 181 | 10 | 10 | yes |
+| epoch_s | grippo-epoch | 171 | 16 | 16 | yes |
+|  | jiff-1.0.3-epoch | 181 | 10 | 10 |  |
 |  | chrono-0.4.45-from_timestamp | 289 | 19 | 20 |  |
 |  | time-0.3.55-epoch | 303 | 20 | 20 |  |
 |  | speedate-0.18.0 | 480 | 28 | 28 |  |
-| epoch_ms | grippo-epoch | 392 | 22 | 22 |  |
-|  | jiff-1.0.3-epoch | 224 | 13 | 13 | yes |
+| epoch_ms | grippo-epoch | 179 | 22 | 22 | yes |
+|  | jiff-1.0.3-epoch | 224 | 13 | 13 |  |
 |  | chrono-0.4.45-from_timestamp | 338 | 23 | 23 |  |
 |  | time-0.3.55-epoch | 395 | 30 | 30 |  |
 |  | speedate-0.18.0 | 525 | 33 | 33 |  |
-| splunk_n | grippo-percent-n | 444 | 27 | 27 | yes |
+| splunk_n | grippo-percent-n | 425 | 27 | 27 | yes |
 |  | jiff-1.0.3-strtime | 1,694 | 95 | 95 |  |
 |  | chrono-0.4.45-parse_from_str | 2,796 | 225 | 235 |  |
 |  | chrono-0.4.45-items | 1,506 | 98 | 98 |  |
 |  | time-0.3.55-description | 1,486 | 93 | 93 |  |
 |  | speedate-0.18.0 | 454 | 26 | 26 |  |
-| java_z | grippo-java | 552 | 33 | 32 | yes |
-| zone_rotating | grippo-java | 839 | 75 | 75 | yes |
+| java_z | grippo-java | 506 | 33 | 32 |  |
+| zone_rotating | grippo-java | 776 | 75 | 75 | yes |
 |  | jiff-1.0.3-strtime | 1,708 | 115 | 115 |  |
 |  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 3,035 | 237 | 237 |  |
-| zone_ignored | grippo-iso-grok | 713 | 53 | 53 | yes |
+| zone_ignored | grippo-iso-grok | 706 | 53 | 53 | yes |
 |  | jiff-1.0.3-timestamp | 1,056 | 69 | 71 |  |
 |  | chrono-0.4.45-rfc3339+chrono-tz-0.10.4 | 804 | 47 | 47 |  |
-| any_after_3 | grippo-parse_any | 1,527 | 84 | 85 | yes |
+| any_after_3 | grippo-parse_any | 1,461 | 84 | 85 | yes |
 |  | jiff-1.0.3-strtime | 3,420 | 375 | 374 |  |
 |  | chrono-0.4.45-parse_from_str | 4,198 | 356 | 356 |  |
 |  | time-0.3.55-description | 2,352 | 153 | 154 |  |
-| epoch_int | grippo-parse_value | 183 | 12 | 12 |  |
+| epoch_int | grippo-parse_value | 143 | 12 | 12 |  |
 |  | jiff-1.0.3-epoch | 68.0 | 7 | 7 | yes |
 |  | chrono-0.4.45-from_timestamp | 174 | 11 | 11 |  |
 |  | time-0.3.55-epoch | 161 | 10 | 10 |  |
 |  | speedate-0.18.0 | 318 | 22 | 22 |  |
-| epoch_float | grippo-parse_value | 1,391 | 91 | 91 |  |
+| epoch_float | grippo-parse_value | 226 | 91 | 91 |  |
 |  | jiff-1.0.3-epoch | 95.0 | 8 | 8 | yes |
 |  | chrono-0.4.45-from_timestamp | 205 | 16 | 16 |  |
 |  | time-0.3.55-epoch | 244 | 18 | 18 |  |
 |  | speedate-0.18.0 | 343 | 24 | 24 |  |
-| invalid_iso | grippo-iso-grok | 206 | 15 | 15 |  |
+| invalid_iso | grippo-iso-grok | 204 | 15 | 15 |  |
 |  | jiff-1.0.3-timestamp | 505 | 59 | 60 |  |
 |  | chrono-0.4.45-rfc3339 | 180 | 8 | 8 | yes |
 |  | time-0.3.55-rfc3339 | 342 | 17 | 17 |  |
 |  | speedate-0.18.0 | 231 | 10 | 10 |  |
-| invalid_ymd_hms | grippo-java | 388 | 34 | 33 |  |
-|  | grippo-strptime-jiff | 385 | 34 | 34 |  |
+| invalid_ymd_hms | grippo-java | 361 | 34 | 33 |  |
+|  | grippo-strptime-jiff | 361 | 34 | 34 |  |
 |  | jiff-1.0.3-strtime | 1,664 | 161 | 161 |  |
 |  | chrono-0.4.45-parse_from_str | 2,248 | 177 | 176 |  |
 |  | chrono-0.4.45-items | 1,164 | 83 | 83 |  |
 |  | time-0.3.55-description | 1,230 | 75 | 75 |  |
 |  | speedate-0.18.0 | 231 | 10 | 10 | yes |
-| invalid_syslog | grippo-syslog | 388 | 34 | 32 | yes |
-|  | grippo-java | 426 | 36 | 36 |  |
+| invalid_syslog | grippo-syslog | 350 | 34 | 32 | yes |
+|  | grippo-java | 364 | 36 | 36 |  |
 |  | jiff-1.0.3-strtime | 1,457 | 152 | 150 |  |
 |  | chrono-0.4.45-items | 987 | 66 | 66 |  |
-| invalid_clf | grippo-clf | 392 | 32 | 31 | yes |
-|  | grippo-strptime-jiff | 429 | 35 | 34 |  |
+| invalid_clf | grippo-clf | 383 | 32 | 31 | yes |
+|  | grippo-strptime-jiff | 397 | 35 | 34 |  |
 |  | jiff-1.0.3-strtime | 2,057 | 210 | 208 |  |
 |  | chrono-0.4.45-parse_from_str | 2,667 | 209 | 209 |  |
 |  | chrono-0.4.45-items | 1,379 | 98 | 98 |  |
 |  | time-0.3.55-description | 1,558 | 98 | 98 |  |
-| invalid_http_date | grippo-rfc2822 | 402 | 33 | 33 | yes |
+| invalid_http_date | grippo-rfc2822 | 393 | 33 | 33 | yes |
 |  | jiff-1.0.3-rfc2822 | 1,032 | 103 | 105 |  |
 |  | chrono-0.4.45-rfc2822 | 1,323 | 87 | 86 |  |
 |  | time-0.3.55-rfc2822 | 500 | 25 | 25 |  |
 |  | httpdate-1.0.3 | 626 | 36 | 36 |  |
 
-Every count is from the build with the timestamp kernels, compiled strptime steps and word-at-a-time reads (12 Dec 2026).
+Every count is from the build with the timestamp kernels, compiled strptime steps, word-at-a-time reads, count kernels and one jump to each format's reader (12 Dec 2026).
 
 - Instructions are exact: the spread over 3 repeats is 0.00% to 0.01%. The ns columns are two Criterion runs on the bench host, a quiet i7-1255U (12 Dec 2026, pinned to one P-core after a 45 s warm-up). Criterion prints whole nanoseconds. The runs agree within 2 ns on every row under 100 ns bar one (5 ns), and within 4.5% on the rest, so read a gap under 5% as a tie.
-- grippo's quickest reader takes the fewest instructions on 14 of the 20 sets that have an alternative. The widest leads are `clf` (343 against 1,490), `ymd_hms_sydney` (633 against 1,456), `invalid_clf` (392 against 1,379) and `syslog_noyear` (324 against 1,060). The narrowest is `splunk_n` (444 against 454).
-- An alternative takes fewer on the other 6: `epoch_float` (1,391 against 95), `epoch_int` (183 against 68), `epoch_ms` (392 against 224), `epoch_s` (332 against 181), `invalid_ymd_hms` (385 against 231) and `invalid_iso` (206 against 180). `epoch_float` is `parse_value` printing and reading digits that the alternatives never see.
+- grippo's quickest reader takes the fewest instructions on 16 of the 20 sets that have an alternative. The widest leads are `clf` (309 against 1,490), `invalid_clf` (383 against 1,379), `syslog_noyear` (280 against 1,060) and `invalid_syslog` (350 against 987). The narrowest is `epoch_s` (171 against 181).
+- An alternative takes fewer on the other 4: `epoch_float` (226 against 95), `epoch_int` (143 against 68), `invalid_ymd_hms` (361 against 231) and `invalid_iso` (204 against 180). jiff's `epoch_int` and `epoch_float` arms are a bare constructor, where `parse_value` tests the format and the unit at run time, and jiff's float arm rounds to the millisecond where grippo keeps the full decimal.
 - By ns grippo is quicker on 8 of the 20 sets, ties on `ymd_hms_utc` and `splunk_n`, and an alternative is quicker on the other 10. The widest grippo leads are `any_after_3` (84 against 153 ns), `invalid_clf` (32 against 98) and `clf` (23 against 87). The widest losses are `epoch_float` (91 against 8), `invalid_ymd_hms` (34 against 10) and `epoch_ms` (22 against 13). `iso_offset` (24 against 22) and `iso_z` (23 against 20) trail `time` by 2 and 3 ns.
 
 The consumer's hand-written reader runs on every set except `epoch_float`, where it reads 1 of the 24 stamps a millisecond out. Its figure includes printing the instant as text, which the consumer's code does. On a yearless stamp it also reads the clock on every call, where every other arm takes the year once at setup. It isn't in the table above, and grippo's quickest reader beats it on every set.
