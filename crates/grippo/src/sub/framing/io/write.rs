@@ -9,6 +9,8 @@
 //! [`Writer`] frames records for the split a [`Scanner`](super::Scanner)
 //! reads, and refuses any record that wouldn't read back as itself.
 
+use std::fmt::NumBuffer;
+
 use memchr::memchr;
 use thiserror::Error;
 
@@ -183,18 +185,8 @@ impl Writer {
                 if record[0] != b'<' {
                     return Err(WriteRefused::NotCounted);
                 }
-                let mut n = record.len();
-                let mut digits = [0_u8; 20];
-                let mut at = digits.len();
-                loop {
-                    at -= 1;
-                    digits[at] = b"0123456789"[n % 10];
-                    n /= 10;
-                    if n == 0 {
-                        break;
-                    }
-                }
-                let count = &digits[at..];
+                let mut digits = NumBuffer::new();
+                let count = record.len().format_into(&mut digits).as_bytes();
                 around.head[..count.len()].copy_from_slice(count);
                 around.head[count.len()] = b' ';
                 around.head_len = count.len() + 1;
