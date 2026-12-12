@@ -29,6 +29,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | --- | --- | --- | --- | --- |
 | One anchored automaton search for a start-anchored literal set | Searches the whole set in one pass from the start of the line. | PR 83, `strmatch/strmatch/classify.rs` and `plan.rs` | `^(\d)\.(\d)`: 87,855 to 7,900 instructions a pass | N literals tried in turn at one position |
 | Teddy for small literal sets | Searches a set of up to 64 literals with Teddy's SIMD buckets, chosen in one place. | PR 115, `strmatch/strmatch/scan.rs` | `find-ascii-ci-set` 981 to 354 and `find-set-2byte` 1,251 to 239 instructions | A literal set of up to 64 patterns searched with Aho-Corasick alone |
+| Pick Teddy's buckets by first-byte frequency | Orders a literal set so aho-corasick's Teddy shares a bucket among patterns whose first bytes are alike, scored as Hyperscan's Teddy compiler scores buckets. | `strmatch/strmatch/scan.rs` (`teddy_order`) | 32-word miss 26,831-44,421 to 10,969 instructions in every order, 64-word miss 74,955-93,112 to 19,262 | A literal set handed to Teddy in the caller's order |
 | A byte-by-byte test for an anchored ASCII class | Tests one class or literal byte at a time and skips the regex engine. | PR 92, `strmatch/strmatch/classify.rs` | `^[0-7]`: 235 to 82. `^\d\d`: 253 to 89. `^[A-Z]{2}-`: 254 to 77 (instructions a find) | `^` followed by up to 16 ASCII class or literal bytes |
 | Take the cache when the iterator is made | Leases the Regex tier's search cache at `find_iter` and holds it to the last match. | PR 98, `strmatch/strmatch/plan.rs` | All 276 Regex rows drop 2 to 52 instructions an iteration. Rows losing to fancy-regex by over 2% fall from 115 to 23 | A per-call lease taken inside a loop the caller drives |
 | Read a JSON string 64 bytes a step | Finds the closing quote with block masks in place of stopping at every quote or escape. | PR 90, `json/json/closer.rs` | json-file framing: 14,413.9 to 3,547.5 instructions a record (-75.4%) | A scan that stops at every quote or escape |
@@ -54,12 +55,14 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Read a fixed clock, year, offset and fraction as words | Reads `HH:MM:SS`, a four-digit year and a trailing `+hhmm` offset as one word each in the CLF, syslog and RFC 2822 kernels, the way the ISO head is read. | `field/time/kernel.rs` | syslog_noyear 395.1 to 359.1, clf 421.4 to 360.4, http_date 456.0 to 407.9, splunk_n 461.3 to 442.1, invalid_clf 468.3 to 409.3 instructions | A digit-at-a-time read of a clock, year or offset that has one layout |
 | Map a layout table onto the word-read kernels | Looks a compiled strptime or Java layout up in one table of kernels, so a pattern that spells the CLF, syslog, RFC 2822 or `yyyy-MM-dd HH:mm:ss z` layout reads through the word-read kernels. | `field/time/kernel.rs` and `java.rs` | clf strptime 1,329.5 to 379.4, invalid_clf strptime 1,856.6 to 429.3, syslog_noyear Java 1,518.3 to 360.5, invalid_syslog Java 2,318.5 to 426.5, java_z 1,986.0 to 551.9, rfc2822_named 1,042.2 to 354.1 instructions | A format string that spells a layout a kernel reads, sent to the general reader |
 | Make each kernel an `inline(never)` function | Keeps `Kernel::read` a jump to its kernel. Inlined, LLVM hoists the constants the kernels share into `read` and adds two `add` fixups to every call. | `field/time/kernel.rs` | ymd_hms_utc 324.4 to 327.4 (+0.9%) with the kernels inlined, 321.4 outlined, 3.0 under the start (instructions) | A dispatch over several kernels compiled into one function |
+| Return a read's result in one slot | A reader writes its `Result<Stamp, TimeError>` into the caller's return slot and leaves by a jump. `parse` holds no frame, a kernel miss or a refused field is a tail call to a cold function with the same result type, and `parse_value` calls a reader of its own for an integer, an unsigned integer and a float. `objdump -d` of `parse` shows no `push` and no `call`, and every arm ends in a `jmp`. | `field/time/mod.rs`, `kernel.rs` and `iso.rs` | Instructions a call: splunk_n 425.3 to 378.6, ymd_hms_utc 287.4 to 265.4, clf 308.8 to 281.6, syslog_noyear 279.5 to 250.7, iso_z 375.8 to 346.1, invalid_ymd_hms 361.3 to 305.3, invalid_clf 383.0 to 331.7, epoch_float 225.5 to 171.0, epoch_int 143.0 to 131.0. 34 of the 36 grippo arms take fewer and none more (12 Dec 2026) | A kernel's answer copied through two or three value types on its way out, and a frame that saves the registers of the largest reader |
 | Place a name's scope a level at a time and stop where it settles | Places each key against the scope paths and exceptions from the level above, keeps the levels the last name shared, and stops reading the path at the first level no rule can change below. XML builds an element's key list only when a name is read. | `scrub/scrub/scope.rs`, `scrub/scrub/mod.rs` and `record/record/xml.rs` | Scoped XML scrub, Callgrind net of setup: 452,980 to 390,045 instructions an event (-13.9%), 1.3% over the walk before scoped paths. The XML walk alone -1.4%, the unscoped scrub 0.0% and all four W4 steps +0.1% | A whole path rebuilt and matched against every rule for each name |
 | Plan a record's edits with no list unless one is needed | Reads the names an edit pass leaves from the fields themselves unless a list or object is replaced whole, builds the fields-gone list only then, keeps a walk's event and survivor lists in the scratch and marks up to 64 fields seen on the stack. | `record/record/fields.rs`, `scrub/scrub/record.rs`, `walk.rs` and `mod.rs` | Callgrind net of setup, instructions a record: `fields-clean` 37,270 to 35,909 (-3.7%), `fields-secret` 53,957 to 51,712 (-4.2%), W3 `scrub` 78,772 to 77,501 (-1.6%), no other `instr_scrub` row over +0.3%. Allocations a record: `fields-clean` 8.0 to 3.0, `fields-secret` 25.0 to 16.0, `json200-clean` 1.0 to 0.0, W3 `scrub` 9.4 to 4.1 | A `Vec` or `vec![false; n]` built for each record, for a plan that is empty on a clean record |
 | One digit-word kernel for short numbers | Checks and reads up to 19 ASCII digits as one or two 8-digit words and a byte for each digit after them, so `int()`, the time fraction and `Content-Length` share one reader. The word steps are two nested `if let`s: a word loop added 5 instructions to a short `int()` and a `cold_path` hint added 9 to 19. | `kernel/kernel/digits.rs`, with `expr/expr/program.rs`, `field/time/kernel.rs` and `formats/format/http.rs` | Instructions a call against `str::parse` (floor 30): 1 digit 53 against 74, 4 digits 83 against 101, 8 digits 67 against 145, 18 digits 104 against 309. HTTP 12,843.0 to 12,636.0 (-1.6%). `int()` over 8 to 18 digits -21 to -27 (-2.3% to -3.0%), over 1 to 7 digits -1. Twelve `int()` filters: JSON 6,249.0 to 5,997.0 (-4.0%), field list 8,376.0 to 8,124.5 (-3.0%), XML 11,186.9 to 11,174.9 (-0.1%) | A `str::parse` on a short digit run, or a digit-word step copied into each reader |
 | Format an integer with `format_into` | Writes a whole number into a `NumBuffer`, an uninitialised byte array on the stack, in place of `write!` through `fmt` or a divide-by-10 loop. | `core/number.rs` (`NumberText`), `record/record/fields.rs`, `field/time/mod.rs` and `render.rs`, `framing/io/write.rs` | `NumberText` Int 302.3 to 102.1 and UInt 353.0 to 147.0 instructions. RFC 3339 render 1,388.7 to 1,118.5, epoch ms 891.0 to 282.0, epoch s 854.0 to 392.0. Every native number a sink takes: `instr_msgpack` -1.16%, `instr_protobuf` -0.93%, `instr_fields_json` wide -1.00% and mid -0.50% | `write!(out, "{n}")` or a digit loop for an integer |
 | A run loop per stream split | Ends every whole record in a buffer in one loop with a kernel per split, and leaves the step machine only a frame it can't end there. | `framing/io/scan.rs`, in the Stream splits section below | MessagePack 992.0 to 818.0 instructions a record, 468.3 to 358.4 in chunks. Octet counting 279.7 to 160.4 in chunks. JSON splits -2.9% to -9.0% | A step built and matched for every record |
 | A table for a one-byte marker | Reads a MessagePack marker's head length, length width and kind from 256 entries built from `rmp::Marker::from_u8` at compile time. | `framing/frame/msgpack.rs` | Measured with the run loop, in the MessagePack rows above | A decoder call through `io::Read` for every marker |
+| Scan back over a field's class bytes for a chain of class runs | Finds the last field of a line (`\w+=\S+$`, `[^ ]+$`) by scanning back over the bytes of its class with a table, then reads the chain forward from where that run starts. A byte past ASCII that the class holds goes to the regex engine. | `strmatch/strmatch/endrun.rs` | `\w+=\S+$` under Java's `$`: 633.6 to 433.0 instructions a line (-31.7%), 31.9% under the regex arm. `[^ ]+$` under Java's and PCRE's `$`: 1,099.0 to 371.0 (-66.2%), 65.4% under the regex arm on the stripped line | A reverse regex search for a field whose bytes all share one class |
 
 One technique has a decision and no measured win yet: nominating a dialect by its literal key. It moves into the table when a bench shows a gain.
 
@@ -692,6 +695,43 @@ The 986 rows above on three 55 to 64 byte records, in instructions a record, cyc
 
 The set now beats the hand-written loop: `matching` takes 0.90 to 0.94 times its instructions and `first` 0.80 to 0.87 times. On 6 Dec `matching` took 4,524 to 4,848 and lost by 1.7 to 1.9 times. The CEL changes in #74 to #80 closed the gap. Cycles vary by up to 53% over the repeats on this host, so read them as a rough guide. `first` reads raw JSON in the one pass `matching` reads, so it gives the same row on a broken record.
 
+## A literal set in any order
+
+aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead, once a set has searched enough bytes to pay for the plan: a greedy order after 32 KiB and two passes of moves and swaps after 1 MiB. Until then it searches in the caller's order. A search asked to cover a threshold plans first, unless its match lies in the first 4 KiB. Patterns that can match at one start keep their order, so matches don't change.
+
+Words from a web firewall log (miss) and from an sshd log (hit), searched in the first lines of the sshd log, in instructions an iteration over six orders: given, reversed, sorted and three fixed shuffles. Each row searches 2 MiB first, so it reads the two-pass order (`scripts/bench_optimised.py instr_strmatch --instructions --base`, build host, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
+
+| Set | Before | After | regex crate |
+| --- | --- | --- | --- |
+| 17 words, miss | 8,316-17,562 | 7,743 | 8,434-17,693 |
+| 17 words, hit | 91,460-103,020 | 98,321 | 205,211-216,781 |
+| 32 words, miss | 26,831-44,421 | 10,969 | 20,666-40,034 |
+| 32 words, hit | 169,048-196,979 | 163,294-163,945 | 310,329-338,156 |
+| 64 words, miss | 74,955-93,112 | 19,262 | 74,797-127,430 |
+| 64 words, hit | 254,806-292,765 | 208,993-210,618 | 418,739-476,448 |
+| 32 words, miss, 4 KB of an nginx log | 34,974 | 27,430 | 56,918 |
+| 64 words, miss, 4 KB of an nginx log | 53,150 | 32,942 | 80,134 |
+| 64 words, `StrMatcherSet` | 80,109-82,050 | 19,323 | 107,794-127,430 |
+| 8 words without case, miss | 44,542 | 6,099 | 44,616 |
+
+- A miss costs the same in every order and a hit varies by under 1%.
+- The 17-word hit costs 7.5% more than its best order did and 4.6% less than its worst.
+- The 17-word miss on the nginx log rose 2.5%, to 8,631, and still takes half regex's instructions.
+- Checking whether a set has planned costs 4-5 instructions a single `find` and 0.9-1.4% of a hit row.
+
+Against what a developer would otherwise call on the same words: `regex::Regex::new` on the alternation, and `AhoCorasick` at its defaults and built leftmost-first, the kind grippo matches. The cold job builds, then searches 256 KiB of sshd heads once. In instructions (perf stat, 2,000 iterations less none, pinned, build host, 12 Dec 2026):
+
+| Words | Build: grippo | regex | aho-corasick | leftmost-first | Cold job: grippo | regex | aho-corasick | leftmost-first |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 17 | 254K | 962K | 486K | 525K | 659K | 1.68M | 4.37M | 1.21M |
+| 32 | 492K | 1.69M | 892K | 955K | 1.91M | 4.26M | 4.78M | 3.58M |
+| 64 | 909K | 3.04M | 1.75M | 1.79M | 3.43M | 11.16M | 5.63M | 6.69M |
+| 256 | 4.49M | 7.06M | 1.60M | 1.59M | | | | |
+
+- The build costs 2.6-4.6% more than with no planner, which built 17, 32 and 64 words in 243K, 472K and 886K. The plan itself costs 0.54M greedy and 3.1M with two passes at 64 words.
+- aho-corasick's default scan beats grippo on the hit rows, 119,511 against 164,973 instructions at 32 words. It reports matches by the standard kind, not leftmost-first. Built leftmost-first it takes 232,937.
+- At 256 words aho-corasick builds in a third of grippo's instructions. regex-syntax's parse of the alternation alone takes 2.54M. 256 words skip the planner, since Teddy takes 64 patterns at most.
+
 ## The driver
 
 `ParsePlan` runs a chain: it picks each hop's parser, hands bodies and values on, and keeps fields in order. Its cost on top of the parsers, ns a record, built with PGO and BOLT trained on the bench (28 Nov 2026, bench host, 3 alternating rounds, medians of rounds 2 and 3, widest spread 0.10, `cargo bench --bench driver`):
@@ -968,7 +1008,7 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. The app group in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_CORPUS` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
+The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_CORPUS` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
 
 ```sh
 hyperi-ci bench install-runner
@@ -1133,7 +1173,7 @@ The cost is the slow malloc path. `parse` takes 10,472 instructions a line with 
 
 ## The scrub hot path
 
-`crates/grippo/examples/instr_scrub.rs` runs `Scrubber::bundled()` over a clean 200 B and 1 KB JSON line, a 200 B line with one token, `scrub_text_with` on a plain 256 B line, and `Fields` scrubbing, clean and with a token. `fields-clone` is the copy `fields-secret` pays, and no scrub change touches it, so it shows what a binary's layout alone is worth. A scrub change is measured against main with the two binaries taking turns: instructions at 20,000 iterations, five repeats, then elapsed time, nine repeats after a 45 s warm-up. The always-on gate is 2% of main's instructions on every arm.
+`crates/grippo/examples/instr_scrub.rs` runs `Scrubber::bundled()` over a clean 200 B and 1 KB JSON line, a 200 B line with one token, `scrub_text_with` on a plain 256 B line and on the same line ending in a URL (with no userinfo, with a user alone, with a user and password), and `Fields` scrubbing, clean and with a token. `fields-clone` is the copy `fields-secret` pays, and no scrub change touches it, so it shows what a binary's layout alone is worth. A scrub change is measured against main with the two binaries taking turns: instructions at 20,000 iterations, five repeats, then elapsed time, nine repeats after a 45 s warm-up. The always-on gate is 2% of main's instructions on every arm.
 
 `crates/grippo/examples/instr_syslog.rs` reads syslog headers, one arm each: plain RFC 3164 and RFC 5424 with a PRI, the Cisco forms, Cisco-shaped headers with no Cisco evidence, PRI lines with no timestamp, and the no-PRI reader. A header change is measured against main with the two binaries taking turns, instructions at 300,000 iterations, five repeats. Against a reader without the Cisco forms, the default reader takes 4.8% fewer instructions on plain RFC 3164, 1.8% more on Cisco-shaped lines with no evidence and 1.7% more on lines with no timestamp. With `cisco: true` the same shaped lines take 7.1% more and the Cisco forms 48% more, because they read forms the other skips, so the Cisco forms are off by default (build host, 7 Dec 2026).
 
@@ -1161,9 +1201,11 @@ These are the figures every placement is read against: grippo at 07e00bcf, the t
 hyperi-ai remote run -- python3 scripts/bench_optimised.py instr_w1 --instructions --control --side --n 50000 --repeats 5 --features format-ndjson,convert,time
 ```
 
+The `instr_w1` to `instr_w7` examples have since moved into the `instr` bench (see [Whole workloads, in instructions](#whole-workloads-in-instructions)), so that command no longer runs. `cargo bench -p grippo-bench --bench instr -- --default-tool=perf` runs the workloads now, and the figures below stay as they were measured.
+
 `--control` builds the tree twice and reads the second build against the first. The widest change was 0.046%, and 2 of 69 arms moved past a spread of 0.01% to 0.15%, all by under 0.04%. `--side` counts `cycles:u` and `branch-misses:u` of the first build. N grows until an arm runs for 2 s, the figure is the median of 5 repeats, and the spread is the middle half over the median. The host runs other builds, so cycles move more than instructions do. These counts differ from the tables of 2 Dec above, and they are the ones to gate on.
 
-The features for each workload are in `Cargo.toml`: W1 `format-ndjson,convert,time`, W2 `grok,convert,time,expr`, W3 `format-syslog,framing,expr,scrub`, W4 `xml,expr,scrub`, W5 `format-ndjson,convert,time,record`, W6 `format-ndjson,format-msgpack,format-otlp,framing,convert,time,expr`, W7 `format-ndjson,format-syslog,decode-gzip,xml,expr,convert,time`, `instr_scrub` `scrub,record,parse`, `instr_syslog` `format-syslog,parse`.
+The features each workload was built with: W1 `format-ndjson,convert,time`, W2 `grok,convert,time,expr`, W3 `format-syslog,framing,expr,scrub`, W4 `xml,expr,scrub`, W5 `format-ndjson,convert,time,record`, W6 `format-ndjson,format-msgpack,format-otlp,framing,convert,time,expr`, W7 `format-ndjson,format-syslog,decode-gzip,xml,expr,convert,time`, `instr_scrub` `scrub,record,parse`, `instr_syslog` `format-syslog,parse`.
 
 ## Baselines: W1 and W2
 
@@ -1281,13 +1323,14 @@ The arms that need what the foundation work adds aren't here: the same calls thr
 
 ## Timestamps against the crates
 
-A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 21 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The instruction counts ran on a shared x86-64 build host, and the ns on the bench host, a quiet i7-1255U (grippo at beta 10f5dd05c with the two kernel commits on top). The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
+A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 21 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The instruction counts ran on a shared x86-64 build host, and the ns on the bench host, a quiet i7-1255U. The ns columns are from the build before the count kernels, the one-jump dispatch and the cold-path marks, so they read high on the rows whose count has fallen since. The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
 
 Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0.10.4, time 0.3.55, speedate 0.18.0 and httpdate 1.0.3. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp, and an arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm and the hand reader are held to the millisecond.
 
 - The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
-- `epoch_int` and `epoch_float` give each arm the number a record already holds. grippo's `parse_value` converts an integer to the instant directly, and prints a float into a 32-byte buffer and reads those digits.
+- `epoch_int` and `epoch_float` give each arm the number a record already holds. grippo's `parse_value` converts an integer to the instant directly. A float that is a decimal of up to 6 places (3 from 2^33, none from 2^43) is split into seconds and nanoseconds with one multiply, one round and one divide. Any other float is printed into a 32-byte buffer and its digits read.
+- `epoch_float` is the set where the arms read different values. jiff rounds the float to the millisecond and grippo keeps the full decimal the float prints, so a near-tie reads as the cost of that, not a loss.
 - `speedate` has a fixed grammar, so it has an arm only where the text fits. Its default refuses a fraction past 6 digits, which 6 of the 24 `iso_offset` stamps and 8 of the 24 `iso_z` stamps have, so its arm truncates.
 - `chrono` runs its format items built once, beside `parse_from_str`, and `time` runs its format description built once. Sets with a record zone add `chrono-tz`.
 - Each instruction count runs in its own process, which builds only its own set's stamps, so an arm that allocates counts the same whatever other sets exist.
@@ -1318,139 +1361,139 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 
 | Set | Arm | Instructions | ns, first run | ns, second run | Fewest instructions |
 | --- | --- | --- | --- | --- | --- |
-| iso_offset | grippo-iso-grok | 404 | 24 | 23 | yes |
+| iso_offset | grippo-iso-grok | 367 | 24 | 23 | yes |
 |  | jiff-1.0.3-timestamp | 746 | 42 | 42 |  |
 |  | chrono-0.4.45-rfc3339 | 544 | 33 | 33 |  |
 |  | time-0.3.55-rfc3339 | 446 | 22 | 22 |  |
 |  | speedate-0.18.0 | 516 | 28 | 28 |  |
-| iso_z | grippo-iso-grok | 385 | 23 | 23 | yes |
+| iso_z | grippo-iso-grok | 346 | 23 | 23 | yes |
 |  | jiff-1.0.3-timestamp | 707 | 42 | 42 |  |
 |  | chrono-0.4.45-rfc3339 | 495 | 32 | 32 |  |
 |  | time-0.3.55-rfc3339 | 404 | 20 | 20 |  |
 |  | speedate-0.18.0 | 460 | 27 | 27 |  |
-| ymd_hms_utc | grippo-java | 321 | 23 | 23 |  |
-|  | grippo-strptime-jiff | 318 | 23 | 23 | yes |
+| ymd_hms_utc | grippo-java | 265 | 23 | 23 | yes |
+|  | grippo-strptime-jiff | 265 | 23 | 23 | yes |
 |  | jiff-1.0.3-strtime | 1,301 | 75 | 75 |  |
 |  | chrono-0.4.45-parse_from_str | 2,452 | 204 | 197 |  |
 |  | chrono-0.4.45-items | 1,368 | 91 | 90 |  |
 |  | time-0.3.55-description | 1,280 | 79 | 79 |  |
 |  | speedate-0.18.0 | 364 | 23 | 23 |  |
-| ymd_hms_sydney | grippo-java | 636 | 44 | 44 |  |
-|  | grippo-strptime-jiff | 633 | 45 | 45 | yes |
+| ymd_hms_sydney | grippo-java | 525 | 44 | 44 | yes |
+|  | grippo-strptime-jiff | 525 | 45 | 45 | yes |
 |  | jiff-1.0.3-strtime | 1,456 | 96 | 96 |  |
 |  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 2,932 | 235 | 236 |  |
 |  | chrono-0.4.45-items+chrono-tz-0.10.4 | 1,848 | 134 | 134 |  |
-| syslog_noyear | grippo-syslog | 324 | 22 | 22 | yes |
-|  | grippo-java | 360 | 25 | 25 |  |
+| syslog_noyear | grippo-syslog | 251 | 22 | 22 | yes |
+|  | grippo-java | 265 | 25 | 25 |  |
 |  | jiff-1.0.3-strtime | 1,060 | 67 | 62 |  |
 |  | chrono-0.4.45-items | 1,185 | 77 | 79 |  |
-| clf | grippo-clf | 343 | 23 | 22 | yes |
-|  | grippo-strptime-jiff | 379 | 25 | 25 |  |
+| clf | grippo-clf | 282 | 23 | 22 | yes |
+|  | grippo-strptime-jiff | 296 | 25 | 25 |  |
 |  | jiff-1.0.3-strtime | 1,490 | 87 | 87 |  |
 |  | chrono-0.4.45-parse_from_str | 2,933 | 245 | 246 |  |
 |  | chrono-0.4.45-items | 1,649 | 118 | 118 |  |
 |  | time-0.3.55-description | 1,675 | 111 | 111 |  |
-| http_date | grippo-rfc2822 | 356 | 23 | 23 | yes |
+| http_date | grippo-rfc2822 | 330 | 23 | 23 | yes |
 |  | jiff-1.0.3-rfc2822 | 761 | 38 | 38 |  |
 |  | chrono-0.4.45-rfc2822 | 1,588 | 103 | 103 |  |
 |  | time-0.3.55-rfc2822 | 603 | 30 | 30 |  |
 |  | httpdate-1.0.3 | 755 | 42 | 42 |  |
-| epoch_s | grippo-epoch | 332 | 16 | 16 |  |
-|  | jiff-1.0.3-epoch | 181 | 10 | 10 | yes |
+| epoch_s | grippo-epoch | 170 | 16 | 16 | yes |
+|  | jiff-1.0.3-epoch | 181 | 10 | 10 |  |
 |  | chrono-0.4.45-from_timestamp | 289 | 19 | 20 |  |
 |  | time-0.3.55-epoch | 303 | 20 | 20 |  |
 |  | speedate-0.18.0 | 480 | 28 | 28 |  |
-| epoch_ms | grippo-epoch | 392 | 22 | 22 |  |
-|  | jiff-1.0.3-epoch | 224 | 13 | 13 | yes |
+| epoch_ms | grippo-epoch | 178 | 22 | 22 | yes |
+|  | jiff-1.0.3-epoch | 224 | 13 | 13 |  |
 |  | chrono-0.4.45-from_timestamp | 338 | 23 | 23 |  |
 |  | time-0.3.55-epoch | 395 | 30 | 30 |  |
 |  | speedate-0.18.0 | 525 | 33 | 33 |  |
-| splunk_n | grippo-percent-n | 444 | 27 | 27 | yes |
+| splunk_n | grippo-percent-n | 379 | 27 | 27 | yes |
 |  | jiff-1.0.3-strtime | 1,694 | 95 | 95 |  |
 |  | chrono-0.4.45-parse_from_str | 2,796 | 225 | 235 |  |
 |  | chrono-0.4.45-items | 1,506 | 98 | 98 |  |
 |  | time-0.3.55-description | 1,486 | 93 | 93 |  |
 |  | speedate-0.18.0 | 454 | 26 | 26 |  |
-| java_z | grippo-java | 552 | 33 | 32 | yes |
-| zone_rotating | grippo-java | 839 | 75 | 75 | yes |
+| java_z | grippo-java | 438 | 33 | 32 |  |
+| zone_rotating | grippo-java | 751 | 75 | 75 | yes |
 |  | jiff-1.0.3-strtime | 1,708 | 115 | 115 |  |
 |  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 3,035 | 237 | 237 |  |
-| zone_ignored | grippo-iso-grok | 713 | 53 | 53 | yes |
+| zone_ignored | grippo-iso-grok | 679 | 53 | 53 | yes |
 |  | jiff-1.0.3-timestamp | 1,056 | 69 | 71 |  |
 |  | chrono-0.4.45-rfc3339+chrono-tz-0.10.4 | 804 | 47 | 47 |  |
-| any_after_3 | grippo-parse_any | 1,527 | 84 | 85 | yes |
+| any_after_3 | grippo-parse_any | 1,450 | 84 | 85 | yes |
 |  | jiff-1.0.3-strtime | 3,420 | 375 | 374 |  |
 |  | chrono-0.4.45-parse_from_str | 4,198 | 356 | 356 |  |
 |  | time-0.3.55-description | 2,352 | 153 | 154 |  |
-| epoch_int | grippo-parse_value | 183 | 12 | 12 |  |
+| epoch_int | grippo-parse_value | 131 | 12 | 12 |  |
 |  | jiff-1.0.3-epoch | 68.0 | 7 | 7 | yes |
 |  | chrono-0.4.45-from_timestamp | 174 | 11 | 11 |  |
 |  | time-0.3.55-epoch | 161 | 10 | 10 |  |
 |  | speedate-0.18.0 | 318 | 22 | 22 |  |
-| epoch_float | grippo-parse_value | 1,391 | 91 | 91 |  |
+| epoch_float | grippo-parse_value | 171 | 91 | 91 |  |
 |  | jiff-1.0.3-epoch | 95.0 | 8 | 8 | yes |
 |  | chrono-0.4.45-from_timestamp | 205 | 16 | 16 |  |
 |  | time-0.3.55-epoch | 244 | 18 | 18 |  |
 |  | speedate-0.18.0 | 343 | 24 | 24 |  |
-| invalid_iso | grippo-iso-grok | 206 | 15 | 15 |  |
+| invalid_iso | grippo-iso-grok | 187 | 15 | 15 |  |
 |  | jiff-1.0.3-timestamp | 505 | 59 | 60 |  |
 |  | chrono-0.4.45-rfc3339 | 180 | 8 | 8 | yes |
 |  | time-0.3.55-rfc3339 | 342 | 17 | 17 |  |
 |  | speedate-0.18.0 | 231 | 10 | 10 |  |
-| invalid_ymd_hms | grippo-java | 388 | 34 | 33 |  |
-|  | grippo-strptime-jiff | 385 | 34 | 34 |  |
+| invalid_ymd_hms | grippo-java | 305 | 34 | 33 |  |
+|  | grippo-strptime-jiff | 305 | 34 | 34 |  |
 |  | jiff-1.0.3-strtime | 1,664 | 161 | 161 |  |
 |  | chrono-0.4.45-parse_from_str | 2,248 | 177 | 176 |  |
 |  | chrono-0.4.45-items | 1,164 | 83 | 83 |  |
 |  | time-0.3.55-description | 1,230 | 75 | 75 |  |
 |  | speedate-0.18.0 | 231 | 10 | 10 | yes |
-| invalid_syslog | grippo-syslog | 388 | 34 | 32 | yes |
-|  | grippo-java | 426 | 36 | 36 |  |
+| invalid_syslog | grippo-syslog | 295 | 34 | 32 | yes |
+|  | grippo-java | 309 | 36 | 36 |  |
 |  | jiff-1.0.3-strtime | 1,457 | 152 | 150 |  |
 |  | chrono-0.4.45-items | 987 | 66 | 66 |  |
-| invalid_clf | grippo-clf | 392 | 32 | 31 | yes |
-|  | grippo-strptime-jiff | 429 | 35 | 34 |  |
+| invalid_clf | grippo-clf | 332 | 32 | 31 | yes |
+|  | grippo-strptime-jiff | 346 | 35 | 34 |  |
 |  | jiff-1.0.3-strtime | 2,057 | 210 | 208 |  |
 |  | chrono-0.4.45-parse_from_str | 2,667 | 209 | 209 |  |
 |  | chrono-0.4.45-items | 1,379 | 98 | 98 |  |
 |  | time-0.3.55-description | 1,558 | 98 | 98 |  |
-| invalid_http_date | grippo-rfc2822 | 402 | 33 | 33 | yes |
+| invalid_http_date | grippo-rfc2822 | 348 | 33 | 33 | yes |
 |  | jiff-1.0.3-rfc2822 | 1,032 | 103 | 105 |  |
 |  | chrono-0.4.45-rfc2822 | 1,323 | 87 | 86 |  |
 |  | time-0.3.55-rfc2822 | 500 | 25 | 25 |  |
 |  | httpdate-1.0.3 | 626 | 36 | 36 |  |
 
-Every count is from the build with the timestamp kernels, compiled strptime steps and word-at-a-time reads (12 Dec 2026).
+Every count is from the build with the timestamp kernels, compiled strptime steps, word-at-a-time reads, count kernels, and a reader that returns its result in one slot (12 Dec 2026).
 
 - Instructions are exact: the spread over 3 repeats is 0.00% to 0.01%. The ns columns are two Criterion runs on the bench host, a quiet i7-1255U (12 Dec 2026, pinned to one P-core after a 45 s warm-up). Criterion prints whole nanoseconds. The runs agree within 2 ns on every row under 100 ns bar one (5 ns), and within 4.5% on the rest, so read a gap under 5% as a tie.
-- grippo's quickest reader takes the fewest instructions on 14 of the 20 sets that have an alternative. The widest leads are `clf` (343 against 1,490), `ymd_hms_sydney` (633 against 1,456), `invalid_clf` (392 against 1,379) and `syslog_noyear` (324 against 1,060). The narrowest is `splunk_n` (444 against 454).
-- An alternative takes fewer on the other 6: `epoch_float` (1,391 against 95), `epoch_int` (183 against 68), `epoch_ms` (392 against 224), `epoch_s` (332 against 181), `invalid_ymd_hms` (385 against 231) and `invalid_iso` (206 against 180). `epoch_float` is `parse_value` printing and reading digits that the alternatives never see.
+- grippo's quickest reader takes the fewest instructions on 16 of the 20 sets that have an alternative. The widest leads are `clf` (282 against 1,490), `invalid_clf` (332 against 1,379), `syslog_noyear` (251 against 1,060) and `invalid_syslog` (295 against 987). The narrowest is `epoch_s` (170 against 181).
+- An alternative takes fewer on the other 4: `epoch_float` (171 against 95), `epoch_int` (131 against 68), `invalid_ymd_hms` (305 against 231) and `invalid_iso` (187 against 180). jiff's `epoch_int` and `epoch_float` arms are a bare constructor, where `parse_value` tests the format and the unit at run time, and jiff's float arm rounds to the millisecond where grippo keeps the full decimal. A refused stamp also costs 16 to 28 instructions to drop its `TimeError` (`invalid_form_iso` and `invalid_iso`, Callgrind).
 - By ns grippo is quicker on 8 of the 20 sets, ties on `ymd_hms_utc` and `splunk_n`, and an alternative is quicker on the other 10. The widest grippo leads are `any_after_3` (84 against 153 ns), `invalid_clf` (32 against 98) and `clf` (23 against 87). The widest losses are `epoch_float` (91 against 8), `invalid_ymd_hms` (34 against 10) and `epoch_ms` (22 against 13). `iso_offset` (24 against 22) and `iso_z` (23 against 20) trail `time` by 2 and 3 ns.
 
 The consumer's hand-written reader runs on every set except `epoch_float`, where it reads 1 of the 24 stamps a millisecond out. Its figure includes printing the instant as text, which the consumer's code does. On a yearless stamp it also reads the clock on every call, where every other arm takes the year once at setup. It isn't in the table above, and grippo's quickest reader beats it on every set.
 
 | Set | Hand instructions | ns, first run | ns, second run | Hand instructions over grippo's fewest |
 | --- | --- | --- | --- | --- |
-| iso_offset | 4,716 | 381 | 380 | 11.7 |
-| iso_z | 4,646 | 373 | 370 | 12.1 |
-| ymd_hms_utc | 11,320 | 907 | 910 | 35.6 |
-| ymd_hms_sydney | 14,254 | 1,132 | 1,132 | 22.5 |
-| syslog_noyear | 15,906 | 1,286 | 1,283 | 49.2 |
-| clf | 9,718 | 808 | 808 | 28.3 |
-| http_date | 13,527 | 1,119 | 1,101 | 38.0 |
-| epoch_s | 4,474 | 341 | 340 | 13.5 |
-| epoch_ms | 4,436 | 328 | 333 | 11.3 |
-| splunk_n | 12,992 | 1,062 | 1,063 | 29.3 |
-| java_z | 23,611 | 1,938 | 1,940 | 42.8 |
-| zone_rotating | 14,292 | 1,182 | 1,168 | 17.0 |
-| zone_ignored | 5,974 | 477 | 477 | 8.4 |
-| any_after_3 | 26,833 | 2,139 | 2,113 | 17.6 |
-| epoch_int | 4,474 | 339 | 346 | 24.4 |
-| invalid_iso | 8,641 | 709 | 712 | 41.9 |
-| invalid_ymd_hms | 9,241 | 687 | 694 | 24.0 |
-| invalid_syslog | 26,755 | 2,077 | 2,089 | 68.9 |
-| invalid_clf | 11,035 | 850 | 840 | 28.1 |
-| invalid_http_date | 11,931 | 916 | 932 | 29.6 |
+| iso_offset | 4,716 | 381 | 380 | 12.9 |
+| iso_z | 4,646 | 373 | 370 | 13.4 |
+| ymd_hms_utc | 11,320 | 907 | 910 | 42.7 |
+| ymd_hms_sydney | 14,254 | 1,132 | 1,132 | 27.2 |
+| syslog_noyear | 15,906 | 1,286 | 1,283 | 63.4 |
+| clf | 9,718 | 808 | 808 | 34.5 |
+| http_date | 13,527 | 1,119 | 1,101 | 41.0 |
+| epoch_s | 4,474 | 341 | 340 | 26.3 |
+| epoch_ms | 4,436 | 328 | 333 | 24.9 |
+| splunk_n | 12,992 | 1,062 | 1,063 | 34.3 |
+| java_z | 23,611 | 1,938 | 1,940 | 53.9 |
+| zone_rotating | 14,292 | 1,182 | 1,168 | 19.0 |
+| zone_ignored | 5,974 | 477 | 477 | 8.8 |
+| any_after_3 | 26,833 | 2,139 | 2,113 | 18.5 |
+| epoch_int | 4,474 | 339 | 346 | 34.2 |
+| invalid_iso | 8,641 | 709 | 712 | 46.1 |
+| invalid_ymd_hms | 9,241 | 687 | 694 | 30.3 |
+| invalid_syslog | 26,755 | 2,077 | 2,089 | 90.8 |
+| invalid_clf | 11,035 | 850 | 840 | 33.3 |
+| invalid_http_date | 11,931 | 916 | 932 | 34.3 |
 
 Not run: the portable build and arm64.
 

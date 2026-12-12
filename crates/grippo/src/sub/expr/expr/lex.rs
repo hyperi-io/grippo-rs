@@ -362,7 +362,7 @@ fn unescape(body: &str, offset: usize) -> Result<String, LexError> {
 fn number(text: &str, at: usize, negated: bool) -> Result<(Tok<'_>, usize), LexError> {
     let bytes = text.as_bytes();
     let bad = |end: usize, why| LexError { span: at..end, why };
-    if bytes[at..].starts_with(b"0x") || bytes[at..].starts_with(b"0X") {
+    if bytes[at..].starts_with(b"0x") {
         let digits = bytes[at + 2..]
             .iter()
             .take_while(|b| b.is_ascii_hexdigit())
@@ -396,6 +396,9 @@ fn number(text: &str, at: usize, negated: bool) -> Result<(Tok<'_>, usize), LexE
         let v: f64 = text[at..i]
             .parse()
             .map_err(|_| bad(i, "a malformed double literal"))?;
+        if v.is_infinite() {
+            return Err(bad(i, "a double literal out of range"));
+        }
         return Ok((Tok::Double(v), i));
     }
     let v: u64 = text[at..i]

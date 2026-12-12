@@ -1471,10 +1471,14 @@ impl std::ops::Deref for Digits {
 }
 
 /// Parse with no default region, then check the number is one a carrier
-/// could assign.
+/// could assign. With no region the parser takes only a number with a plus,
+/// so a candidate without one is refused before the parser allocates.
 #[cfg(feature = "scrub-phone")]
 fn phone(candidate: &str) -> bool {
     use rlibphonenumber::PHONE_NUMBER_UTIL;
+    if !candidate.contains(['+', '\u{ff0b}']) {
+        return false;
+    }
     PHONE_NUMBER_UTIL
         .parse(candidate, None)
         .is_ok_and(|n| PHONE_NUMBER_UTIL.is_valid_number(&n))
@@ -1504,14 +1508,18 @@ fn luhn(candidate: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
+/// An IBAN is at most 34 ASCII letters and digits once its separators go.
 fn iban(candidate: &str) -> bool {
-    let compact: String = candidate
-        .chars()
-        .filter(|&c| !is_number_separator(c))
-        .collect::<String>()
-        .trim()
-        .to_uppercase();
-    compact.parse::<iban::Iban>().is_ok()
+    let mut buf = [0u8; 34];
+    let mut len = 0;
+    for c in candidate.chars().filter(|&c| !is_number_separator(c)) {
+        let Some(slot) = buf.get_mut(len).filter(|_| c.is_ascii_alphanumeric()) else {
+            return false;
+        };
+        *slot = c.to_ascii_uppercase() as u8;
+        len += 1;
+    }
+    std::str::from_utf8(&buf[..len]).is_ok_and(|s| s.parse::<iban::Iban>().is_ok())
 }
 
 /// The ATO's mod 89 check over 11 digits.

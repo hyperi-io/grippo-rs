@@ -861,6 +861,7 @@ fn json_array<'a>(input: &'a [u8], max: usize, out: &mut Vec<Frame<'a>>) -> Resu
 mod otlp {
     use std::cell::Cell;
     use std::marker::PhantomData;
+    use std::mem::DropGuard;
 
     use serde::Deserialize;
     use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
@@ -891,19 +892,15 @@ mod otlp {
         groups: usize,
         parse: impl FnOnce() -> T,
     ) -> (T, Option<Over>) {
-        /// Puts the budgets back however `parse` ends.
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                RECORDS.set(usize::MAX);
-                GROUPS.set(usize::MAX);
-                OVER.set(None);
-            }
-        }
         RECORDS.set(records);
         GROUPS.set(groups);
         OVER.set(None);
-        let _reset = Reset;
+        // Puts the budgets back however `parse` ends.
+        let _reset = DropGuard::new((), |()| {
+            RECORDS.set(usize::MAX);
+            GROUPS.set(usize::MAX);
+            OVER.set(None);
+        });
         let got = parse();
         (got, OVER.get())
     }
@@ -1103,7 +1100,6 @@ impl<'de> serde::Deserialize<'de> for Properties<'de> {
 /// as written. The record is borrowed unless an id changes.
 #[cfg(feature = "format-ndjson")]
 fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
-    let base = record.as_ptr().addr();
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if let Ok(Properties(properties)) = serde_json::from_str::<Properties<'_>>(&record) {
         for (name, raw) in &properties {
@@ -1114,7 +1110,7 @@ fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
             let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
                 continue;
             };
-            let Some(at) = text.as_ptr().addr().checked_sub(base) else {
+            let Some(at) = record.substr_range(text).map(|span| span.start) else {
                 continue;
             };
             if id.contains('\\') {

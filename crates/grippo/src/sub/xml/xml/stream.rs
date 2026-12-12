@@ -576,7 +576,7 @@ impl XmlRecords {
             role: text(&fields.role),
             detail: fields.detail.as_ref().and_then(|p| {
                 tree.value_at(&self.cfg, &p.split('/').collect::<Vec<_>>())
-                    .map(|v| String::from_utf8_lossy(&v).into_owned())
+                    .map(String::from_utf8_lossy_owned)
             }),
         }
     }
