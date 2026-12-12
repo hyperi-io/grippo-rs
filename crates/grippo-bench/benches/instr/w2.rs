@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w2.rs
+// File:      crates/grippo-bench/benches/instr/w2.rs
 // Purpose:   W2, a transform: grok, two gsubs, three converts, a date read and written, two conditions
 // Language:  Rust
 //
@@ -35,7 +35,10 @@ use grippo::time::{
 use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
 
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select};
+
+/// Iterations each arm counts.
+const N: usize = 200_000;
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
@@ -45,6 +48,7 @@ fn lines(grok: &Grok) -> &'static [Vec<u8>] {
     corpus::for_each_record("access", |r| {
         let mut fields = Fields::new();
         if matches!(grok.parse(r.bytes, &mut fields), Ok(Parsed::Done)) {
+            select(r.bytes);
             out.push(r.bytes.to_vec());
         }
     });
@@ -135,7 +139,7 @@ impl Steps {
 }
 
 fn arm(name: &'static str) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name, N, move || {
         let grok = Grok::builder("w2").pattern(PATTERN).build().unwrap();
         let recs = lines(&grok);
         let steps = Steps::new();
