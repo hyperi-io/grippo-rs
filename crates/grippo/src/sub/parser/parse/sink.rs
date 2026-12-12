@@ -75,10 +75,14 @@ pub trait FieldSink<'a> {
         self.repeat();
     }
 
+    /// Internal fast path for [`Fields::write_to`] into an empty [`Fields`],
+    /// not part of the public API.
+    ///
     /// Copies every field of `from` in one step, under its full name and with
     /// its repeats, and returns `true`. A sink that can't do that exactly
     /// writes nothing and returns `false`, and [`Fields::write_to`] then writes
     /// field by field. A sink that rewrites what it receives keeps the default.
+    #[doc(hidden)]
     fn copy_record(&mut self, from: &Fields<'a>) -> bool {
         let _ = from;
         false
