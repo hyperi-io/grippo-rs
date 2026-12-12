@@ -522,6 +522,19 @@ fn cold_arms(arms: &mut Vec<Arm>) {
             Box::new(move || scrub(&rules, text).len() as u64)
         });
     }
+    // A line with no keyword: the gated hand scrubber, then grippo's.
+    let clean: &'static [u8] = Vec::leak(line(7, "upstream ok").into_bytes());
+    cold::push_with(arms, "cold-scrub-gated-clean", None, move || {
+        let rules = hand_rules();
+        Box::new(move || hand_gated_scrub(&rules, clean).len() as u64)
+    });
+    cold::push(arms, "cold-scrub-clean", None, move || {
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        scrubber
+            .scrub_text_with(clean, &mut scratch, &mut report)
+            .map_or(0, |v| v.len() as u64)
+    });
 }
 
 fn main() -> ExitCode {

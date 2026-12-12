@@ -420,6 +420,31 @@ fn cold_arms(arms: &mut Vec<Arm>) {
             id(min_of(a, b))
         })
     });
+    // The hand maps built from the catalogue's text, as the set is.
+    cold::push_with(arms, "cold-set-986-hand-text", Some(0), move || {
+        let rows: &'static [String] = Vec::leak(catalogue());
+        Box::new(move || {
+            let mut dataset: HashMap<&str, usize> = HashMap::new();
+            let mut source: HashMap<&str, usize> = HashMap::new();
+            for (i, row) in rows.iter().enumerate() {
+                let Some((path, want)) = row.split_once(" == ") else {
+                    continue;
+                };
+                let map = if path == "_source" {
+                    &mut source
+                } else {
+                    &mut dataset
+                };
+                map.entry(want.trim_matches('"')).or_insert(i);
+            }
+            let json = black_box(json);
+            let a = read(json, &["data_stream", "dataset"])
+                .and_then(|v| v.as_str().and_then(|s| dataset.get(s).copied()));
+            let b = read(json, &["_source"])
+                .and_then(|v| v.as_str().and_then(|s| source.get(s).copied()));
+            id(min_of(a, b))
+        })
+    });
 }
 
 fn main() -> ExitCode {

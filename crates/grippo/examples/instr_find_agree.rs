@@ -337,6 +337,79 @@ fn cold_arms(arms: &mut Vec<Arm>) {
                 })
             },
         );
+        // Every one of the N paths asked of sonic-rs, a `get` each.
+        cold::push_with(
+            arms,
+            &format!("{name}-sonic-each"),
+            Some(MOST as u64),
+            move || {
+                let (bytes, keys) = cold_record();
+                let absent: Vec<String> = (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect();
+                Box::new(move || {
+                    let hit: u64 = keys
+                        .iter()
+                        .map(|k| u64::from(sonic_rs::get_from_slice(bytes, &[*k]).is_ok()))
+                        .sum();
+                    let miss: u64 = absent
+                        .iter()
+                        .map(|k| u64::from(sonic_rs::get_from_slice(bytes, &[k.as_str()]).is_ok()))
+                        .sum();
+                    hit + miss
+                })
+            },
+        );
+        // Every one of the N paths in one sonic-rs `get_many` pass.
+        cold::push_with(
+            arms,
+            &format!("{name}-sonic-many"),
+            Some(MOST as u64),
+            move || {
+                let (bytes, keys) = cold_record();
+                let absent: Vec<String> = (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect();
+                Box::new(move || {
+                    let mut tree = sonic_rs::PointerTree::new();
+                    for key in &keys {
+                        tree.add_path([*key]);
+                    }
+                    for key in &absent {
+                        tree.add_path([key.as_str()]);
+                    }
+                    sonic_rs::get_many(bytes, &tree)
+                        .map_or(0, |got| got.iter().filter(|v| v.is_some()).count() as u64)
+                })
+            },
+        );
+    }
+    // The set holds only the 8 paths the job reads.
+    cold::push_with(arms, "cold-reads-8", Some(MOST as u64), move || {
+        let (bytes, keys) = cold_record();
+        Box::new(move || {
+            let mut builder = Reads::builder();
+            let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
+            let reads = builder.build();
+            let mut frame: Vec<Found<&str>> = vec![None; MOST];
+            let mut stage = reads.stage(Json::new(bytes), &mut frame);
+            stage.fill();
+            slots.iter().map(|s| u64::from(stage.at(*s).is_ok())).sum()
+        })
+    });
+    // The fill alone, on a set built in setup.
+    for n in [8, 250, 1000] {
+        cold::push_with(arms, &format!("warm-reads-fill-{n}"), None, move || {
+            let (bytes, keys) = cold_record();
+            let mut builder = Reads::builder();
+            let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
+            for i in 0..n - MOST {
+                builder.path(&[format!("zz_absent_{i}").as_str()]);
+            }
+            let reads = builder.build();
+            Box::new(move || {
+                let mut frame: Vec<Found<&str>> = vec![None; n];
+                let mut stage = reads.stage(Json::new(bytes), &mut frame);
+                stage.fill();
+                slots.iter().map(|s| u64::from(stage.at(*s).is_ok())).sum()
+            })
+        });
     }
 }
 
