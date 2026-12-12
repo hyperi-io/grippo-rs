@@ -122,13 +122,16 @@ fn clean_shipper_lines_allocate_nothing_once_warm() {
             if s.scrub_in_place_with(&mut line, &mut scratch, &mut report) {
                 continue;
             }
-            let escapes = bytes.iter().filter(|&&b| b == b'\\').count();
+            let escapes = memchr::memchr_iter(b'\\', bytes).count();
             let n = calls(|| assert!(!s.scrub_in_place_with(&mut line, &mut scratch, &mut report)));
             if escapes == 0 {
                 clean += 1;
                 assert_eq!(n, 0, "{file} line {at}");
             } else {
-                assert!(n <= 2 * escapes, "{file} line {at}: {n} for {escapes} escapes");
+                assert!(
+                    n <= 2 * escapes,
+                    "{file} line {at}: {n} for {escapes} escapes"
+                );
             }
         }
     }
