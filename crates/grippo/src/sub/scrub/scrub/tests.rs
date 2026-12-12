@@ -4193,6 +4193,63 @@ fn the_documented_net_use_rule_masks_values_at_break_characters() {
     }
 }
 
+/// The two opt-in `net` rules alone, on the secret layer: an uppercase command
+/// gets the rule's mask token and nothing else is found.
+#[test]
+fn the_net_rules_alone_mask_uppercase_commands_with_their_token() {
+    let mut config = RuleConfig::from_toml(&opt_in_snippet("windows-net-use-password")).unwrap();
+    let user = RuleConfig::from_toml(&opt_in_snippet("windows-net-user-password")).unwrap();
+    config.rules.extend(user.rules);
+    let secret_only = ScrubRules::builder()
+        .layers(Layers::SECRET)
+        .build(&config)
+        .unwrap();
+    let all = ScrubRules::new(&config).unwrap();
+    let pairs = r"NET USE \\srv\a P4SS /USER:bob password=hunter2 bob@example.com";
+    for (text, want, rule) in [
+        (
+            r"NET USE \\srv\a P4SS /USER:bob",
+            r"NET USE \\srv\a [WINDOWS_NET_USE_PASSWORD_REDACTED] /USER:bob",
+            "windows-net-use-password",
+        ),
+        (
+            r"NET USER bob P4SS /ADD",
+            r"NET USER bob [WINDOWS_NET_USER_PASSWORD_REDACTED] /ADD",
+            "windows-net-user-password",
+        ),
+        (
+            pairs,
+            r"NET USE \\srv\a [WINDOWS_NET_USE_PASSWORD_REDACTED] /USER:bob password=hunter2 bob@example.com",
+            "windows-net-use-password",
+        ),
+    ] {
+        let s = secret_only.policy().build().unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(out.as_deref(), Some(want.as_bytes()), "{text}");
+        let found: Vec<_> = report
+            .entries()
+            .map(|e| (e.rule, e.layer, e.kind, e.count))
+            .collect();
+        assert_eq!(
+            found,
+            [(rule, Layer::Secret, FindKind::Redacted, 1)],
+            "{text}"
+        );
+    }
+    // Every layer finds the pair and the email the secret layer leaves.
+    let s = all.policy().build().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let out = s
+        .scrub_text_with(pairs.as_bytes(), &mut scratch, &mut report)
+        .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        !out.contains("hunter2") && !out.contains("bob@example.com"),
+        "{out}"
+    );
+}
+
 /// A `net` word beside a value, or as the password, ends nothing unless
 /// blanks and `use` follow it: every byte 0.4.7 masked stays masked.
 #[test]
