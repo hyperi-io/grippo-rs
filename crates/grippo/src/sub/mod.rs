@@ -32,7 +32,12 @@ pub mod grok_patterns;
     feature = "record"
 ))]
 pub mod json;
-#[cfg(any(feature = "field", feature = "record", feature = "strmatch"))]
+#[cfg(any(
+    feature = "field",
+    feature = "json",
+    feature = "record",
+    feature = "strmatch"
+))]
 pub mod kernel;
 #[cfg(feature = "parse")]
 pub mod parser;

@@ -519,6 +519,47 @@ pub fn keys(name: &str) -> impl Iterator<Item = Cow<'_, str>> {
     })
 }
 
+/// `a == b`, by 8-byte words where a call to `memcmp` costs more than the
+/// compare on a key or a field value a few words long.
+#[doc(hidden)]
+#[inline]
+#[must_use]
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    // Under a word, two loads that overlap cover every length.
+    if n < 2 {
+        return n == 0 || a[0] == b[0];
+    }
+    if n < 4 {
+        let pair = |s: &[u8], at: usize| u16::from_ne_bytes([s[at], s[at + 1]]);
+        return pair(a, 0) == pair(b, 0) && pair(a, n - 2) == pair(b, n - 2);
+    }
+    if n < 8 {
+        let quad = |s: &[u8], at: usize| {
+            let mut w = [0; 4];
+            w.copy_from_slice(&s[at..at + 4]);
+            u32::from_ne_bytes(w)
+        };
+        return quad(a, 0) == quad(b, 0) && quad(a, n - 4) == quad(b, n - 4);
+    }
+    let word = |s: &[u8], at: usize| {
+        let mut w = [0; 8];
+        w.copy_from_slice(&s[at..at + 8]);
+        u64::from_ne_bytes(w)
+    };
+    let mut at = 0;
+    while at + 8 < n {
+        if word(a, at) != word(b, at) {
+            return false;
+        }
+        at += 8;
+    }
+    word(a, n - 8) == word(b, n - 8)
+}
+
 /// The record ends, or holds something that isn't JSON, where a read needs more.
 #[derive(Debug)]
 #[doc(hidden)]
@@ -578,6 +619,29 @@ pub fn unescape(mut raw: &[u8], mut out: impl FnMut(&[u8])) -> Result<(), Malfor
         };
         out(&[byte]);
     }
+}
+
+/// Whether every escape in the contents of a JSON string, from its first backslash on, is one JSON
+/// has, each `\u` pair of surrogates whole. A raw control character isn't looked for. `raw` starts
+/// with a backslash.
+#[doc(hidden)]
+#[must_use]
+pub fn escapes_ok(mut raw: &[u8]) -> bool {
+    while let [b'\\', escape, rest @ ..] = raw {
+        raw = match escape {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => rest,
+            b'u' => match code_point(rest) {
+                Ok((_, rest)) => rest,
+                Err(Malformed) => return false,
+            },
+            _ => return false,
+        };
+        match memchr(b'\\', raw) {
+            Some(next) => raw = &raw[next..],
+            None => return true,
+        }
+    }
+    raw.is_empty()
 }
 
 /// The character a `\u` escape spells, from its first hex digit, and what

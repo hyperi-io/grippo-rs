@@ -23,6 +23,7 @@ use wide::u8x16;
 
 use crate::sub::core::Value;
 use crate::sub::core::lease::{Lease, Scratch};
+use crate::sub::core::path::same_bytes;
 
 use super::{
     Kind, Miss, Node, PlainLiteral, Reads as PathSet, Record, Walk, Wanted, find_or_add, number,
@@ -1146,44 +1147,6 @@ fn has_unicode_escape(json: &[u8], escape: &mut Option<bool>) -> bool {
     !*escape.get_or_insert_with(|| {
         !memchr::memchr_iter(b'\\', json).any(|at| json.get(at + 1) == Some(&b'u'))
     })
-}
-
-/// `a == b`, by 8-byte words where a call to `memcmp` costs more than the
-/// compare on a key or a field value a few words long.
-fn same_bytes(a: &[u8], b: &[u8]) -> bool {
-    let n = a.len();
-    if n != b.len() {
-        return false;
-    }
-    // Under a word, two loads that overlap cover every length.
-    if n < 2 {
-        return n == 0 || a[0] == b[0];
-    }
-    if n < 4 {
-        let pair = |s: &[u8], at: usize| u16::from_ne_bytes([s[at], s[at + 1]]);
-        return pair(a, 0) == pair(b, 0) && pair(a, n - 2) == pair(b, n - 2);
-    }
-    if n < 8 {
-        let quad = |s: &[u8], at: usize| {
-            let mut w = [0; 4];
-            w.copy_from_slice(&s[at..at + 4]);
-            u32::from_ne_bytes(w)
-        };
-        return quad(a, 0) == quad(b, 0) && quad(a, n - 4) == quad(b, n - 4);
-    }
-    let word = |s: &[u8], at: usize| {
-        let mut w = [0; 8];
-        w.copy_from_slice(&s[at..at + 8]);
-        u64::from_ne_bytes(w)
-    };
-    let mut at = 0;
-    while at + 8 < n {
-        if word(a, at) != word(b, at) {
-            return false;
-        }
-        at += 8;
-    }
-    word(a, n - 8) == word(b, n - 8)
 }
 
 /// A root key with a finder for its quoted spelling built once.
@@ -2715,14 +2678,9 @@ mod planned_tests {
                     b[at] = a[at];
                     checked += 1;
                 }
-                assert_eq!(
-                    same_bytes(a, &bytes[..len.saturating_sub(1)]),
-                    len == 0,
-                    "{a:?}"
-                );
             }
         });
-        assert!(checked > 1_000, "{checked} compares");
+        assert!(checked > 1_000, "{checked} checks");
     }
 }
 
