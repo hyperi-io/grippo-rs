@@ -1374,8 +1374,13 @@ fn write_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Whether no byte of `bytes` needs a JSON escape: `"`, `\` or one below U+0020.
+/// Whether `bytes` fill at least one 32-byte block and no byte needs a JSON
+/// escape: `"`, `\` or one below U+0020. Under a block it answers false, as
+/// the scan in `escape_pieces` alone costs less there.
 fn escape_free(bytes: &[u8]) -> bool {
+    let Some(last) = bytes.last_chunk::<32>() else {
+        return false;
+    };
     let (quote, backslash, high, zero) = (
         u8x32::splat(b'"'),
         u8x32::splat(b'\\'),
@@ -1388,13 +1393,7 @@ fn escape_free(bytes: &[u8]) -> bool {
         (v.simd_eq(quote) | v.simd_eq(backslash) | (v & high).simd_eq(zero)).to_bitmask() != 0
     };
     let (blocks, tail) = bytes.as_chunks::<32>();
-    if blocks.iter().any(escapes) {
-        return false;
-    }
-    bytes.last_chunk::<32>().map_or_else(
-        || !tail.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20),
-        |last| tail.is_empty() || !escapes(last),
-    )
+    !blocks.iter().any(escapes) && (tail.is_empty() || !escapes(last))
 }
 
 #[cfg(test)]
