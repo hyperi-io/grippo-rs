@@ -10,7 +10,7 @@
 //! record type. Prefixes are a stack the driver pushes and pops, so a parser
 //! costs two calls rather than a string build per field.
 
-use super::{FieldValue, Hint};
+use super::{FieldValue, Fields, Hint};
 use crate::sub::parser::number::{Number, NumberText};
 
 /// A position in a sink's fields, to roll back to.
@@ -20,7 +20,8 @@ pub struct SinkMark(pub usize);
 /// Receives fields from parsers.
 ///
 /// A sink that sits between a parser and the caller forwards every method, or
-/// says in its docs which one it turns to text.
+/// says in its docs which one it turns to text. [`FieldSink::field_with`] may
+/// keep its default where the sink reads the bytes before it forwards them.
 ///
 /// A name may arrive more than once: the sink collects the values as a list.
 /// The full name of a field is every pushed prefix, concatenated, then the
@@ -56,12 +57,55 @@ pub trait FieldSink<'a> {
         self.field(name, FieldValue::owned(bytes.to_vec(), hint));
     }
 
+    /// Write a value `fill` builds by appending its bytes to the buffer it is
+    /// given, which may hold other fields' bytes: `fill` only appends. A sink
+    /// that keeps bytes in a buffer lends it, so the value is made in place,
+    /// and `len_hint` is the room to make for it. The default builds an owned
+    /// value, which a sink that has to read the bytes before it forwards them
+    /// keeps.
+    fn field_with(
+        &mut self,
+        name: &str,
+        hint: Hint,
+        len_hint: usize,
+        fill: &mut dyn FnMut(&mut Vec<u8>),
+    ) {
+        let mut bytes = Vec::with_capacity(len_hint);
+        fill(&mut bytes);
+        self.field(name, FieldValue::owned(bytes, hint));
+    }
+
     /// Put later fields under `prefix`, such as `syslog.`, until the matching
     /// [`Self::pop_prefix`].
     fn push_prefix(&mut self, prefix: &str);
 
     /// Undo the last [`Self::push_prefix`].
     fn pop_prefix(&mut self);
+
+    /// The name the prefixes now spell starts again: the fields from here on
+    /// under it are another element of that name, as a repeated XML element
+    /// is, up to its next `repeat`. The default keeps nothing.
+    fn repeat(&mut self) {}
+
+    /// [`Self::repeat`] from a caller whose next field is in the element:
+    /// under the name, or the name itself. A sink that can drop that field
+    /// keeps this default.
+    fn repeat_filled(&mut self) {
+        self.repeat();
+    }
+
+    /// Internal fast path for [`Fields::write_to`] into an empty [`Fields`],
+    /// not part of the public API.
+    ///
+    /// Copies every field of `from` in one step, under its full name and with
+    /// its repeats, and returns `true`. A sink that can't do that exactly
+    /// writes nothing and returns `false`, and [`Fields::write_to`] then writes
+    /// field by field. A sink that rewrites what it receives keeps the default.
+    #[doc(hidden)]
+    fn copy_record(&mut self, from: &Fields<'a>) -> bool {
+        let _ = from;
+        false
+    }
 
     /// The current position, for [`Self::rollback`].
     fn mark(&self) -> SinkMark;

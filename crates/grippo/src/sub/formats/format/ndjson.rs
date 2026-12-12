@@ -726,7 +726,21 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
         }
     }
 
+    /// Whether a field under `key` is written: not while quiet, and never
+    /// past the record's name budget.
+    fn admit<E: Error>(&mut self, key: &str) -> Result<bool, E> {
+        if self.quiet > 0 {
+            return Ok(false);
+        }
+        if !self.names.charge(self.prefix + key.len()) {
+            return Err(self.stop(Fail::Names));
+        }
+        Ok(true)
+    }
+
     /// Write one field, unless its name takes the record past its budget.
+    /// The check is spelled out here: through [`Self::admit`] this call costs
+    /// 17 more instructions a field.
     fn write<E: Error>(&mut self, key: &str, value: FieldValue<'de>) -> Result<(), E> {
         if self.quiet > 0 {
             return Ok(());
@@ -738,6 +752,15 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
         Ok(())
     }
 
+    /// [`Self::write`] of text that lives for this call alone, which the sink
+    /// copies.
+    fn write_copy<E: Error>(&mut self, key: &str, text: &str) -> Result<(), E> {
+        if self.admit(key)? {
+            self.out.field_copy(key, text.as_bytes(), Hint::Text);
+        }
+        Ok(())
+    }
+
     /// Write a container's `text` whole as one [`Hint::Json`] field, rewritten
     /// by `serde_json` when `compacted`.
     fn write_whole<E: Error>(
@@ -746,15 +769,23 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
         text: &'de [u8],
         compacted: bool,
     ) -> Result<(), E> {
-        let value = if compacted {
-            let Some(compact) = compact(text) else {
-                return Err(self.stop(Fail::Desync));
-            };
-            FieldValue::owned(compact, Hint::Json)
-        } else {
-            FieldValue::borrowed(text, Hint::Json)
+        if !compacted {
+            return self.write(key, FieldValue::borrowed(text, Hint::Json));
+        }
+        let Some(value) = reread(text) else {
+            return Err(self.stop(Fail::Desync));
         };
-        self.write(key, value)
+        if self.admit(key)? {
+            let mut written = Ok(());
+            self.out
+                .field_with(key, Hint::Json, text.len(), &mut |buf| {
+                    written = serde_json::to_writer(buf, &value);
+                });
+            if written.is_err() {
+                return Err(self.stop(Fail::Desync));
+            }
+        }
+        Ok(())
     }
 
     /// The next byte after any whitespace, with the cursor left on it.
@@ -957,6 +988,12 @@ impl<'de, const DIALECT: bool> Val<'_, '_, 'de, DIALECT> {
         }
     }
 
+    /// Whether the scalar under the value's key is the body the read hands on,
+    /// which the root's `event` or `message` can be.
+    fn is_body(&self, number: bool) -> bool {
+        DIALECT && self.lead == Lead::Colon && self.depth == 1 && self.cx.hands_on(self.key, number)
+    }
+
     /// Write a scalar under the value's key, or as the body the read hands
     /// on when it is the root's `event` or `message` that says so. `body`
     /// says where the scalar is, and is called only then.
@@ -966,11 +1003,7 @@ impl<'de, const DIALECT: bool> Val<'_, '_, 'de, DIALECT> {
         number: bool,
         body: impl FnOnce(&Cx<'_, 'de, DIALECT>) -> Body,
     ) -> Result<(), E> {
-        if DIALECT
-            && self.lead == Lead::Colon
-            && self.depth == 1
-            && self.cx.hands_on(self.key, number)
-        {
+        if self.is_body(number) {
             let body = body(self.cx);
             return self.cx.write_body(value, body);
         }
@@ -1001,6 +1034,9 @@ impl<'s, 'de, const DIALECT: bool> Visitor<'de> for Val<'_, 's, 'de, DIALECT> {
             return Err(self.cx.stop(Fail::Desync));
         }
         self.host(s);
+        if !self.is_body(false) {
+            return self.cx.write_copy(self.key, s);
+        }
         let value = FieldValue::owned(s.as_bytes().to_vec(), Hint::Text);
         self.put(value, false, |_| Body::Owned(s.as_bytes().to_vec()))
     }
@@ -1124,14 +1160,14 @@ impl<'s, 'de, const DIALECT: bool> Visitor<'de> for Val<'_, 's, 'de, DIALECT> {
     }
 }
 
-/// `text` parsed and written again by `serde_json`, read with the JSON
-/// library the parser reads records with.
-fn compact(text: &[u8]) -> Option<Vec<u8>> {
+/// `text` read by the JSON library the parser reads records with, to be written
+/// again by `serde_json`.
+fn reread(text: &[u8]) -> Option<serde_json::Value> {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     let value: serde_json::Value = sonic_rs::from_slice(text).ok()?;
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let value: serde_json::Value = serde_json::from_slice(text).ok()?;
-    serde_json::to_vec(&value).ok()
+    Some(value)
 }
 
 /// An object key, borrowed when it holds no escape.

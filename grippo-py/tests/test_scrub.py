@@ -1432,6 +1432,17 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
             {"max_depth": 1000, "max_strings": None},
             {"a": nested(1000, 1)},
         ),
+        # Depth stays capped with no string or node budget, past Python's own limit.
+        (
+            {"a": nested(100_000, 1)},
+            {"max_strings": None},
+            {"a": nested(32, "<depth limit>")},
+        ),
+        (
+            {"a": nested(100_000, 1)},
+            {"max_depth": 1000, "max_strings": None, "max_nodes": None},
+            {"a": nested(1000, "<depth limit>")},
+        ),
         ({"a": nested(70, 1)}, {"max_depth": 100}, {"a": ELIDED_ONE}),
         ({"a": [1, 2, 3]}, {"max_nodes": 2}, {"a": ["<elided: 3 more items>"]}),
         ({"a": {"k": 1, "m": 2}}, {"max_nodes": 1}, {"a": {"<elided>": "2 more entries"}}),
