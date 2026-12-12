@@ -1686,9 +1686,7 @@ pub(super) fn text(raw: &str) -> Result<Cow<'_, str>, Miss> {
 /// A JSON string's text decoded, borrowed when it holds no escape. A raw
 /// control byte is `Malformed` with or without an escape: `decode` refuses it.
 fn string(raw: &str) -> Result<Cow<'_, str>, Miss> {
-    let inner = raw
-        .get(1..raw.len().saturating_sub(1))
-        .ok_or(Miss::Malformed)?;
+    let inner = between_quotes(raw).ok_or(Miss::Malformed)?;
     if has_escape_or_control(inner.as_bytes()) {
         decode(inner).map(Cow::Owned)
     } else {
@@ -4331,6 +4329,15 @@ mod decode_tests {
             }
             let raw = format!("\"{inner}\"");
             prop_assert_eq!(ours(&raw), serde_json::from_str::<String>(&raw).ok());
+        }
+    }
+
+    /// A string with no closing quote is malformed, with or without an escape.
+    #[test]
+    fn an_unclosed_string_is_malformed() {
+        for raw in ["\"", "\"abc", "\"a\u{1}", "\"\\na", "\"\\n\u{1}", "\"\\\""] {
+            assert_eq!(ours(raw), None, "{raw:?}");
+            assert!(serde_json::from_str::<String>(raw).is_err(), "{raw:?}");
         }
     }
 
