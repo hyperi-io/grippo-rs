@@ -310,17 +310,18 @@ fn noise_start(records_rows: bool) -> Option<Ticks> {
     start
 }
 
-/// The row's noise fields from the setup and teardown samples, null where a sample is missing.
+/// The row's `cpus` field from the setup and teardown samples, one entry for the pinned CPU, and
+/// no field where a sample is missing, which only a run that records no rows has.
 fn noise_fields(start: Option<Ticks>, end: Option<Ticks>) -> Value {
-    let pair = start.zip(end);
-    json!({
-        "interval_ticks": pair.map(|(s, e)| e.total.saturating_sub(s.total)),
-        "sibling_busy_ticks": pair
-            .filter(|(s, _)| s.sibling.is_some())
-            .map(|(s, e)| e.sibling_busy.saturating_sub(s.sibling_busy)),
-        "cpu": start.map(|s| s.cpu),
-        "sibling_cpu": start.and_then(|s| s.sibling),
-    })
+    let Some((s, e)) = start.zip(end) else {
+        return json!({});
+    };
+    json!({"cpus": [{
+        "cpu": s.cpu,
+        "sibling_cpu": s.sibling,
+        "interval_ticks": e.total.saturating_sub(s.total),
+        "sibling_busy_ticks": s.sibling.map(|_| e.sibling_busy.saturating_sub(s.sibling_busy)),
+    }]})
 }
 
 /// What the counted call returns: Gungraun drops it after counting stops, in [`teardown`].
@@ -936,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_fields_are_the_tick_deltas_and_null_without_a_sample() {
+    fn the_noise_fields_are_the_tick_deltas_and_absent_without_a_sample() {
         let stat = "cpu  9 9 9 9 9 9 9 9 0 0\ncpu3 100 5 50 1000 20 3 2 1 7 0\ncpu11 10 0 5 400 4 1 0 0 0 0\n";
         assert_eq!(stat_ticks(stat, 3), Some((1181, 161)));
         assert_eq!(stat_ticks(stat, 11), Some((420, 16)));
@@ -951,23 +952,17 @@ mod tests {
         let fields = noise_fields(Some(at(1000, 50, Some(11))), Some(at(1400, 80, Some(11))));
         assert_eq!(
             fields,
-            json!({"interval_ticks": 400, "sibling_busy_ticks": 30, "cpu": 3, "sibling_cpu": 11})
+            json!({"cpus": [{"cpu": 3, "sibling_cpu": 11, "interval_ticks": 400, "sibling_busy_ticks": 30}]})
         );
         let alone = noise_fields(Some(at(1000, 0, None)), Some(at(1200, 0, None)));
         assert_eq!(
-            (&alone["interval_ticks"], &alone["sibling_busy_ticks"]),
-            (&json!(200), &Value::Null)
+            alone,
+            json!({"cpus": [{"cpu": 3, "sibling_cpu": null, "interval_ticks": 200, "sibling_busy_ticks": null}]})
         );
-        let none = noise_fields(None, None);
-        assert!(
-            ["interval_ticks", "sibling_busy_ticks", "cpu", "sibling_cpu"]
-                .iter()
-                .all(|f| none[*f].is_null())
-        );
-        assert_eq!(
-            observed("tens", &[]).expect("a clean arm")["cpu"],
-            Value::Null
-        );
+        assert_eq!(noise_fields(None, None), json!({}));
+        assert_eq!(noise_fields(Some(at(1000, 0, None)), None), json!({}));
+        let row = observed("tens", &[]).expect("a clean arm");
+        assert!(row.get("cpus").is_none(), "{row}");
         let mut case = built("tens", &[]);
         case.noise = Some(at(1000, 0, None));
         let done = run(case);
