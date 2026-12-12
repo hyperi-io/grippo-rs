@@ -13,7 +13,7 @@
 //! takes the first rule that holds, and each caller keeps the match kind and
 //! automaton it asked for.
 
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
@@ -196,7 +196,9 @@ pub(crate) const DENSITY: Density = Density {
 pub(crate) const WALK_AFTER: u32 = 1024;
 
 /// aho-corasick's DFA over a set's literals in the caller's order, walked a
-/// byte at a time where matches come too dense for Teddy to skip text.
+/// byte at a time where a search's set-up costs more than the text it
+/// covers: where matches come too dense for Teddy to skip text, and over
+/// text too short for a search to pay off.
 #[derive(Clone)]
 pub(crate) struct Walker {
     dfa: DFA,
@@ -235,6 +237,51 @@ impl Walker {
             .ok()?;
         let start = dfa.start_state(Anchored::No).ok()?;
         Some(Self { dfa, start, owner })
+    }
+
+    /// Every match of `words` in any ASCII case, overlapping ones included,
+    /// for [`Self::each_overlapping`]. `None` when the DFA refuses them.
+    pub(crate) fn words<P: AsRef<[u8]>>(words: impl IntoIterator<Item = P>) -> Option<Self> {
+        let words: Vec<P> = words.into_iter().collect();
+        let owner = (0..words.len()).map(PatternID::must).collect();
+        Self::new(&words, owner, MatchKind::Standard, true)
+    }
+
+    /// Calls `on` with each word in `text`, overlapping ones included, as
+    /// its index and span, by end, until `on` returns `false`. The walker
+    /// has to come from [`Self::words`].
+    pub(crate) fn each_overlapping(
+        &self,
+        text: &[u8],
+        mut on: impl FnMut(usize, Range<usize>) -> bool,
+    ) {
+        let mut sid = self.start;
+        let mut end = 0;
+        loop {
+            if self.dfa.is_special(sid) && self.dfa.is_match(sid) {
+                for i in 0..self.dfa.match_len(sid) {
+                    let word = self.dfa.match_pattern(sid, i);
+                    if !on(word.as_usize(), end - self.dfa.pattern_len(word)..end) {
+                        return;
+                    }
+                }
+            }
+            let Some(&b) = text.get(end) else {
+                return;
+            };
+            sid = self.dfa.next_state(Anchored::No, sid, b);
+            end += 1;
+        }
+    }
+
+    /// Whether `text` holds a word of a walker from [`Self::words`].
+    pub(crate) fn any_in(&self, text: &[u8]) -> bool {
+        let mut found = false;
+        self.each_overlapping(text, |_, _| {
+            found = true;
+            false
+        });
+        found
     }
 
     /// The first match lying wholly inside `hay[from..to]`.
