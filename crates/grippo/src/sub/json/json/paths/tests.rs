@@ -633,6 +633,46 @@ fn a_read_of_some_slots_is_a_read_of_a_set_of_those_paths() {
     }
 }
 
+/// A read of some slots through an array gives each of them what a set of those paths alone gives.
+/// A child nobody wants sits between wanted ones, two children share an index, and the record is
+/// cut, empty or faulty in an element nobody reads.
+#[test]
+fn a_masked_array_walk_skips_a_dead_child_between_live_ones() {
+    let texts = ["l[0]", "l[1].k", "l[2]", "l.2.q", "l[4].z", "m[0]"];
+    let all = Paths::new(texts.map(|t| Path::parse(t).unwrap()));
+    let records = [
+        r#"{"l":[10,{"k":1},"x",[7],{"z":3}],"m":[0]}"#,
+        r#"{"l":[10,{"k":1},{"q":2},[7],{"z":3}],"m":[]}"#,
+        r#"{"l":[],"m":[1]}"#,
+        r#"{"l":[10,{"k":1},"x""#,
+        r#"{"l":[10,tru,"x"],"m":[0]}"#,
+        r#"{"l":[10,1,2,3,4,5],"m":[ 1 ]}"#,
+        r#"{"l":{"2":{"q":2}},"m":[0]}"#,
+        r#"{"l":[1,2,3,4,5,6,7],"m":[0"#,
+    ];
+    let mut scratch = Slots::new();
+    let mut other = Slots::new();
+    for json in records {
+        for mask in 1_u32..1 << texts.len() {
+            let chosen: Vec<usize> = (0..texts.len()).filter(|i| mask >> i & 1 == 1).collect();
+            let mut wanted = Wanted::default();
+            for &i in &chosen {
+                wanted.insert(i);
+            }
+            let some = all.read_some_with(json.as_bytes(), &mut scratch, &wanted);
+            let alone = Paths::new(chosen.iter().map(|&i| Path::parse(texts[i]).unwrap()));
+            let want = alone.read_with(json.as_bytes(), &mut other);
+            for (at, &i) in chosen.iter().enumerate() {
+                assert_eq!(
+                    some.get(i).map(bare),
+                    want.get(at).map(bare),
+                    "slots {chosen:?} of {texts:?} in {json}"
+                );
+            }
+        }
+    }
+}
+
 /// A read of some slots enters only the keys that lead to them.
 #[test]
 fn a_read_of_some_slots_walks_only_the_branches_that_lead_to_them() {

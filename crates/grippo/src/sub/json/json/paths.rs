@@ -1215,18 +1215,9 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             items_count,
             ..
         } = paths.nodes[node];
-        let all_items = &paths.items[items_first..items_first + items_count];
-        let live;
-        let items = if MASKED {
-            live = all_items
-                .iter()
-                .copied()
-                .filter(|&(_, child)| self.live(child))
-                .collect::<Vec<_>>();
-            live.as_slice()
-        } else {
-            all_items
-        };
+        let items = &paths.items[items_first..items_first + items_count];
+        // The last child that is read: past its index, the array's elements are passed over.
+        let last = items.iter().rposition(|&(_, child)| self.live(child));
         self.space();
         if self.peek() == Some(b']') {
             self.at += 1;
@@ -1240,23 +1231,26 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             while items.get(next).is_some_and(|&(index, _)| index == i) {
                 next += 1;
             }
-            if from == next {
+            let start = self.at;
+            let mut read = false;
+            let mut ended = true;
+            for (k, &(_, child)) in items.iter().enumerate().take(next).skip(from) {
+                if !self.live(child) {
+                    continue;
+                }
+                read = true;
+                self.at = start;
+                // As in an object: the end is needed for its text, a later child, or this array's end.
+                let need = to_end || last.is_some_and(|last| k < last) || self.ends_at(child);
+                ended = self.value(child, need)?;
+            }
+            if !read {
                 self.skip()?;
-            } else {
-                let start = self.at;
-                let mut ended = true;
-                for (k, &(_, child)) in items.iter().enumerate().take(next).skip(from) {
-                    self.at = start;
-                    // As in an object: the end is needed for its text, a later child, or this array's end.
-                    let need = to_end || k + 1 < items.len() || self.ends_at(child);
-                    ended = self.value(child, need)?;
+            } else if last.is_none_or(|last| next > last) || !ended {
+                if to_end {
+                    self.at = close(self.json, self.at)?;
                 }
-                if next == items.len() || !ended {
-                    if to_end {
-                        self.at = close(self.json, self.at)?;
-                    }
-                    return Ok(to_end);
-                }
+                return Ok(to_end);
             }
             self.space();
             match self.byte()? {
