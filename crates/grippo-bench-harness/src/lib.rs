@@ -13,7 +13,7 @@
 //! after counting stops: it checks the completion count, the result digest and
 //! the thread set, then appends one `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets
 //! one. Stdout carries no row. The row has the `/proc/stat` ticks of the pinned CPU and its SMT
-//! sibling between setup and teardown, the counted run's noise.
+//! sibling between setup and teardown, the counted run's noise, and the host it ran on.
 
 #![allow(
     clippy::panic,
@@ -322,6 +322,67 @@ fn noise_fields(start: Option<Ticks>, end: Option<Ticks>) -> Value {
         "interval_ticks": e.total.saturating_sub(s.total),
         "sibling_busy_ticks": s.sibling.map(|_| e.sibling_busy.saturating_sub(s.sibling_busy)),
     }]})
+}
+
+/// The value of `key` in one `/proc/cpuinfo` entry.
+fn cpuinfo_field<'a>(entry: &'a str, key: &str) -> Option<&'a str> {
+    entry.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        (k.trim() == key).then(|| v.trim())
+    })
+}
+
+/// The model of `cpu` in a `/proc/cpuinfo` text, read from that CPU's own entry because hybrid and
+/// big.LITTLE cores differ: x86's `model name`, else arm64's four ID fields in a fixed order, and
+/// "" when the entry or a field is missing.
+fn cpu_model(cpuinfo: &str, cpu: usize) -> String {
+    let wanted = cpu.to_string();
+    let Some(entry) = cpuinfo
+        .split("\n\n")
+        .find(|entry| cpuinfo_field(entry, "processor") == Some(wanted.as_str()))
+    else {
+        return String::new();
+    };
+    if let Some(name) = cpuinfo_field(entry, "model name") {
+        return name.to_owned();
+    }
+    let ids = ["implementer", "variant", "part", "revision"]
+        .map(|id| cpuinfo_field(entry, &format!("CPU {id}")).map(|v| format!("{id} {v}")));
+    ids.into_iter()
+        .collect::<Option<Vec<String>>>()
+        .map_or_else(String::new, |ids| ids.join(" "))
+}
+
+/// The row's `host` field from the host name, `/proc/cpuinfo`, the pinned CPU and the kernel
+/// release. A part that can't be read is "", which makes the row inconclusive.
+fn host_fields(
+    hostname: Option<&str>,
+    cpuinfo: Option<&str>,
+    cpu: Option<usize>,
+    kernel: Option<&str>,
+) -> Value {
+    let model = cpuinfo
+        .zip(cpu)
+        .map_or_else(String::new, |(text, cpu)| cpu_model(text, cpu));
+    json!({"host": {
+        "hostname": hostname.map_or("", str::trim),
+        "cpu_model": model,
+        "kernel": kernel.map_or("", str::trim),
+    }})
+}
+
+/// This host's `host` field for a run pinned to `cpu`.
+fn host(cpu: Option<usize>) -> Value {
+    let read = |path| std::fs::read_to_string(path).ok();
+    let hostname = read("/proc/sys/kernel/hostname");
+    let cpuinfo = read("/proc/cpuinfo");
+    let kernel = read("/proc/sys/kernel/osrelease");
+    host_fields(
+        hostname.as_deref(),
+        cpuinfo.as_deref(),
+        cpu,
+        kernel.as_deref(),
+    )
 }
 
 /// What the counted call returns: Gungraun drops it after counting stops, in [`teardown`].
@@ -745,10 +806,13 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Resul
         "digest_checked": m.expect.is_some(), "allocator": case.allocator, "threads": threads,
         "view_id": "none",
     });
-    if let (Some(extra), Value::Object(noise)) =
-        (extra.as_object_mut(), noise_fields(case.noise, end))
-    {
+    if let (Some(extra), Value::Object(noise), Value::Object(host)) = (
+        extra.as_object_mut(),
+        noise_fields(case.noise, end),
+        host(case.noise.map(|t| t.cpu)),
+    ) {
         extra.extend(noise);
+        extra.extend(host);
     }
     Ok(line(m, &case.workload, &case.class, "observed", extra))
 }
@@ -934,6 +998,59 @@ mod tests {
         }
         let unreadable = std::env::temp_dir().join("grippo-no-such-cpu-list");
         assert_eq!(read_cpu_list(&unreadable), None);
+    }
+
+    #[test]
+    fn the_host_field_names_the_pinned_cpu_and_is_empty_where_a_part_is_unreadable() {
+        let hybrid =
+            "processor\t: 0\nmodel name\t: Core P\n\nprocessor\t: 8\nmodel name\t: Core E\n";
+        let arm = "processor\t: 0\nCPU implementer\t: 0x41\nCPU variant\t: 0x3\nCPU part\t: 0xd05\nCPU revision\t: 0\n\n\
+                   processor\t: 4\nCPU implementer\t: 0x41\nCPU variant\t: 0x1\nCPU part\t: 0xd0c\nCPU revision\t: 1\n";
+        let model = |cpuinfo, cpu| {
+            host_fields(Some("bench\n"), cpuinfo, cpu, Some("7.0.0-48-generic\n"))["host"]
+                ["cpu_model"]
+                .clone()
+        };
+        let cases = [
+            (Some(hybrid), Some(0), "Core P"),
+            (Some(hybrid), Some(8), "Core E"),
+            (
+                Some(arm),
+                Some(4),
+                "implementer 0x41 variant 0x1 part 0xd0c revision 1",
+            ),
+            (
+                Some(arm),
+                Some(0),
+                "implementer 0x41 variant 0x3 part 0xd05 revision 0",
+            ),
+            (Some(hybrid), Some(3), ""),
+            (
+                Some("processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd0c\n"),
+                Some(0),
+                "",
+            ),
+            (None, Some(0), ""),
+            (Some(hybrid), None, ""),
+        ];
+        for (cpuinfo, cpu, want) in cases {
+            assert_eq!(model(cpuinfo, cpu), json!(want), "{cpuinfo:?} cpu {cpu:?}");
+        }
+        assert_eq!(
+            host_fields(
+                Some("bench\n"),
+                Some(hybrid),
+                Some(0),
+                Some("7.0.0-48-generic\n")
+            ),
+            json!({"host": {"hostname": "bench", "cpu_model": "Core P", "kernel": "7.0.0-48-generic"}})
+        );
+        assert_eq!(
+            host_fields(None, None, None, None),
+            json!({"host": {"hostname": "", "cpu_model": "", "kernel": ""}})
+        );
+        let row = observed("tens", &[]).expect("a clean arm");
+        assert_eq!(row["host"], host(None)["host"], "{row}");
     }
 
     #[test]
