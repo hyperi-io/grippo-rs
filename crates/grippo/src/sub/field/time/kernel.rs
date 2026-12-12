@@ -914,29 +914,56 @@ pub(super) fn count_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
     at_scale(neg, whole, digits, frac)
 }
 
-/// [`count_int`] for seconds: the signed count goes straight to jiff's constructor. None for any
-/// other unit, which [`count_int`] reads, so a count in a finer unit pays one test for this.
+/// [`count_int`] for a count in seconds, milliseconds or microseconds: the signed count goes
+/// straight to jiff's constructor for the unit. None for any other unit, which [`count_int`]
+/// reads, and for a count past jiff's range.
+///
+/// The hints put the seconds test first and keep the range test of each unit behind its own unit
+/// test, so a count in another unit pays for none of them.
 #[inline(always)]
 pub(super) fn whole_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
-    in_seconds(unit, || seconds(n))
+    if !on() {
+        return None;
+    }
+    match unit {
+        EpochUnit::Seconds => seconds(n),
+        EpochUnit::Millis => {
+            std::hint::cold_path();
+            millis(n)
+        }
+        EpochUnit::Micros => {
+            std::hint::cold_path();
+            micros(n)
+        }
+        _ => {
+            std::hint::cold_path();
+            None
+        }
+    }
 }
 
-/// [`whole_int`] for an unsigned integer.
+/// [`whole_int`] for an unsigned integer. The conversion to a signed count follows the unit test,
+/// so a count in another unit doesn't pay for it.
 #[inline(always)]
 pub(super) fn whole_uint(unit: EpochUnit, n: u64) -> Option<Timestamp> {
-    in_seconds(unit, || seconds(i64::try_from(n).ok()?))
-}
-
-/// `count` where `unit` is seconds and none otherwise. The hint keeps the unit test a branch,
-/// where otherwise the range test in `count` runs for every unit and costs a Millis, Micros or
-/// Nanos count 9 instructions.
-#[inline(always)]
-fn in_seconds(unit: EpochUnit, count: impl FnOnce() -> Option<Timestamp>) -> Option<Timestamp> {
-    if on() && matches!(unit, EpochUnit::Seconds) {
-        std::hint::cold_path();
-        return count();
+    if !on() {
+        return None;
     }
-    None
+    match unit {
+        EpochUnit::Seconds => seconds(i64::try_from(n).ok()?),
+        EpochUnit::Millis => {
+            std::hint::cold_path();
+            millis(i64::try_from(n).ok()?)
+        }
+        EpochUnit::Micros => {
+            std::hint::cold_path();
+            micros(i64::try_from(n).ok()?)
+        }
+        _ => {
+            std::hint::cold_path();
+            None
+        }
+    }
 }
 
 /// [`count_float`] for seconds: a short decimal is a count of microseconds, milliseconds or seconds

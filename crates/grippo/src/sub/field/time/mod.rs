@@ -526,9 +526,10 @@ pub fn parse_value(
     })
 }
 
-/// [`parse_value`], where `read` reads the text a value is read as. A number under a unit of one
-/// size is read here, by a test and jiff's constructor for the unit, and every other number is a
-/// call to the reader of its own type.
+/// [`parse_value`], where `read` reads the text a value is read as. A number under an epoch format
+/// is read here by a test and jiff's constructor where its unit is one of three (seconds,
+/// milliseconds or microseconds for a count, seconds for a float), and by the reader of its type
+/// for any other.
 #[allow(
     clippy::inline_always,
     reason = "a count is a test and a constructor, and a call that stays costs more than both"

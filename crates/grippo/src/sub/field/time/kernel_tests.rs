@@ -1560,15 +1560,8 @@ fn stamp_of_is_jiffs_timestamp_new() {
     }
 }
 
-/// The units `whole_int`, `whole_uint` and `whole_float` leave to the count kernel.
-const OTHER: [EpochUnit; 6] = [
-    EpochUnit::Millis,
-    EpochUnit::Micros,
-    EpochUnit::Nanos,
-    EpochUnit::Auto,
-    EpochUnit::FileTime,
-    EpochUnit::DotNetTicks,
-];
+/// The units `whole_int` and `whole_uint` read by a constructor of their own.
+const WHOLE: [EpochUnit; 3] = [EpochUnit::Seconds, EpochUnit::Millis, EpochUnit::Micros];
 
 /// The counts at the ends of jiff's range in each unit, either side, and the limits of the
 /// integer types.
@@ -1588,34 +1581,32 @@ fn bound_counts() -> Vec<i64> {
     counts
 }
 
-/// A count in seconds is read by jiff's constructor to the instant the count kernel gives, and a
+/// A count in seconds, milliseconds or microseconds is read by jiff's constructor for the unit to
+/// the instant the count kernel gives, at the ends of jiff's range in each unit and past them. A
 /// count in any other unit is left to the kernel.
 #[test]
 fn a_whole_count_is_the_count_kernels() {
     for n in bound_counts() {
-        assert_eq!(
-            whole_int(EpochUnit::Seconds, n),
-            count_int(EpochUnit::Seconds, n),
-            "{n}"
-        );
-        if let Ok(u) = u64::try_from(n) {
-            assert_eq!(
-                whole_uint(EpochUnit::Seconds, u),
-                count_uint(EpochUnit::Seconds, u),
-                "{u}"
-            );
+        for unit in WHOLE {
+            assert_eq!(whole_int(unit, n), count_int(unit, n), "{unit:?} {n}");
+            if let Ok(u) = u64::try_from(n) {
+                assert_eq!(whole_uint(unit, u), count_uint(unit, u), "{unit:?} {u}");
+            }
         }
-        for unit in OTHER {
+        for unit in [
+            EpochUnit::Nanos,
+            EpochUnit::Auto,
+            EpochUnit::FileTime,
+            EpochUnit::DotNetTicks,
+        ] {
             assert_eq!(whole_int(unit, n), None, "{unit:?} {n}");
         }
     }
     for u in [u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1] {
-        assert_eq!(
-            whole_uint(EpochUnit::Seconds, u),
-            count_uint(EpochUnit::Seconds, u),
-            "{u}"
-        );
-        for unit in OTHER {
+        for unit in WHOLE {
+            assert_eq!(whole_uint(unit, u), count_uint(unit, u), "{unit:?} {u}");
+        }
+        for unit in [EpochUnit::Nanos, EpochUnit::Auto, EpochUnit::FileTime] {
             assert_eq!(whole_uint(unit, u), None, "{unit:?} {u}");
         }
     }

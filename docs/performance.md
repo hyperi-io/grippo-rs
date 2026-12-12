@@ -56,7 +56,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Map a layout table onto the word-read kernels | Looks a compiled strptime or Java layout up in one table of kernels, so a pattern that spells the CLF, syslog, RFC 2822 or `yyyy-MM-dd HH:mm:ss z` layout reads through the word-read kernels. | `field/time/kernel.rs` and `java.rs` | clf strptime 1,329.5 to 379.4, invalid_clf strptime 1,856.6 to 429.3, syslog_noyear Java 1,518.3 to 360.5, invalid_syslog Java 2,318.5 to 426.5, java_z 1,986.0 to 551.9, rfc2822_named 1,042.2 to 354.1 instructions | A format string that spells a layout a kernel reads, sent to the general reader |
 | Make each kernel an `inline(never)` function | Keeps `Kernel::read` a jump to its kernel. Inlined, LLVM hoists the constants the kernels share into `read` and adds two `add` fixups to every call. | `field/time/kernel.rs` | ymd_hms_utc 324.4 to 327.4 (+0.9%) with the kernels inlined, 321.4 outlined, 3.0 under the start (instructions) | A dispatch over several kernels compiled into one function |
 | Return a read's result in one slot | A reader writes its `Result<Stamp, TimeError>` into the caller's return slot and leaves by a jump. `parse` holds no frame, a kernel miss or a refused field is a tail call to a cold function with the same result type, and `parse_value` calls a reader of its own for each kind of number it doesn't read inline. `objdump -d` of `parse` shows no `push` and no `call`, and every arm ends in a `jmp`. | `field/time/mod.rs`, `kernel.rs` and `iso.rs` | Instructions a call: splunk_n 425.3 to 378.6, ymd_hms_utc 287.4 to 265.4, clf 308.8 to 281.6, syslog_noyear 279.5 to 250.7, iso_z 375.8 to 346.1, invalid_ymd_hms 361.3 to 305.3, invalid_clf 383.0 to 331.7, epoch_float 225.5 to 171.0, epoch_int 143.0 to 131.0. 34 of the 36 grippo arms take fewer and none more (12 Dec 2026) | A kernel's answer copied through two or three value types on its way out, and a frame that saves the registers of the largest reader |
-| Say why a read refuses where its test fails | A reader returns `Result<Placed, Refusal>` from the test that failed, and the caller leaves by a tail call to the range error for that reason, so no second function works the cause out again. A text that is neither a date and time nor a date alone is a jump to a function of its own. A count in seconds is tested in the caller and built by jiff's constructor for its band, with the range tested first so the constructor's own test folds away, and a float of seconds carries its sign in the half that rounds it. | `field/time/kernel.rs`, `iso.rs` and `mod.rs` | Instructions a call: invalid_ymd_hms 305 to 232, invalid_syslog 294 to 226, invalid_clf 332 to 255, invalid_http_date 348 to 273, invalid_form_iso 133 to 111, epoch_int 131 to 80.0, epoch_float 171 to 111. No grippo arm takes more (12 Dec 2026) | A refusal that returns a bare no and works the cause out in a second function, and a two-part constructor on a path whose caller is large |
+| Say why a read refuses where its test fails | A reader returns `Result<Placed, Refusal>` from the test that failed, and the caller leaves by a tail call to the range error for that reason, so no second function works the cause out again. A text that is neither a date and time nor a date alone is a jump to a function of its own. A count in seconds, milliseconds or microseconds is built in the caller by jiff's constructor for the unit, with the range tested first so the constructor's own test folds away and the seconds test ahead of the other two, and a float of seconds carries its sign in the half that rounds it. | `field/time/kernel.rs`, `iso.rs` and `mod.rs` | Instructions a call: invalid_ymd_hms 305 to 232, invalid_syslog 294 to 226, invalid_clf 332 to 255, invalid_http_date 348 to 273, invalid_form_iso 133 to 111, epoch_int 131 to 78, epoch_int_ms 140 to 91, epoch_int_us 138 to 93, epoch_float 171 to 111. No grippo arm takes more, to the 2 instructions the zone rows move between two builds (12 Dec 2026) | A refusal that returns a bare no and works the cause out in a second function, and a two-part constructor on a path whose caller is large |
 | Place a name's scope a level at a time and stop where it settles | Places each key against the scope paths and exceptions from the level above, keeps the levels the last name shared, and stops reading the path at the first level no rule can change below. XML builds an element's key list only when a name is read. | `scrub/scrub/scope.rs`, `scrub/scrub/mod.rs` and `record/record/xml.rs` | Scoped XML scrub, Callgrind net of setup: 452,980 to 390,045 instructions an event (-13.9%), 1.3% over the walk before scoped paths. The XML walk alone -1.4%, the unscoped scrub 0.0% and all four W4 steps +0.1% | A whole path rebuilt and matched against every rule for each name |
 | Plan a record's edits with no list unless one is needed | Reads the names an edit pass leaves from the fields themselves unless a list or object is replaced whole, builds the fields-gone list only then, keeps a walk's event and survivor lists in the scratch and marks up to 64 fields seen on the stack. | `record/record/fields.rs`, `scrub/scrub/record.rs`, `walk.rs` and `mod.rs` | Callgrind net of setup, instructions a record: `fields-clean` 37,270 to 35,909 (-3.7%), `fields-secret` 53,957 to 51,712 (-4.2%), W3 `scrub` 78,772 to 77,501 (-1.6%), no other `instr_scrub` row over +0.3%. Allocations a record: `fields-clean` 8.0 to 3.0, `fields-secret` 25.0 to 16.0, `json200-clean` 1.0 to 0.0, W3 `scrub` 9.4 to 4.1 | A `Vec` or `vec![false; n]` built for each record, for a plan that is empty on a clean record |
 | One digit-word kernel for short numbers | Checks and reads up to 19 ASCII digits as one or two 8-digit words and a byte for each digit after them, so `int()`, the time fraction and `Content-Length` share one reader. The word steps are two nested `if let`s: a word loop added 5 instructions to a short `int()` and a `cold_path` hint added 9 to 19. | `kernel/kernel/digits.rs`, with `expr/expr/program.rs`, `field/time/kernel.rs` and `formats/format/http.rs` | Instructions a call against `str::parse` (floor 30): 1 digit 53 against 74, 4 digits 83 against 101, 8 digits 67 against 145, 18 digits 104 against 309. HTTP 12,843.0 to 12,636.0 (-1.6%). `int()` over 8 to 18 digits -21 to -27 (-2.3% to -3.0%), over 1 to 7 digits -1. Twelve `int()` filters: JSON 6,249.0 to 5,997.0 (-4.0%), field list 8,376.0 to 8,124.5 (-3.0%), XML 11,186.9 to 11,174.9 (-0.1%) | A `str::parse` on a short digit run, or a digit-word step copied into each reader |
@@ -1325,13 +1325,13 @@ The arms that need what the foundation work adds aren't here: the same calls thr
 
 ## Timestamps against the crates
 
-A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 22 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The instruction counts ran on a shared x86-64 build host, and the ns on the bench host, a quiet i7-1255U. The ns columns are from the build before the count kernels, the one-jump dispatch and the cold-path marks, so they read high on the rows whose count has fallen since. A `-` marks a row whose arms were written after the ns runs. The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
+A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 32 sets of stamps, and `crates/grippo/examples/instr_time.rs` counts the instructions. The instruction counts ran on a shared x86-64 build host, and the ns on the bench host, a quiet i7-1255U. The ns columns are from the build before the count kernels, the one-jump dispatch and the cold-path marks, so they read high on the rows whose count has fallen since. A `-` marks a row whose arms were written after the ns runs. The build is the default release build: fat LTO, one codegen unit, and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`, the tuned build of the sections above.
 
 Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0.10.4, time 0.3.55, speedate 0.18.0 and httpdate 1.0.3. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp, and an arm that reads one differently stops the run. The check is to the nanosecond except for three cases. `speedate` is held to the microsecond, because it truncates longer fractions. Every `epoch_float` arm is held to the microsecond and the hand reader to the millisecond.
 
 - The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
-- `epoch_int` and `epoch_float` give each arm the number a record already holds, and every arm holds the unit as data, as grippo holds it in its format. For seconds, `parse_value` tests the format and the unit and builds the instant with jiff's constructor. A float that is a decimal of up to 6 places (3 from 2^33, none from 2^43) is a count of microseconds, milliseconds or seconds by its band: one multiply, one round and one divide, and the divide is also the test that the double is that decimal. Any other float is printed into a 32-byte buffer and its digits read.
+- `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record already holds, and every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds that is a decimal of up to 6 places (3 from 2^33, none from 2^43) is a count of microseconds, milliseconds or seconds by its band: one multiply, one round and one divide, and the divide is also the test that the double is that decimal. Nanoseconds, `Auto` and any other float are printed into a 32-byte buffer or split by the count kernel, which `parse_value` calls. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`.
 - Every `epoch_float` arm rounds the float to the microsecond, as a developer writes it. grippo reads the exact decimal the float prints and tests that the double is that decimal, which no other arm does.
 - `speedate` has a fixed grammar, so it has an arm only where the text fits. Its default refuses a fraction past 6 digits, which 6 of the 24 `iso_offset` stamps and 8 of the 24 `iso_z` stamps have, so its arm truncates.
 - `chrono` runs its format items built once, beside `parse_from_str`, and `time` runs its format description built once. Sets with a record zone add `chrono-tz`.
@@ -1355,6 +1355,16 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 | any_after_3 | 24 | parse_any over four Java patterns, the fourth reads the text |
 | epoch_int | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Int |
 | epoch_float | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Float |
+| epoch_int_ms | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Millis) on a Value::Int |
+| epoch_int_us | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Micros) on a Value::Int |
+| epoch_int_ns | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Nanos) on a Value::Int |
+| epoch_int_auto | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Auto) on a Value::Int of milliseconds |
+| epoch_uint_s | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::UInt |
+| epoch_uint_ms | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Millis) on a Value::UInt |
+| epoch_float_ms | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Millis) on a Value::Float |
+| epoch_float_neg | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a negative Value::Float |
+| value_iso | 24 | parse_value, Iso(IsoProfile::GROK) on a Value::Str |
+| value_epoch | 24 | parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Str of digits |
 | invalid_iso | 24 | Iso(IsoProfile::GROK) |
 | invalid_form_iso | 24 | Iso(IsoProfile::GROK) on CLF stamps |
 | invalid_ymd_hms | 24 | Java pattern |
@@ -1428,7 +1438,7 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 |  | jiff-1.0.3-strtime | 3,420 | 375 | 374 |  |
 |  | chrono-0.4.45-parse_from_str | 4,198 | 356 | 356 |  |
 |  | time-0.3.55-description | 2,352 | 153 | 154 |  |
-| epoch_int | grippo-parse_value | 80.0 | - | - |  |
+| epoch_int | grippo-parse_value | 78.0 | - | - |  |
 |  | jiff-1.0.3-epoch | 73.0 | - | - | yes |
 |  | chrono-0.4.45-from_timestamp | 180 | - | - |  |
 |  | time-0.3.55-epoch | 193 | - | - |  |
@@ -1438,6 +1448,56 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 |  | chrono-0.4.45-from_timestamp | 204 | - | - |  |
 |  | time-0.3.55-epoch | 244 | - | - |  |
 |  | speedate-0.18.0 | 345 | - | - |  |
+| epoch_int_ms | grippo-parse_value | 91.0 | - | - |  |
+|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 192 | - | - |  |
+|  | time-0.3.55-epoch | 251 | - | - |  |
+|  | speedate-0.18.0 | 334 | - | - |  |
+| epoch_int_us | grippo-parse_value | 93.0 | - | - |  |
+|  | jiff-1.0.3-epoch | 83.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 188 | - | - |  |
+|  | time-0.3.55-epoch | 254 | - | - |  |
+|  | speedate-0.18.0 | 331 | - | - |  |
+| epoch_int_ns | grippo-parse_value | 133 | - | - |  |
+|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 189 | - | - |  |
+|  | time-0.3.55-epoch | 206 | - | - |  |
+|  | speedate-0.18.0 | 330 | - | - |  |
+| epoch_int_auto | grippo-parse_value | 139 | - | - |  |
+|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 192 | - | - |  |
+|  | time-0.3.55-epoch | 251 | - | - |  |
+|  | speedate-0.18.0 | 334 | - | - |  |
+| epoch_uint_s | grippo-parse_value | 76.0 | - | - |  |
+|  | jiff-1.0.3-epoch | 73.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 180 | - | - |  |
+|  | time-0.3.55-epoch | 193 | - | - |  |
+|  | speedate-0.18.0 | 318 | - | - |  |
+| epoch_uint_ms | grippo-parse_value | 89.0 | - | - |  |
+|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 192 | - | - |  |
+|  | time-0.3.55-epoch | 251 | - | - |  |
+|  | speedate-0.18.0 | 334 | - | - |  |
+| epoch_float_ms | grippo-parse_value | 178 | - | - |  |
+|  | jiff-1.0.3-epoch | 92.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 201 | - | - |  |
+|  | time-0.3.55-epoch | 241 | - | - |  |
+|  | speedate-0.18.0 | 342 | - | - |  |
+| epoch_float_neg | grippo-parse_value | 111 | - | - |  |
+|  | jiff-1.0.3-epoch | 95.0 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 206 | - | - |  |
+|  | time-0.3.55-epoch | 252 | - | - |  |
+|  | speedate-0.18.0 | 355 | - | - |  |
+| value_iso | grippo-parse_value | 397 | - | - | yes |
+|  | jiff-1.0.3-timestamp | 746 | - | - |  |
+|  | chrono-0.4.45-rfc3339 | 544 | - | - |  |
+|  | time-0.3.55-rfc3339 | 446 | - | - |  |
+|  | speedate-0.18.0 | 516 | - | - |  |
+| value_epoch | grippo-parse_value | 209 | - | - |  |
+|  | jiff-1.0.3-epoch | 181 | - | - | yes |
+|  | chrono-0.4.45-from_timestamp | 289 | - | - |  |
+|  | time-0.3.55-epoch | 303 | - | - |  |
+|  | speedate-0.18.0 | 480 | - | - |  |
 | invalid_iso | grippo-iso-grok | 186 | 15 | 15 |  |
 |  | jiff-1.0.3-timestamp | 505 | 59 | 60 |  |
 |  | chrono-0.4.45-rfc3339 | 180 | 8 | 8 | yes |
@@ -1474,8 +1534,8 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 Every count is from the build with the timestamp kernels, compiled strptime steps, word-at-a-time reads, count kernels, and a reader that returns its result in one slot (12 Dec 2026).
 
 - Instructions are exact: the spread over 3 repeats is 0.00% to 0.06%. The ns columns are two Criterion runs on the bench host, a quiet i7-1255U (12 Dec 2026, pinned to one P-core after a 45 s warm-up). Criterion prints whole nanoseconds. The runs agree within 2 ns on every row under 100 ns bar one (5 ns), and within 4.5% on the rest, so read a gap under 5% as a tie.
-- grippo's quickest reader takes the fewest instructions on 16 of the 21 sets that have an alternative. The widest leads are `clf` (272 against 1,490), `invalid_clf` (255 against 1,379), `syslog_noyear` (242 against 1,060) and `invalid_syslog` (226 against 987). The narrowest is `epoch_s` (170 against 181).
-- An alternative takes fewer on the other 5: `epoch_float` (111 against 95), `epoch_int` (80 against 73), `invalid_form_iso` (111 against 89), `invalid_ymd_hms` (232 against 231) and `invalid_iso` (186 against 180). jiff's `epoch_int` and `epoch_float` arms are a bare constructor, where `parse_value` tests the format and the unit at run time. A refused stamp also costs 16 to 28 instructions to drop its `TimeError` (`invalid_form_iso` and `invalid_iso`, Callgrind).
+- grippo's quickest reader takes the fewest instructions on 17 of the 31 sets that have an alternative. The widest leads are `clf` (272 against 1,490), `invalid_clf` (255 against 1,379), `syslog_noyear` (242 against 1,060) and `invalid_syslog` (226 against 987). The narrowest is `epoch_s` (170 against 181).
+- An alternative takes fewer on the other 14: `epoch_int` (78 against 73), `epoch_float` (111 against 95), `epoch_int_ms` (91 against 80), `epoch_int_us` (93 against 83), `epoch_int_ns` (133 against 80), `epoch_int_auto` (139 against 80), `epoch_uint_s` (76 against 73), `epoch_uint_ms` (89 against 80), `epoch_float_ms` (178 against 92), `epoch_float_neg` (111 against 95), `value_epoch` (209 against 181), `invalid_iso` (186 against 180), `invalid_form_iso` (111 against 89) and `invalid_ymd_hms` (232 against 231). jiff's typed arms are a bare constructor, where `parse_value` tests the format and the unit at run time, and `parse_value` reads a count in nanoseconds or `Auto` through the count kernel, which splits the count in two. `value_epoch` hands the digits to the general reader. A refused stamp also costs 16 to 28 instructions to drop its `TimeError` (`invalid_form_iso` and `invalid_iso`, Callgrind).
 - By ns grippo is quicker on 8 of the 18 sets with an ns run and an alternative, ties on `ymd_hms_utc` and `splunk_n`, and an alternative is quicker on the other 8. The widest grippo leads are `any_after_3` (84 against 153 ns), `invalid_clf` (32 against 98) and `clf` (23 against 87). The widest losses are `invalid_ymd_hms` (34 against 10), `epoch_ms` (22 against 13) and `invalid_http_date` (33 against 25). `iso_offset` (24 against 22) and `iso_z` (23 against 20) trail `time` by 2 and 3 ns.
 
 The consumer's hand-written reader runs on every set except `epoch_float`, where it reads 1 of the 24 stamps a millisecond out. Its figure includes printing the instant as text, which the consumer's code does. On a yearless stamp it also reads the clock on every call, where every other arm takes the year once at setup. It isn't in the table above, and grippo's quickest reader beats it on every set.
@@ -1496,7 +1556,7 @@ The consumer's hand-written reader runs on every set except `epoch_float`, where
 | zone_rotating | 14,292 | 1,182 | 1,168 | 19.1 |
 | zone_ignored | 5,974 | 477 | 477 | 8.9 |
 | any_after_3 | 26,833 | 2,139 | 2,113 | 18.5 |
-| epoch_int | 4,474 | 339 | 346 | 55.9 |
+| epoch_int | 4,474 | 339 | 346 | 57.4 |
 | invalid_iso | 8,641 | 709 | 712 | 46.4 |
 | invalid_ymd_hms | 9,241 | 687 | 694 | 39.9 |
 | invalid_syslog | 26,755 | 2,077 | 2,089 | 118.4 |
