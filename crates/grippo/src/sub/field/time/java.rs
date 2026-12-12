@@ -102,7 +102,6 @@ impl JavaPattern {
         &self.pattern
     }
 
-    #[cfg(test)]
     pub(super) const fn kernel(&self) -> Option<Kernel> {
         self.kernel
     }
@@ -192,13 +191,8 @@ impl JavaPattern {
     }
 
     /// The fullest reading that takes the whole of `input`.
-    pub(super) fn parse(&self, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
-        if let Some(answer) = self
-            .kernel
-            .and_then(|kernel| kernel.read(input, d).answer())
-        {
-            return answer;
-        }
+    #[inline(never)]
+    pub(super) fn general(&self, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
         let start = Path::default();
         self.split.as_ref().map_or_else(
             || self.walk(input, d, 0, start, self.base),
