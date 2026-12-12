@@ -167,3 +167,72 @@ proptest! {
         }
     }
 }
+
+/// The word compare agrees with `==` on spans of corpus records, as they are and with one byte
+/// changed at each place.
+#[test]
+fn the_word_compare_agrees_with_equality() {
+    let mut checked = 0;
+    grippo_testkit::corpus::for_each_record("json", |r| {
+        let bytes = &r.bytes[..r.bytes.len().min(48)];
+        for len in 0..=bytes.len() {
+            let a = &bytes[..len];
+            let mut b = a.to_vec();
+            assert!(same_bytes(a, &b), "{a:?}");
+            for at in 0..len {
+                b[at] ^= 0x20;
+                assert!(!same_bytes(a, &b), "{a:?} at {at}");
+                b[at] = a[at];
+                checked += 1;
+            }
+            assert_eq!(
+                same_bytes(a, &bytes[..len.saturating_sub(1)]),
+                len == 0,
+                "{a:?}"
+            );
+        }
+    });
+    assert!(checked > 1_000, "{checked} compares");
+}
+
+/// `escapes_ok` says what `unescape` says of a string with no raw control byte, from its first
+/// backslash on.
+#[test]
+fn escapes_ok_reads_each_escape_as_unescape_does() {
+    let cases: &[(&str, bool)] = &[
+        (r"", true),
+        (r"\n", true),
+        (r#"\"\\\/\b\f\n\r\t"#, true),
+        (r"\u00e9 and more \u0041", true),
+        (r"\ud83d\ude00", true),
+        (r"\ud83d\ude00 tail \n", true),
+        (r"\n caf\u00e9, then plain text", true),
+        (r"\", false),
+        (r"\x", false),
+        (r"\u", false),
+        (r"\u12", false),
+        (r"\u12g4", false),
+        (r"\ud83d", false),
+        (r"\ud83dx", false),
+        (r"\ud83dA", false),
+        (r"\ude00", false),
+        (r"\n\q", false),
+        (r"\n text \u12", false),
+    ];
+    for &(raw, want) in cases {
+        assert_eq!(escapes_ok(raw.as_bytes()), want, "{raw}");
+        assert_eq!(unescape(raw.as_bytes(), |_| {}).is_ok(), want, "{raw}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn escapes_ok_agrees_with_unescape(body in "[\\\\a-fuUnrtbf0-9d\"/ ]{0,18}") {
+        let raw = format!("\\{body}");
+        prop_assert_eq!(
+            escapes_ok(raw.as_bytes()),
+            unescape(raw.as_bytes(), |_| {}).is_ok(),
+            "{}", raw
+        );
+    }
+}

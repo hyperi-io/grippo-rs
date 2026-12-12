@@ -332,6 +332,9 @@ pub mod expr {
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
+    /// The slots of a [`Paths`] a read is wanted for, which `Paths::read_some_with` takes.
+    #[doc(hidden)]
+    pub use crate::sub::json::json::Wanted;
     #[cfg(feature = "compare-number")]
     pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
