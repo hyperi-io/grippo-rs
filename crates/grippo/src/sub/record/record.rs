@@ -99,17 +99,19 @@ fn find_or_add<T>(
     }
 }
 
-/// A string literal holding no `"` or `\`, so a JSON string spelling it byte
-/// for byte between its quotes is its text with no decode.
+/// A string literal holding no `"`, `\` or byte below 0x20, so a JSON string
+/// spelling it byte for byte between its quotes is its text with no decode.
+/// JSON bars a raw byte below 0x20 from a string, so none spells a literal.
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainLiteral(Box<str>);
 
 impl PlainLiteral {
-    /// `text` as a plain literal, `None` when it holds a `"` or `\`.
+    /// `text` as a plain literal, `None` when it holds a `"`, `\` or byte
+    /// below 0x20.
     #[must_use]
     pub fn new(text: &str) -> Option<Self> {
-        (!text.contains(['"', '\\'])).then(|| Self(text.into()))
+        (!text.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20)).then(|| Self(text.into()))
     }
 
     /// The literal's text.
