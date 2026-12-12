@@ -404,22 +404,22 @@ const fn teddy_runs() -> bool {
     ))
 }
 
-/// Whether packed Teddy can run 16 buckets here: fat Teddy needs AVX2.
-#[cfg(target_arch = "x86_64")]
-fn fat_teddy() -> bool {
-    std::arch::is_x86_feature_detected!("avx2")
-}
-
-/// Whether packed Teddy can run 16 buckets here: fat Teddy needs AVX2.
-#[cfg(not(target_arch = "x86_64"))]
-const fn fat_teddy() -> bool {
-    false
-}
-
 /// The buckets packed Teddy uses for `n` patterns: 16 with AVX2 past 32
 /// patterns, else 8 (aho-corasick 1.1.5 `packed/teddy/builder.rs`).
+#[cfg(target_arch = "x86_64")]
 fn teddy_buckets(n: usize) -> usize {
-    if n > 32 && fat_teddy() { 16 } else { 8 }
+    if n > 32 && std::arch::is_x86_feature_detected!("avx2") {
+        16
+    } else {
+        8
+    }
+}
+
+/// The buckets packed Teddy uses for `n` patterns: always 8, because fat
+/// Teddy's 16 buckets need AVX2.
+#[cfg(not(target_arch = "x86_64"))]
+const fn teddy_buckets(_n: usize) -> usize {
+    8
 }
 
 /// The low nybbles of `p`'s first `mask` bytes, the key Teddy shares a
