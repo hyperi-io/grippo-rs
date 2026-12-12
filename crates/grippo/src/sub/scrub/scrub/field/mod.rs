@@ -2158,7 +2158,7 @@ fn joined_end(
             Some(b'\\') => {
                 let run = bytes[end..].iter().take_while(|&&b| b == b'\\').count();
                 if bytes.get(end + run) == Some(&b'"') && quote.holds_quote(run) {
-                    let close = quote_end_after(text, end + run + 1, |r| quote.holds_quote(r));
+                    let close = quote_end_after(text, end + run + 1, quote);
                     (run + 1, close)
                 } else {
                     (0, None)
@@ -2954,25 +2954,84 @@ fn url_break_before(text: &str) -> bool {
         .is_some_and(|c| c.is_ascii() && !is_key_char(c))
 }
 
-/// The end of the quoted string opening at `from`, honouring `\` escapes.
+/// The end of the quoted string opening at `from`, honouring `\` escapes, a
+/// doubled quote inside the value and, in double quotes, a backtick escaping
+/// any character but `\`.
+/// When reading a quote as doubled or ticked runs on to a quote that opens the
+/// next value, by [`opens_value`] or with no [`ends_value`] byte after it, or to
+/// a line break or the end of the text, the first of those quotes closes the
+/// string instead.
 ///
 /// `None` when it never closes, or when `multiline` is false and a line ends first.
 fn quoted_end(text: &str, from: usize, multiline: bool) -> Option<usize> {
     let quote = char::from(text.as_bytes()[from]);
-    let mut chars = text[from + 1..].char_indices();
+    let mut chars = text[from + 1..].char_indices().peekable();
+    let mut first = None;
     while let Some((i, c)) = chars.next() {
+        let stop = !multiline || first.is_some();
         match c {
             '\\' => match chars.next() {
-                Some((_, '\n')) if !multiline => return None,
+                Some((_, '\n')) if stop => return first,
                 Some(_) => {}
-                None => return None,
+                None => return first,
             },
-            '\n' if !multiline => return None,
-            c if c == quote => return Some(from + 1 + i + 1),
+            '`' if quote == '"' && chars.peek().is_none_or(|&(_, n)| n != '\\') => {
+                match chars.next() {
+                    Some((_, '\n')) if stop => return first,
+                    Some((j, c)) => {
+                        if c == quote {
+                            first.get_or_insert(from + 1 + j + 1);
+                        }
+                    }
+                    None => return first,
+                }
+            }
+            '\n' if stop => return first,
+            c if c == quote => {
+                let end = from + 1 + i + 1;
+                if i > 0 && chars.next_if(|&(_, n)| n == quote).is_some() {
+                    first.get_or_insert(end);
+                } else {
+                    let opens = opens_value(text, end - 1)
+                        || after_blank(text, end - 1)
+                        || !ends_value(text, end);
+                    return Some(first.filter(|_| opens).unwrap_or(end));
+                }
+            }
             _ => {}
         }
     }
-    None
+    first
+}
+
+/// Whether the character at `at` can follow a value's closing quote: the end
+/// of the text, a space, or a character that ends a value or a string.
+fn ends_value(text: &str, at: usize) -> bool {
+    let mut rest = text.get(at..).unwrap_or_default().chars();
+    rest.next().is_none_or(|c| {
+        is_space(c)
+            || matches!(
+                c,
+                ',' | ';' | ')' | '}' | ']' | '&' | '|' | '>' | '"' | '\''
+            )
+            || (c == '\\' && matches!(rest.next(), Some('"' | 'n' | 'r' | 't')))
+    })
+}
+
+/// Whether the quote at `at` follows `=`, `:`, `,` or `;`, blanks aside, so
+/// it opens a value rather than closing one.
+fn opens_value(text: &str, at: usize) -> bool {
+    text.as_bytes()[..at]
+        .iter()
+        .rev()
+        .find(|&&b| !matches!(b, b' ' | b'\t'))
+        .is_some_and(|b| matches!(b, b'=' | b':' | b',' | b';'))
+}
+
+/// Whether a blank is just before `at`, as before a quote that opens the next
+/// argument of a command line.
+fn after_blank(text: &str, at: usize) -> bool {
+    matches!(text.as_bytes()[..at].last(), Some(b' ' | b'\t'))
 }
 
 /// The end of the quoted string opening at `from` at its next quote, escaped or not.
@@ -3030,25 +3089,62 @@ fn backslash_run(bytes: &[u8]) -> usize {
 /// characters start at `from`, as [`closes_inner_string`] reads it, or `None`
 /// when a line ends first.
 fn escaped_quoted_end(text: &str, from: usize) -> Option<usize> {
-    quote_end_after(text, from, closes_inner_string)
+    quote_end_after(text, from, InQuote::Plain)
 }
 
 /// The end of the first `"` after `from` whose backslash run, counted from
-/// `from`, `closes` takes, or `None` when a line ends first.
-fn quote_end_after(text: &str, from: usize, closes: impl Fn(usize) -> bool) -> Option<usize> {
+/// `from`, decodes to a bare quote in `inside`, or `None` when a line ends
+/// first. A closing quote written twice inside the value, or after a backtick
+/// no `\` escapes, is a quote inside the string, unless reading on reaches a
+/// quote that opens the next value, as in [`quoted_end`].
+fn quote_end_after(text: &str, from: usize, inside: InQuote) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = from;
+    let mut first = None;
     while let Some(found) = memchr::memchr2(b'"', b'\n', &bytes[at..]) {
         let quote = at + found;
         if bytes[quote] == b'\n' {
-            return None;
+            return first;
         }
-        if closes(backslash_run(&bytes[from..quote])) {
-            return Some(quote + 1);
+        let run = backslash_run(&bytes[from..quote]);
+        if inside.holds_quote(run) {
+            let opener = quote - run;
+            let ticks = bytes[from..opener]
+                .iter()
+                .rev()
+                .take_while(|&&b| b == b'`')
+                .count();
+            // Decoded, the backslashes before the backticks leave the first
+            // backtick bare, and none sits between it and the quote.
+            let ticked = ticks % 2 == 1
+                && run < inside.bare_run()
+                && backslash_run(&bytes[from..opener - ticks]).is_multiple_of(inside.bare_run());
+            let again = &bytes[quote + 1..];
+            let second = again.iter().take_while(|&&b| b == b'\\').count();
+            let doubled = opener > from
+                && second < inside.bare_run()
+                && inside.holds_quote(second)
+                && again.get(second) == Some(&b'"');
+            if ticked {
+                first.get_or_insert(quote + 1);
+                at = quote + 1;
+            } else if doubled {
+                first.get_or_insert(quote + 1);
+                at = quote + 1 + second + 1;
+            } else {
+                let opens = opens_value(text, opener)
+                    || after_blank(text, opener)
+                    || !ends_value(text, quote + 1);
+                return Some(first.filter(|_| opens).unwrap_or(quote + 1));
+            }
+            continue;
+        }
+        if first.is_some() && inside.ends_enclosing(run) {
+            return first;
         }
         at = quote + 1;
     }
-    None
+    first
 }
 
 /// The last `quote` in `text` that no backslash escapes, so a string can close at it.
@@ -3425,6 +3521,9 @@ struct Values<'a> {
     /// The strings an unquoted value stops at the close of.
     strings: Strings<'a>,
     unclosed: Unclosed,
+    /// Whether `text` is shaped as a JSON record, so a string it opens can
+    /// end a value left open inside it.
+    json: bool,
 }
 
 /// Each set of typographic closers found missing from a run of a line, so a
@@ -3470,6 +3569,15 @@ impl Unclosed {
     }
 }
 
+/// Whether `text`, blanks aside, opens with `{` or `[` and ends with the
+/// bracket that closes it, as a JSON record does.
+const fn json_shaped(text: &str) -> bool {
+    matches!(
+        text.as_bytes().trim_ascii(),
+        [b'{', .., b'}'] | [b'[', .., b']']
+    )
+}
+
 impl<'a> Values<'a> {
     const fn new(text: &'a str) -> Self {
         Self {
@@ -3478,6 +3586,7 @@ impl<'a> Values<'a> {
             closable: None,
             strings: Strings::new(text),
             unclosed: Unclosed(Vec::new()),
+            json: json_shaped(text),
         }
     }
 
@@ -3597,6 +3706,44 @@ impl<'a> Values<'a> {
         self.unclosed.end(self.text, from)
     }
 
+    /// Read the value at `from` that opens with `"`, `'` or a typographic
+    /// quote: to its close, else to the close of the JSON string holding it,
+    /// else as an unquoted value after `separator` reads, within its line. A
+    /// close past that JSON string's close belongs to a later field.
+    fn quoted_value(&mut self, from: usize, enclosed: Enclosed, separator: Separator) -> Read {
+        let text = self.text;
+        let limit = self.string_close(from, enclosed);
+        let (closed, cover) = match text.as_bytes()[from] {
+            b'"' => (quoted_value_end(text, from, false), Cover::QuotedMask),
+            b'\'' => (quoted_value_end(text, from, false), Cover::SingleQuotedMask),
+            _ => (self.typographic(from), Cover::Mask),
+        };
+        match (
+            closed.filter(|&end| limit.is_none_or(|limit| end <= limit)),
+            limit,
+        ) {
+            (Some(end), _) => Read::whole(end, cover),
+            (_, Some(limit)) => Read::whole(limit, Cover::Mask),
+            _ => Read {
+                end: match separator {
+                    // An unclosed quote's value ends as an unquoted one does,
+                    // but at no bracket around the pair.
+                    Separator::Colon => unquoted_colon_end(
+                        text,
+                        from,
+                        Enclosed {
+                            quote: enclosed.quote,
+                            ..Enclosed::default()
+                        },
+                    ),
+                    Separator::Equals => Some(unquoted_equals_end(text, from, Enclosed::default())),
+                },
+                cover: Cover::Mask,
+                reach: self.line(from),
+            },
+        }
+    }
+
     /// Read the value after a colon at `from`, as `header` says a value after
     /// its key reads, in a pair `enclosed` as given. A closed ASCII quote
     /// stays around the mask.
@@ -3605,12 +3752,6 @@ impl<'a> Values<'a> {
         if let Some(read) = self.escaped(from) {
             return read;
         }
-        // An unclosed quote's value ends as an unquoted one does, but at no
-        // bracket around the pair.
-        let unclosed = Enclosed {
-            quote: enclosed.quote,
-            ..Enclosed::default()
-        };
         match text.as_bytes().get(from) {
             Some(b'"') if self.closes_at(from) => Read {
                 end: None,
@@ -3625,22 +3766,10 @@ impl<'a> Values<'a> {
                     reach: self.text_end(),
                 },
             },
-            Some(b'\'') => match quoted_value_end(text, from, false) {
-                Some(end) => Read::whole(end, Cover::SingleQuotedMask),
-                None => Read {
-                    end: unquoted_colon_end(text, from, unclosed),
-                    cover: Cover::Mask,
-                    reach: self.line(from),
-                },
-            },
-            _ if opens_typographic_quote(text, from) => match self.typographic(from) {
-                Some(end) => Read::whole(end, Cover::Mask),
-                None => Read {
-                    end: unquoted_colon_end(text, from, unclosed),
-                    cover: Cover::Mask,
-                    reach: self.line(from),
-                },
-            },
+            Some(b'\'') => self.quoted_value(from, enclosed, Separator::Colon),
+            _ if opens_typographic_quote(text, from) => {
+                self.quoted_value(from, enclosed, Separator::Colon)
+            }
             _ => self.unquoted(
                 from,
                 unquoted_colon_end(text, from, enclosed),
@@ -3662,26 +3791,10 @@ impl<'a> Values<'a> {
         if self.closes_at(from) {
             return Read::whole(from, Cover::Mask);
         }
-        let opens_typographic = opens_typographic_quote(text, from);
-        if matches!(text.as_bytes().get(from), Some(b'"' | b'\'')) || opens_typographic {
-            let closed = if opens_typographic {
-                self.typographic(from)
-            } else {
-                quoted_value_end(text, from, false)
-            };
-            let cover = match text.as_bytes()[from] {
-                b'"' => Cover::QuotedMask,
-                b'\'' => Cover::SingleQuotedMask,
-                _ => Cover::Mask,
-            };
-            return match closed {
-                Some(end) => Read::whole(end, cover),
-                None => Read {
-                    end: Some(unquoted_equals_end(text, from, Enclosed::default())),
-                    cover: Cover::Mask,
-                    reach: self.line(from),
-                },
-            };
+        if matches!(text.as_bytes().get(from), Some(b'"' | b'\''))
+            || opens_typographic_quote(text, from)
+        {
+            return self.quoted_value(from, enclosed, Separator::Equals);
         }
         self.unquoted(
             from,
@@ -3856,6 +3969,25 @@ impl<'a> Values<'a> {
         at
     }
 
+    /// The close of the JSON string `enclosed` puts a pair in, where it lies
+    /// past the value's opening quote at `from`: a quote left open there ends
+    /// at it. Only in a JSON record, and only at a quote that a `,`, `:`, `}`
+    /// or `]` follows, so a lone `"` in free text never ends a value.
+    fn string_close(&mut self, from: usize, enclosed: Enclosed) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        (self.json && enclosed.quoted())
+            .then(|| self.strings.close_after(from))
+            .flatten()
+            .filter(|&close| {
+                close > from
+                    && bytes[close] == b'"'
+                    && bytes[close + 1..]
+                        .iter()
+                        .find(|b| !b.is_ascii_whitespace())
+                        .is_some_and(|b| matches!(b, b',' | b':' | b'}' | b']'))
+            })
+    }
+
     /// Whether a quote like the one at `at` that no backslash escapes lies anywhere after it.
     fn closes_after(&mut self, at: usize) -> bool {
         let text = self.text;
@@ -3950,6 +4082,26 @@ impl InQuote {
             Self::Outside => false,
             Self::Plain => closes_inner_string(run),
             Self::Escaped => run % 8 == 3,
+        }
+    }
+
+    /// Whether a `"` after `run` backslashes closes this string or the one it
+    /// sits in.
+    const fn ends_enclosing(self, run: usize) -> bool {
+        match self {
+            Self::Outside => false,
+            Self::Plain => run.is_multiple_of(2),
+            Self::Escaped => run.is_multiple_of(2) || closes_inner_string(run),
+        }
+    }
+
+    /// The backslash runs, multiples of this, that decode to no `\\` escaping
+    /// the character after them in this string.
+    const fn bare_run(self) -> usize {
+        match self {
+            Self::Outside => 2,
+            Self::Plain => 4,
+            Self::Escaped => 8,
         }
     }
 }
