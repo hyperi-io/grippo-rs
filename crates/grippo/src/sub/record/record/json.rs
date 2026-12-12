@@ -3699,8 +3699,7 @@ mod differential {
         let mut de = serde_json::Deserializer::from_slice(bytes);
         let got = Seek { path, out: &out }.deserialize(&mut de);
         let walked = out.into_inner();
-        walked
-            .unwrap_or_else(|| Walked::Fault(got.err().map(|e| e.to_string()).unwrap_or_default()))
+        walked.unwrap_or_else(|| Walked::Fault(got.err().map_or_default(|e| e.to_string())))
     }
 
     /// Whether a fault is stray punctuation sonic-rs reads past: a comma where
