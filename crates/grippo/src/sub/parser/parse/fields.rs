@@ -202,6 +202,8 @@ struct Waiting {
     below: Keyed<Vec<(usize, Key)>>,
     /// The keys of a name's prefixes, kept between calls.
     keys: Vec<Key>,
+    /// No open name is longer, so a prefix past it can't settle a mark.
+    longest: usize,
 }
 
 impl Waiting {
@@ -209,11 +211,12 @@ impl Waiting {
         self.open.is_empty()
     }
 
-    /// Calls `each` with the key of every prefix `ends` gives of `name`.
-    fn prefixes(seed: &RandomState, name: &str, mut each: impl FnMut(Key)) {
+    /// Calls `each` with the key of every prefix `ends` gives of `name`, up to
+    /// `limit` bytes.
+    fn prefixes(seed: &RandomState, name: &str, limit: usize, mut each: impl FnMut(Key)) {
         let mut hash = seed.build_hasher();
         let mut from = 0;
-        for end in ends(name) {
+        for end in ends(name).take_while(|&end| end <= limit) {
             hash.write(&name.as_bytes()[from..end]);
             #[cfg(test)]
             REPEAT_WORK.with(|work| work.set(work.get() + end - from));
@@ -225,10 +228,13 @@ impl Waiting {
     /// Mark `k` of `name` waits. It ends the element of each mark waiting on
     /// `name` or a name below it.
     fn wait(&mut self, name: &str, k: usize) {
-        Self::prefixes(&self.seed, name, |prefix| self.keys.push(prefix));
+        Self::prefixes(&self.seed, name, usize::MAX, |prefix| {
+            self.keys.push(prefix);
+        });
         let Some(key) = self.keys.pop() else {
             return;
         };
+        self.longest = self.longest.max(name.len());
         self.open.insert(key, k);
         for (j, of) in self.below.remove(&key).unwrap_or_default() {
             if self.open.get(&of) == Some(&j) {
@@ -243,13 +249,14 @@ impl Waiting {
     /// Calls `found` with each mark waiting on a name `field` is under, which
     /// stops waiting.
     fn settle(&mut self, field: &str, mut found: impl FnMut(usize)) {
-        Self::prefixes(&self.seed, field, |prefix| {
+        Self::prefixes(&self.seed, field, self.longest, |prefix| {
             if let Some(k) = self.open.remove(&prefix) {
                 found(k);
             }
         });
         if self.open.is_empty() {
             self.below.clear();
+            self.longest = 0;
         }
     }
 }
@@ -582,13 +589,42 @@ impl<'a> Fields<'a> {
     /// so it goes through `field_copy` too, whatever [`Fields::lent_at`] says.
     /// Each [`FieldSink::repeat`] goes before the first field of its element.
     pub fn write_to<S: FieldSink<'a> + ?Sized>(&self, out: &mut S) {
-        let starts = self.repeat_starts();
-        let mut next = starts.iter().peekable();
+        match self.b.repeats.as_deref() {
+            None => self.copy_into(out, std::iter::empty()),
+            Some(repeats) if self.marks_start_at_their_fields(repeats) => {
+                let marks = (0..repeats.marks.len()).map_while(|k| self.mark_of(repeats, k));
+                self.copy_into(out, marks);
+            }
+            Some(repeats) => {
+                let starts = self.starts(repeats, |_| true);
+                self.copy_into(out, starts.iter().map(|&(at, name, _)| (at, name)));
+            }
+        }
+    }
+
+    /// Whether each mark of `repeats` starts its element at its own field,
+    /// alone there, so the marks are their own starts with nothing to settle.
+    fn marks_start_at_their_fields(&self, repeats: &Repeats) -> bool {
+        repeats.marks.iter().enumerate().all(|(k, m)| {
+            repeats.marks.get(k + 1).is_none_or(|next| next.at > m.at)
+                && self.mark_of(repeats, k).is_some_and(|(at, name)| {
+                    self.name_at(at).is_some_and(|field| within(field, name))
+                })
+        })
+    }
+
+    /// [`Fields::write_to`] with each element's start, in write order.
+    fn copy_into<'s, S: FieldSink<'a> + ?Sized>(
+        &'s self,
+        out: &mut S,
+        starts: impl Iterator<Item = (usize, &'s str)>,
+    ) {
+        let mut next = starts.peekable();
         for i in 0..self.len() {
             let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
                 continue;
             };
-            while let Some(&(_, repeated, _)) = next.next_if(|&&(at, ..)| at <= i) {
+            while let Some((_, repeated)) = next.next_if(|&(at, _)| at <= i) {
                 if within(name, repeated) {
                     out.push_prefix(repeated);
                     out.repeat_filled();

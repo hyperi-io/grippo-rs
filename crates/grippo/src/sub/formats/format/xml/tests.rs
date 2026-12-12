@@ -604,9 +604,9 @@ fn many_sibling_names_cost_linear_work() {
     assert!(compares < 2 * n, "{compares} comparisons for {n} names");
 }
 
-/// Repeats renamed out of their elements cost work linear in the names: thousands
-/// of siblings each repeated once with the repeat renamed out, and a name of
-/// thousands of keys after a repeat that waits.
+/// Repeats renamed out of their elements cost work linear in the siblings, and
+/// a name of thousands of keys after a repeat that waits costs no more than one
+/// of hundreds.
 #[test]
 #[cfg(feature = "record")]
 fn many_repeats_renamed_out_cost_linear_work() {
@@ -630,7 +630,7 @@ fn many_repeats_renamed_out_cost_linear_work() {
             vec![(1, "q.a".to_owned()), (2, format!("q{}", ".d".repeat(n)))],
         )
     };
-    for (what, case) in [("siblings", siblings), ("keys", deep_name)] {
+    for (what, case, most) in [("siblings", siblings, 10), ("keys", deep_name, 1)] {
         let work = |n: usize| {
             let (doc, renames) = case(n);
             let mut fields = Fields::new();
@@ -647,7 +647,7 @@ fn many_repeats_renamed_out_cost_linear_work() {
         };
         let (small, large) = (work(500), work(4_000));
         assert!(
-            small > 0 && large <= 10 * small,
+            small > 0 && large <= most * small,
             "{small} bytes at 500 {what}, {large} at 4000"
         );
     }
