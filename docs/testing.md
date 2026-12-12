@@ -47,7 +47,7 @@ Find it first. Other parser projects' test fixtures and published sample sets ar
 
 Then read the licence. Read the file in the repo itself, not the badge on the GitHub page, which says `NOASSERTION` for half of them. The rule is short:
 
-- MIT and its curl variant, BSD, Apache-2.0, CC0 and CC-BY can be committed. CC-BY needs a line saying what we changed, and the row's `changes` field is that line.
+- MIT and its curl variant, BSD, Apache-2.0, CC0, CC-BY, the Unicode licence (CLDR data) and SQLite's public-domain blessing can be committed. CC-BY needs a line saying what we changed, and the row's `changes` field is that line.
 - A page that names no licence but says the data 'may be freely redistributed' can be committed too, as `LicenseRef-freely-redistributed` with the sentence quoted in `licence_read`. NASA's 1995 web log is the one case, its client hosts swapped for stand-ins first.
 - GPL, research-only, a product's own licence terms and anything unclear stay local. They never go in git, trimmed or not.
 - Nothing under a source-available licence that limits competing use, either tier.
