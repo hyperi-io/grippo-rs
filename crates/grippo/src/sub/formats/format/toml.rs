@@ -19,6 +19,7 @@
 //! text.
 
 use std::borrow::Cow;
+use std::io::Write as _;
 
 use ::toml::de::{DeInteger, DeTable, DeValue};
 
@@ -103,10 +104,9 @@ fn walk<'a>(
             tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
         DeValue::Datetime(d) => {
-            tree.scalar(
-                name,
-                FieldValue::owned(d.to_string().into_bytes(), Hint::Timestamp),
-            )?;
+            tree.with(name, Hint::Timestamp, 32, &mut |out| {
+                let _ = write!(out, "{d}");
+            })?;
         }
         DeValue::Array(items) => {
             tree.list(|tree| {

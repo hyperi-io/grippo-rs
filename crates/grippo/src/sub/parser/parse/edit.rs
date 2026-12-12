@@ -81,7 +81,11 @@ impl FieldEdits {
         let hint = value.hint;
         match value.bytes {
             Cow::Borrowed(b) => FieldValue::borrowed(&b[from..to], hint),
-            Cow::Owned(b) => FieldValue::owned(b[from..to].to_vec(), hint),
+            Cow::Owned(mut b) => {
+                b.truncate(to);
+                b.drain(..from);
+                FieldValue::owned(b, hint)
+            }
         }
     }
 }

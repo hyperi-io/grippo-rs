@@ -123,6 +123,17 @@ pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
 /// `text` parsed as the fallback runs it: cel's standard macros, and
 /// backtick-quoted field names, as the lowering reads them.
 pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
+    if super::parse::too_long(text) {
+        return Err(cel::ParseErrors {
+            errors: vec![cel::ParseError {
+                source: None,
+                pos: (0, 0),
+                msg: "text longer than 100,000 code points".to_owned(),
+                expr_id: 0,
+                source_info: None,
+            }],
+        });
+    }
     let lexed = lex::lex(text);
     on_stack(nesting(&lexed).levels, || {
         routed(&lexed, text, false).map(|(expr, _)| expr)
