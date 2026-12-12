@@ -184,9 +184,22 @@ pub(super) struct LineEnd {
     pub(super) inner: Plan,
     pub(super) java: JavaEnd,
     pub(super) terminators: Terminators,
-    /// No match takes a byte of a final terminator, so `inner` finds on the
-    /// haystack cut before it what `java` finds on all of it.
-    pub(super) cut: bool,
+    pub(super) rule: EndRule,
+}
+
+/// How [`LineEnd`] answers a haystack that ends in a line terminator.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EndRule {
+    /// `java` searches it.
+    Marked,
+    /// No match takes a byte of the final terminator, so `inner` finds on
+    /// the haystack cut before it what `java` finds on all of it.
+    Cut,
+    /// The pattern ends in a class loop after a prefix of one length, so a
+    /// match from one start ends at the terminator or at the end. `inner`
+    /// searches the cut haystack, then the whole one: the cut match wins
+    /// unless `tie_long` and the whole match starts no later.
+    Ordered { tie_long: bool },
 }
 
 /// How a haystack that ends in a line terminator is searched.
@@ -1182,11 +1195,15 @@ impl Iterator for Matches<'_, '_> {
 impl LineEnd {
     /// The haystack `inner` searches, or `Err` with where the final
     /// terminator starts when `java` has to.
-    #[inline]
+    #[allow(
+        clippy::inline_always,
+        reason = "called, it gave `Plan::find` two more saved registers and x-start-class-find 3.8% more instructions"
+    )]
+    #[inline(always)]
     fn plain<'h>(&self, hay: &'h [u8]) -> Result<&'h [u8], usize> {
         match self.terminators.final_in(hay) {
             None => Ok(hay),
-            Some(t) if self.cut => Ok(&hay[..t]),
+            Some(t) if matches!(self.rule, EndRule::Cut) => Ok(&hay[..t]),
             Some(t) => Err(t),
         }
     }
@@ -1211,6 +1228,11 @@ impl LineEnd {
     /// The first match starting at `from` or later in `hay`, whose final line
     /// terminator starts at `t`.
     pub(super) fn find_at(&self, hay: &[u8], t: usize, from: usize) -> Option<Match> {
+        if let EndRule::Ordered { tie_long } = self.rule
+            && let Ok(found) = self.ordered(hay, t, from, tie_long)
+        {
+            return found;
+        }
         match &self.java {
             JavaEnd::Literals {
                 literals,
@@ -1229,10 +1251,37 @@ impl LineEnd {
         }
     }
 
+    /// [`Self::find_at`] under [`EndRule::Ordered`]: `inner` from `from` on
+    /// the haystack cut at `t`, then on all of it. `Err` when `inner` gave
+    /// up, for the marked search to answer. Out of line, as it calls back
+    /// into [`Plan::find_from`].
+    #[inline(never)]
+    fn ordered(
+        &self,
+        hay: &[u8],
+        t: usize,
+        from: usize,
+        tie_long: bool,
+    ) -> Result<Option<Match>, BacktrackLimit> {
+        let short = match hay.get(..t) {
+            Some(cut) if from <= t => self.inner.find_from(cut, from)?,
+            _ => None,
+        };
+        if short.is_some() && !tie_long {
+            return Ok(short);
+        }
+        let long = self.inner.find_from(hay, from)?;
+        Ok(match (short, long) {
+            (Some(short), Some(long)) if short.start < long.start => Some(short),
+            (short, long) => long.or(short),
+        })
+    }
+
     /// Every non-overlapping match in `hay`, whose final line terminator
     /// starts at `t`, with the regex crate's rule for empty matches.
     pub(super) fn each_at(&self, hay: &[u8], t: usize, f: &mut impl FnMut(Match) -> bool) {
         let (mut lease, mut eol) = match &self.java {
+            JavaEnd::Regex { .. } if matches!(self.rule, EndRule::Ordered { .. }) => (None, None),
             JavaEnd::Regex { find, eol, .. } => {
                 (Some(find.lease()), eol.as_ref().map(|eol| eol.lease()))
             }

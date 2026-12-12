@@ -42,7 +42,9 @@ use super::cached::CachedRegex;
 use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 use super::plan::Backtrack;
-use super::plan::{Anchor, EndLiterals, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet};
+use super::plan::{
+    Anchor, EndLiterals, EndRule, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet,
+};
 use super::scan::{LiteralScan, undominated};
 use super::{BuildError, Tier};
 use crate::sub::kernel::kernel::ByteClass;
@@ -245,6 +247,12 @@ fn line_end(
     non_empty: bool,
 ) -> Result<Plan, BuildError> {
     let cut = non_empty && ends.cuttable();
+    let ordered = if non_empty && !cut {
+        ends.ordered()
+    } else {
+        None
+    };
+    let mut rule = if cut { EndRule::Cut } else { EndRule::Marked };
     let java = match end {
         Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
             literals,
@@ -276,7 +284,11 @@ fn line_end(
             let props = rewritten.properties();
             let from_end = props.look_set_suffix().contains(Look::End)
                 && !props.look_set_prefix().contains(Look::Start);
-            let eol = if ends.terminators == Terminators::Lf && !cut && !from_end {
+            if let Some(tie_long) = ordered {
+                rule = EndRule::Ordered { tie_long };
+            }
+            let eol = if ends.terminators == Terminators::Lf && rule == EndRule::Marked && !from_end
+            {
                 Some(Box::new(build_meta(pattern, &ends.rewrite_eol(), chars)?))
             } else {
                 None
@@ -293,7 +305,7 @@ fn line_end(
         inner: plan,
         java,
         terminators: ends.terminators,
-        cut,
+        rule,
     })))
 }
 
@@ -1194,11 +1206,15 @@ fn meta_plan(
 /// crate's bytes API does. With `chars` they fall between characters alone,
 /// as in a language that matches strings of characters.
 fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, BuildError> {
+    let props = hir.properties();
     meta::Regex::builder()
-        .configure(meta::Config::new().utf8_empty(chars))
+        .configure(
+            meta::Config::new()
+                .utf8_empty(chars)
+                .dfa_state_limit(dense_state_limit(hir)),
+        )
         .build_from_hir(hir)
         .map(|regex| {
-            let props = hir.properties();
             // `None` isn't "never matches": `(fail)?` gives it and matches empty.
             let shortest = props.minimum_len().unwrap_or(0);
             let once = props.look_set_prefix().contains(Look::Start)
@@ -1211,6 +1227,25 @@ fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, Buil
             hint: "shorten the pattern, or replace a large bounded repetition such as \
                `\\w{5000}` with `\\w+` or a length check",
         })
+}
+
+/// meta's dense DFA state limit for `hir`. A group adds two capture states to
+/// the NFA and none to the DFA, so the gate counts the pattern as if it had
+/// none.
+pub(super) fn dense_state_limit(hir: &Hir) -> Option<usize> {
+    let limit = meta::Config::new().get_dfa_state_limit();
+    #[cfg(test)]
+    if DENSE_DEFAULT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    let groups = hir.properties().explicit_captures_len();
+    limit.map(|limit| limit + 2 * groups.min(limit))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Builds every regex with meta's default dense DFA state limit.
+    pub(super) static DENSE_DEFAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // ---------------------------------------------------------------------------
