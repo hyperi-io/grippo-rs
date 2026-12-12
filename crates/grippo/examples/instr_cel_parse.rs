@@ -9,7 +9,9 @@
 //! One iteration compiles every line of the CEL conformance corpus.
 //!
 //! - `grippo`: `Program::compile_with` under `Fallback::Cel`.
-//! - `refuse`: the same under `Fallback::Refuse`, reading each refusal's span.
+//! - `refuse`: the same under `Fallback::Refuse`, each refusal left unread.
+//! - `refuse-span`: `refuse` reading each refusal's span, which runs cel's
+//!   parser for the diagnostic.
 //! - `cel`: `cel::Program::compile`, cel's ANTLR parser.
 //!
 //! One iteration is 2,609 compiles, so give it a small `--n`:
@@ -42,7 +44,7 @@ fn lines() -> Vec<String> {
     out
 }
 
-fn grippo(name: &'static str, fallback: Fallback) -> Arm {
+fn grippo(name: &'static str, fallback: Fallback, read_span: bool) -> Arm {
     Arm::new(name, move || -> Iteration {
         let lines = lines();
         let options = Options::default().allow_regex(true).fallback(fallback);
@@ -54,8 +56,11 @@ fn grippo(name: &'static str, fallback: Fallback) -> Arm {
                         black_box(p);
                         compiled += 1;
                     }
-                    Err(e) => {
+                    Err(e) if read_span => {
                         black_box(e.span());
+                    }
+                    Err(e) => {
+                        black_box(e);
                     }
                 }
             }
@@ -68,8 +73,9 @@ fn main() -> ExitCode {
     instr::run(
         "instr_cel_parse",
         &[
-            grippo("grippo", Fallback::Cel),
-            grippo("refuse", Fallback::Refuse),
+            grippo("grippo", Fallback::Cel, true),
+            grippo("refuse", Fallback::Refuse, false),
+            grippo("refuse-span", Fallback::Refuse, true),
             Arm::new("cel", || -> Iteration {
                 let lines = lines();
                 Box::new(move |_| {

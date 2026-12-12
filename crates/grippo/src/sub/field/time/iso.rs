@@ -114,6 +114,7 @@ impl IsoProfile {
 }
 
 /// Read `h` as `p` says.
+#[inline(never)]
 pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("an ISO 8601 timestamp");
     let Some((y, mo, day, hour, minute)) = kernel::iso_head(h, p.loose_separator) else {
