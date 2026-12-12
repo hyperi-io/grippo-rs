@@ -20,6 +20,8 @@ quality:
     feature_matrix:
       warnings: blocking
     feature_matrix_tests: blocking
+    # grippo-py's wheels build with `maturin build --locked`, so a stale lock fails the release.
+    cargo_lock: blocking
   # Jobs of .github/workflows/wasm.yml, repeated so a local check predicts them,
   # and expr-cel built beside cel's chrono feature, which no workspace build can turn on.
   local_gates:
