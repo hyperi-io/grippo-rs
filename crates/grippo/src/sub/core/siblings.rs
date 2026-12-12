@@ -58,6 +58,18 @@ impl Names {
     pub(crate) const EMPTY: Self = Self { bits: 0, len: 0 };
 }
 
+/// Empties `table` after a write and gives its room back down to `ceiling`
+/// entries when the write used under a quarter of it, as
+/// [`crate::sub::core::lease::settle`] does for a `Vec`.
+pub(crate) fn settle<T>(table: &mut HashTable<T>, ceiling: usize) {
+    let used = table.len();
+    table.clear();
+    if used < table.capacity() / 4 {
+        // An empty table rehashes nothing as it shrinks.
+        table.shrink_to(ceiling, |_| 0);
+    }
+}
+
 /// The child names of every parent past [`WIDE`], by parent and child id.
 #[derive(Debug, Default)]
 pub(crate) struct Wide {
@@ -75,11 +87,9 @@ impl Wide {
         self.table.clear();
     }
 
-    /// Empty, with room kept for at most `entries` names.
-    pub(crate) fn trim(&mut self, entries: usize) {
-        self.table.clear();
-        // An empty table rehashes nothing as it shrinks.
-        self.table.shrink_to(entries, |_| 0);
+    /// Empty, as [`settle`] leaves a table.
+    pub(crate) fn settle(&mut self, entries: usize) {
+        settle(&mut self.table, entries);
     }
 
     /// Drops `parent`'s names, given each child id it holds.

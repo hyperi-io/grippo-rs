@@ -64,6 +64,17 @@ pub fn trim<B: Scratch>(buf: &mut B) {
     }
 }
 
+/// Empties `buf` after a write and gives its room back down to `ceiling`
+/// items when the write used under a quarter of it, so a run of wide writes
+/// keeps its room and a wide write followed by narrow ones doesn't.
+pub fn settle<T>(buf: &mut Vec<T>, ceiling: usize) {
+    let used = buf.len();
+    buf.clear();
+    if used < buf.capacity() / 4 {
+        buf.shrink_to(ceiling);
+    }
+}
+
 /// A thread's buffer, taken out for one call and put back when this drops.
 #[derive(Debug)]
 pub struct Lease<B: Scratch> {

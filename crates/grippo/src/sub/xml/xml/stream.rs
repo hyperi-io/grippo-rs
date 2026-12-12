@@ -873,7 +873,7 @@ impl<'c> Records<'c> {
             self.last_len = json.len();
             out.push(json);
             self.spare = current.tree;
-            self.spare.trim();
+            self.spare.settle();
         }
         Ok(())
     }

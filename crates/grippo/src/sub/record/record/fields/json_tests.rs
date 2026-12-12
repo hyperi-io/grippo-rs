@@ -963,16 +963,24 @@ fn three_hundred_root_keys_come_in_written_order() {
     assert_eq!(out, format!("{{{}}}", want.join(",")));
 }
 
-/// One large record leaves the thread room for an ordinary one only.
+/// Writes of 4,096 names keep the thread's room from one to the next, and an
+/// ordinary write after a large one gives it back.
 #[test]
-fn a_large_write_leaves_the_thread_room_for_an_ordinary_one() {
-    let mut fields = Fields::new();
-    for i in 0..20_000 {
-        put(&mut fields, &format!("r.k{i}"), "v", Hint::Text);
-        put(&mut fields, &format!("r.k{i}"), "w", Hint::Text);
-    }
-    fields.write_json(EXACT, &mut String::new()).unwrap();
-    let room = super::tree::spare_room();
+fn a_large_write_keeps_its_room_until_an_ordinary_one() {
+    let wide = |n: usize| {
+        let mut fields = Fields::new();
+        for i in 0..n {
+            put(&mut fields, &format!("r.k{i}"), "v", Hint::Text);
+            put(&mut fields, &format!("r.k{i}"), "w", Hint::Text);
+        }
+        fields.write_json(EXACT, &mut String::new()).unwrap();
+        super::tree::spare_room()
+    };
+    let first = wide(4096);
+    assert!(first >= 4096, "{first} entries kept");
+    assert_eq!(wide(4096), first);
+    assert!(wide(20_000) >= 20_000);
+    let room = wide(3);
     assert!(room < 4096, "{room} entries kept");
 }
 

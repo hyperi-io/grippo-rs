@@ -23,7 +23,8 @@ use std::hash::BuildHasher as _;
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 
-use crate::sub::core::siblings::{bit, linked};
+use crate::sub::core::lease::settle;
+use crate::sub::core::siblings::{self, bit, linked};
 use crate::sub::parser::parse::fields::within;
 
 use super::{
@@ -108,22 +109,17 @@ struct Scratch {
     hasher: ahash::RandomState,
 }
 
-/// The nodes, fields and table entries a thread keeps room for between
-/// writes, so one large record doesn't hold its size on the thread.
+/// The nodes, fields and table entries a thread's buffers shrink to once
+/// writes narrow, so one large record doesn't hold its size on the thread.
 const RETAINED_ENTRIES: usize = 2048;
 
 impl Scratch {
-    /// Empty, with room kept for a record of ordinary size only.
-    fn trim(&mut self) {
-        self.nodes.clear();
-        self.nodes.shrink_to(RETAINED_ENTRIES);
-        self.same.clear();
-        self.same.shrink_to(RETAINED_ENTRIES);
-        self.open.clear();
-        self.open.shrink_to(RETAINED_ENTRIES);
-        self.table.clear();
-        // An empty table rehashes nothing as it shrinks.
-        self.table.shrink_to(RETAINED_ENTRIES, |_| 0);
+    /// Empty, each buffer settled as [`settle`] leaves it, the table as
+    /// [`siblings::settle`] does.
+    fn settle(&mut self) {
+        settle(&mut self.same, RETAINED_ENTRIES);
+        settle(&mut self.open, RETAINED_ENTRIES);
+        siblings::settle(&mut self.table, RETAINED_ENTRIES);
     }
 }
 
@@ -165,9 +161,10 @@ pub(super) struct NameTree<'f> {
 
 impl Drop for NameTree<'_> {
     fn drop(&mut self) {
+        settle(&mut self.nodes, RETAINED_ENTRIES);
         let mut s = std::mem::take(&mut self.s);
         s.nodes = recycle(std::mem::take(&mut self.nodes));
-        s.trim();
+        s.settle();
         // During thread teardown the buffers are dropped instead.
         let _ = SPARE.try_with(|spare| spare.set(Some(s)));
     }

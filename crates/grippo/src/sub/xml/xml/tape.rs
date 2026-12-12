@@ -22,6 +22,7 @@
 use std::io::Write as _;
 
 use crate::sub::core::escape::{Spelling, push_escaped};
+use crate::sub::core::lease::settle;
 use crate::sub::core::siblings::{Names, Wide, linked};
 
 use super::{Arrays, XmlConfig};
@@ -105,10 +106,10 @@ fn checked(n: usize) -> Option<u32> {
     u32::try_from(n).ok().filter(|&i| i != NONE)
 }
 
-/// The entries a tape keeps room for between records.
+/// The entries a tape's buffer shrinks to once records narrow.
 const RETAINED_ENTRIES: usize = 2048;
 
-/// The name and text bytes a tape keeps room for between records.
+/// The name and text bytes a tape's arena shrinks to once records narrow.
 const RETAINED_BYTES: usize = 64 << 10;
 
 impl Tape {
@@ -122,15 +123,16 @@ impl Tape {
         id
     }
 
-    /// Empty, with room kept for a record of ordinary size only.
-    pub fn trim(&mut self) {
-        self.clear();
-        self.nodes.shrink_to(RETAINED_ENTRIES);
-        self.open.shrink_to(RETAINED_ENTRIES);
-        self.arena.shrink_to(RETAINED_BYTES);
-        self.attrs.shrink_to(RETAINED_ENTRIES);
-        self.pieces.shrink_to(RETAINED_ENTRIES);
-        self.wide.trim(RETAINED_ENTRIES);
+    /// Empty, each buffer settled as [`crate::sub::core::lease::settle`]
+    /// leaves it.
+    pub fn settle(&mut self) {
+        settle(&mut self.nodes, RETAINED_ENTRIES);
+        settle(&mut self.open, RETAINED_ENTRIES);
+        settle(&mut self.arena, RETAINED_BYTES);
+        settle(&mut self.attrs, RETAINED_ENTRIES);
+        settle(&mut self.pieces, RETAINED_ENTRIES);
+        self.wide.settle(RETAINED_ENTRIES);
+        self.bytes = 0;
     }
 
     /// Empty, keeping what the buffers have grown to.
