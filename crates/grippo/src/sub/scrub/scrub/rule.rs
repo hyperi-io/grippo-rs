@@ -781,7 +781,9 @@ impl Rule {
             return Some((matched, false));
         }
         // Held to the match's start, the search finds the same match.
-        let input = Input::new(text).range(matched.start..).anchored(Anchored::Yes);
+        let input = Input::new(text)
+            .range(matched.start..)
+            .anchored(Anchored::Yes);
         self.regex.search_captures(&input, caps);
         let groups = caps.group_len();
         if !caps.is_match() || groups < 2 {

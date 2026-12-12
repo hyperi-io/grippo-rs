@@ -661,7 +661,12 @@ fn a_secret_group_past_the_regex_skips_the_rule() {
 fn a_rule_reads_on_from_the_end_of_each_secret() {
     for (regex, text, found, out) in [
         // The text after a secret starts the next match.
-        (r"k=([a-z]+) k", "k=aa k=bb k", &["aa", "bb"][..], "k=[T] k=[T] k"),
+        (
+            r"k=([a-z]+) k",
+            "k=aa k=bb k",
+            &["aa", "bb"][..],
+            "k=[T] k=[T] k",
+        ),
         // A secret at the match start, and a secret touching the last.
         (r"([a-z]+)=k", "aa=kbb=k", &["aa", "kbb"], "[T]=[T]=k"),
         (r"(a|b)b?", "abb", &["a", "b", "b"], "[T]"),
@@ -673,9 +678,12 @@ fn a_rule_reads_on_from_the_end_of_each_secret() {
         let mut scratch = s.scratch();
         let mut report = s.report();
         let scrubbed = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
-        let scrubbed =
-            scrubbed.map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap());
-        assert_eq!(scrubbed.replace("[T_REDACTED]", "[T]"), out, "{regex} on {text}");
+        let scrubbed = scrubbed.map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap());
+        assert_eq!(
+            scrubbed.replace("[T_REDACTED]", "[T]"),
+            out,
+            "{regex} on {text}"
+        );
     }
 }
 
@@ -2797,6 +2805,20 @@ fn the_documented_net_use_rule_masks_its_password() {
         ),
         (r"net use x: \\srv\share 1234 /user:bob", Some("1234")),
         (r"net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
+        // The user before the share, with a number or a quoted name ending in a blank.
+        (r"net use /user:bob \\srv\share 1234", Some("1234")),
+        (r#"net use /user:"bob * " \\srv\share p4ss"#, Some("p4ss")),
+        (r"net use /user:bob \\srv\share 7", Some(" 7")),
+        // A quoted password whose last word is `net` closes at its quote.
+        (r#"net use /user:bob \\srv\share "pa net""#, Some("pa net")),
+        (
+            r#"net use /user:"bob * " \\srv\share "pa net";"#,
+            Some("pa net"),
+        ),
+        (
+            r#"net use \\srv\share /user:"bob * " "pa net""#,
+            Some("pa net"),
+        ),
         // The password before the user, as `net help use` lists it, or alone.
         (r"net use x: \\srv\share s3cret /user:bob", Some("s3cret")),
         (r"net use x: \\srv\share p4ss", Some("p4ss")),
@@ -2986,294 +3008,603 @@ keywords = ["net"]
 
 /// The regex of `windows-net-use-password`, built from named pieces.
 /// docs/scrub.md carries it expanded, since regex has no subroutines.
+#[allow(clippy::too_many_lines, reason = "one regex assembled in order")]
 fn net_use_rule_regex() -> String {
-    /// After a `;` or an escaped `\n`, `\r` or `\t`, a value runs on unless
-    /// `net` and a delimiter follow, so it never takes the next command.
-    fn not_net(x: &str) -> String {
-        [
-            "(?:[^nN",
-            x,
-            "]|[nN](?:[^eE",
-            x,
-            "]|[eE](?:[^tT",
-            x,
-            "]|[tT][^.",
-            x,
-            "])))",
-        ]
-        .concat()
+    const Q: &str = "'";
+    const X: &str = r#"\s"&|<>;\\"#;
+    // Every prefix of `net.exe`, the full words, and the proper prefixes.
+    const WORDX: &str = r"[nN](?:[eE](?:[tT](?:\.(?:[eE](?:[xX][eE]?)?)?)?)?)?";
+    const FULL: &str = r"[nN][eE][tT](?:\.[eE][xX][eE])?";
+    const PART: &str = r"[nN](?:[eE](?:[tT]\.(?:[eE][xX]?)?)?)?";
+    const US: &str = "[uU][sS]?";
+    // Breaks: `&` and `|` start the next command in cmd, so a password's own
+    // breaks leave them out.
+    const BRC: &str = r"(?:\\[nrt]|\\?[;&|])";
+    const BRP: &str = r"(?:\\[nrt]|\\?;)";
+    // The first character after blanks that leaves the words `use` and `user`.
+    const NU: &str = r"(?:$|[^uU \t]|[uU](?:$|[^sS]|[sS](?:$|[^eE]|[eE](?:[rR]\w|[^rR\W]))))";
+    const END: &str = r#"(?:[\s"&|<>;]|\\|$)"#;
+    const ENDN: &str = r#"(?:[\s"&|<;]|\\|$)"#;
+    const DEV: &str = r"(?:[ \t]+(?:[a-z]:|\*))?";
+    const QT: &str = r#"[ \t]*\\?""#;
+    const CH: &str = r#"(?:\\?"[^"\s,}\]:]*\\?")*"#;
+    // A bare `"` then `,` or `:` and the next JSON value, or `}` or `]` and
+    // another, closes a JSON string, so no password opens there.
+    const JC: &str = r#"[,:][^"\[{0-9tfnTFN\-\r\n\\&|;]|[}\]][^,}\]"\r\n\\&|;]"#;
+    // The first character of a value after `*`, which is never a break.
+    const C1: &str = r#"(?:[^\s"&|<>;\\]|\\[^\s"nrt;&|])"#;
+
+    /// The first unit that leaves the word `net.exe`, ending on a character outside `x`.
+    fn nn(x: &str) -> String {
+        format!(
+            r"(?:[^nN{x}]|[nN](?:[^eE{x}]|[eE](?:[^tT{x}]|[tT](?:[^.{x}]|\.(?:[^eE{x}]|[eE](?:[^xX{x}]|[xX](?:[^eE{x}]|[eE][^{x}])))))))"
+        )
     }
-    /// One character of a bare value that `x` ends. After a run of `joins`,
-    /// escaped or not, and escaped breaks, the value runs on.
-    fn bare(x: &str, quote: &str, joins: &str) -> String {
-        [
-            "(?:[^",
-            x,
-            r"]|\\[^\s",
-            quote,
-            r"nrt;&|]|(?:\\[nrt]|\\?",
-            joins,
-            ")+",
-            &not_net(x),
-            ")",
-        ]
-        .concat()
+    /// `nn(x)` with its first character also kept out of `first`.
+    fn nn2(first: &str, x: &str) -> String {
+        let skip = format!("(?:[^nN{x}]|").len();
+        format!("(?:[^nN{first}{x}]|{}", &nn(x)[skip..])
     }
-    /// One character inside a `quote`, which stops where another command starts,
-    /// after a run of escaped breaks and `&`, `|` or `;`, escaped or not.
-    fn inner(quote: &str) -> String {
-        if quote == Q {
-            return inner_single();
+    fn esc(q: &str) -> String {
+        format!(r"\\[^\s{q}nrt;&|]")
+    }
+    /// One step of a bare value: a character, an escape, or breaks and `net`
+    /// words then a word that leaves `net.exe`.
+    fn unit(x: &str, q: &str, br: &str) -> String {
+        let e = esc(q);
+        format!(
+            "(?:[^{x}]|{e}|(?:{br}+{WORDX})*{br}+(?:{}|{WORDX}{e}))",
+            nn(x)
+        )
+    }
+    /// A value's end with no full `net` word last.
+    fn tail_p(br: &str) -> String {
+        format!(r"(?:{br}+(?:{WORDX}{br}+)*(?:{PART})?)?\\?")
+    }
+    /// A value's end in a full `net` word.
+    fn tail_n(br: &str) -> String {
+        format!("{br}+(?:{WORDX}{br}+)*{FULL}")
+    }
+    /// After a value ending in `net`: anything but blanks and `use` or `user`.
+    /// A break, `net`, blanks and `use` is the next command.
+    fn endnet(more: &str) -> String {
+        format!(
+            r#"(?:$|[\r\n<>{more}]|\\[\r\n{more}]|\\$|\\?"(?:$|[^ \t])|\\?"?[ \t]+{NU}|{BRC}+{FULL}\\?"?[ \t]+[uU][sS][eE][rR]?(?:$|\W))"#
+        )
+    }
+    /// Inside a quote, the word after `net` and blanks: it leaves
+    /// `[0-9]*net(.exe)?`, `use` and `user`.
+    fn nuq(q: &str) -> String {
+        let xq = [q, if q == Q { "\"" } else { "" }, r"\r\n\\&|;"].concat();
+        let e = format!(r#"\\[^nrt\s"{q}&|;]"#);
+        format!(
+            r"(?:[0-9]*{}|{e}|[uU](?:[^sS{xq}]|{e}|[sS](?:[^eE{xq}]|{e}|[eE](?:[rR]\w|[^rR\W{xq}]))))",
+            nn2("0-9uU", &format!(r"{xq} \t"))
+        )
+    }
+    /// Inside a quote after breaks and blanks: a unit that leaves `net.exe`, or
+    /// `net`, blanks and a word that leaves `use` and `[0-9]*net`.
+    fn ni_q(q: &str) -> String {
+        let xq = [q, if q == Q { "\"" } else { "" }, r"\r\n\\&|;"].concat();
+        let e = format!(r#"\\[^nrt\s"{q}&|;]"#);
+        format!(
+            r"(?:{}|{WORDX}{e}|{FULL}[ \t]+{})",
+            nn(&format!(r"{xq} \t")),
+            nuq(q)
+        )
+    }
+    /// One unit inside a quote. A blank or a break then `net`, blanks and
+    /// `use` or `user` starts another command.
+    fn inner(q: &str) -> String {
+        let brk = r"(?:\\[nrt]|\\?[&|;])[ \t]*";
+        let seps = r"(?:(?:\\[nrt]|\\?[&|;]|[ \t])[ \t]*)";
+        // A part word takes any separator. A full `net` needs a break, or
+        // blanks and `u` or `us`, before the next word.
+        let word = format!(r"(?:{PART}{seps}+|{FULL}[ \t]*{brk}{seps}*|{FULL}[ \t]+{US}{seps}+)");
+        let run = format!("{seps}+{word}*");
+        if q == "\"" {
+            return format!(
+                r"(?:[^{q} \t\r\n\\&|;]|\\[^{q}\r\nnrt&|;]|{run}{})",
+                ni_q(q)
+            );
         }
-        [
-            "(?:[^",
-            quote,
-            r"\r\n\\&|;]|\\[^",
-            quote,
-            r#"\r\nnrt&|;]|(?:(?:\\[nrt]|\\?[&|;])[ \t]*)+(?:\\[^nrt\s""#,
-            quote,
-            "]|",
-            &not_net(&[quote, r"\s\\&|;"].concat()),
-            "))",
-        ]
-        .concat()
-    }
-    /// `inner` for a `'`, where a bare `"` is a JSON string's close if `,`,
-    /// `}`, `]` or `:` follows.
-    fn inner_single() -> String {
-        let dq = [r#""(?:[^,}\]:"#, Q, r#""\r\n\\&|;]|$)|"""#].concat();
-        [
-            "(?:[^",
-            Q,
-            r#""\r\n\\&|;]|"#,
-            &dq,
-            r#"|"?\\[^"#,
-            Q,
-            r#"\r\nnrt&|;]|"?(?:(?:\\[nrt]|\\?[&|;])[ \t]*)+(?:\\[^nrt\s""#,
-            Q,
-            "]|",
-            &not_net(&[Q, r#""\s\\&|;"#].concat()),
+        let dq = [r#""(?:[^,}\]:"#, q, r#""\r\n\\&|;]|$)|"""#].concat();
+        // A `net` word then `"` or `\"`: the next unit, or a break and the next
+        // words, or blanks and a word other than `use`.
+        let fq = [
+            FULL,
+            r#"(?:"(?:[^,}\]:"#,
+            q,
+            r#"" \t\r\n\\&|;]|$)|""|\\?"\\[^"#,
+            q,
+            r#"\r\nnrt&|;]|\\"[^"#,
+            q,
+            r#"" \t\r\n\\&|;]|\\?"[ \t]+"#,
+            &nuq(q),
+            r#"|\\?"[ \t]*"#,
+            brk,
+            seps,
+            "*",
+            &word,
+            "*(?:",
+            &ni_q(q),
             "|",
             &dq,
             "))",
         ]
+        .concat();
+        [
+            "(?:[^",
+            q,
+            r#"" \t\r\n\\&|;]|"#,
+            &dq,
+            r#"|"?\\[^"#,
+            q,
+            r#"\r\nnrt&|;]|"?"#,
+            &run,
+            "(?:",
+            &ni_q(q),
+            "|",
+            &dq,
+            "|",
+            &fq,
+            "))",
+        ]
         .concat()
     }
-    const Q: &str = "'";
-    // A value may end in a `\`, `;`, `&`, `|` or an escaped break: `end` or a
-    // blank after it keeps it off the next `net`.
-    const B: &str = r"(?:\\[nrt]|\\?[;&|])*\\?";
-    // A password's own tail leaves out `&` and `|`, which start the next
-    // command even where the masked match is re-run alone.
-    const BP: &str = r"(?:\\[nrt]|\\?;)*\\?";
-    // A break just before a closing quote, as in `"\\srv\a&"` or `"\\srv\a;net"`.
-    const TQ: &str = r"(?:(?:\\[nrt]|\\?[;&|])[ \t]*(?:net)?)?";
-    let x = r#"\s"&|<>;\\"#;
-    let (not_net_x, c) = (not_net(x), bare(x, "\"", "[;&|]"));
-    // A password ends at `&` or `|`, where cmd starts the next command.
-    let p = bare(x, "\"", ";");
+
+    let br = r"(?:\\[nrt]|\\?[;&|])[ \t]*";
+    // Breaks before a closing quote, with a part word, or `net`, blanks and a part of `use`.
+    let tq = format!(r"(?:(?:{br})+(?:(?:{WORDX}|{FULL}[ \t]+(?:[uU](?:[sS])?)?)(?:{br})*)?)?");
+    let (inner_d, inner_s) = (inner("\""), inner(Q));
+    let dq_open = [
+        r#"(?:\\""#,
+        &inner_d,
+        r#"*|"(?:(?:[^"\r\n\\&|;,:}\]]|"#,
+        JC,
+        "|",
+        &inner_d[3..inner_d.len() - 1],
+        ")",
+        &inner_d,
+        "*)?)",
+    ]
+    .concat();
+    let dq = [&dq_open, &tq, r#"\\?""#, CH].concat();
+    // A quoted password, its last word `net` after blanks or breaks too, each with `|` after.
+    let sep_q = r"(?:(?:\\[nrt]|\\?[&|;]|[ \t])[ \t]*)";
+    let word_q = [
+        "(?:",
+        PART,
+        sep_q,
+        "+|",
+        FULL,
+        r"[ \t]*(?:\\[nrt]|\\?[&|;])[ \t]*",
+        sep_q,
+        "*|",
+        FULL,
+        r"[ \t]+",
+        US,
+        sep_q,
+        "+)",
+    ]
+    .concat();
+    let dq_any = [
+        &dq, "|", &dq_open, sep_q, "+", &word_q, "*", FULL, r#"\\?"|"#,
+    ]
+    .concat();
+    let (c, cp) = (unit(X, "\"", BRC), unit(X, "\"", BRP));
+    let (b, bn, bp, bpn) = (tail_p(BRC), tail_n(BRC), tail_p(BRP), tail_n(BRP));
+    // An all-digit word's breaks open with `;`, so `2>nul` and `1234\n` end as a number does.
+    let semi_run = [r"\\?;", BRP, "*(?:", WORDX, BRP, "+)*"].concat();
+    let (sbp, sbpn) = (
+        [&semi_run, "(?:", PART, r")?\\?"].concat(),
+        [&semi_run, FULL].concat(),
+    );
+    let endnet_p = endnet("&|");
+    let not_net = nn(X);
     // A bare user name holds a run of `"` before another name character or
-    // escape, or at its end, so a JSON string's close before `,` ends it.
+    // escape, so a JSON string's close before `,` ends it.
     let cu = [
         r#"(?:"+(?:[^\s,}\]:"&|<>;\\]|\\[^\s,}\]:"nrt&|<>;])|"#,
-        &bare(r#"\s"&|<>;\\"#, "", "[;&|]")[3..],
+        &unit(X, "", BRC)[3..],
     ]
     .concat();
-    let (inner_d, inner_s) = (inner("\""), inner(Q));
-    let (cb, pb) = ([&c, "*", B].concat(), [&p, "*", BP].concat());
-    // The first character of a value after `*`, which is never a break.
-    let c1 = ["(?:[^", x, r#"]|\\[^\s"nrt;&|])"#].concat();
-    // Quoted chunks joined on, as in "pa""ss".
-    let chunks = r#"(?:\\?"[^"\s,}\]:]*\\?")*"#;
-    let dq = [r#"\\?""#, &inner_d, r#"*\\?""#, chunks].concat();
-    let sq = [
-        Q,
-        "(?:[^",
-        Q,
-        r#""\r\n\\&|;]|"#,
-        Q,
-        Q,
-        r#"|\\[^nrt\r\n"&|;]|(?:\\[nrt]|\\?[&|;][ \t]*)+"#,
-        &not_net(&[Q, r#""\s\\&|;"#].concat()),
-        ")+",
-        Q,
-    ]
-    .concat();
-    let user = [
+    let sq = [Q, &inner_s, "+", &tq, Q].concat();
+    let user_p = [
         r#"/u(?:ser)?:(?:\\?""#,
         &inner_d,
         "*",
-        TQ,
+        &tq,
         r#"\\?"|"#,
         Q,
         &inner_s,
         "*",
-        TQ,
+        &tq,
         Q,
         "|",
         &cu,
         "+\"{0,2}",
-        B,
+        &b,
         ")",
     ]
     .concat();
-    let dev = r"(?:[ \t]+(?:[a-z]:|\*))?";
-    let quoted_shares = [
-        r#"|\\?"\\\\"#,
+    let user_n = [r"/u(?:ser)?:", &cu, "+", &bn].concat();
+    let share_q = [
+        r#"\\?"\\\\"#,
         &inner_d,
         "*",
-        TQ,
+        &tq,
         r#"\\?"|"#,
         Q,
         r"\\\\",
         &inner_s,
         "*",
-        TQ,
+        &tq,
         Q,
     ]
     .concat();
-    let share = [r"\\\\", &c, "+", B, &quoted_shares].concat();
-    let sep = [r#"(?:\\\\|\\[^\s"nrt\\]|\\[nrt]"#, &not_net_x, ")"].concat();
-    let share2 = [r#"\\\\(?:\\\\)?[^\s"\\]+"#, &sep, &cb, &quoted_shares].concat();
-    let end = r#"(?:[\s"&|<>;]|\\|$)"#;
-    let head = [
-        r#"(?:\\[^\s"]|[0-9]*(?:[^\s"/*\\&|<>;0-9]|;(?:"#,
-        &not_net_x,
-        "|$)))",
+    let share_p = [r"\\\\", &c, "+", &b, "|", &share_q].concat();
+    let share_n = [r"\\\\", &c, "+", &bn].concat();
+    let sep = [r#"(?:\\\\|\\[^\s"nrt\\]|\\[nrt]"#, &not_net, ")"].concat();
+    // A share as a server and a path, its `\\` doubled or not.
+    let unc_p = [
+        r#"\\\\(?:\\\\)?[^\s"\\]+"#,
+        &sep,
+        &c,
+        "*",
+        &b,
+        "|",
+        &share_q,
     ]
     .concat();
-    // After a `\"`-opened password, a bare `"` before `,`, `}`, `]` or `:`
-    // is the JSON string's own close, so the password masks up to it.
-    let pw = [
-        r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\"|"[^"\r\n]+")"#,
-        r#"|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?")(?:[^,}\]:]|$)"#,
-        r#"|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+)"|(\*"#,
-        &c1,
-        &pb,
-        r"|[0-9]+\*",
-        &pb,
-        ")",
-        end,
-        "|(",
-        &sq,
-        &pb,
-        ")",
-        end,
-        "|(",
-        &head,
-        &pb,
-        ")",
-        end,
-        // A one-digit number before `>` is a redirect such as `2>nul`.
-        r#"|([0-9]+(?:\\?;)?)(?:[\s"&|<;]|\\|$)|([0-9]{2,})>)"#,
-    ]
-    .concat();
-    let pwnc = [
+    let unc_n = [r#"\\\\(?:\\\\)?[^\s"\\]+(?:"#, &sep, &c, "*)?", &bn].concat();
+    // An escape opening a bare word, never `\n`, `\r` or `\t` then `net`.
+    let esc_head = [r#"\\(?:[^\s"nrt]|[nrt]"#, &not_net, ")"].concat();
+    // A bare word that leaves `[0-9]*net(.exe)?`, which starts the next
+    // command when blanks and `use` follow.
+    let head = ["(?:", &esc_head, "|[0-9]*", &nn2("/*0-9", X), ")"].concat();
+    // The same, and never the word `use` or `user`, after a value ending in `net`.
+    let head_u = [
         "(?:",
-        &dq,
+        &esc_head,
+        "|[0-9]+",
+        &nn2("/*0-9", X),
         "|",
-        &sq,
-        &pb,
-        "|",
-        &not_net(&[x, "/"].concat()),
-        &pb,
-        "|;(?:",
-        &not_net_x,
-        "|$)",
-        &pb,
-        r#"|\\(?:[^\s"nrt]|[nrt]"#,
-        &not_net_x,
-        ")",
-        &pb,
+        &nn2("/*0-9uU", X),
         ")",
     ]
     .concat();
-    // A quoted user name holding a blank masks from the blank on, with the
-    // argument after it.
-    let arg = [
+    // The first units of a bare word that leaves `use` and `user`.
+    let cpu = [
+        "(?:[uU](?:",
+        &unit(&[X, "sS"].concat(), "\"", BRP),
+        "|[sS](?:",
+        &unit(&[X, "eE"].concat(), "\"", BRP),
+        r"|[eE](?:[^rR\W",
+        X,
+        r"]|[rR]\w))))",
+    ]
+    .concat();
+    // A `net` word or digits then a password's own break, where the unit after
+    // it leaves `net.exe`, or a `net` word then an escape.
+    let semi = [
+        "(?:(?:(?:[0-9]*",
+        FULL,
+        ")?(?:",
+        BRP,
+        "+",
+        WORDX,
+        ")*",
+        BRP,
+        "+|[0-9]+",
+        &semi_run,
+        ")(?:",
+        &not_net,
+        "|",
+        WORDX,
+        &esc("\""),
+        ")|[0-9]*",
+        FULL,
+        &esc("\""),
+        ")",
+    ]
+    .concat();
+    // A bare `net` word alone or with its own breaks after it, in two forms:
+    // ending in a full `net` word, and not.
+    let nett_n = ["[0-9]*", FULL, "(?:", &bpn, ")?"].concat();
+    let nett_p = [
+        "[0-9]*(?:",
+        PART,
+        "|",
+        FULL,
+        BRP,
+        "+(?:",
+        WORDX,
+        BRP,
+        "+)*(?:",
+        PART,
+        r")?\\?)",
+    ]
+    .concat();
+    // Each bare password as two groups: ending in a full `net` word, read on
+    // to `endnet`, and not.
+    let pw_forms = |nu: bool| -> String {
+        let mut heads = vec![[r"\*", C1].concat(), r"[0-9]+\*".to_owned(), sq.clone()];
+        heads.push(if nu { head_u.clone() } else { head.clone() });
+        heads.push(semi.clone());
+        if nu {
+            heads.push(cpu.clone());
+        }
+        let body = [
+            "(?:(?:",
+            &heads.join("|"),
+            ")",
+            &cp,
+            "*",
+            if nu { "|" } else { "" },
+            if nu { US } else { "" },
+            ")",
+        ]
+        .concat();
+        [
+            "(", &body, &bpn, "|[0-9]+", &sbpn, "|", &nett_n, ")", &endnet_p, "|(", &body, &bp,
+            "|[0-9]+", &sbp, "|", &nett_p, ")", END,
+        ]
+        .concat()
+    };
+    // A `\"`-opened password ends at a bare `"` before `,`, `}`, `]` or `:`,
+    // the JSON string's own close.
+    let pw = |nu: bool| -> String {
+        [
+            r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\"|"(?:[^"\r\n,:}\]]|[,:][^"\[{0-9tfnTFN\-\r\n]|[}\]][^,}\]"\r\n])[^"\r\n]*")"#,
+            r#"|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?")(?:[^,}\]:]|$)|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+)""#,
+            "|",
+            &pw_forms(nu),
+            // A one-digit number before `>` is a redirect such as `2>nul`.
+            r"|([0-9]+(?:\\?;)?)",
+            ENDN,
+            r"|([0-9]{2,})>)",
+        ]
+        .concat()
+    };
+    // A password inside a wider group, its end read after the group.
+    let pwnc = |nu: bool, net: bool| -> String {
+        let mut heads = vec![esc_head.clone(), semi.clone(), sq.clone()];
+        heads.push(if nu {
+            head_u.clone()
+        } else {
+            ["[0-9]*", &nn2("/0-9", X)].concat()
+        });
+        if nu {
+            heads.push(cpu.clone());
+        }
+        [
+            "(?:",
+            if net { "" } else { &dq_any },
+            "(?:(?:",
+            &heads.join("|"),
+            ")",
+            &cp,
+            "*",
+            if nu { "|" } else { "" },
+            if nu { US } else { "" },
+            ")",
+            if net { &bpn } else { &bp },
+            "|[0-9]+",
+            if net { &sbpn } else { &sbp },
+            // Any digit word, so a lone digit before `>` masks with the share.
+            if net { "" } else { "|[0-9]+" },
+            "|",
+            if net { &nett_n } else { &nett_p },
+            ")",
+        ]
+        .concat()
+    };
+    // A share then its password, as one masked span.
+    let share_pw = |net: bool| -> String {
+        [
+            "(?:(?:",
+            &unc_p,
+            r")[ \t]+",
+            &pwnc(false, net),
+            "|(?:",
+            &unc_n,
+            r")[ \t]+",
+            &pwnc(true, net),
+            ")",
+        ]
+        .concat()
+    };
+    let first = |net: bool| -> String {
+        let sh = share_pw(net);
+        [
+            r#"[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:/u(?:ser)?:(?:\\?"[^"\s\\]*[ \t]+("#,
+            &inner_d,
+            r#"+[ \t]*\\?""#,
+            DEV,
+            r"[ \t]+",
+            &sh,
+            ")|",
+            Q,
+            "[^",
+            Q,
+            r"\s]*[ \t]+(",
+            &inner_s,
+            r"+[ \t]*",
+            Q,
+            DEV,
+            r"[ \t]+",
+            &sh,
+            "))|(?:",
+            &user_p,
+            "|",
+            &user_n,
+            ")",
+            DEV,
+            r"[ \t]+(",
+            &sh,
+            "))",
+            if net { &endnet_p } else { END },
+        ]
+        .concat()
+    };
+    // The argument after a quoted user name holding a blank, which is its password.
+    let arg_any = [
         r"(?:[ \t]+/[a-z]+(?::",
-        &p,
+        &cp,
         r"*)?)*[ \t]+(?:",
         &dq,
-        "|",
+        "|(?:",
         &sq,
-        &pb,
         "|",
         &head,
-        &pb,
+        ")",
+        &cp,
+        "*",
+        &bp,
         ")",
     ]
     .concat();
-    // A closing `"` joins only where a word or an argument follows, so a JSON
-    // string's own end stays.
-    let word = [r#"(?:[^\s"\\,}\]:&|<>;]|\\[^\s"nrt])"#, &p, r"*\\?"].concat();
-    let user_d = [r#"\\?"[^"\s\\]*[ \t]+("#, &inner_d, "+"].concat();
-    let user_s = [Q, "[^", Q, r"\s]*[ \t]+(", &inner_s, "+"].concat();
-    let qud = [
-        &user_d,
-        BP,
-        r#"(?:[ \t]*\\?"(?:"#,
-        &word,
-        "(?:",
-        &arg,
-        ")?|",
-        &arg,
-        "))?)",
-        end,
-    ]
-    .concat();
-    let qud_chunk = [
-        &user_d,
-        B,
+    // The same, never the bare word `use` or `user`, in two forms: ending in
+    // a full `net` word, and not.
+    let arg = |net: bool| -> String {
+        [
+            r"(?:[ \t]+/[a-z]+(?::",
+            &cp,
+            r"*)?)*[ \t]+(?:",
+            if net { "" } else { &dq_any },
+            "(?:(?:",
+            &sq,
+            "|",
+            &head_u,
+            "|",
+            &cpu,
+            "|",
+            &semi,
+            ")",
+            &cp,
+            "*|",
+            US,
+            ")",
+            if net { &bpn } else { &bp },
+            "|",
+            if net { &nett_n } else { &nett_p },
+            ")",
+        ]
+        .concat()
+    };
+    let (arg_p, arg_n) = (arg(false), arg(true));
+    // After the closing quote: a word joined to it, then maybe an argument,
+    // or an argument alone.
+    let tw = [r#"(?:[^\s"\\,}\]:&|<>;]|\\[^\s"nrt])"#, &cp, "*"].concat();
+    let tail_q_p = ["(?:(?:", &tw, r"\\?)?", &arg_p, "|", &tw, r"\\?)"].concat();
+    let tail_q_n = ["(?:", &tw, &bpn, "|(?:", &tw, r"\\?)?", &arg_n, ")"].concat();
+    let quoted_chunks = [
+        r#"\\?"[^"\s\\]*[ \t]+("#,
+        &inner_d,
+        "+",
+        &b,
         r#"\\?""#,
         &inner_d,
         r#"*\\?""#,
-        chunks,
+        CH,
         "(?:",
-        &arg,
+        &arg_any,
         r#")?)(?:[\s"&|<>;\\]|$)"#,
     ]
     .concat();
-    let qus = [
-        &user_s,
-        "\"?",
-        BP,
-        r"(?:[ \t]*",
-        Q,
-        "(?:",
-        &p,
-        r"*(?:\\?",
-        &arg,
+    // A value ending in `net` closes its quote before anything but blanks and
+    // `use`. A quote that never closes falls through to the bare user name.
+    let closed = [r"(?:$|[^ \t]|[ \t]+", NU, ")"].concat();
+    // A value ending in `net`, then the closing quote and an argument, goes
+    // first, so the bare `net` group can't stop before it.
+    let quoted_d = [
+        r#"\\?"[^"\s\\]*[ \t]+(?:("#,
+        &inner_d,
+        "+",
+        &bpn,
+        QT,
+        &tail_q_p,
+        ")",
+        END,
+        "|(",
+        &inner_d,
+        "+",
+        &bpn,
+        ")",
+        QT,
+        &closed,
+        "|(",
+        &inner_d,
+        "+(?:",
+        &bp,
         "|",
-        BP,
-        ")|[^",
-        Q,
-        r"\r\n]*",
-        Q,
-        &arg,
-        "))?)",
-        end,
+        &bpn,
+        ")",
+        QT,
+        &tail_q_n,
+        ")",
+        &endnet_p,
+        "|(",
+        &inner_d,
+        "+",
+        &bp,
+        QT,
+        "(?:",
+        &tail_q_p,
+        ")?)",
+        END,
+        ")",
     ]
     .concat();
-    let share_pw = [dev, r"[ \t]+(?:", &share2, r")[ \t]+", &pwnc].concat();
-    let first = [
-        r"[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:/u(?:ser)?:(?:",
-        &user_d,
-        r#"\\?""#,
-        &share_pw,
-        ")|",
-        &user_s,
+    let after_s = |a: &str, t: &str| -> String {
+        [
+            "(?:(?:", &cp, r"*\\?|[^", Q, r"\r\n]*", Q, ")", a, "|", &cp, "*", t, ")",
+        ]
+        .concat()
+    };
+    let (sp, sn) = (after_s(&arg_p, &bp), after_s(&arg_n, &bpn));
+    let quoted_s = [
         Q,
-        &share_pw,
-        "))|",
-        &user,
-        dev,
-        r"[ \t]+((?:",
-        &share2,
-        r")[ \t]+",
-        &pwnc,
-        "))",
-        end,
+        "[^",
+        Q,
+        r"\s]*[ \t]+(?:(",
+        &inner_s,
+        "+\"?",
+        &bpn,
+        r"[ \t]*",
+        Q,
+        &sp,
+        ")",
+        END,
+        "|(",
+        &inner_s,
+        "+\"?",
+        &bpn,
+        r")[ \t]*",
+        Q,
+        &closed,
+        "|(",
+        &inner_s,
+        "+\"?(?:",
+        &bp,
+        "|",
+        &bpn,
+        r")[ \t]*",
+        Q,
+        &sn,
+        ")",
+        &endnet_p,
+        "|(",
+        &inner_s,
+        "+\"?",
+        &bp,
+        r"[ \t]*",
+        Q,
+        &sp,
+        ")",
+        END,
+        ")",
     ]
     .concat();
     // Text before a later /user: or share, which never runs into the next
@@ -3299,23 +3630,31 @@ fn net_use_rule_regex() -> String {
         &prefixes,
         "))?",
         r"[ \t](?:/u(?:ser)?:(?:",
-        &qud_chunk,
+        &quoted_chunks,
         "|",
-        &qud,
+        &quoted_d,
         "|",
-        &qus,
+        &quoted_s,
         ")|(?:",
-        &user,
+        &user_p,
         "|",
-        &share,
+        &share_p,
         r")[ \t]+",
-        &pw,
+        &pw(false),
+        "|(?:",
+        &user_n,
+        "|",
+        &share_n,
+        r")[ \t]+",
+        &pw(true),
         ")",
     ]
     .concat();
     [
         r#"(?i)(?:\b|\d|\\?[nrt])net(?:\.exe)?\\?"?[ \t]+use\b(?:"#,
-        &first,
+        &first(true),
+        "|",
+        &first(false),
         "|",
         &later,
         ")",
@@ -3349,12 +3688,18 @@ regex = '''k=([a-z\\]+(?:"$)?)"?'''
         r#"{"m":"k=abc\" x"}"#,
         r#"{"m":"x \"k=abc\\\""}"#,
     ] {
-        assert!(serde_json::from_str::<serde_json::Value>(text).is_ok(), "{text}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(text).is_ok(),
+            "{text}"
+        );
         let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
         let out = out.unwrap_or_else(|| text.as_bytes().to_vec());
         let shown = String::from_utf8_lossy(&out);
         assert!(!shown.contains("abc"), "{text}: {shown}");
-        assert!(serde_json::from_slice::<serde_json::Value>(&out).is_ok(), "{text}: {shown}");
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&out).is_ok(),
+            "{text}: {shown}"
+        );
     }
 }
 
@@ -3506,15 +3851,22 @@ fn rule_regex(toml: &str) -> regex_automata::meta::Regex {
 }
 
 /// The bytes of `text` `regex` masks: each match's first non-empty group,
-/// as the scrubber picks the secret.
+/// as the scrubber picks the secret, searching on from the secret's end.
 fn masked_bytes(regex: &regex_automata::meta::Regex, text: &str) -> Vec<bool> {
     let mut masked = vec![false; text.len()];
-    for caps in regex.captures_iter(text.as_bytes()) {
+    let mut caps = regex.create_captures();
+    let mut at = 0;
+    while at <= text.len() {
+        regex.search_captures(&regex_automata::Input::new(text).range(at..), &mut caps);
+        let Some(whole) = caps.get_match().map(|m| m.span()) else {
+            break;
+        };
         let secret = caps.iter().skip(1).flatten().find(|span| !span.is_empty());
-        let whole = caps.get_match().map(|m| m.span());
-        for at in secret.or(whole).map_or(0..0, |span| span.range()) {
-            masked[at] = true;
+        let secret = secret.unwrap_or(whole);
+        for i in secret.range() {
+            masked[i] = true;
         }
+        at = secret.end.max(whole.start + 1);
     }
     masked
 }
@@ -3535,7 +3887,10 @@ fn assert_scrubbed_json_parses(text: &str) {
         let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
         let out = out.unwrap_or_else(|| text.as_bytes().to_vec());
         let shown = String::from_utf8_lossy(&out);
-        assert!(serde_json::from_slice::<serde_json::Value>(&out).is_ok(), "{text}: {shown}");
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&out).is_ok(),
+            "{text}: {shown}"
+        );
     });
 }
 
@@ -3783,7 +4138,6 @@ fn the_documented_net_use_rule_masks_values_at_break_characters() {
         r#"net use x: /user:"bob\n" p4ss"#,
         r#"net use x: /user:bob"" p4ss"#,
         r"net use x: \\srv\share p4ss;",
-        r"net use x: \\srv\share ;",
         r"net use x: \\srv\share p4ss\net",
         r"net use x: \\srv\share p4ss\n /savecred",
         r"net use x: \\srv\share 1234;",
@@ -3818,6 +4172,9 @@ fn the_documented_net_use_rule_masks_values_at_break_characters() {
     ] {
         assert!(!leaked(&old, &new, text, 0..text.len()).2, "{text}");
     }
+    // A lone `;` after the share ends the command, where 0.4.7 masked it.
+    let text = r"net use x: \\srv\share ;";
+    assert!(!masked_bytes(&new, text).contains(&true), "{text}");
     // The escaped-quote password ends at its `\"`, so the string's close stays.
     let text = r#"{"c":"net use x: \\\\srv\\share \"p4ss\\\"","k":"hello"}"#;
     assert!(!masked_bytes(&new, text)[text.len() - 14], "{text}");
@@ -3825,11 +4182,71 @@ fn the_documented_net_use_rule_masks_values_at_break_characters() {
     // `"` and leaves it, where 0.4.7 masked it and broke the JSON.
     for (text, close) in [
         (r#"{"c":"net use x: \\\\srv\\share \"p4ss\\"}"#, 2),
-        (r#"{"c":"net use x: \\\\srv\\share \"p4ss","k":"hello"}"#, 14),
+        (
+            r#"{"c":"net use x: \\\\srv\\share \"p4ss","k":"hello"}"#,
+            14,
+        ),
     ] {
         let at = text.find("p4ss").unwrap();
         assert!(!leaked(&old, &new, text, at..at + 4).2, "{text}");
         assert!(!masked_bytes(&new, text)[text.len() - close], "{text}");
+    }
+}
+
+/// A `net` word beside a value, or as the password, ends nothing unless
+/// blanks and `use` follow it: every byte 0.4.7 masked stays masked.
+#[test]
+fn the_documented_net_use_rule_masks_values_beside_a_net_word() {
+    let (old, new) = (
+        rule_regex(NET_USE_0_4_7),
+        rule_regex(&opt_in_snippet("windows-net-use-password")),
+    );
+    for text in [
+        r"net use \\srv\nnet p4ss",
+        r"net use \\srv\a;net p4ss",
+        r#"net use "\\srv\a;net x" p4ss"#,
+        r"net use x: /user:bob;net p4ss",
+        r"net use x: /user:bob\nnet p4ss",
+        r"net use x: \\srv\share p4ss;net",
+        r"net use x: \\srv\share p4ss\nnet",
+        r"net use x: \\srv\share p4ss;net.foo",
+        r"net use x: \\srv\share net;x",
+        r"net use x: \\srv\share 5net\x",
+        r"net use x: \\srv\share NET.exe;n",
+        r"net use x: \\srv\share net;",
+        r#"net use \\srv\share /user:"bob netx;net" 2>nul"#,
+        r#"net use x: /user:"bob * \\srv\share "pa net";net""#,
+        r#"net use x: /user:'bob * \\srv\share "pa net";NET"#,
+        // A password before a second command, which keeps its own mask.
+        r"net use \\srv\s p4ss;net net use \\b p2",
+        r#"{"c":"net use \\\\srv\\s p4ss;net net use \\\\b p2","k":"hello"}"#,
+        r#"net use x: \\srv\s "]p4ss""#,
+        r#"{"c":"net use x: \\\\srv\\s \"]p4ss\"","k":"hello"}"#,
+    ] {
+        assert!(!leaked(&old, &new, text, 0..text.len()).2, "{text}");
+    }
+    // A quoted user name that never closes ends at its first blank, so the
+    // password after the share is masked.
+    for text in [
+        r#"net use /user:"bob \\srv\share p4ss"#,
+        r"net use /user:'bob \\srv\share p4ss",
+    ] {
+        let at = text.find("p4ss").unwrap();
+        assert!(masked_bytes(&new, text)[at..].iter().all(|&m| m), "{text}");
+    }
+    // A JSON string's close after a share starts no password.
+    let text = r#"{"c":"net use x: \\\\srv\\s","k":"hello"}"#;
+    assert!(!masked_bytes(&new, text).contains(&true), "{text}");
+    // A user's open quote closed by a share's, then a quoted password ending in `net`.
+    let text = r#"net use /user:"bob * "\\srv\a; net.exe" "pa net"\nnet 2>nul"#;
+    assert!(!leaked(&old, &new, text, 0..text.len()).2, "{text}");
+    // The known difference from 0.4.7: a password that is a `net` word before
+    // blanks and `use`.
+    for text in [
+        r"net use x: \\srv\share net use",
+        r#"net use \\srv\share /user:"bob p4ss;net" user x"#,
+    ] {
+        assert!(leaked(&old, &new, text, 0..text.len()).2, "{text}");
     }
 }
 
