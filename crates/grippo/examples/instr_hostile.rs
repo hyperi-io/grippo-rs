@@ -12,6 +12,7 @@
 //! - `fields-walk-{n}`: a `kv` line of `n` distinct keys, opened as a layered record and walked.
 //! - `octet-digits-{n}`: `n` ASCII digits pushed one byte at a time through an octet-counted
 //!   scanner, the way a slow sender delivers a count that never ends.
+//! - `snappy-raw-{n}`: a raw snappy block of `n` bytes of JSON lines, decoded.
 
 #![allow(
     clippy::unwrap_used,
@@ -24,6 +25,7 @@ mod instr;
 
 use std::process::ExitCode;
 
+use grippo::decode::{Codec, Decoder};
 use grippo::format::Formats;
 use grippo::framing::{ScanStep, Scanner, StreamConfig, StreamSplit};
 use grippo::record::{LayerCache, LayerPlan, Walk};
@@ -69,12 +71,29 @@ fn octet_digits(n: usize) -> Arm {
     })
 }
 
+fn snappy_raw(n: usize) -> Arm {
+    Arm::new(format!("snappy-raw-{n}"), move || -> Iteration {
+        let line: &[u8] = br#"{"ts":"2026-12-01T09:15:02.118Z","host":"web-07","status":200}"#;
+        let plain: Vec<u8> = line.iter().copied().cycle().take(n).collect();
+        let block = snap::raw::Encoder::new().compress_vec(&plain).unwrap();
+        let decoder = Decoder::new(Codec::SnappyRaw);
+        let mut out = Vec::with_capacity(n);
+        Box::new(move |_| {
+            out.clear();
+            decoder.decode(&block, &mut out).unwrap();
+            u64::try_from(out.len()).unwrap()
+        })
+    })
+}
+
 fn main() -> ExitCode {
     let arms = vec![
         fields_walk(50_000),
         fields_walk(400_000),
         octet_digits(16_384),
         octet_digits(131_072),
+        snappy_raw(4_096),
+        snappy_raw(65_536),
     ];
     instr::run("instr_hostile", &arms)
 }
