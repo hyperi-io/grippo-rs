@@ -1097,8 +1097,13 @@ impl<'a> Fields<'a> {
     /// it is: a copy costs more to write than the borrow costs to read.
     fn push_borrowed(&mut self, bytes: &'a [u8], hint: Hint) {
         let len = bytes.len();
-        if let Some(span) = self.input.subslice_range(bytes) {
-            self.push_value(span.start, len, IN_INPUT | LENT, hint);
+        // Two compares on the offset, which cost less than `subslice_range` here.
+        let start = bytes
+            .as_ptr()
+            .addr()
+            .wrapping_sub(self.input.as_ptr().addr());
+        if start <= self.input.len() && len <= self.input.len() - start {
+            self.push_value(start, len, IN_INPUT | LENT, hint);
         } else {
             if self.far.capacity() == 0 {
                 self.far.reserve(FIRST_FIELDS);
