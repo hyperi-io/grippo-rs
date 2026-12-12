@@ -1597,9 +1597,10 @@ fn fill_reads_the_set_once_and_the_asks_come_from_the_frame() {
 }
 
 /// `is_plain_str` says `Some(true)` only where the string's text is the literal,
-/// and `Some(false)` only where it holds no escape. A JSON string holding an
-/// escape spells other text than its bytes: the encoded `"\u00e9"` isn't the
-/// six characters `\u00e9`, and no literal holding a `\` or `"` is plain.
+/// and `Some(false)` only where it holds no escape and no raw control byte. A
+/// JSON string holding an escape spells other text than its bytes: the encoded
+/// `"\u00e9"` isn't the six characters `\u00e9`, and no literal holding a `\`,
+/// a `"` or a byte below 0x20 is plain.
 #[test]
 fn is_plain_str_never_takes_an_escape_for_its_spelling() {
     let json = Json::new(b"");
@@ -1611,8 +1612,11 @@ fn is_plain_str_never_takes_an_escape_for_its_spelling() {
         (r#""abc""#, "ab", Some(false)),
         (r#""""#, "a", Some(false)),
         (r#""\u00e9""#, "\u{e9}", None),
-        (r#""a\nb""#, "a\nb", None),
         (r#""a\\b""#, "ab", None),
+        ("\"a\x01b\"", "ab", None),
+        ("\"a\tb\"", "a", None),
+        ("\"abcdefgh\x1f\"", "abcdefgh", None),
+        ("\"a\x7fb\"", "a\x7fb", Some(true)),
         ("123", "123", None),
         ("null", "null", None),
         (r#"{"a":"abc"}"#, "abc", None),
@@ -1620,13 +1624,15 @@ fn is_plain_str_never_takes_an_escape_for_its_spelling() {
         let lit = PlainLiteral::new(plain).expect("plain");
         assert_eq!(json.is_plain_str(at, &lit), want, "{at} against {plain}");
     }
-    for spelt in [r"\u00e9", r"a\nb", r#"a\"b"#, r"a\b", "\""] {
-        assert_eq!(PlainLiteral::new(spelt), None, "{spelt}");
+    for spelt in [
+        r"\u00e9", r"a\nb", r#"a\"b"#, r"a\b", "\"", "a\tb", "\x01", "a\nb",
+    ] {
+        assert_eq!(PlainLiteral::new(spelt), None, "{spelt:?}");
     }
 }
 
-/// `plain_str` gives a string's text only where it holds no escape, and is
-/// the text `text` decodes.
+/// `plain_str` gives a string's text only where it holds no escape and no raw
+/// control byte, and is the text `text` decodes.
 #[test]
 fn plain_str_is_the_text_of_a_string_with_no_escape() {
     let json = Json::new(b"");
@@ -1636,6 +1642,10 @@ fn plain_str_is_the_text_of_a_string_with_no_escape() {
         ("\"\u{e9}t\u{e9}\"", Some("\u{e9}t\u{e9}")),
         (r#""a\nb""#, None),
         (r#""abcdefgh\tA""#, None),
+        ("\"a\x01\"", None),
+        ("\"a\tb\"", None),
+        ("\"abcdefgh\x1f\"", None),
+        ("\"a\x7f\"", Some("a\x7f")),
         ("123", None),
         ("true", None),
         ("[\"a\"]", None),
