@@ -805,7 +805,7 @@ fn whole<'a, H: Halt>(
             return Err(H::UNSURE);
         }
     }
-    let raw = std::str::from_utf8(&json[start..end]).map_err(|_| H::UNSURE)?;
+    let raw = crate::sub::kernel::kernel::quoted::text(&json[start..end]).ok_or(H::UNSURE)?;
     *valid_to = (*valid_to).max(end);
     Ok(raw)
 }

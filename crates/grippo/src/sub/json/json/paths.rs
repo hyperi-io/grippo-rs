@@ -571,6 +571,8 @@ struct Visit {
     kind: Option<Kind>,
     /// The walk reached the object's closing brace.
     closed: bool,
+    /// The value is a string the walk read in full: no control byte, each escape one JSON has.
+    whole: bool,
 }
 
 /// One record's slots, from [`Paths::read_with`].
@@ -668,10 +670,15 @@ impl<'a> Values<'_, 'a> {
                 if visit.end == 0 {
                     return Slot::Malformed;
                 }
-                return checked(kind, &json[visit.start..visit.end])
-                    .map_or(Slot::Malformed, |text| {
-                        Slot::Found(Raw::new(text, kind, visit.start))
-                    });
+                let bytes = &json[visit.start..visit.end];
+                let text = if visit.whole {
+                    crate::sub::kernel::kernel::quoted::text(bytes)
+                } else {
+                    checked(kind, bytes)
+                };
+                return text.map_or(Slot::Malformed, |text| {
+                    Slot::Found(Raw::new(text, kind, visit.start))
+                });
             }
             parent = visit;
         }
@@ -686,15 +693,58 @@ pub(super) fn checked(kind: Kind, text: &[u8]) -> Option<&str> {
         Kind::Str => text
             .strip_prefix(b"\"")
             .and_then(|t| t.strip_suffix(b"\""))
-            .is_some_and(|inner| unescape(inner, |_| {}).is_ok()),
+            .is_some_and(string_ok),
         Kind::Number => number(text),
         Kind::Bool => text == b"true" || text == b"false",
         Kind::Null => text == b"null",
     };
-    if well_formed {
-        std::str::from_utf8(text).ok()
-    } else {
-        None
+    if !well_formed {
+        return None;
+    }
+    crate::sub::kernel::kernel::quoted::text(text)
+}
+
+/// Whether a string's contents hold no control byte and only escapes JSON has.
+fn string_ok(mut inner: &[u8]) -> bool {
+    loop {
+        match crate::sub::kernel::kernel::quoted::stop_or_control(inner) {
+            None => return true,
+            Some(i) => match inner[i] {
+                b'\\' => match escape_len(&inner[i..]) {
+                    Some(n) => inner = &inner[i + n..],
+                    None => return false,
+                },
+                b'"' => inner = &inner[i + 1..],
+                _ => return false,
+            },
+        }
+    }
+}
+
+/// The offset just past the string opening at `at`, where it holds no control byte and only
+/// escapes JSON has.
+fn string_whole(json: &[u8], at: usize) -> Option<usize> {
+    let mut from = at + 1;
+    loop {
+        let rest = json.get(from..)?;
+        let i = crate::sub::kernel::kernel::quoted::stop_or_control(rest)?;
+        match rest[i] {
+            b'"' => return Some(from + i + 1),
+            b'\\' => from += i + escape_len(&rest[i..])?,
+            _ => return None,
+        }
+    }
+}
+
+/// The length of the escape `raw` opens with, its backslash first.
+fn escape_len(raw: &[u8]) -> Option<usize> {
+    match raw.get(1)? {
+        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Some(2),
+        b'u' => [6, 12].into_iter().find(|&n| {
+            raw.get(..n)
+                .is_some_and(|escape| unescape(escape, |_| {}).is_ok())
+        }),
+        _ => None,
     }
 }
 
@@ -1056,6 +1106,7 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             Kind::List => items_count > 0,
             _ => false,
         };
+        let mut whole = false;
         if walk {
             if self.depth == WALK_DEPTH {
                 return Err(Malformed);
@@ -1073,6 +1124,12 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             if !passed {
                 return Ok(false);
             }
+        } else if kind == Kind::Str
+            && self.ends_at(node)
+            && let Some(end) = string_whole(self.json, start)
+        {
+            self.at = end;
+            whole = true;
         } else {
             self.pass(kind)?;
         }
@@ -1080,6 +1137,7 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         visit.start = start;
         visit.end = self.at;
         visit.kind = Some(kind);
+        visit.whole = whole;
         Ok(true)
     }
 

@@ -30,6 +30,19 @@ pub fn stop_or_control(h: &[u8]) -> Option<usize> {
     scan::<true>(h)
 }
 
+/// `h` as text, checked as UTF-8 only where it holds a byte past ASCII.
+#[allow(unsafe_code, reason = "bytes that are all ASCII are UTF-8")]
+#[inline]
+#[must_use]
+pub fn text(h: &[u8]) -> Option<&str> {
+    if h.is_ascii() {
+        // SAFETY: bytes that are all ASCII are UTF-8.
+        Some(unsafe { std::str::from_utf8_unchecked(h) })
+    } else {
+        std::str::from_utf8(h).ok()
+    }
+}
+
 /// What the whole steps of a slice found.
 enum Steps {
     /// A stop byte at this offset.
@@ -227,7 +240,7 @@ mod x86 {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{stop, stop_or_control};
+    use super::{stop, stop_or_control, text};
 
     fn reference(h: &[u8], control: bool) -> Option<usize> {
         h.iter()
@@ -261,8 +274,56 @@ mod tests {
         }
     }
 
+    /// Text is what std reads it as, at each length around a vector step and for each kind of byte
+    /// past ASCII: a lead with no continuation, a stray continuation, an overlong form, a
+    /// surrogate, a character cut short, and a whole one.
+    #[test]
+    fn text_is_what_std_reads_as_utf8() {
+        let cases: &[&[u8]] = &[
+            b"",
+            b"plain ascii",
+            "caf\u{e9}".as_bytes(),
+            "\u{20ac}\u{1F600}".as_bytes(),
+            b"\xc3",
+            b"\x80",
+            b"\xc0\x80",
+            b"\xed\xa0\x80",
+            b"\xf0\x9f\x98",
+            b"\xff",
+            b"a\x00b",
+        ];
+        for &case in cases {
+            assert_eq!(text(case), std::str::from_utf8(case).ok(), "{case:?}");
+        }
+        for len in [1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 300] {
+            for tail in ["", "\u{e9}", "\u{1F600}"] {
+                let mut bytes = vec![b'a'; len];
+                bytes.extend_from_slice(tail.as_bytes());
+                assert_eq!(
+                    text(&bytes),
+                    std::str::from_utf8(&bytes).ok(),
+                    "{len} {tail:?}"
+                );
+                if !tail.is_empty() {
+                    bytes.pop();
+                    assert_eq!(text(&bytes), None, "{len} {tail:?} cut");
+                }
+            }
+        }
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn text_is_std_from_utf8_on_any_bytes(
+            h in prop::collection::vec(
+                prop::sample::select(b"ab \x00\x7f\x80\xbf\xc2\xc3\xe2\xed\xf0\xf4\xff".to_vec()),
+                0..200,
+            ),
+        ) {
+            prop_assert_eq!(text(&h), std::str::from_utf8(&h).ok());
+        }
 
         #[test]
         fn a_stop_is_the_byte_loops_stop(
