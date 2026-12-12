@@ -50,6 +50,12 @@ grippo-bench-harness = { path = "../grippo-bench-harness" }
 name = "instr"
 path = "benches/instr/main.rs"
 harness = false
+required-features = ["convert", "time"]
+
+[[test]]
+name = "arm_sizes"
+path = "tests/arm_sizes.rs"
+required-features = ["convert", "time"]
 
 [lints]
 workspace = true
