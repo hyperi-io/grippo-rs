@@ -378,15 +378,14 @@ fn block<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, Par
     else {
         return Err(malformed("a header block that doesn't end"));
     };
-    let base = closed.as_ptr() as usize;
     let lent: Vec<Header<'a>> = found
         .iter()
         .map(|h| {
-            let at = h.value.as_ptr() as usize - base;
-            let end = (at + h.value.len()).min(input.len());
+            let value = closed.subslice_range(h.value).unwrap_or_default();
+            let end = value.end.min(input.len());
             Header {
-                name: lend_name(input, h.name.as_ptr() as usize - base, h.name.len()),
-                value: &input[at.min(end)..end],
+                name: lend_name(input, closed.subslice_range(h.name.as_bytes())),
+                value: &input[value.start.min(end)..end],
             }
         })
         .collect();
@@ -395,9 +394,8 @@ fn block<'a>(input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, Par
 }
 
 /// The header name at `at`, read back from the input.
-fn lend_name(input: &[u8], at: usize, len: usize) -> &str {
-    input
-        .get(at..at + len)
+fn lend_name(input: &[u8], at: Option<std::range::Range<usize>>) -> &str {
+    at.and_then(|at| input.get(at))
         .and_then(|n| std::str::from_utf8(n).ok())
         .unwrap_or_default()
 }

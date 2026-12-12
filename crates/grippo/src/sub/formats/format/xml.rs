@@ -289,8 +289,7 @@ const fn malformed(offset: usize, reason: &'static str) -> ParseError {
 
 /// `piece` as a slice of `text`, when it is one.
 fn within<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
-    let start = piece.as_ptr().addr().checked_sub(text.as_ptr().addr())?;
-    text.get(start..start.checked_add(piece.len())?)
+    text.get(text.substr_range(piece)?)
 }
 
 /// `piece` borrowed from `text` when it lies in it, copied when it doesn't.

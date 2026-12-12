@@ -599,15 +599,8 @@ impl<'a> Fields<'a> {
     /// it is: a copy costs more to write than the borrow costs to read.
     fn push_borrowed(&mut self, bytes: &'a [u8], hint: Hint) {
         let len = bytes.len();
-        if let Some(start) = bytes
-            .as_ptr()
-            .addr()
-            .checked_sub(self.input.as_ptr().addr())
-            && start
-                .checked_add(len)
-                .is_some_and(|end| end <= self.input.len())
-        {
-            self.push_value(start, len, IN_INPUT | LENT, hint);
+        if let Some(span) = self.input.subslice_range(bytes) {
+            self.push_value(span.start, len, IN_INPUT | LENT, hint);
         } else {
             if self.far.capacity() == 0 {
                 self.far.reserve(FIRST_FIELDS);
