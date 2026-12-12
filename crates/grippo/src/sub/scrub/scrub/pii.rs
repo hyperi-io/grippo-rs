@@ -27,6 +27,8 @@ use regex_automata::meta::{BuildError, Regex};
 use regex_automata::{Anchored, Input, MatchKind, PatternSet};
 use regex_syntax::hir::{Class, Hir, HirKind, Look, Repetition};
 
+use crate::sub::strmatch::strmatch::scan::Walker;
+
 use super::ScrubError;
 use super::classes::{class_ranges, range_of};
 use super::field::{is_ignorable, is_mark};
@@ -413,7 +415,7 @@ pub(super) struct Gate {
     /// The first word of each word a key counts or anchors a check by, the
     /// [`logfp::COUNT_WORDS`] first, so an ASCII key holding none of them is
     /// read no further.
-    key_words: Option<super::rule::ShortWords>,
+    key_words: Option<Walker>,
     /// Each check a word anchors, as its bit and its row, in check order.
     kinds: Box<[(u32, &'static Row)]>,
 }
@@ -565,8 +567,7 @@ impl Gate {
             .iter()
             .flat_map(|v| v.row.words)
             .filter_map(|w| w.split(' ').next());
-        let key_words =
-            super::rule::ShortWords::new(logfp::COUNT_WORDS.into_iter().chain(first_words));
+        let key_words = Walker::words(logfp::COUNT_WORDS.into_iter().chain(first_words));
         let kinds = pii
             .iter()
             .zip(0_u32..)
@@ -641,7 +642,7 @@ impl Gate {
                     && next.is_ascii_lowercase())
         };
         let mut may = KeyMay::default();
-        ac.each(b, |word, at| {
+        ac.each_overlapping(b, |word, at| {
             if starts(at.start) {
                 if word < logfp::COUNT_WORDS.len() {
                     may.count = true;
@@ -667,7 +668,7 @@ impl Gate {
                 (letters[n], from[n]) = (c, i);
                 n += 1;
             }
-            ac.each(&letters[..n], |word, at| {
+            ac.each_overlapping(&letters[..n], |word, at| {
                 may.anchor = word >= logfp::COUNT_WORDS.len() && starts(from[at.start]);
                 !may.anchor
             });
@@ -676,7 +677,9 @@ impl Gate {
     }
 
     pub(super) fn memory_usage(&self) -> usize {
-        self.any.memory_usage() + self.loose.memory_usage()
+        self.any.memory_usage()
+            + self.loose.memory_usage()
+            + self.key_words.as_ref().map_or(0, Walker::memory_usage)
     }
 
     /// A set for [`Self::candidates`] to reuse.

@@ -19,6 +19,8 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 
+use wide::u8x16;
+
 use crate::sub::core::Value;
 use crate::sub::core::escape::{Spelling, push_quoted};
 use crate::sub::core::lease::{Lease, Scratch};
@@ -307,19 +309,21 @@ impl<'a> Record<'a> for Json<'a> {
     }
 
     /// A string whose bytes between its quotes are `plain`'s is `plain`, and
-    /// one with other bytes and no backslash isn't. A string holding a
-    /// backslash may spell `plain` with an escape, so the caller decodes.
+    /// one with other bytes and no backslash or control byte isn't. A string
+    /// holding a backslash may spell `plain` with an escape, and one holding a
+    /// control byte is `Malformed`, so the caller reads both.
     fn is_plain_str(self, at: &'a str, plain: &PlainLiteral) -> Option<bool> {
         let inner = between_quotes(at)?.as_bytes();
         if same_bytes(inner, plain.as_str().as_bytes()) {
             return Some(true);
         }
-        (!has_backslash(inner)).then_some(false)
+        (!has_escape_or_control(inner)).then_some(false)
     }
 
-    /// With no backslash a string's text is the bytes between its quotes.
+    /// With no backslash or control byte a string's text is the bytes between
+    /// its quotes.
     fn plain_str(self, at: &'a str) -> Option<&'a str> {
-        between_quotes(at).filter(|inner| !has_backslash(inner.as_bytes()))
+        between_quotes(at).filter(|inner| !has_escape_or_control(inner.as_bytes()))
     }
 
     #[allow(clippy::type_complexity, reason = "the trait's signature")]
@@ -1398,13 +1402,8 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 continue;
             }
         } else {
-            let mut escaped = false;
             let end = match kind {
-                Kind::Str => {
-                    let (end, backslash) = string_end(b, at)?;
-                    escaped = backslash;
-                    end
-                }
+                Kind::Str => string_end(b, at)?.0,
                 Kind::Number => number_end(b, at)?,
                 _ => {
                     let word: &[u8] = match b[at] {
@@ -1419,9 +1418,6 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 }
             };
             let raw = &text[start..end];
-            if escaped && pass != Pass::Visit {
-                string(raw)?;
-            }
             if matches!(pass, Pass::Valid(_)) && kind == Kind::Number && !in_range(raw.as_bytes()) {
                 return Err(Miss::Malformed);
             }
@@ -1471,12 +1467,10 @@ fn member_key<'a>(text: &'a str, at: &mut usize, emit: bool) -> Result<Key<'a>, 
     }
     let (end, escaped) = string_end(b, *at)?;
     let raw = &text[*at..end];
-    let key = if escaped {
-        string(raw)?
-    } else if emit {
-        Cow::Borrowed(&text[*at + 1..end - 1])
-    } else {
-        Cow::Borrowed("")
+    let key = match (emit, escaped) {
+        (false, _) => Cow::Borrowed(""),
+        (true, true) => string(raw)?,
+        (true, false) => Cow::Borrowed(&text[*at + 1..end - 1]),
     };
     *at = space(b, end);
     if b.get(*at) != Some(&b':') {
@@ -1486,8 +1480,9 @@ fn member_key<'a>(text: &'a str, at: &mut usize, emit: bool) -> Result<Key<'a>, 
     Ok((key, raw))
 }
 
-/// The end of the JSON string opening at `at`, its escapes checked, and
-/// whether it holds one.
+/// The end of the JSON string opening at `at`, its escapes checked as the
+/// decoder checks them, and whether it holds one. A `\u` high surrogate must
+/// be followed by a `\u` low surrogate, and a low surrogate can't stand alone.
 fn string_end(b: &[u8], at: usize) -> Result<(usize, bool), Miss> {
     let mut i = at + 1;
     let mut escaped = false;
@@ -1499,15 +1494,26 @@ fn string_end(b: &[u8], at: usize) -> Result<(usize, bool), Miss> {
         escaped = true;
         i += match b.get(i + 1) {
             Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => 2,
-            Some(b'u')
-                if b.get(i + 2..i + 6)
-                    .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) =>
-            {
-                6
-            }
+            Some(b'u') => match hex4(b.get(i + 2..i + 6)) {
+                Some(0xD800..=0xDBFF)
+                    if b.get(i + 6..i + 8) == Some(b"\\u")
+                        && matches!(hex4(b.get(i + 8..i + 12)), Some(0xDC00..=0xDFFF)) =>
+                {
+                    12
+                }
+                Some(0xD800..=0xDFFF) | None => return Err(Miss::Malformed),
+                Some(_) => 6,
+            },
             _ => return Err(Miss::Malformed),
         };
     }
+}
+
+/// The value of 4 hex digits, `None` when `h` isn't 4 of them.
+fn hex4(h: Option<&[u8]>) -> Option<u32> {
+    let h: &[u8; 4] = h?.try_into().ok()?;
+    h.iter()
+        .try_fold(0, |n, &d| Some(n << 4 | char::from(d).to_digit(16)?))
 }
 
 /// Where the first `"` or `\` in `rest` sits. Malformed when a control byte
@@ -1682,12 +1688,11 @@ pub(super) fn text(raw: &str) -> Result<Cow<'_, str>, Miss> {
     }
 }
 
-/// A JSON string's text decoded, borrowed when it holds no escape.
+/// A JSON string's text decoded, borrowed when it holds no escape. A raw
+/// control byte is `Malformed` with or without an escape: `decode` refuses it.
 fn string(raw: &str) -> Result<Cow<'_, str>, Miss> {
-    let inner = raw
-        .get(1..raw.len().saturating_sub(1))
-        .ok_or(Miss::Malformed)?;
-    if has_backslash(inner.as_bytes()) {
+    let inner = between_quotes(raw).ok_or(Miss::Malformed)?;
+    if has_escape_or_control(inner.as_bytes()) {
         decode(inner).map(Cow::Owned)
     } else {
         Ok(Cow::Borrowed(inner))
@@ -1713,18 +1718,84 @@ fn between_quotes(raw: &str) -> Option<&str> {
     raw.get(1..raw.len() - 1)
 }
 
-/// Whether `bytes` holds a `\`, tested eight bytes at a time: a field value
-/// is short, where memchr's dispatch and core's search cost more.
+/// Whether `bytes` holds a `\` or a byte below 0x20, the two a string's text
+/// is not lent for. A field value is short, where memchr's dispatch and
+/// core's search cost more: under 16 bytes it is read as words of 8, a pair
+/// of loads that overlap, and from 16 as blocks of 16 bytes.
 #[inline]
-fn has_backslash(bytes: &[u8]) -> bool {
-    const ONES: u64 = u64::from_le_bytes([1; 8]);
-    const HIGH: u64 = ONES << 7;
-    let (words, rest) = bytes.as_chunks::<8>();
-    let found = words.iter().any(|&word| {
-        let x = u64::from_le_bytes(word) ^ (ONES * u64::from(b'\\'));
-        x.wrapping_sub(ONES) & !x & HIGH != 0
-    });
-    found || rest.contains(&b'\\')
+fn has_escape_or_control(bytes: &[u8]) -> bool {
+    match bytes {
+        [] => false,
+        &[b] => b == b'\\' || b < 0x20,
+        _ => has_stop(bytes),
+    }
+}
+
+/// [`has_escape_or_control`] for two bytes or more, out of line: inlined, it
+/// added 16 instructions to an `==` that matched, where it never runs.
+#[inline(never)]
+fn has_stop(bytes: &[u8]) -> bool {
+    let Some(last) = bytes.last_chunk::<16>() else {
+        return words_stop(bytes, may_stop) && words_stop(bytes, stops);
+    };
+    let (blocks, _) = bytes.as_chunks::<16>();
+    blocks
+        .iter()
+        .fold(block_stops(last), |found, block| found | block_stops(block))
+        .any()
+}
+
+/// The lanes of `block` that are a `\` or below 0x20.
+#[inline]
+fn block_stops(block: &[u8; 16]) -> u8x16 {
+    let v = u8x16::new(*block);
+    v.simd_eq(u8x16::splat(b'\\')) | v.min(u8x16::splat(0x1f)).simd_eq(v)
+}
+
+const ONES: u64 = u64::from_le_bytes([1; 8]);
+const HIGH: u64 = ONES << 7;
+
+/// The high bit of each byte of `w` is set where it is a `\` or below 0x20,
+/// or from 0x80 up, and the other bits mean nothing.
+#[inline]
+const fn may_stop(w: u64) -> u64 {
+    (w ^ (ONES * b'\\' as u64)).wrapping_sub(ONES) | w.wrapping_sub(ONES * 0x20)
+}
+
+/// As [`may_stop`], and set only where the byte is a `\` or below 0x20.
+#[inline]
+const fn stops(w: u64) -> u64 {
+    let slash = w ^ (ONES * b'\\' as u64);
+    slash.wrapping_sub(ONES) & !slash | w.wrapping_sub(ONES * 0x20) & !w
+}
+
+/// Whether `hits` sets a high bit for `bytes`, of 2 to 15 bytes, read as two
+/// loads that overlap: the first and the last 2, 4 or 8 bytes.
+#[inline]
+fn words_stop(bytes: &[u8], hits: impl Fn(u64) -> u64) -> bool {
+    let n = bytes.len();
+    let found = match n {
+        2..=3 => {
+            let pair = |at: usize| u64::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+            hits((pair(0) | pair(n - 2) << 16) * 0x0000_0001_0000_0001)
+        }
+        4..=7 => {
+            let quad = |at: usize| {
+                let four = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+                u64::from(u32::from_le_bytes(four))
+            };
+            hits(quad(0) | quad(n - 4) << 32)
+        }
+        _ => {
+            let word = |at: usize| {
+                let mut w = [0; 8];
+                w.copy_from_slice(&bytes[at..at + 8]);
+                u64::from_le_bytes(w)
+            };
+            hits(word(0)) | hits(word(n - 8))
+        }
+    };
+    found & HIGH != 0
 }
 
 /// A JSON object's keys, decoded, in document order where sonic-rs builds
@@ -2326,11 +2397,12 @@ mod planned_tests {
         }
     }
 
-    /// The word compare agrees with `==`, and the word backslash test with
-    /// core's, on spans of corpus records, as they are and with one byte
-    /// changed at each place.
+    /// The word compare agrees with `==`, and the word test for a backslash or
+    /// a control byte with core's, on spans of corpus records, as they are and
+    /// with one byte changed at each place.
     #[test]
     fn word_tests_agree_with_core() {
+        let by_byte = |s: &[u8]| s.iter().any(|&b| b == b'\\' || b < 0x20);
         let mut checked = 0;
         grippo_testkit::corpus::for_each_record("json", |r| {
             let bytes = &r.bytes[..r.bytes.len().min(48)];
@@ -2338,12 +2410,24 @@ mod planned_tests {
                 let a = &bytes[..len];
                 let mut b = a.to_vec();
                 assert!(same_bytes(a, &b), "{a:?}");
-                assert_eq!(super::has_backslash(a), a.contains(&b'\\'), "{a:?}");
+                assert_eq!(super::has_escape_or_control(a), by_byte(a), "{a:?}");
                 for at in 0..len {
                     b[at] ^= 0x20;
                     assert!(!same_bytes(a, &b), "{a:?} at {at}");
-                    b[at] = b'\\';
-                    assert!(super::has_backslash(&b), "{b:?} at {at}");
+                    assert_eq!(
+                        super::has_escape_or_control(&b),
+                        by_byte(&b),
+                        "{b:?} at {at}"
+                    );
+                    for stop in [b'\\', 0x00, 0x1f] {
+                        b[at] = stop;
+                        assert!(super::has_escape_or_control(&b), "{b:?} at {at}");
+                    }
+                    for pass in [0x20, 0x7f, 0x80, 0x9f, 0xa0, 0xc3, 0xdc, 0xff, b'[', b']'] {
+                        b[at] = pass;
+                        let others = a.iter().enumerate().any(|(i, &x)| i != at && by_byte(&[x]));
+                        assert_eq!(super::has_escape_or_control(&b), others, "{b:?} at {at}");
+                    }
                     b[at] = a[at];
                     checked += 1;
                 }
@@ -2557,6 +2641,27 @@ mod tests {
             r#""a\nb""#,
             r#""\u00e9""#,
             r#""\q""#,
+            r#""\ud83d\ude00""#,
+            r#""\ud83d\ude00x""#,
+            r#""\udbff\udfff""#,
+            r#""\ud800""#,
+            r#""\ud800x""#,
+            r#""\ud800A""#,
+            r#""\ud800\ud800""#,
+            r#""\ud800\n""#,
+            r#""\udc00""#,
+            r#""a\udfffb""#,
+            r#""\ud7ff\ue000""#,
+            r#""\u12g4""#,
+            r#""\u12""#,
+            r#""\ud800\udc0""#,
+        ] {
+            let decoded = super::text(raw);
+            let checked = super::string_end(raw.as_bytes(), 0).map(|(end, _)| end);
+            assert_eq!(checked.is_ok(), decoded.is_ok(), "{raw}");
+            assert!(checked.is_err() || checked == Ok(raw.len()), "{raw}");
+        }
+        for raw in [
             r#""\ud83d\ude00 \/ \"\\""#,
             r#""\ud83d""#,
             r#""\ude00x""#,
@@ -4193,6 +4298,9 @@ mod decode_tests {
 
     use proptest::prelude::*;
 
+    use super::{Json, Miss, PlainLiteral, Record, Walk, WalkBufs};
+    use crate::sub::record::number::NumberReading;
+
     /// The decoded text of `raw`, `None` where it's malformed.
     fn ours(raw: &str) -> Option<String> {
         super::text(raw).ok().map(Cow::into_owned)
@@ -4232,14 +4340,157 @@ mod decode_tests {
             prop_assert_eq!(ours(&raw), Some(s));
         }
 
+        /// Text with or without an escape, and with a raw control byte put in
+        /// at a random place half the time, reads as `serde_json` reads it.
         #[test]
-        fn escaped_text_decodes_as_serde_json_does(
+        fn text_decodes_as_serde_json_does(
             inner in r#"(\\(["\\/bfnrtq]|u[0-9a-fA-FdD]{0,4})|[^"\\])*"#,
+            control in prop::option::of(0u8..0x20),
+            place in any::<prop::sample::Index>(),
         ) {
-            // Text with no escape is lent as it stands, unchecked.
-            prop_assume!(inner.contains('\\'));
+            let mut inner = inner;
+            if let Some(byte) = control {
+                let at: Vec<usize> = inner.char_indices().map(|(i, _)| i).chain([inner.len()]).collect();
+                inner.insert(at[place.index(at.len())], char::from(byte));
+            }
             let raw = format!("\"{inner}\"");
             prop_assert_eq!(ours(&raw), serde_json::from_str::<String>(&raw).ok());
+        }
+    }
+
+    /// A string with no closing quote is malformed, with or without an escape.
+    #[test]
+    fn an_unclosed_string_is_malformed() {
+        for raw in ["\"", "\"abc", "\"a\u{1}", "\"\\na", "\"\\n\u{1}", "\"\\\""] {
+            assert_eq!(ours(raw), None, "{raw:?}");
+            assert!(serde_json::from_str::<String>(raw).is_err(), "{raw:?}");
+        }
+    }
+
+    /// `JSONTestSuite`'s strings that hold a raw control byte and no escape are
+    /// refused as a document, in a walk and as the text of the string.
+    #[test]
+    fn a_raw_control_byte_in_a_suite_string_is_malformed() {
+        for name in [
+            "n_string_unescaped_tab",
+            "n_string_unescaped_ctrl_char",
+            "n_string_unescaped_newline",
+        ] {
+            let path = format!("test_parsing/{name}.json");
+            let bytes = grippo_testkit::corpus::file_bytes("jsontestsuite", &path);
+            assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+            assert!(!Json::is_valid(&bytes), "{name}");
+            assert_eq!(
+                Json::new(&bytes).walk(|_| {}),
+                Err(Miss::Malformed),
+                "{name}"
+            );
+            let from = bytes.iter().position(|&b| b == b'"').unwrap();
+            let to = bytes.iter().rposition(|&b| b == b'"').unwrap();
+            assert_refused(std::str::from_utf8(&bytes[from..=to]).unwrap());
+        }
+    }
+
+    /// Every read that hands out or checks a string's text refuses `raw`.
+    fn assert_refused(raw: &str) {
+        let json = Json::new(raw.as_bytes());
+        let lit = PlainLiteral::new("xy").unwrap();
+        let on = raw.escape_debug();
+        assert_eq!(super::text(raw).err(), Some(Miss::Malformed), "text {on}");
+        assert_eq!(
+            super::scalar(raw, NumberReading::Cel).err(),
+            Some(Miss::Malformed),
+            "scalar {on}"
+        );
+        assert_eq!(
+            json.text(raw).err(),
+            Some(Miss::Malformed),
+            "Record::text {on}"
+        );
+        assert_eq!(
+            json.value(raw).err(),
+            Some(Miss::Malformed),
+            "Record::value {on}"
+        );
+        assert_eq!(json.plain_str(raw), None, "plain_str {on}");
+        assert_eq!(json.is_plain_str(raw, &lit), None, "is_plain_str {on}");
+    }
+
+    /// A raw control byte in a value or a key is `Malformed` to every read of
+    /// the record, with an escape before it, after it or none in the string.
+    #[test]
+    fn a_raw_control_byte_is_malformed_with_or_without_an_escape() {
+        let mut strings: Vec<String> = [
+            "x\u{1}y",
+            "x\ty",
+            "x\ny",
+            "\u{0}",
+            "x\u{1f}",
+            "\u{1}\\n",
+            "\\nx\u{1f}y",
+            "\\u00e9\t",
+            "a\\\"\u{1}b\\\\",
+            "\u{e9}\u{1}",
+        ]
+        .map(String::from)
+        .into();
+        // A control byte at each place in strings that run past one word, so a
+        // word and the bytes left after the last word are both read.
+        for len in 1..=26 {
+            for at in 0..len {
+                let mut s = "a".repeat(len);
+                s.replace_range(at..=at, "\u{1}");
+                strings.push(s);
+            }
+        }
+        for text in &strings {
+            let value = format!("\"{text}\"");
+            let record = format!("{{\"a\":{value}}}");
+            let key = format!("{{{value}:1}}");
+            for (record, is_value) in [(&key, false), (&record, true)] {
+                let on = record.escape_debug();
+                let json = Json::new(record.as_bytes());
+                assert!(!Json::is_valid(record.as_bytes()), "is_valid {on}");
+                assert_eq!(json.walk(|_| {}), Err(Miss::Malformed), "walk {on}");
+                let mut bufs = WalkBufs::default();
+                let once = json.walk_once_in(&mut bufs, |_| {});
+                assert_eq!(once, Err(Miss::Malformed), "walk_once_in {on}");
+                assert!(serde_json::from_str::<serde_json::Value>(record).is_err());
+                if is_value {
+                    assert_refused(&value);
+                    let read = json.find(&["a"]).and_then(|at| json.text(at));
+                    assert_eq!(read.err(), Some(Miss::Malformed), "find, text {on}");
+                } else {
+                    let keys = super::object_keys(record);
+                    assert_eq!(keys.err(), Some(Miss::Malformed), "object_keys {on}");
+                }
+            }
+        }
+    }
+
+    /// What a string may hold stays readable: a delete, an escaped control
+    /// byte, and every byte from the space up.
+    #[test]
+    fn text_with_no_raw_control_byte_reads_as_serde_json_does() {
+        let all: String = (0x20u8..0x7f)
+            .filter(|b| !matches!(b, b'"' | b'\\'))
+            .map(char::from)
+            .collect();
+        for inner in [
+            "x\u{7f}y",
+            "x\\u0001y",
+            "x\\u001fy\\n",
+            "\u{e9}\u{1f600}",
+            "",
+            &all,
+        ] {
+            let raw = format!("\"{inner}\"");
+            let want = serde_json::from_str::<String>(&raw).ok();
+            assert!(want.is_some(), "{inner}");
+            assert_eq!(ours(&raw), want, "{inner}");
+            if !inner.contains('\\') {
+                assert_eq!(Json::new(raw.as_bytes()).plain_str(&raw), Some(inner));
+            }
         }
     }
 }

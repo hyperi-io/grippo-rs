@@ -331,6 +331,7 @@ required-features = ["framing", "format-kv", "record", "decode-snappy", "format-
 name = "instr_detect"
 required-features = [
     "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf", "format-xml",
+    "format-hec", "format-beats",
 ]
 
 [[example]]
