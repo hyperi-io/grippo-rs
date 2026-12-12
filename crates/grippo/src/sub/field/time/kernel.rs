@@ -23,10 +23,32 @@
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
-use jiff::tz::{Offset, TimeZone};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
 use super::{Stamp, TimeDefaults, TimeError, check_fields, year_for};
 use crate::sub::kernel::kernel::digits::{self, PAIR};
+
+/// The instant a kernel placed, in 24 bytes where a [`Stamp`] takes 32. It becomes a stamp where
+/// the answer ends, so the stamp's other fields are written once.
+#[derive(Clone, Copy)]
+pub(super) struct Placed {
+    pub(super) timestamp: Timestamp,
+    /// The offset in force at the instant.
+    effective: Offset,
+    /// Whether the text named that offset.
+    text: bool,
+}
+
+impl Placed {
+    #[inline(always)]
+    pub(super) const fn stamp(self) -> Stamp {
+        if self.text {
+            Stamp::zoned(self.timestamp, self.effective)
+        } else {
+            Stamp::zone_less(self.timestamp, self.effective)
+        }
+    }
+}
 
 /// What a kernel made of a text.
 pub(super) enum Read {
@@ -409,10 +431,10 @@ pub(super) enum Zone<'d> {
 }
 
 /// The instant of `w` in `zone`, by integer arithmetic where the zone is fixed. `None` for a field
-/// out of range, an instant out of jiff's range and a named zone jiff can't place, so the caller
-/// has the general reader give the error.
+/// out of range, an instant out of jiff's range, a named zone jiff can't place and a local time in a
+/// gap or fold, so the caller has the general reader give the error or apply its rule.
 #[inline(always)]
-pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Stamp> {
+pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Placed> {
     // A leap second reads as 59, as the general readers read it.
     let second = if w.second == 60 { 59 } else { w.second };
     if !((0..24).contains(&w.hour) & (0..60).contains(&w.minute) & (0..60).contains(&second)) {
@@ -421,13 +443,21 @@ pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Stamp> {
     let local =
         epoch_day(w.year, w.month, w.day)? * 86_400 + w.hour * 3_600 + w.minute * 60 + second;
     let at = |off: Offset| Timestamp::new(local - i64::from(off.seconds()), w.nanos).ok();
-    match zone {
-        Zone::Text(off) => Some(Stamp::zoned(at(off)?, off)),
-        Zone::Default(d) => match fixed(&d.zone) {
-            Some(off) => Some(Stamp::zone_less(at(off)?)),
-            None => in_named(&d.zone, w, second),
-        },
-    }
+    let (off, text) = match zone {
+        Zone::Text(off) => (off, true),
+        Zone::Default(d) => (
+            match fixed(&d.zone) {
+                Some(off) => off,
+                None => in_named(&d.zone, w, second)?,
+            },
+            false,
+        ),
+    };
+    Some(Placed {
+        timestamp: at(off)?,
+        effective: off,
+        text,
+    })
 }
 
 /// Days from 1970-01-01 to a date, or none for a year outside jiff's -9999 to 9999, a month outside
@@ -470,10 +500,10 @@ fn fixed(zone: &TimeZone) -> Option<Offset> {
     zone.to_fixed_offset().ok()
 }
 
-/// `w` in a named zone, which jiff places by the zone's rules. Kept apart so the arithmetic path
-/// holds one copy of civil construction.
+/// The offset a named zone has at `w`, which jiff finds by the zone's rules, or none where the local
+/// time is in a gap or fold. Kept apart so the arithmetic path holds one copy of civil construction.
 #[inline(never)]
-fn in_named(zone: &TimeZone, w: Wall, second: i64) -> Option<Stamp> {
+fn in_named(zone: &TimeZone, w: Wall, second: i64) -> Option<Offset> {
     let dt = DateTime::new(
         i16::try_from(w.year).ok()?,
         i8::try_from(w.month).ok()?,
@@ -484,7 +514,10 @@ fn in_named(zone: &TimeZone, w: Wall, second: i64) -> Option<Stamp> {
         w.nanos,
     )
     .ok()?;
-    zone.to_timestamp(dt).ok().map(Stamp::zone_less)
+    match zone.to_ambiguous_timestamp(dt).offset() {
+        AmbiguousOffset::Unambiguous { offset } => Some(offset),
+        _ => None,
+    }
 }
 
 /// What a kernel makes of fields `instant` refused: a field out of range is the error the general
@@ -501,7 +534,7 @@ fn refuse(w: Wall) -> Read {
 
 #[inline(always)]
 fn conclude(w: Wall, zone: Zone<'_>) -> Read {
-    instant(w, zone).map_or_else(|| refuse(w), Read::Hit)
+    instant(w, zone).map_or_else(|| refuse(w), |placed| Read::Hit(placed.stamp()))
 }
 
 /// `YYYY-MM-DD`, `HH:MM` and `:SS`, with `date` and `split` between them, as fields.
@@ -707,7 +740,8 @@ fn syslog15(input: &[u8], d: &TimeDefaults) -> Read {
     let (Ok(m), Ok(dd)) = (i8::try_from(month), i8::try_from(day)) else {
         return Read::Miss;
     };
-    let year = match year_for(d, m, dd) {
+    // The year comes first, so a stamp with none to take is `NoYear` whatever else is wrong.
+    let year = match year_for(d, None, m, dd) {
         Ok(year) => i64::from(year),
         Err(e) => return no_year(e, day, (hour, minute, second)),
     };
@@ -863,13 +897,13 @@ fn rfc2822_fixed(input: &[u8]) -> Read {
         second,
         nanos: 0,
     };
-    let Some(stamp) = instant(w, Zone::Text(off)) else {
+    let Some(placed) = instant(w, Zone::Text(off)) else {
         return refuse(w);
     };
     // 1970-01-01 was a Thursday. A weekday the date doesn't have is left to the general reader.
-    let local = stamp.timestamp.as_second() + i64::from(off.seconds());
+    let local = placed.timestamp.as_second() + i64::from(off.seconds());
     if (local.div_euclid(86_400) + 4).rem_euclid(7) == weekday {
-        Read::Hit(stamp)
+        Read::Hit(placed.stamp())
     } else {
         Read::Miss
     }

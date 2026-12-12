@@ -1063,9 +1063,9 @@ impl Parsed {
         let local = naive.civil().ok_or(Fail::OutOfRange)?;
         let placed = zone.to_ambiguous_timestamp(local);
         match placed.offset() {
-            AmbiguousOffset::Unambiguous { .. } => placed
+            AmbiguousOffset::Unambiguous { offset } => placed
                 .unambiguous()
-                .map(Stamp::zone_less)
+                .map(|at| Stamp::zone_less(at, offset))
                 .map_err(|_| Fail::OutOfRange),
             AmbiguousOffset::Fold { .. } => Err(Fail::NotEnough),
             AmbiguousOffset::Gap { .. } => Err(Fail::Impossible),
