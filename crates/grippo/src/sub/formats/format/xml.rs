@@ -288,9 +288,9 @@ fn seen_name<'s>(seen: &'s [Cow<'_, str>], i: u32) -> &'s [u8] {
     seen[i as usize].as_bytes()
 }
 
-/// `i` as a sibling id. A record has far fewer names than `u32` holds.
-fn sibling(i: usize) -> u32 {
-    u32::try_from(i).unwrap_or(u32::MAX)
+/// `i` as a sibling id, `None` past the ids a `u32` holds.
+fn sibling(i: usize) -> Option<u32> {
+    u32::try_from(i).ok().filter(|&id| id != u32::MAX)
 }
 
 struct Walk<'s, 'a, 'o> {
@@ -442,7 +442,7 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         }
         let name = key_part(name);
         self.push_prefix(&name);
-        if self.repeats(&name) {
+        if self.repeats(&name)? {
             self.out.repeat_filled();
         }
         self.push_prefix(".");
@@ -491,30 +491,27 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         clippy::ptr_arg,
         reason = "a borrowed name is kept in `seen` without a copy"
     )]
-    fn repeats(&mut self, name: &Cow<'a, str>) -> bool {
+    fn repeats(&mut self, name: &Cow<'a, str>) -> Result<bool, ParseError> {
         let Some(parent) = self.stack.last_mut() else {
-            return false;
+            return Ok(false);
         };
         let (start, seen) = (parent.seen, &self.seen);
-        let ids = (start..seen.len()).map(sibling);
+        let (Some(first), Some(child)) = (sibling(start), sibling(seen.len())) else {
+            return Err(ParseError::Limit {
+                what: "XML element names in one document",
+            });
+        };
+        let ids = (start..seen.len()).filter_map(sibling);
         let name_of = |i| seen_name(seen, i);
-        let child = sibling(seen.len());
         if parent
             .names
-            .find_or_add(
-                sibling(start),
-                name.as_bytes(),
-                child,
-                &mut self.wide,
-                ids,
-                name_of,
-            )
+            .find_or_add(first, name.as_bytes(), child, &mut self.wide, ids, name_of)
             .is_some()
         {
-            return true;
+            return Ok(true);
         }
         self.seen.push(name.clone());
-        false
+        Ok(false)
     }
 
     /// Close the innermost element: write its own text under its path.
@@ -524,11 +521,13 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             .pop()
             .ok_or_else(|| malformed(at, "an end tag with no element open"))?;
         self.path.truncate(self.path.len() - frame.path_len);
-        if frame.names.len() > WIDE {
+        if frame.names.len() > WIDE
+            && let Some(first) = sibling(frame.seen)
+        {
             let seen = &self.seen;
-            let ids = (frame.seen..seen.len()).map(sibling);
+            let ids = (frame.seen..seen.len()).filter_map(sibling);
             let name_of = |i: u32| seen[i as usize].as_bytes();
-            self.wide.forget(sibling(frame.seen), ids, name_of);
+            self.wide.forget(first, ids, name_of);
         }
         self.seen.truncate(frame.seen);
         self.pop_prefix(1);

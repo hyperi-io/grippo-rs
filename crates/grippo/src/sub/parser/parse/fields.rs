@@ -123,13 +123,21 @@ impl Repeats {
         });
     }
 
-    /// Drops each mark at or past field `at`.
+    /// Drops each mark at or past field `at`, and the names only they read.
     fn truncate(&mut self, at: usize) {
         if self.marks.last().is_none_or(|m| m.at < at) {
             return;
         }
         let kept = self.marks.partition_point(|m| m.at < at);
         self.marks.truncate(kept);
+        let read = self
+            .marks
+            .iter()
+            .filter(|m| m.copy != IN_FIELD)
+            .map(|m| m.copy + m.len)
+            .max()
+            .unwrap_or(0);
+        self.names.truncate(read);
     }
 }
 

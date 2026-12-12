@@ -65,7 +65,10 @@ pub trait FieldSink<'a> {
 
     /// The name the prefixes now spell starts again: the fields from here on
     /// under it are another element of that name, as a repeated XML element
-    /// is, up to its next `repeat`. The default keeps nothing.
+    /// is, up to its next `repeat`. The element's fields must spell the name
+    /// as the prefixes do, as [`crate::path`] writes each key: a mark matches
+    /// a field name by its text, so `a` and `["a"]` are two names here. The
+    /// default keeps nothing.
     fn repeat(&mut self) {}
 
     /// [`Self::repeat`] from a caller whose next field is in the element:

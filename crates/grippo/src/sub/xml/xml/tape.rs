@@ -100,13 +100,39 @@ pub(super) struct Tape {
     bytes: usize,
 }
 
-/// `n` as a node, piece or attribute id. The tape is bounded by the record cap
-/// long before this.
-fn id(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(NONE)
+/// `n` as an id, `None` where it would reach [`NONE`].
+fn checked(n: usize) -> Option<u32> {
+    u32::try_from(n).ok().filter(|&i| i != NONE)
 }
 
+/// The entries a tape keeps room for between records.
+const RETAINED_ENTRIES: usize = 2048;
+
+/// The name and text bytes a tape keeps room for between records.
+const RETAINED_BYTES: usize = 64 << 10;
+
 impl Tape {
+    /// `n` as a node, piece or attribute id. Past the ids a `u32` holds the
+    /// tape charges every byte there is, so the reader refuses the record.
+    fn id(&mut self, n: usize) -> Option<u32> {
+        let id = checked(n);
+        if id.is_none() {
+            self.bytes = usize::MAX;
+        }
+        id
+    }
+
+    /// Empty, with room kept for a record of ordinary size only.
+    pub fn trim(&mut self) {
+        self.clear();
+        self.nodes.shrink_to(RETAINED_ENTRIES);
+        self.open.shrink_to(RETAINED_ENTRIES);
+        self.arena.shrink_to(RETAINED_BYTES);
+        self.attrs.shrink_to(RETAINED_ENTRIES);
+        self.pieces.shrink_to(RETAINED_ENTRIES);
+        self.wide.trim(RETAINED_ENTRIES);
+    }
+
     /// Empty, keeping what the buffers have grown to.
     pub fn clear(&mut self) {
         self.nodes.clear();
@@ -140,7 +166,12 @@ impl Tape {
     /// Open an element inside the record, or the record element itself.
     /// Its attributes follow with [`Tape::attr`].
     pub fn open(&mut self, name: &[u8], local: &[u8]) {
-        self.bytes += NODE_BYTES + name.len() + local.len();
+        let (Some(at), Some(attrs)) = (self.id(self.nodes.len()), self.id(self.attrs.len())) else {
+            return;
+        };
+        self.bytes = self
+            .bytes
+            .saturating_add(NODE_BYTES + name.len() + local.len());
         let name_span = self.push(name);
         let local_span = if name.ends_with(local) {
             Span {
@@ -150,9 +181,7 @@ impl Tape {
         } else {
             self.push(local)
         };
-        let at = id(self.nodes.len());
         let parent = self.open.last().copied().unwrap_or(NONE);
-        let attrs = id(self.attrs.len());
         self.nodes.push(Node {
             name: name_span,
             local: local_span,
@@ -213,12 +242,17 @@ impl Tape {
 
     /// An attribute of the element opened last, before any child or text.
     pub fn attr(&mut self, key: &[u8], value: &[u8]) {
-        self.bytes += ATTRIBUTE_BYTES + key.len() + value.len();
+        let Some(end) = self.id(self.attrs.len() + 1) else {
+            return;
+        };
+        self.bytes = self
+            .bytes
+            .saturating_add(ATTRIBUTE_BYTES + key.len() + value.len());
         let key = self.push(key);
         let value = self.push(value);
         self.attrs.push((key, value));
         if let Some(node) = self.nodes.last_mut() {
-            node.attrs.1 = id(self.attrs.len());
+            node.attrs.1 = end;
         }
     }
 
@@ -227,7 +261,7 @@ impl Tape {
         let Some(&top) = self.open.last() else {
             return;
         };
-        self.bytes += s.len();
+        self.bytes = self.bytes.saturating_add(s.len());
         let span = self.push(s);
         let node = &mut self.nodes[top as usize];
         if node.text_last != NONE {
@@ -237,7 +271,10 @@ impl Tape {
                 return;
             }
         }
-        let piece = id(self.pieces.len());
+        let Some(piece) = checked(self.pieces.len()) else {
+            self.bytes = usize::MAX;
+            return;
+        };
         self.pieces.push((span, NONE));
         if node.text_last == NONE {
             node.text = piece;
@@ -540,4 +577,18 @@ fn string2(out: &mut Vec<u8>, a: &[u8], b: &[u8]) {
     escaped(out, a);
     escaped(out, b);
     out.push(b'"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NONE, Tape};
+
+    #[test]
+    fn an_id_past_u32_charges_every_byte() {
+        let mut tape = Tape::default();
+        assert_eq!(tape.id(7), Some(7));
+        assert_eq!(tape.bytes(), 0);
+        assert_eq!(tape.id(NONE as usize), None);
+        assert_eq!(tape.bytes(), usize::MAX);
+    }
 }

@@ -137,6 +137,27 @@ fn a_rollback_cuts_back_to_the_mark_and_no_further() {
     }
 }
 
+/// A rollback drops the names its repeat marks copied, so a sink a budget
+/// keeps rolling back doesn't grow them.
+#[test]
+fn a_rollback_drops_the_names_its_repeats_copied() {
+    let mut f = Fields::new();
+    let copied = |f: &Fields<'_>| f.b.repeats.as_ref().map_or(0, |r| r.names.len());
+    f.push_prefix("a");
+    f.repeat();
+    f.pop_prefix();
+    f.field("a.x", FieldValue::owned(b"1".to_vec(), Hint::Text));
+    let mark = f.mark();
+    for _ in 0..100 {
+        f.push_prefix("long.name");
+        f.repeat();
+        f.pop_prefix();
+        f.field("long.name.y", FieldValue::owned(b"2".to_vec(), Hint::Text));
+        f.rollback(mark);
+        assert_eq!(copied(&f), 1);
+    }
+}
+
 #[test]
 fn a_rename_moves_the_names_after_it() {
     let cases: &[(&[(usize, &str)], [&str; 3])] = &[

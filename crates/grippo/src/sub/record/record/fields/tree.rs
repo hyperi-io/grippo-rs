@@ -108,6 +108,44 @@ struct Scratch {
     hasher: ahash::RandomState,
 }
 
+/// The nodes, fields and table entries a thread keeps room for between
+/// writes, so one large record doesn't hold its size on the thread.
+const RETAINED_ENTRIES: usize = 2048;
+
+impl Scratch {
+    /// Empty, with room kept for a record of ordinary size only.
+    fn trim(&mut self) {
+        self.nodes.clear();
+        self.nodes.shrink_to(RETAINED_ENTRIES);
+        self.same.clear();
+        self.same.shrink_to(RETAINED_ENTRIES);
+        self.open.clear();
+        self.open.shrink_to(RETAINED_ENTRIES);
+        self.table.clear();
+        // An empty table rehashes nothing as it shrinks.
+        self.table.shrink_to(RETAINED_ENTRIES, |_| 0);
+    }
+}
+
+/// The entries the thread's kept buffers have room for, the largest of them.
+#[cfg(test)]
+pub(super) fn spare_room() -> usize {
+    SPARE.with(|spare| {
+        let s = spare.take().unwrap_or_default();
+        let room = [
+            s.nodes.capacity(),
+            s.same.capacity(),
+            s.open.capacity(),
+            s.table.capacity(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        spare.set(Some(s));
+        room
+    })
+}
+
 /// An empty `Vec` of another borrow's lifetime on the same allocation.
 #[allow(
     clippy::unnecessary_filter_map,
@@ -129,7 +167,9 @@ impl Drop for NameTree<'_> {
     fn drop(&mut self) {
         let mut s = std::mem::take(&mut self.s);
         s.nodes = recycle(std::mem::take(&mut self.nodes));
-        SPARE.with(|spare| spare.set(Some(s)));
+        s.trim();
+        // During thread teardown the buffers are dropped instead.
+        let _ = SPARE.try_with(|spare| spare.set(Some(s)));
     }
 }
 
@@ -261,10 +301,11 @@ impl<'f> NameTree<'f> {
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
         repeat: impl Fn(usize) -> Option<(usize, &'f str)>,
     ) -> Result<Self, FieldsJsonError> {
-        let mut s = SPARE.with(Cell::take).unwrap_or_default();
-        s.same.clear();
-        s.open.clear();
-        s.table.clear();
+        let mut s = SPARE
+            .try_with(Cell::take)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let mut tree = Self {
             nodes: recycle(std::mem::take(&mut s.nodes)),
             s,

@@ -75,6 +75,13 @@ impl Wide {
         self.table.clear();
     }
 
+    /// Empty, with room kept for at most `entries` names.
+    pub(crate) fn trim(&mut self, entries: usize) {
+        self.table.clear();
+        // An empty table rehashes nothing as it shrinks.
+        self.table.shrink_to(entries, |_| 0);
+    }
+
     /// Drops `parent`'s names, given each child id it holds.
     pub(crate) fn forget<'n>(
         &mut self,

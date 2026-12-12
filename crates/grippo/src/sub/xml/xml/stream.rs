@@ -437,12 +437,16 @@ impl<'c> Records<'c> {
     /// carried, the SOAP header, and the open elements with their namespaces.
     fn retained(&self) -> usize {
         let tree = |t: Option<&Tape>| t.map_or(0, Tape::bytes);
-        tree(self.record.as_ref().map(|c| &c.tree))
-            + tree(self.soap_part.as_ref().map(|(_, t)| t))
-            + tree(self.building.as_ref().map(|b| &b.tree))
-            + self.carried_bytes
-            + self.open_bytes
-            + self.soap_header.as_ref().map_or(0, Vec::len)
+        [
+            tree(self.record.as_ref().map(|c| &c.tree)),
+            tree(self.soap_part.as_ref().map(|(_, t)| t)),
+            tree(self.building.as_ref().map(|b| &b.tree)),
+            self.carried_bytes,
+            self.open_bytes,
+            self.soap_header.as_ref().map_or(0, Vec::len),
+        ]
+        .into_iter()
+        .fold(0, usize::saturating_add)
     }
 
     /// Refuse a read that has passed `max_record_bytes`: the open record's
@@ -874,6 +878,7 @@ impl<'c> Records<'c> {
             self.last_len = json.len();
             out.push(json);
             self.spare = current.tree;
+            self.spare.trim();
         }
         Ok(())
     }

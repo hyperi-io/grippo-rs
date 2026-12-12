@@ -963,6 +963,19 @@ fn three_hundred_root_keys_come_in_written_order() {
     assert_eq!(out, format!("{{{}}}", want.join(",")));
 }
 
+/// One large record leaves the thread room for an ordinary one only.
+#[test]
+fn a_large_write_leaves_the_thread_room_for_an_ordinary_one() {
+    let mut fields = Fields::new();
+    for i in 0..20_000 {
+        put(&mut fields, &format!("r.k{i}"), "v", Hint::Text);
+        put(&mut fields, &format!("r.k{i}"), "w", Hint::Text);
+    }
+    fields.write_json(EXACT, &mut String::new()).unwrap();
+    let room = super::tree::spare_room();
+    assert!(room < 4096, "{room} entries kept");
+}
+
 /// Table lookups a write of `fields` makes.
 fn lookups(fields: &Fields<'_>) -> (usize, Result<(), FieldsJsonError>) {
     let before = super::tree::LOOKUPS.with(std::cell::Cell::get);
