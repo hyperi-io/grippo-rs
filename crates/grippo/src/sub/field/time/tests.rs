@@ -3210,7 +3210,7 @@ fn float_cases() -> Vec<f64> {
         1e23,
         1e300,
         1.844_674_407_370_955_2e19,
-        9.223_372_036_854_775_8e18,
+        9.223_372_036_854_776e18,
         f64::MAX,
         f64::NAN,
         f64::INFINITY,
@@ -3298,10 +3298,7 @@ fn the_count_kernel_takes_short_decimals_only() {
         2_f64.powi(43),
         2_f64.powi(53) - 2.0,
     ] {
-        assert!(
-            kernel::count_value(auto, &Value::Float(f)).is_some(),
-            "{f}"
-        );
+        assert!(kernel::count_value(auto, &Value::Float(f)).is_some(), "{f}");
     }
     for f in [
         1_700_000_000.123_456_7,
@@ -3315,10 +3312,7 @@ fn the_count_kernel_takes_short_decimals_only() {
         f64::INFINITY,
         f64::NEG_INFINITY,
     ] {
-        assert!(
-            kernel::count_value(auto, &Value::Float(f)).is_none(),
-            "{f}"
-        );
+        assert!(kernel::count_value(auto, &Value::Float(f)).is_none(), "{f}");
     }
     // A string, a bool and the Windows units are the general reader's.
     for (unit, value) in [
