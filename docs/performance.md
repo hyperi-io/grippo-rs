@@ -29,6 +29,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | --- | --- | --- | --- | --- |
 | One anchored automaton search for a start-anchored literal set | Searches the whole set in one pass from the start of the line. | PR 83, `strmatch/strmatch/classify.rs` and `plan.rs` | `^(\d)\.(\d)`: 87,855 to 7,900 instructions a pass | N literals tried in turn at one position |
 | Teddy for small literal sets | Searches a set of up to 64 literals with Teddy's SIMD buckets, chosen in one place. | PR 115, `strmatch/strmatch/scan.rs` | `find-ascii-ci-set` 981 to 354 and `find-set-2byte` 1,251 to 239 instructions | A literal set of up to 64 patterns searched with Aho-Corasick alone |
+| Pick Teddy's buckets by first-byte frequency | Orders a literal set so aho-corasick's Teddy shares a bucket among patterns whose first bytes are alike, scored as Hyperscan's Teddy compiler scores buckets. | `strmatch/strmatch/scan.rs` (`teddy_order`) | 32-word miss 26,831-44,421 to 10,969 instructions in every order, 64-word miss 74,955-93,112 to 19,262 | A literal set handed to Teddy in the caller's order |
 | A byte-by-byte test for an anchored ASCII class | Tests one class or literal byte at a time and skips the regex engine. | PR 92, `strmatch/strmatch/classify.rs` | `^[0-7]`: 235 to 82. `^\d\d`: 253 to 89. `^[A-Z]{2}-`: 254 to 77 (instructions a find) | `^` followed by up to 16 ASCII class or literal bytes |
 | Take the cache when the iterator is made | Leases the Regex tier's search cache at `find_iter` and holds it to the last match. | PR 98, `strmatch/strmatch/plan.rs` | All 276 Regex rows drop 2 to 52 instructions an iteration. Rows losing to fancy-regex by over 2% fall from 115 to 23 | A per-call lease taken inside a loop the caller drives |
 | Read a JSON string 64 bytes a step | Finds the closing quote with block masks in place of stopping at every quote or escape. | PR 90, `json/json/closer.rs` | json-file framing: 14,413.9 to 3,547.5 instructions a record (-75.4%) | A scan that stops at every quote or escape |
@@ -693,6 +694,43 @@ The 986 rows above on three 55 to 64 byte records, in instructions a record, cyc
 | no row matches | 2,217 (910) | 2,136 (937) | 2,685 (1,045) |
 
 The set now beats the hand-written loop: `matching` takes 0.90 to 0.94 times its instructions and `first` 0.80 to 0.87 times. On 6 Dec `matching` took 4,524 to 4,848 and lost by 1.7 to 1.9 times. The CEL changes in #74 to #80 closed the gap. Cycles vary by up to 53% over the repeats on this host, so read them as a rough guide. `first` reads raw JSON in the one pass `matching` reads, so it gives the same row on a broken record.
+
+## A literal set in any order
+
+aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead, once a set has searched enough bytes to pay for the plan: a greedy order after 32 KiB and two passes of moves and swaps after 1 MiB. Until then it searches in the caller's order. A search asked to cover a threshold plans first, unless its match lies in the first 4 KiB. Patterns that can match at one start keep their order, so matches don't change.
+
+Words from a web firewall log (miss) and from an sshd log (hit), searched in the first lines of the sshd log, in instructions an iteration over six orders: given, reversed, sorted and three fixed shuffles. Each row searches 2 MiB first, so it reads the two-pass order (`scripts/bench_optimised.py instr_strmatch --instructions --base`, build host, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
+
+| Set | Before | After | regex crate |
+| --- | --- | --- | --- |
+| 17 words, miss | 8,316-17,562 | 7,743 | 8,434-17,693 |
+| 17 words, hit | 91,460-103,020 | 98,321 | 205,211-216,781 |
+| 32 words, miss | 26,831-44,421 | 10,969 | 20,666-40,034 |
+| 32 words, hit | 169,048-196,979 | 163,294-163,945 | 310,329-338,156 |
+| 64 words, miss | 74,955-93,112 | 19,262 | 74,797-127,430 |
+| 64 words, hit | 254,806-292,765 | 208,993-210,618 | 418,739-476,448 |
+| 32 words, miss, 4 KB of an nginx log | 34,974 | 27,430 | 56,918 |
+| 64 words, miss, 4 KB of an nginx log | 53,150 | 32,942 | 80,134 |
+| 64 words, `StrMatcherSet` | 80,109-82,050 | 19,323 | 107,794-127,430 |
+| 8 words without case, miss | 44,542 | 6,099 | 44,616 |
+
+- A miss costs the same in every order and a hit varies by under 1%.
+- The 17-word hit costs 7.5% more than its best order did and 4.6% less than its worst.
+- The 17-word miss on the nginx log rose 2.5%, to 8,631, and still takes half regex's instructions.
+- Checking whether a set has planned costs 4-5 instructions a single `find` and 0.9-1.4% of a hit row.
+
+Against what a developer would otherwise call on the same words: `regex::Regex::new` on the alternation, and `AhoCorasick` at its defaults and built leftmost-first, the kind grippo matches. The cold job builds, then searches 256 KiB of sshd heads once. In instructions (perf stat, 2,000 iterations less none, pinned, build host, 12 Dec 2026):
+
+| Words | Build: grippo | regex | aho-corasick | leftmost-first | Cold job: grippo | regex | aho-corasick | leftmost-first |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 17 | 254K | 962K | 486K | 525K | 659K | 1.68M | 4.37M | 1.21M |
+| 32 | 492K | 1.69M | 892K | 955K | 1.91M | 4.26M | 4.78M | 3.58M |
+| 64 | 909K | 3.04M | 1.75M | 1.79M | 3.43M | 11.16M | 5.63M | 6.69M |
+| 256 | 4.49M | 7.06M | 1.60M | 1.59M | | | | |
+
+- The build costs 2.6-4.6% more than with no planner, which built 17, 32 and 64 words in 243K, 472K and 886K. The plan itself costs 0.54M greedy and 3.1M with two passes at 64 words.
+- aho-corasick's default scan beats grippo on the hit rows, 119,511 against 164,973 instructions at 32 words. It reports matches by the standard kind, not leftmost-first. Built leftmost-first it takes 232,937.
+- At 256 words aho-corasick builds in a third of grippo's instructions. regex-syntax's parse of the alternation alone takes 2.54M. 256 words skip the planner, since Teddy takes 64 patterns at most.
 
 ## The driver
 

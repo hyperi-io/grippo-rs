@@ -1279,16 +1279,11 @@ impl StrMatcherBuilder {
         let merged = if merge_lits.is_empty() {
             None
         } else {
-            let scan = scan::LiteralScan::with_kind(
-                &merge_lits,
-                self.ascii_case_insensitive,
-                aho_corasick::MatchKind::LeftmostLongest,
-                None,
-            )
-            .map_err(|e| BuildError::Automaton {
-                source: Box::new(e),
-                hint: "split the set into smaller sets",
-            })?;
+            let scan = scan::LiteralScan::longest(&merge_lits, self.ascii_case_insensitive)
+                .map_err(|e| BuildError::Automaton {
+                    source: Box::new(e),
+                    hint: "split the set into smaller sets",
+                })?;
             Some(MergedAc {
                 scan,
                 pattern_indices,
