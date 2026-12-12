@@ -194,18 +194,28 @@ pub fn affinity_problem(who: &str, want: usize, got: &[usize]) -> Option<String>
     (got != [want]).then(|| format!("{who} is allowed on cpus {got:?}, and was pinned to {want}"))
 }
 
-/// Setup's read-back: each pinned thread's mask is its CPU alone, and nothing went wrong in a
-/// worker's start hook.
+/// Setup's read-back: each pinned thread's mask is its CPU alone, nothing went wrong in a worker's
+/// start hook, and every thread setup started for the arm (`counted`, the ids of the declared ones)
+/// went through one. A thread that skipped the hooks keeps the driver's CPU and would pass the mask
+/// check, so it is named here.
 ///
 /// # Errors
 ///
-/// Every mismatch and every failure the hooks kept, joined.
-pub fn readback() -> Result<(), String> {
+/// Every mismatch, every unregistered thread and every failure the hooks kept, joined.
+pub fn readback(counted: &[u32]) -> Result<(), String> {
     let Some((mask, workers, mut problems)) =
         with_run(|run| (run.mask.clone(), run.workers.clone(), run.problems.clone()))
     else {
         return Ok(());
     };
+    problems.extend(
+        counted
+            .iter()
+            .filter(|tid| !workers.contains(tid))
+            .map(|tid| {
+                format!("thread {tid} runs the arm and never called worker_started or loop_thread, so it kept the driver's cpu")
+            }),
+    );
     let mut check = |who: String, tid: Option<u32>, want: usize| {
         let got = sys::affinity(tid).map_err(|e| format!("{who}: can't read its affinity: {e}"));
         match got {
@@ -407,11 +417,12 @@ mod tests {
             worker_started();
             let slot = loop_thread();
             slot.note();
-            tx.send(slot).expect("the test is listening");
+            tx.send((slot, sys::current_tid()))
+                .expect("the test is listening");
             done_rx.recv().ok();
         });
-        let slot = rx.recv().expect("the loop thread's slot");
-        assert_eq!(readback(), Ok(()), "driver {driver}, worker {worker}");
+        let (slot, tid) = rx.recv().expect("the loop thread's slot");
+        assert_eq!(readback(&[tid]), Ok(()), "driver {driver}, worker {worker}");
         assert_eq!(strays(), Ok(()));
         slot.record(driver);
         let why = strays().expect_err("a slot that saw another CPU");
@@ -419,7 +430,42 @@ mod tests {
         done_tx.send(()).ok();
         thread.join().expect("the loop thread ends");
         *RUN.lock().expect("the run's pin state") = None;
-        assert_eq!(readback(), Ok(()));
+        assert_eq!(readback(&[]), Ok(()));
+    }
+
+    /// A thread started after the driver's pin inherits the driver's CPU alone, so its own mask looks
+    /// right. Only the registration tells it from a worker pinned to the second CPU.
+    #[test]
+    fn a_thread_that_skipped_the_hooks_fails_the_read_back() {
+        let allowed = sys::affinity(None).expect("an affinity mask");
+        let [driver, worker, ..] = allowed[..] else {
+            eprintln!("skipped: the mask holds one CPU");
+            return;
+        };
+        sys::pin(None, driver).expect("pin the driver");
+        *RUN.lock().expect("the run's pin state") = Some(Run {
+            mask: vec![driver, worker],
+            workers: Vec::new(),
+            slots: vec![Arc::new(Slot::new(driver))],
+            problems: Vec::new(),
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            tx.send(sys::current_tid()).expect("the test is listening");
+            done_rx.recv().ok();
+        });
+        let tid = rx.recv().expect("the thread's id");
+        assert_eq!(sys::affinity(Some(tid)).expect("its mask"), vec![driver]);
+        let why = readback(&[tid]).expect_err("a thread that never registered");
+        assert!(
+            why.contains(&format!("thread {tid} runs the arm and never called")),
+            "{why}"
+        );
+        assert_eq!(readback(&[]), Ok(()));
+        done_tx.send(()).ok();
+        thread.join().expect("the thread ends");
+        *RUN.lock().expect("the run's pin state") = None;
     }
 
     #[test]
@@ -432,7 +478,7 @@ mod tests {
             problems: Vec::new(),
         });
         worker_started();
-        let why = readback().expect_err("a worker with no second CPU");
+        let why = readback(&[]).expect_err("a worker with no second CPU");
         assert!(why.contains("the mask holds one CPU"), "{why}");
         *RUN.lock().expect("the run's pin state") = None;
     }

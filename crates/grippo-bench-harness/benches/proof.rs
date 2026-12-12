@@ -29,7 +29,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use grippo_bench_harness::gungraun;
-use grippo_bench_harness::{Allocator, Arm, Case, Done, case, config, run, select, teardown};
+use grippo_bench_harness::{
+    Allocator, Arm, Case, Done, case, config, run, select, teardown, worker_started,
+};
 use gungraun::{
     LibraryBenchmarkConfig, Limit, Perf, PerfRunMode, library_benchmark, library_benchmark_group,
     main,
@@ -49,6 +51,7 @@ fn parked_threads() -> Vec<mpsc::Sender<()>> {
             let (tx, rx) = mpsc::channel::<()>();
             let ready = ready_tx.clone();
             let started = thread::Builder::new().name(name.into()).spawn(move || {
+                worker_started();
                 ready.send(()).ok();
                 rx.recv().ok();
             });

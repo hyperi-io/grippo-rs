@@ -15,7 +15,8 @@
 //! one-iteration digest times N, the thread identities and the CPU slots, then appends one
 //! `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets one. Stdout carries no row. The row
 //! has the `/proc/stat` ticks of each pinned CPU and its SMT sibling between setup and teardown,
-//! the counted run's noise, and the host it ran on.
+//! the counted run's noise, the host it ran on, and `floor`, what one empty iteration of the counted
+//! loop reads on that host.
 
 #![allow(
     clippy::panic,
@@ -33,7 +34,7 @@ use std::fs::OpenOptions;
 use std::hint::black_box;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 
 use gungraun::LibraryBenchmarkConfig;
 use serde_json::{Value, json};
@@ -305,6 +306,8 @@ struct Warm {
     count: Option<u64>,
     /// A non-resettable arm whose lazy init setup couldn't warm.
     cold: bool,
+    /// What one empty iteration of the counted loop reads on this host, none with no counter.
+    floor: Option<u64>,
 }
 
 /// The bound on the slices setup builds: a quarter of the run's memory, and where that came from.
@@ -504,6 +507,8 @@ pub struct Done {
     case: Case,
     sum: u64,
     completed: u64,
+    /// The bits any iteration's digest differed from the committed one in, zero when all matched.
+    differ: u64,
 }
 
 /// What setup declares about the workload besides its inputs.
@@ -749,8 +754,9 @@ fn pending_summary(workloads: &[Workload<'_>]) -> Option<String> {
     })
 }
 
-/// Each workload carries one control arm, the drift check every comparison is read against, no two
-/// arms share a row id or a bench key, and no arm that names threads calls itself insensitive.
+/// Each workload carries one control arm, the drift check every comparison is read against, every
+/// arm commits a digest or is on the pending list, no two arms share a row id or a bench key, and
+/// no arm that names threads calls itself insensitive.
 fn declared(module: &str, workloads: &[Workload<'_>]) -> Result<(), String> {
     let mut controls: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ids: BTreeMap<String, &str> = BTreeMap::new();
@@ -764,6 +770,7 @@ fn declared(module: &str, workloads: &[Workload<'_>]) -> Result<(), String> {
                     "{id} is on the pending list but commits a digest, so take it off the list"
                 ));
             }
+            committed(&id, arm.meta.expect, arm.meta.digest_pending)?;
             if !arm.meta.interference_sensitive && !arm.meta.threads.is_empty() {
                 return Err(format!(
                     "{id} declares threads, so it can't be interference-insensitive"
@@ -1015,11 +1022,18 @@ pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
         [&allocator, &class, &var("GLIBC_TUNABLES"), &cap, &source],
     );
     case.slot = slot;
-    if let Err(why) = pin::readback() {
+    let counted: Vec<u32> = case
+        .tasks
+        .iter()
+        .filter(|(_, task)| case.meta.threads.contains(&task.name))
+        .map(|(tid, _)| *tid)
+        .collect();
+    if let Err(why) = pin::readback(&counted) {
         panic!("{name}: {why}");
     }
     let bits = if rows { pmu_bits() } else { 0 };
     warm_up(&mut case, rows, &tasks, bits).unwrap_or_else(|why| panic!("{why}"));
+    case.warm.floor = rows.then(|| floor_count(bits));
     case.noise = noise_start(&pin::cpus(), rows);
     case
 }
@@ -1077,6 +1091,14 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case 
         cap.bytes,
         cap.source
     );
+    assert!(
+        declared.reset.is_none() || declared.state.is_some(),
+        "{name}: setup declares a reset and no state, so nothing would check that the reset worked"
+    );
+    assert!(
+        !(declared.throwaway && arm.meta.resettable),
+        "{name}: a resettable arm is warmed by its warm iteration, which would replace the throwaway's count: call non_resettable() or drop the throwaway"
+    );
     let state: Box<dyn Fn() -> u64> = declared
         .state
         .unwrap_or_else(|| Box::new(move || fingerprint));
@@ -1099,9 +1121,25 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case 
         warm: Warm {
             count: declared.throwaway_count,
             cold,
+            floor: None,
         },
         cap,
     }
+}
+
+/// The instructions the counter reads for one empty iteration of the counted loop: the loop's entry
+/// and exit and the counter's own switch. Every arm and its sink-only arm pays it alike, so the net
+/// row cancels it. It differs by host, so it is read once a process and recorded with each row.
+fn floor_count(bits: u64) -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let tid = sys::current_tid();
+        let mut empty: Iteration = Box::new(|_| 0);
+        sys::count_instructions(&[tid], tid, bits, || {
+            black_box(records::<false>(&mut empty, 1, 0, None));
+        })
+        .unwrap_or_else(|why| panic!("the floor read: {why}"))
+    })
 }
 
 /// One warm iteration of `body`, whose sink output is checked like any other iteration's.
@@ -1114,7 +1152,7 @@ fn warm_once(body: &mut Body, sink: &mut Sink) {
             black_box(one(black_box(0)));
         }
         Body::Sunk(one) => {
-            sink.begin();
+            sink.begin_warm();
             one(black_box(0), sink);
             black_box(sink.finish());
         }
@@ -1182,47 +1220,91 @@ fn warm_up(case: &mut Case, rows: bool, now: &dyn Fn() -> Tasks, bits: u64) -> R
 pub fn run(mut case: Case) -> Done {
     let n = case.meta.n;
     let slot = case.slot.as_deref();
-    let note = || {
-        if let Some(slot) = slot {
-            slot.note();
-        }
-    };
-    let (sum, completed) = match &mut case.body {
-        Body::Record(one) => {
-            let mut sum = 0_u64;
-            for i in 0..n {
-                sum = sum.wrapping_add(black_box(one(black_box(i))));
-                note();
-            }
-            (sum, n as u64)
-        }
-        Body::Batch(one) => {
-            let (mut sum, mut completed) = (0_u64, 0_u64);
-            for i in 0..n {
-                let (result, done) = black_box(one(black_box(i)));
-                sum = sum.wrapping_add(result);
-                completed += done;
-                note();
-            }
-            (sum, completed)
-        }
-        Body::Sunk(one) => {
+    let expect = case.expect;
+    let (sum, completed, differ) = match (&mut case.body, expect) {
+        (Body::Record(one), Some(d)) => records::<true>(one, n, d, slot),
+        (Body::Record(one), None) => records::<false>(one, n, 0, slot),
+        (Body::Batch(one), Some(d)) => batches::<true>(one, n, d, slot),
+        (Body::Batch(one), None) => batches::<false>(one, n, 0, slot),
+        (Body::Sunk(one), _) => {
             let sink = &mut case.sink;
             let mut sum = 0_u64;
             for i in 0..n {
                 sink.begin();
                 one(black_box(i), sink);
                 sum = sum.wrapping_add(black_box(sink.finish()));
-                note();
+                note(slot);
             }
-            (sum, n as u64)
+            (sum, n as u64, 0)
         }
     };
     Done {
         case,
         sum,
         completed,
+        differ,
     }
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an outlined loop costs the arm's whole-arm count a few instructions an iteration"
+)]
+#[inline(always)]
+fn note(slot: Option<&Slot>) {
+    if let Some(slot) = slot {
+        slot.note();
+    }
+}
+
+/// The counted loop of a record or prepare arm. With `CHECK`, each iteration's digest is folded
+/// against the committed one without a branch, because a sum alone passes digests that cancel.
+#[allow(
+    clippy::inline_always,
+    reason = "an outlined loop costs the arm's whole-arm count a few instructions an iteration"
+)]
+#[inline(always)]
+fn records<const CHECK: bool>(
+    one: &mut Iteration,
+    n: usize,
+    want: u64,
+    slot: Option<&Slot>,
+) -> (u64, u64, u64) {
+    let (mut sum, mut differ) = (0_u64, 0_u64);
+    for i in 0..n {
+        let digest = black_box(one(black_box(i)));
+        sum = sum.wrapping_add(digest);
+        if CHECK {
+            differ |= digest ^ want;
+        }
+        note(slot);
+    }
+    (sum, n as u64, differ)
+}
+
+/// The counted loop of a batch arm, folded like [`records`].
+#[allow(
+    clippy::inline_always,
+    reason = "an outlined loop costs the arm's whole-arm count a few instructions an iteration"
+)]
+#[inline(always)]
+fn batches<const CHECK: bool>(
+    one: &mut BatchIteration,
+    n: usize,
+    want: u64,
+    slot: Option<&Slot>,
+) -> (u64, u64, u64) {
+    let (mut sum, mut completed, mut differ) = (0_u64, 0_u64, 0_u64);
+    for i in 0..n {
+        let (digest, done) = black_box(one(black_box(i)));
+        sum = sum.wrapping_add(digest);
+        completed += done;
+        if CHECK {
+            differ |= digest ^ want;
+        }
+        note(slot);
+    }
+    (sum, completed, differ)
 }
 
 fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, String> {
@@ -1230,6 +1312,7 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
         case,
         sum,
         completed,
+        differ,
     } = done;
     let m = &case.meta;
     let want = (m.n * m.b) as u64;
@@ -1244,6 +1327,12 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
         if *sum != times_n {
             return Err(format!(
                 "{}: digest {sum}, fixture expects {expect} x N = {times_n}",
+                m.name
+            ));
+        }
+        if *differ != 0 {
+            return Err(format!(
+                "{}: the digests sum to {expect} x N, and an iteration still returned one other than {expect}",
                 m.name
             ));
         }
@@ -1269,7 +1358,7 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
         "fingerprint": case.fingerprint, "count": completed, "digest": sum, "expect": case.expect,
         "digest_checked": case.expect.is_some(), "allocator": case.allocator, "threads": threads,
         "state_digest": case.state_start, "end_state_digest": (case.state)(),
-        "warm_count": case.warm.count, "cold": case.warm.cold,
+        "warm_count": case.warm.count, "cold": case.warm.cold, "floor": case.warm.floor,
         "slice_cap": case.cap.bytes, "slice_cap_source": case.cap.source,
         "view_id": "none",
     });
@@ -1545,6 +1634,140 @@ mod tests {
             message.contains("bare") && message.contains("expected digest"),
             "{message}"
         );
+    }
+
+    /// Digests that cancel across iterations, or differ only in the top bit under an even N, leave
+    /// the sum at `d x N`. The per-iteration fold is what fails them.
+    #[test]
+    fn digests_that_cancel_or_differ_in_a_high_bit_fail_though_their_sum_passes() {
+        let arms = vec![
+            Arm::new("cancel", 4, || {
+                select(b"cancel");
+                Box::new(|i| match i {
+                    0 => 16,
+                    1 => 14,
+                    _ => 15,
+                })
+            })
+            .expect(15),
+            Arm::new("high", 2, || {
+                select(b"high");
+                Box::new(|_| 15 ^ (1 << 63))
+            })
+            .expect(15),
+            Arm::new("steady", 4, || {
+                select(b"steady");
+                Box::new(|_| 15)
+            })
+            .expect(15),
+            Arm::new("varies", 4, || {
+                select(b"varies");
+                Box::new(|i| i as u64)
+            })
+            .digest_pending(),
+        ];
+        for (name, clean) in [
+            ("cancel", false),
+            ("high", false),
+            ("steady", true),
+            ("varies", true),
+        ] {
+            let mut case = build_case("W1", &arms, name, ENV);
+            case.tasks = main_only();
+            let done = run(case);
+            let (n, expect) = (done.case.meta.n as u64, done.case.expect);
+            if let Some(expect) = expect {
+                assert_eq!(done.sum, expect.wrapping_mul(n), "{name}: the sum passes");
+            }
+            let got = verify(&done, &done.case.tasks, None);
+            assert_eq!(got.is_ok(), clean, "{name}: {got:?}");
+            if let Err(why) = got {
+                assert!(why.contains("still returned one other than 15"), "{why}");
+            }
+        }
+    }
+
+    /// A cold row runs one iteration a process, so teardown checks the count and `d` at N = 1.
+    #[test]
+    fn a_cold_arm_of_one_iteration_is_checked_at_n_1() {
+        let cold = |digest: u64| {
+            Arm::new("cold-one", 1, move || {
+                select(b"cold-one");
+                Box::new(move |_| digest)
+            })
+            .expect(7)
+            .non_resettable()
+        };
+        let check = |digest: u64| {
+            let mut case = build_case("W1", &[cold(digest)], "cold-one", ENV);
+            case.tasks = main_only();
+            let done = run(case);
+            verify(&done, &done.case.tasks, None)
+        };
+        let clean = check(7).expect("a clean cold arm");
+        let row: Value = serde_json::from_str(&clean["BENCH_ROW ".len()..]).expect("JSON");
+        assert_eq!(
+            (&row["n"], &row["count"], &row["digest"], &row["expect"]),
+            (&json!(1), &json!(1), &json!(7), &json!(7))
+        );
+        assert_eq!(row["cold"], json!(true));
+        let why = check(8).expect_err("a digest other than d at N = 1");
+        assert!(why.contains("fixture expects 7 x N = 7"), "{why}");
+    }
+
+    /// The warm iteration is numbered 0, so a mismatch in the second counted iteration says 2.
+    #[test]
+    fn the_warm_iteration_leaves_the_counted_iteration_numbers_alone() {
+        let stopped = std::panic::catch_unwind(|| {
+            let mut case = built("changing", &[]);
+            let then = [case.tasks.clone()];
+            warmed(&mut case, &then).expect("a warm iteration");
+            run(case)
+        })
+        .map(|_| ())
+        .expect_err("a sink that changes in the second counted iteration");
+        let message = stopped.downcast_ref::<String>().expect("a formatted panic");
+        assert!(message.contains("iteration 2:"), "{message}");
+    }
+
+    /// A reset with no declared state checks nothing, and a throwaway warm on a resettable arm has
+    /// its count replaced by the warm iteration's.
+    #[test]
+    fn a_reset_without_state_and_a_throwaway_on_a_resettable_arm_stop_setup() {
+        let reset_only = || {
+            Arm::new("reset-only", 1, || {
+                select(b"reset-only");
+                declare_reset(|| {});
+                Box::new(|_| 1)
+            })
+            .expect(1)
+        };
+        let throwaway = || {
+            Arm::new("throwaway", 1, || {
+                select(b"throwaway");
+                warm_throwaway(|| {});
+                Box::new(|_| 1)
+            })
+            .expect(1)
+        };
+        for (make, name, why) in [
+            (
+                reset_only as fn() -> Arm,
+                "reset-only",
+                "a reset and no state",
+            ),
+            (
+                throwaway as fn() -> Arm,
+                "throwaway",
+                "resettable arm is warmed",
+            ),
+        ] {
+            let stopped = std::panic::catch_unwind(|| build_case("W1", &[make()], name, ENV))
+                .map(|_| ())
+                .expect_err(name);
+            let message = stopped.downcast_ref::<String>().expect("a formatted panic");
+            assert!(message.contains(name) && message.contains(why), "{message}");
+        }
     }
 
     #[test]
@@ -1901,6 +2124,13 @@ mod tests {
         assert_eq!(cpus.len(), mask.len(), "{row}");
         assert_eq!(row["warm_count"], json!(warm));
         assert_eq!(row["cold"], json!(false));
+        let floor = row["floor"]
+            .as_u64()
+            .expect("the floor, read with the counters");
+        assert!(
+            (1..5_000).contains(&floor),
+            "an empty iteration read {floor}"
+        );
         assert_ne!(row["host"]["cpu_model"], json!(""), "{row}");
         eprintln!("{row}");
         let slot = done.case.slot.as_deref().expect("the driver's slot");
@@ -1921,6 +2151,10 @@ mod tests {
     #[test]
     #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=target/bench-rows.jsonl taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_warm_read_counts_parked_threads_too)'"]
     fn a_warm_read_counts_parked_threads_too() {
+        if sys::affinity(None).is_ok_and(|mask| mask.len() < 2) {
+            eprintln!("skipped: a counted thread needs a second CPU in the mask");
+            return;
+        }
         let parked = Arm::new("parked", 2, || {
             select(b"parked");
             let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -1931,6 +2165,7 @@ mod tests {
                     let started = std::thread::Builder::new()
                         .name(name.into())
                         .spawn(move || {
+                            worker_started();
                             ready.send(()).ok();
                             rx.recv().ok();
                         });
@@ -2182,8 +2417,11 @@ mod tests {
 
     #[test]
     fn a_workload_needs_one_control_and_distinct_row_ids_and_bench_keys() {
-        let arm = |name: &'static str| Arm::new(name, 1, || Box::new(|_| 0));
-        assert!(declared("m", &[("W1", "f", arms())]).is_ok());
+        let arm = |name: &'static str| Arm::new(name, 1, || Box::new(|_| 0)).expect(0);
+        let digested: Vec<Arm> = arms().into_iter().filter(|a| a.name() != "bare").collect();
+        assert!(declared("m", &[("W1", "f", digested)]).is_ok());
+        let why = declared("m", &[("W1", "f", arms())]).expect_err("an arm with no digest");
+        assert!(why.starts_with("W1/bare: no committed"), "{why}");
         // One label over two functions takes its control on one of them.
         let split = vec![
             ("W7", "filters", vec![arm("a").control()]),
@@ -2192,6 +2430,14 @@ mod tests {
         assert!(declared("m", &split).is_ok());
         for (have, why) in [
             (vec![("W2", "f", vec![arm("plain")])], "needs one"),
+            (
+                vec![(
+                    "W2",
+                    "f",
+                    vec![Arm::new("loose", 1, || Box::new(|_| 0)).control()],
+                )],
+                "isn't on the pending list",
+            ),
             (
                 vec![("W2", "f", vec![arm("a").control(), arm("b").control()])],
                 "needs one",

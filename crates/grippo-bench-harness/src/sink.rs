@@ -52,6 +52,12 @@ impl Sink {
         self.digest = 0;
     }
 
+    /// Reset the digest for the warm iteration, numbered 0 so the counted ones still start at 1.
+    pub(crate) const fn begin_warm(&mut self) {
+        self.iteration = 0;
+        self.digest = 0;
+    }
+
     /// The iteration's digest, which must be the arm's committed one where it has one.
     ///
     /// # Panics
