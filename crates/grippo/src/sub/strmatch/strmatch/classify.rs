@@ -36,13 +36,16 @@ use regex_automata::meta;
 use regex_automata::util::captures::GroupInfo;
 use regex_automata::util::primitives::PatternID;
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
-use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look};
+use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
 
 use super::cached::CachedRegex;
 use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
+use super::endrun::{Chain, EndRun, Lead};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 use super::plan::Backtrack;
-use super::plan::{Anchor, EndLiterals, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet};
+use super::plan::{
+    Anchor, EndLiterals, EndRule, JavaEnd, LineEnd, Plan, SetStart, ShapeOp, SmallByteSet,
+};
 use super::scan::{LiteralScan, undominated};
 use super::{BuildError, Tier};
 use crate::sub::kernel::kernel::ByteClass;
@@ -245,6 +248,12 @@ fn line_end(
     non_empty: bool,
 ) -> Result<Plan, BuildError> {
     let cut = non_empty && ends.cuttable();
+    let ordered = if non_empty && !cut {
+        ends.ordered()
+    } else {
+        None
+    };
+    let mut rule = if cut { EndRule::Cut } else { EndRule::Marked };
     let java = match end {
         Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
             literals,
@@ -276,7 +285,11 @@ fn line_end(
             let props = rewritten.properties();
             let from_end = props.look_set_suffix().contains(Look::End)
                 && !props.look_set_prefix().contains(Look::Start);
-            let eol = if ends.terminators == Terminators::Lf && !cut && !from_end {
+            if let Some(tie_long) = ordered {
+                rule = EndRule::Ordered { tie_long };
+            }
+            let eol = if ends.terminators == Terminators::Lf && rule == EndRule::Marked && !from_end
+            {
                 Some(Box::new(build_meta(pattern, &ends.rewrite_eol(), chars)?))
             } else {
                 None
@@ -293,7 +306,7 @@ fn line_end(
         inner: plan,
         java,
         terminators: ends.terminators,
-        cut,
+        rule,
     })))
 }
 
@@ -349,6 +362,18 @@ fn choose(
     // 0. A start-anchored run of ASCII classes, before the class cap below
     //    sends `[A-Z]` to the regex engine.
     if !case_insensitive && let Some(shape) = start_class_run(hir) {
+        let descriptor = Descriptor {
+            tier: tier_for_shape(&shape),
+            reason: shape_reason(&shape),
+            hint: "",
+        };
+        return Ok((Plan::Shape(shape), descriptor, None));
+    }
+
+    // 0b. A chain of ASCII class runs that ends the haystack, likewise.
+    if !case_insensitive && let Some(chain) = end_chain(hir) {
+        let regex = build_meta(pattern, engine, chars)?;
+        let shape = ShapeOp::EndRun(Box::new(EndRun::new(chain, regex)));
         let descriptor = Descriptor {
             tier: tier_for_shape(&shape),
             reason: shape_reason(&shape),
@@ -800,17 +825,140 @@ fn start_class_run(hir: &Hir) -> Option<ShapeOp> {
         return None;
     };
     let mut masks: Vec<u128> = Vec::new();
-    let mut has_class = false;
+    let (mut has_class, mut wide) = (false, false);
     for part in body {
-        push_masks(part, &mut masks, &mut has_class)?;
+        push_masks(part, &mut masks, &mut has_class, &mut wide)?;
     }
-    has_class.then(|| ShapeOp::StartClasses(masks.into_iter().map(ByteClass::new).collect()))
+    (has_class && !wide)
+        .then(|| ShapeOp::StartClasses(masks.into_iter().map(ByteClass::new).collect()))
+}
+
+/// A class, as its ASCII members in bits.
+struct Members {
+    ascii: u128,
+    /// A member lies past ASCII.
+    wide: bool,
+}
+
+/// A class or an ASCII byte, repeated.
+struct Repeat {
+    class: Members,
+    min: usize,
+    /// `None` is unbounded.
+    max: Option<usize>,
+}
+
+/// The ASCII members of `cls`, and whether any member lies past ASCII.
+fn class_members(cls: &Class) -> Members {
+    let ranges: Vec<(u32, u32)> = match cls {
+        Class::Bytes(b) => b
+            .iter()
+            .map(|r| (r.start().into(), r.end().into()))
+            .collect(),
+        Class::Unicode(u) => u
+            .iter()
+            .map(|r| (r.start().into(), r.end().into()))
+            .collect(),
+    };
+    ranges.into_iter().fold(
+        Members {
+            ascii: 0,
+            wide: false,
+        },
+        |all, (lo, hi)| Members {
+            ascii: all.ascii | ascii_mask(lo, hi.min(127)).unwrap_or(0),
+            wide: all.wide || hi > 127,
+        },
+    )
+}
+
+/// The members of `hir` when it is a class or an ASCII byte.
+fn members(hir: &Hir) -> Option<Members> {
+    match hir.kind() {
+        HirKind::Class(cls) => Some(class_members(cls)),
+        HirKind::Literal(Literal(bytes)) => match **bytes {
+            [b] => Some(Members {
+                ascii: ascii_mask(b.into(), b.into())?,
+                wide: false,
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `hir` when it is a class or an ASCII byte repeated.
+fn repeat_of(hir: &Hir) -> Option<Repeat> {
+    let HirKind::Repetition(r) = hir.kind() else {
+        return None;
+    };
+    Some(Repeat {
+        class: members(&r.sub)?,
+        min: usize::try_from(r.min).ok()?,
+        max: r.max.map(usize::try_from).transpose().ok()?,
+    })
+}
+
+/// `[lead]+ fixed bytes [last]+ $` with every class inside the last and no
+/// capture: a chain of ASCII class runs that [`EndRun`] finds from the end.
+/// The lead is an unbounded run that shares no byte with what follows it.
+/// The fixed bytes are read as a start-class run is.
+fn end_chain(hir: &Hir) -> Option<Chain> {
+    let HirKind::Concat(parts) = hir.kind() else {
+        return None;
+    };
+    let (false, body, true) = strip_anchors(parts)? else {
+        return None;
+    };
+    let (last, before) = body.split_last()?;
+    let tail = repeat_of(last)?;
+    if tail.min == 0 || tail.max.is_some() {
+        return None;
+    }
+    let lead = before
+        .first()
+        .and_then(repeat_of)
+        .filter(|run| run.max.is_none() && run.min > 0);
+    let mut rest: Vec<u128> = Vec::new();
+    let (mut has_class, mut wide) = (false, false);
+    for part in &before[usize::from(lead.is_some())..] {
+        push_masks(part, &mut rest, &mut has_class, &mut wide)?;
+    }
+    let inside = |m: &Members| m.ascii & !tail.class.ascii == 0 && (tail.class.wide || !m.wide);
+    let fixed = Members {
+        ascii: rest.iter().fold(0, |all, mask| all | mask),
+        wide,
+    };
+    // The lead ends where the next class starts: the first fixed byte, or the last run.
+    let next = rest.first().copied().unwrap_or(tail.class.ascii);
+    if !inside(&fixed)
+        || lead
+            .as_ref()
+            .is_some_and(|l| !inside(&l.class) || l.class.ascii & next != 0)
+    {
+        return None;
+    }
+    Some(Chain {
+        tail: ByteClass::new(tail.class.ascii),
+        wide: tail.class.wide,
+        tail_min: tail.min,
+        lead: lead.map(|run| Lead {
+            class: ByteClass::new(run.class.ascii),
+            min: run.min,
+        }),
+        rest: rest.into_iter().map(ByteClass::new).collect(),
+    })
 }
 
 /// Append one member mask per byte `hir` matches, or `None` past
 /// [`START_CLASS_CAP`] bytes or at anything but an ASCII literal, class or
-/// fixed repeat.
-fn push_masks(hir: &Hir, masks: &mut Vec<u128>, has_class: &mut bool) -> Option<()> {
+/// fixed repeat. `wide` is set by a class with a member past ASCII.
+fn push_masks(
+    hir: &Hir,
+    masks: &mut Vec<u128>,
+    has_class: &mut bool,
+    wide: &mut bool,
+) -> Option<()> {
     match hir.kind() {
         HirKind::Literal(Literal(bytes)) => {
             for &b in bytes {
@@ -818,29 +966,19 @@ fn push_masks(hir: &Hir, masks: &mut Vec<u128>, has_class: &mut bool) -> Option<
             }
         }
         HirKind::Class(cls) => {
+            let members = class_members(cls);
             *has_class = true;
-            masks.push(class_mask(cls)?);
+            *wide |= members.wide;
+            masks.push(members.ascii);
         }
         HirKind::Repetition(r) if r.max == Some(r.min) => {
             for _ in 0..r.min {
-                push_masks(&r.sub, masks, has_class)?;
+                push_masks(&r.sub, masks, has_class, wide)?;
             }
         }
         _ => return None,
     }
     (masks.len() <= START_CLASS_CAP).then_some(())
-}
-
-/// The ASCII members of `cls` as bits, `None` when one is past ASCII.
-fn class_mask(cls: &Class) -> Option<u128> {
-    match cls {
-        Class::Bytes(b) => b.iter().try_fold(0, |mask, r| {
-            Some(mask | ascii_mask(r.start().into(), r.end().into())?)
-        }),
-        Class::Unicode(u) => u.iter().try_fold(0, |mask, r| {
-            Some(mask | ascii_mask(r.start().into(), r.end().into())?)
-        }),
-    }
 }
 
 /// Bits `lo..=hi`, `None` when `hi` is past ASCII.
@@ -1194,11 +1332,15 @@ fn meta_plan(
 /// crate's bytes API does. With `chars` they fall between characters alone,
 /// as in a language that matches strings of characters.
 fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, BuildError> {
+    let props = hir.properties();
     meta::Regex::builder()
-        .configure(meta::Config::new().utf8_empty(chars))
+        .configure(
+            meta::Config::new()
+                .utf8_empty(chars)
+                .dfa_state_limit(dense_state_limit(hir)),
+        )
         .build_from_hir(hir)
         .map(|regex| {
-            let props = hir.properties();
             // `None` isn't "never matches": `(fail)?` gives it and matches empty.
             let shortest = props.minimum_len().unwrap_or(0);
             let once = props.look_set_prefix().contains(Look::Start)
@@ -1213,6 +1355,25 @@ fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, Buil
         })
 }
 
+/// meta's dense DFA state limit for `hir`. A group adds two capture states to
+/// the NFA and none to the DFA, so the gate counts the pattern as if it had
+/// none.
+pub(super) fn dense_state_limit(hir: &Hir) -> Option<usize> {
+    let limit = meta::Config::new().get_dfa_state_limit();
+    #[cfg(test)]
+    if DENSE_DEFAULT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    let groups = hir.properties().explicit_captures_len();
+    limit.map(|limit| limit + 2 * groups.min(limit))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Builds every regex with meta's default dense DFA state limit.
+    pub(super) static DENSE_DEFAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 // ---------------------------------------------------------------------------
 // Reason strings for the shape tier (no hint needed -- success path).
 // ---------------------------------------------------------------------------
@@ -1225,6 +1386,7 @@ const fn shape_reason(shape: &ShapeOp) -> &'static str {
         ShapeOp::StartsWith(_) => "shape:starts-with",
         ShapeOp::StartClasses(_) => "shape:start-classes",
         ShapeOp::EndsWith(_) => "shape:ends-with",
+        ShapeOp::EndRun(_) => "shape:end-run",
         ShapeOp::ExactMatch(_) => "shape:exact-match",
     }
 }
@@ -1235,7 +1397,10 @@ const fn shape_reason(shape: &ShapeOp) -> &'static str {
 /// `starts_with`/`ends_with`/eq) land in [`Tier::Literal`].
 fn tier_for_shape(shape: &ShapeOp) -> Tier {
     match shape {
-        ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::StartClasses(_) => Tier::Byte,
+        ShapeOp::ContainsByte(_)
+        | ShapeOp::ByteSet(_)
+        | ShapeOp::StartClasses(_)
+        | ShapeOp::EndRun(_) => Tier::Byte,
         ShapeOp::StartsWith(b) | ShapeOp::EndsWith(b) | ShapeOp::ExactMatch(b) if b.len() == 1 => {
             Tier::Byte
         }
