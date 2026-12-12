@@ -570,10 +570,9 @@ const DIFFERENTIAL: &[&str] = &[
     "a == 'x' && b == \"y\" || !(c == 1)",
 ];
 
-/// Text the lowering takes and cel's grammar refuses: a hex literal written
-/// `0X`, where CEL.g4 has only `0x`, and a double past `f64`'s range. `check`
-/// gives cel's error for each, so `compile_with` is `Ok` where it isn't.
-const LENIENT: &[(&str, &str)] = &[
+/// Literals cel's grammar refuses: a hex literal written `0X`, where CEL.g4
+/// has only `0x`, and a double past `f64`'s range.
+const REFUSED_LITERALS: &[(&str, &str)] = &[
     (
         "a == 0X1F",
         "Syntax error: extraneous input 'X1F' expecting",
@@ -582,11 +581,11 @@ const LENIENT: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn check_reports_cels_error_for_the_text_only_the_lowering_takes() {
-    for &(text, msg) in LENIENT {
+fn check_and_compile_with_refuse_the_literals_cel_refuses() {
+    for &(text, msg) in REFUSED_LITERALS {
         for (name, options) in option_sets() {
             assert!(
-                Program::compile_with(text, &options).is_ok(),
+                Program::compile_with(text, &options).is_err(),
                 "{name}: {text}"
             );
             let diags = check(text, &options).unwrap_err();
