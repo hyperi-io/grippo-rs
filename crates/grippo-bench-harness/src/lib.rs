@@ -1878,7 +1878,7 @@ mod tests {
     /// The whole setup path on a real host: the mask check, the pins, the warm read under counters,
     /// the reset and the noise samples of every masked CPU.
     #[test]
-    #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=/tmp/rows taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_pinned_run_pins_warms_and_reads_each_masked_cpu)'"]
+    #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=target/bench-rows.jsonl taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_pinned_run_pins_warms_and_reads_each_masked_cpu)'"]
     fn a_pinned_run_pins_warms_and_reads_each_masked_cpu() {
         let mask = sys::affinity(None).expect("an affinity mask");
         let mut case = case("W1", &arms(), "tens");
@@ -1919,7 +1919,7 @@ mod tests {
 
     /// The warm counters over threads that never run in the window: two named threads parked in setup.
     #[test]
-    #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=/tmp/rows taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_warm_read_counts_parked_threads_too)'"]
+    #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=target/bench-rows.jsonl taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_warm_read_counts_parked_threads_too)'"]
     fn a_warm_read_counts_parked_threads_too() {
         let parked = Arm::new("parked", 2, || {
             select(b"parked");
