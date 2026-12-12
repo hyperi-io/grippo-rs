@@ -616,8 +616,9 @@ impl<'a> Fields<'a> {
     }
 
     /// Moves each repeat to the first field its element keeps, and drops one
-    /// whose element keeps none. An element ends at the first field outside
-    /// its name, or where the next element of its name or above it starts.
+    /// whose element keeps none. An element ends where the next element of its
+    /// name or above it starts, and a field outside its name, such as one
+    /// renamed, doesn't end it.
     fn retain_repeats(&mut self, kept: &[bool]) {
         let Some(mut old) = self.b.repeats.take_if(|r| !r.marks.is_empty()) else {
             return;
@@ -666,10 +667,8 @@ impl<'a> Fields<'a> {
                 }
                 next += 1;
             }
-            match self.name_at(i) {
-                Some(field) if !within(field, name) => return None,
-                Some(_) if keep => return Some((i, name)),
-                _ => {}
+            if keep && self.name_at(i).is_some_and(|field| within(field, name)) {
+                return Some((i, name));
             }
         }
         None

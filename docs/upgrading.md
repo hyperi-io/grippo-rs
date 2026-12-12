@@ -5,6 +5,8 @@
 - `Refusal`'s `span` and `why` are methods: `span()` returns a `Range<usize>` and `why()` a `&str`.
 - `ParseOutcome`'s `layers` and `rest` are methods: `layers()` returns a `usize` and `rest()` an `Option<Range<usize>>`.
 - `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
+- `Fields::write_json` writes a repeated XML element as a list of objects. Code that handled `FieldsJsonError::Clash` for one can drop that path.
+- `record::KeyPath` is `&dyn Fn(KeyVisit<'_>) -> ControlFlow<()>`, where it was `&dyn Fn(&mut dyn FnMut(&str))`. A `KeyVisit` returns `Continue` to go on or `Break` to stop the walk.
 
 ## To 0.4
 

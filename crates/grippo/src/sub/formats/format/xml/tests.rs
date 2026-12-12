@@ -476,6 +476,39 @@ fn a_repeat_read_from_its_field_survives_rename_and_retain() {
     }
 }
 
+/// A repeat whose first field is renamed out of the element still starts it,
+/// with or without a filter after the rename.
+#[test]
+#[cfg(feature = "record")]
+fn a_repeat_survives_its_first_field_renamed_out() {
+    use crate::number::NumberReading;
+    let doc = r#"<r><a x="1" y="2"/><a x="3" y="4"/></r>"#;
+    for filter in [false, true] {
+        let mut fields = Fields::new();
+        let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+        assert!(matches!(read, Ok(Parsed::Done)));
+        let second_x = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, _))| *name == "r.a.@x")
+            .nth(1)
+            .map(|(i, _)| i)
+            .unwrap();
+        fields.rename(second_x, "q.x");
+        if filter {
+            fields.retain(|name, _| name != "r.a");
+        }
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let a = &value["r"]["a"];
+        assert_eq!(a[0]["@x"], "1", "{json}");
+        assert_eq!(a[0]["@y"], "2", "{json}");
+        assert_eq!(a[1]["@y"], "4", "{json}");
+        assert_eq!(value["q"]["x"], "3", "{json}");
+    }
+}
+
 /// Thousands of sibling names of one length and the same end bytes, each
 /// written twice, cost a linear count of name comparisons.
 #[test]
