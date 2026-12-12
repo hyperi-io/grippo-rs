@@ -3600,6 +3600,29 @@ const BEYOND_JIFF: &[(&str, &str)] = &[
     ("%Y-%m-%d %H:%M", "+10000-01-01 00:00"),
 ];
 
+/// Text at the edges of chrono's years, of `i64` seconds and of offsets,
+/// through a date and time, a timestamp, and both.
+const EDGE_ROWS: &[(&str, &str)] = &[
+    ("%Y-%m-%d %H:%M:%S %z", "+262142-12-31 23:59:59 -2359"),
+    ("%Y-%m-%d %H:%M:%S %z", "-262143-01-01 00:00:00 +2359"),
+    ("%Y-%m-%d %H:%M:%S %z", "+262143-01-01 00:00:00 +0000"),
+    ("%Y-%m-%d %H:%M:%S %z", "-262144-12-31 23:59:59 +0000"),
+    ("%s", "9223372036854775807"),
+    ("%s", "9223372036854775808"),
+    ("%s %z", "9223372036854775807 +2359"),
+    ("%s %z", "9223372036854775807 -2359"),
+    ("%Y %s", "262142 9223372036854775807"),
+    ("%Y-%m-%d %H:%M:%S %z %s", "+262142-12-31 23:59:59 -2359 0"),
+    (
+        "%Y-%m-%d %H:%M:%S %z %s",
+        "-262143-01-01 00:00:00 +2359 9223372036854775807",
+    ),
+    (
+        "%Y-%m-%d %H %z %s",
+        "+262142-12-31 23 -2359 9223372036854775807",
+    ),
+];
+
 #[test]
 fn the_chrono_dialect_reads_chrono_own_test_rows_as_chrono_does() {
     let at = |text| utc(text).as_nanosecond();
@@ -3643,6 +3666,9 @@ fn the_chrono_dialect_reads_chrono_own_test_rows_as_chrono_does() {
         {
             failed.push(format!("{format:?} {input:?}: beyond jiff's years"));
         }
+    }
+    for &(format, input) in EDGE_ROWS {
+        failed.extend(disagreement(format, input, 0));
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
