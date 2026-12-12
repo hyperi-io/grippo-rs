@@ -7912,7 +7912,7 @@ mod walk {
     #[test]
     fn a_failed_trial_is_not_repeated() {
         let mut set: Vec<String> = ["aaa", "bbb", "ccc"].map(str::to_owned).into();
-        set.extend((0..9).map(|i| format!("q{i}z")));
+        set.extend((0..14).map(|i| format!("q{i}z")));
         let hay = [&[b'~'; 60][..], b"aaa bbb ccc"].concat().repeat(20);
         let (n, trace) = traced(&set, false, &hay);
         assert_eq!(n, 60);
@@ -7951,7 +7951,7 @@ mod walk {
     }
 
     /// Test 8: a walker's table stays inside [`dfa_bytes`], a set past the
-    /// budget stays on Teddy, and only a Teddy of more than 8 patterns
+    /// budget stays on Teddy, and only a Teddy of more than 16 patterns
     /// walks, a folded literal counting once a case.
     #[test]
     fn the_walk_keeps_inside_its_budget() {
@@ -7975,9 +7975,11 @@ mod walk {
                 .is_none()
         );
         let and_or = ["and ", "or "].map(str::to_owned);
-        assert!(LiteralScan::new(&and_or, true).unwrap().walker().is_some());
-        let eight = LiteralScan::new(&words(&log, 8), false).unwrap();
-        assert!(eight.walker().is_none());
+        assert!(LiteralScan::new(&and_or, true).unwrap().walker().is_none());
+        for (n, walks) in [(8, false), (16, false), (17, true)] {
+            let scan = LiteralScan::new(&words(&log, n), false).unwrap();
+            assert_eq!(scan.walker().is_some(), walks, "{n} words");
+        }
     }
 
     /// Test 7: a set with an empty literal steps past an empty match where

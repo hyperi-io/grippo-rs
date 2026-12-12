@@ -198,6 +198,11 @@ pub(crate) const WALK_AFTER: u32 = 1024;
 /// A [`ScanIter`]'s `need` once its scan can't walk, which stops its count.
 const NEVER: u32 = u32::MAX;
 
+/// The most Teddy patterns a scan searches without walking: 8 or fewer take
+/// a bucket each and raise no false candidates, and 12 sshd words took 8.4%
+/// more instructions walked than on Teddy.
+const WALK_PATTERNS: usize = 16;
+
 /// The most bytes [`dfa_bytes`] lets a scan's walk take, past which a scan
 /// stays on Teddy: 64 hostile literals of 4 KiB would take 128 MiB.
 const WALK_BUDGET: usize = 1 << 20;
@@ -618,11 +623,10 @@ impl Tuned {
         Walker::bounded(&self.literals(), self.given.owner.clone(), kind, false)
     }
 
-    /// Whether a [`ScanIter`] can walk the scan: a Teddy of a bucket a
-    /// pattern confirms no false candidates, so its search costs less than
-    /// a walk to the match.
+    /// Whether a [`ScanIter`] can walk the scan: more than
+    /// [`WALK_PATTERNS`] patterns.
     const fn dense(&self) -> bool {
-        self.ends.len() > UNPLANNED
+        self.ends.len() > WALK_PATTERNS
     }
 
     /// The highest rung set, else the caller's order.
@@ -1710,7 +1714,7 @@ impl LiteralScan {
 /// Yields each [`Match`] when `IDS`, else each [`Span`].
 ///
 /// A Teddy scan moves to its [`Walker`] and back by [`DENSITY`], where it
-/// has more than [`UNPLANNED`] literals. Its literals are never empty, so it
+/// has more than [`WALK_PATTERNS`] patterns. Its literals are never empty, so it
 /// skips the empty-match test.
 pub(crate) struct ScanIter<'m, 'h, const IDS: bool = true> {
     scan: &'m LiteralScan,
