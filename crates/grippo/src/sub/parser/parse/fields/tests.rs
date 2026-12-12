@@ -141,20 +141,28 @@ fn a_rollback_cuts_back_to_the_mark_and_no_further() {
 /// keeps rolling back doesn't grow them.
 #[test]
 fn a_rollback_drops_the_names_its_repeats_copied() {
-    let mut f = Fields::new();
     let copied = |f: &Fields<'_>| f.b.repeats.as_ref().map_or(0, |r| r.names.len());
-    f.push_prefix("a");
-    f.repeat();
-    f.pop_prefix();
-    f.field("a.x", FieldValue::owned(b"1".to_vec(), Hint::Text));
-    let mark = f.mark();
-    for _ in 0..100 {
-        f.push_prefix("long.name");
-        f.repeat();
-        f.pop_prefix();
-        f.field("long.name.y", FieldValue::owned(b"2".to_vec(), Hint::Text));
-        f.rollback(mark);
-        assert_eq!(copied(&f), 1);
+    let mut from = Fields::new();
+    from.push_prefix("a");
+    from.repeat();
+    from.pop_prefix();
+    from.field("a.x", FieldValue::owned(b"1".to_vec(), Hint::Text));
+    // The second record is a one-step copy, holding the first's marks as they stand.
+    let mut copy = Fields::new();
+    from.write_to(&mut copy);
+    assert_eq!((copied(&copy), copy.len()), (1, 1));
+    for mut f in [from, copy] {
+        let mark = f.mark();
+        for _ in 0..100 {
+            f.push_prefix("long.name");
+            f.repeat();
+            f.pop_prefix();
+            f.field("long.name.y", FieldValue::owned(b"2".to_vec(), Hint::Text));
+            f.rollback(mark);
+            assert_eq!(copied(&f), 1);
+        }
+        f.rollback(SinkMark(0));
+        assert_eq!(copied(&f), 0);
     }
 }
 
