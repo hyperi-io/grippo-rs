@@ -19,6 +19,9 @@
 //!   `naughty-strings` and `regex-testdata`.
 //! - `text-typographic-raw`: the same lines as they are, prose paragraphs
 //!   with their share of 0xE2 bytes.
+//! - `text-url`, `text-url-user`, `text-url-password`: `scrub_text_with` on the
+//!   same line ending in a URL with no userinfo, with a user alone, or with a
+//!   password the URL masker replaces.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -73,6 +76,11 @@ fn line(n: usize, tail: &str) -> String {
     }
     text.push_str(tail);
     text
+}
+
+/// 300 log lines, each ending in the URL text `tail` makes.
+fn url_lines(tail: fn(usize) -> String) -> Vec<String> {
+    (0..300).map(|n| line(n, &tail(n))).collect()
 }
 
 /// The corpus source of typeset prose.
@@ -302,6 +310,15 @@ fn arms() -> Vec<Arm> {
         }),
         text_arm("text-typographic-raw", typographic_lines),
         text_arm("logfp-numbers", number_lines),
+        text_arm("text-url", || {
+            url_lines(|n| format!("get https://cdn.example.net/v1/{n}?sig=a1b2"))
+        }),
+        text_arm("text-url-user", || {
+            url_lines(|n| format!("clone ssh://git@code{n}.example.net/repo.git"))
+        }),
+        text_arm("text-url-password", || {
+            url_lines(|n| format!("connect postgres://svc:hunter{n}@db.example.net/app"))
+        }),
         Arm::new("fields-clean", || {
             let mut record = fields("");
             let scrubber = Scrubber::bundled().unwrap();
