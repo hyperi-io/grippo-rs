@@ -388,6 +388,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonic-rs",
+ "stacker",
  "thiserror 2.0.21",
  "toml",
  "unicode-security",
