@@ -667,7 +667,8 @@ fn a_lone_root_key_is_read_by_its_root_members() {
 }
 
 /// Each case through `eval` and through `eval_record` on a `record::Json`,
-/// and the whole table as one set both ways.
+/// and the whole table as one set both ways, whose `outcomes` on each record
+/// are what every text gives alone.
 fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
     use super::{Options, Program, ProgramSet};
     use crate::sub::expr::record::Json;
@@ -675,6 +676,7 @@ fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
         root_presence: true,
         ..Options::default()
     };
+    let mut alone = Vec::new();
     for (text, json, want) in cases {
         let p = Program::compile_with(text, &presence).expect(text);
         let on = String::from_utf8_lossy(json);
@@ -694,14 +696,23 @@ fn raw_json_cases(cases: &[(&str, &[u8], super::Outcome)]) {
                 "{text} lazily on cel's fallback on {on}"
             );
         }
+        alone.push(p);
     }
     let texts: Vec<&str> = cases.iter().map(|&(t, _, _)| t).collect();
     let set = ProgramSet::compile(&texts, &presence).expect("the set compiles");
     let (mut one_pass, mut lazy) = (Vec::new(), Vec::new());
-    for (_, json, _) in cases {
+    let (mut outcomes, mut outcomes_lazy) = (Vec::new(), Vec::new());
+    for (at, (_, json, want)) in cases.iter().enumerate() {
+        let on = String::from_utf8_lossy(json);
         set.matching(json, &mut one_pass);
         set.matching_record(Json::new(json), &mut lazy);
-        assert_eq!(one_pass, lazy, "{}", String::from_utf8_lossy(json));
+        assert_eq!(one_pass, lazy, "{on}");
+        set.outcomes(json, &mut outcomes);
+        set.outcomes_record(Json::new(json), &mut outcomes_lazy);
+        assert_eq!(outcomes, outcomes_lazy, "{on}");
+        let each: Vec<_> = alone.iter().map(|p: &Program| Some(p.eval(json))).collect();
+        assert_eq!(outcomes, each, "{on}");
+        assert_eq!(outcomes[at], Some(*want), "{} on {on}", texts[at]);
     }
 }
 
@@ -911,4 +922,71 @@ fn a_record_a_parser_rejects_is_an_error_not_a_pass() {
         Ok(crate::sub::core::Value::Str("x".into()))
     );
     assert_eq!(value.eval(br#"{"a":"x""#), Err(EvalError::Malformed));
+}
+
+/// A transport's filters, one of them cel's, lowered with the options a
+/// transport filter takes: `outcomes` gives each its position's outcome as it
+/// gives alone, an error kind included, and `None` for the one refused. A field
+/// that's missing is an error under `==` and `!=`, not false.
+#[test]
+fn a_sets_outcomes_are_each_filters_outcome_alone() {
+    use super::{EvalError, Options, Outcome, Program, ProgramSet};
+
+    let options = Options::default()
+        .root_presence(true)
+        .missing_parent_false(true);
+    let texts = [
+        r#"status == "drop_me""#,
+        r#"tags == owner && source != "internal""#,
+        r#"level == "debug""#,
+        "severity > 3",
+        r#"user.name != "svc""#,
+    ];
+    let set = ProgramSet::compile(&texts, &options).expect("the set compiles");
+    assert_eq!(set.refused().len(), 1);
+    assert_eq!(set.refused()[0].0, 1);
+    let (yes, no) = (Some(Outcome::True), Some(Outcome::False));
+    let error = |kind| Some(Outcome::Error(kind));
+    let (missing, torn) = (error(EvalError::MissingRoot), error(EvalError::Malformed));
+    let rows: [(&[u8], [Option<Outcome>; 5]); 6] = [
+        (
+            br#"{"status":"drop_me","severity":9}"#,
+            [yes, None, missing, yes, missing],
+        ),
+        (
+            br#"{"level":"debug","severity":"x"}"#,
+            [missing, None, yes, error(EvalError::TypeMismatch), missing],
+        ),
+        (
+            br#"{"severity":1,"user":{"name":"svc"}}"#,
+            [missing, None, missing, no, no],
+        ),
+        (
+            br#"{"user":"flat"}"#,
+            [
+                missing,
+                None,
+                missing,
+                missing,
+                error(EvalError::MissingField),
+            ],
+        ),
+        (b"{}", [missing, None, missing, missing, missing]),
+        (br#"{"status":"drop_me""#, [torn, None, torn, torn, torn]),
+    ];
+    let mut out = Vec::new();
+    for (json, want) in rows {
+        let on = String::from_utf8_lossy(json);
+        set.outcomes(json, &mut out);
+        assert_eq!(out, want, "{on}");
+        let alone: Vec<Option<Outcome>> = texts
+            .iter()
+            .map(|t| {
+                Program::compile_with(t, &options)
+                    .ok()
+                    .map(|p| p.eval(json))
+            })
+            .collect();
+        assert_eq!(out, alone, "alone on {on}");
+    }
 }
