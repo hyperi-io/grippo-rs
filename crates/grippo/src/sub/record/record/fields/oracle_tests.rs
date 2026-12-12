@@ -292,7 +292,8 @@ fn write_back_agrees(
     edits_new: Vec<(Spot, Vec<u8>)>,
 ) -> Result<(), String> {
     let after_old = oracle::names_after(old, &edits_old);
-    let after_new = names_after(new, &edits_new);
+    let after_new = names_after(new, &edits_new)
+        .map(|names| names.iter().map(str::to_owned).collect::<Vec<_>>());
     if shown(&after_old) != shown(&after_new) {
         return Err(format!("names_after: {after_old:?} against {after_new:?}"));
     }
