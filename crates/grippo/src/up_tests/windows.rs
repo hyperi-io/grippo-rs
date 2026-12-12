@@ -485,6 +485,27 @@ mod scrubbed {
             let want = format!("tool.exe {word} {mask} -x");
             assert_eq!(scrub_line(&scrubber, &line), want, "{line:?}");
         }
+        // A dash-led one masks on the text path too, in a field and in 4688's message.
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        for word in ["--dbpass", "-rootpw", "--adminpass", "--db_pw"] {
+            let line = format!("tool.exe {word} Tr0ub4dor3 -x");
+            let message = format!("Process Command Line:\t{line}\r\n");
+            let field = format!(r#"{{"CommandLine":"{line}"}}"#);
+            for text in [line.as_str(), message.as_str()] {
+                let out = scrubber.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+                let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+                assert!(
+                    !out.contains("Tr0ub4dor3") && out.contains(word),
+                    "{text:?} -> {out:?}"
+                );
+            }
+            let out = scrubber.scrub_json_with(field.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+            assert!(
+                !out.contains("Tr0ub4dor3") && out.contains(word),
+                "{field:?} -> {out:?}"
+            );
+        }
         for kept in [
             "powershell.exe -ExecutionPolicy Bypass C:\\x.ps1",
             "nav.exe compass north",
@@ -493,6 +514,35 @@ mod scrubbed {
             "keepass vault.kdbx",
         ] {
             assert_eq!(scrub_line(&scrubber, kept), kept);
+        }
+        // A credential flag that is a whole string of a JSON list names the next
+        // string on the text path too; no credential flag leaves a list as it was.
+        for (text, gone) in [
+            (
+                r#"{"argv":["mysql","--password","hunter2Zx9q"]}"#,
+                "hunter2Zx9q",
+            ),
+            (
+                r#"{"argv":["tool", "--dbpass" , "Tr0ub4dor3"]}"#,
+                "Tr0ub4dor3",
+            ),
+            ("[\"--password\",\r\n  \"hunter2Zx9q\"\r\n]", "hunter2Zx9q"),
+        ] {
+            let out = scrubber.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+            assert!(
+                !out.contains(gone) && out.contains("--"),
+                "{text:?} -> {out:?}"
+            );
+        }
+        for kept in [
+            r#"{"argv":["ls","--color","auto"]}"#,
+            r#"{"argv":["mysql","--password","--verbose"]}"#,
+            r#"["a","b","c"]"#,
+            r#"{"status":"--password","message":"ok"}"#,
+        ] {
+            let out = scrubber.scrub_text_with(kept.as_bytes(), &mut scratch, &mut report);
+            assert_eq!(out, None, "{kept}");
         }
         // sshpass names no argument, so its `-p` switch survives in a list.
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
@@ -503,6 +553,49 @@ mod scrubbed {
             |o| String::from_utf8_lossy(&o).into_owned(),
         );
         assert!(out.contains(r#""sshpass","-p""#), "{out}");
+    }
+
+    /// PowerShell reads a parameter's unique prefix as the parameter, so
+    /// `-Passw` is `-Password`, and `-Pass` is too on a cmdlet with no
+    /// `-PassThru`. The first and last lines are a consumer's probe of a 4688
+    /// event, its message and its `CommandLine` field. No public corpus we
+    /// searched holds a shortened `-Password` or a `-PassThru` (`attack_data`,
+    /// OTRF Security-Datasets), so the other rows are hand-written.
+    #[test]
+    fn a_parameter_prefix_names_the_next_argument_on_the_text_path() {
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut text = |line: &str| {
+            let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);
+            out.map_or_else(
+                || line.to_owned(),
+                |o| String::from_utf8_lossy(&o).into_owned(),
+            )
+        };
+        let mask = "[CREDENTIAL_FIELD_REDACTED]";
+        let probe = "Process Information:\r\n\tLine:\ttool.exe -Passw hunter2 -x\r\n\r\nNext: x";
+        assert_eq!(text(probe), probe.replace("hunter2", mask));
+        for flag in ["-Passw", "-Pass", "-Passwo", "-passwor", "-Password"] {
+            let line = format!("tool.exe {flag} hunter2 -x");
+            assert_eq!(text(&line), format!("tool.exe {flag} {mask} -x"));
+        }
+        // Free text has no command around a flag, so only `-Password`'s prefixes count.
+        for kept in [
+            "Get-Item -PassThru -Path C:\\x",
+            "tool.exe -Pa hunter2 -x",
+            "openssl s_client -connect host:443",
+            "npm publish --access public",
+            "spark-submit --master yarn app.py",
+            "curl --head https://example.com/",
+            "Notes: -priv access granted",
+        ] {
+            assert_eq!(text(kept), kept);
+        }
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let field = r#"{"CommandLine":"tool.exe -Passw hunter2 -x"}"#;
+        let out = scrubber.scrub_json_with(field.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or_default()).into_owned();
+        assert_eq!(out, field.replace("hunter2", mask));
     }
 
     #[test]
