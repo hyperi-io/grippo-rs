@@ -152,18 +152,32 @@ struct Meta {
     threads: Vec<String>,
     required: bool,
     control: bool,
-    resettable: bool,
+    warming: Warming,
     interference_sensitive: bool,
     digest_pending: bool,
     diagnosis_n: bool,
 }
 
 impl Meta {
-    /// Count `n` iterations for a diagnosis run, and mark every row this meta writes.
+    /// Count `n` iterations for a diagnosis run, and mark every row this meta writes. A cold arm
+    /// keeps its one iteration a process.
     const fn diagnosis(&mut self, n: usize) {
-        self.n = n;
-        self.diagnosis_n = true;
+        if !matches!(self.warming, Warming::Cold) {
+            self.n = n;
+            self.diagnosis_n = true;
+        }
     }
+}
+
+/// How an arm's lazy init is warmed before the counted interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Warming {
+    /// One untimed iteration, then the declared reset.
+    Iteration,
+    /// Setup's [`warm_throwaway`], for an arm that can't reset.
+    Setup,
+    /// None, so the count includes the lazy init.
+    Cold,
 }
 
 enum Body {
@@ -215,7 +229,7 @@ impl Arm {
             threads: Vec::new(),
             required: true,
             control: false,
-            resettable: true,
+            warming: Warming::Iteration,
             // A false "insensitive" is the worse error, so an arm is sensitive until its author says otherwise.
             interference_sensitive: true,
             digest_pending: false,
@@ -305,11 +319,19 @@ impl Arm {
         self
     }
 
-    /// An arm that can't reset its workload, which runs no warm iteration. Its row is cold unless
-    /// setup warms its lazy init with [`warm_throwaway`].
+    /// An arm that can't reset its workload, which runs no warm iteration. Its setup warms the lazy
+    /// init with [`warm_throwaway`], or the arm is [`Arm::cold`].
     #[must_use]
     pub const fn non_resettable(mut self) -> Self {
-        self.meta.resettable = false;
+        self.meta.warming = Warming::Setup;
+        self
+    }
+
+    /// A non-resettable arm whose setup can't warm its lazy init, so the count includes it. It runs
+    /// one iteration a process, and the inventory refuses any other `n`.
+    #[must_use]
+    pub const fn cold(mut self) -> Self {
+        self.meta.warming = Warming::Cold;
         self
     }
 
@@ -352,8 +374,6 @@ pub struct Case {
 struct Warm {
     /// The warm iteration's instructions, none where no counter was read or the arm is cold.
     count: Option<u64>,
-    /// A non-resettable arm whose lazy init setup couldn't warm.
-    cold: bool,
 }
 
 /// The bound on the slices setup builds: a quarter of the run's memory, and where that came from.
@@ -633,7 +653,7 @@ pub fn declare_slices(bytes: u64) {
 ///
 /// It warms the code and lazy statics of the arm's path on a spare value that doesn't consume its
 /// workload, so the arm's own buffers still grow inside the interval. A non-resettable arm calls it
-/// from setup and reports the count as its `warm_count`, and one that doesn't is cold.
+/// from setup and reports the count as its `warm_count`, and a [`Arm::cold`] arm doesn't call it.
 ///
 /// # Panics
 ///
@@ -802,12 +822,14 @@ pub fn config(
     let n = n_from_env().unwrap_or_else(|why| panic!("{why}"));
     if let Some(n) = n {
         config.env(N_VAR, n.to_string());
-        eprintln!("{N_VAR}={n}: every arm counts {n} iterations, so this run is no gate result");
+        eprintln!(
+            "{N_VAR}={n}: every arm but a cold one counts {n} iterations, so this run is no gate result"
+        );
     }
     let args: Vec<String> = std::env::args().collect();
     let path = home(&args).join(inventory_name(module));
-    write_inventory(&path, &inventory(&class, module, workloads, n))
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let text = inventory(&class, module, workloads, n).unwrap_or_else(|why| panic!("{why}"));
+    write_inventory(&path, &text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     config
 }
 
@@ -918,12 +940,13 @@ fn inventory_name(module: &str) -> String {
     format!("{target}-inventory.jsonl")
 }
 
+/// One inventory line an arm, or why a declaration can't be counted, before any arm runs.
 fn inventory(
     class: &str,
     module: &str,
     workloads: &[Workload<'_>],
     n_override: Option<usize>,
-) -> String {
+) -> Result<String, String> {
     let arms = workloads.iter().flat_map(|(label, function, arms)| {
         arms.iter().map(move |arm| (label, function, &arm.meta))
     });
@@ -934,12 +957,20 @@ fn inventory(
             marked.diagnosis(n);
         }
         let m = &marked;
+        let cold = m.warming == Warming::Cold;
+        if cold && m.n != 1 {
+            return Err(format!(
+                "{}: a cold arm counts one iteration a process, and this one declares {}",
+                row_id(label, &m.name),
+                m.n
+            ));
+        }
         let extra = json!({
             "required": m.required, "control": m.control, "threads": m.threads, "bench_key": key,
-            "resettable": m.resettable, "interference_sensitive": m.interference_sensitive,
-            "view_id": "none",
+            "resettable": m.warming == Warming::Iteration, "cold": cold,
+            "interference_sensitive": m.interference_sensitive, "view_id": "none",
         });
-        line(m, label, class, "inventory", extra) + "\n"
+        Ok(line(m, label, class, "inventory", extra) + "\n")
     })
     .collect()
 }
@@ -1218,14 +1249,19 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case 
         declared.reset.is_none() || declared.state.is_some(),
         "{name}: setup declares a reset and no state, so nothing would check that the reset worked"
     );
+    let setup_warms = arm.meta.warming == Warming::Setup;
     assert!(
-        !(declared.throwaway && arm.meta.resettable),
-        "{name}: a resettable arm is warmed by its warm iteration, which would replace the throwaway's count: call non_resettable() or drop the throwaway"
+        declared.throwaway == setup_warms,
+        "{name}: {}",
+        if setup_warms {
+            "a non_resettable() arm's setup warms it with warm_throwaway(), or the arm is cold()"
+        } else {
+            "a resettable arm is warmed by its warm iteration, which would replace the throwaway's count, and a cold() arm runs none: call non_resettable() or drop the throwaway"
+        }
     );
     let state: Box<dyn Fn() -> u64> = declared
         .state
         .unwrap_or_else(|| Box::new(move || fingerprint));
-    let cold = !arm.meta.resettable && !declared.throwaway;
     Case {
         meta: arm.meta.clone(),
         workload: workload.to_owned(),
@@ -1243,7 +1279,6 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case 
         reset: declared.reset,
         warm: Warm {
             count: declared.throwaway_count,
-            cold,
         },
         cap,
     }
@@ -1274,7 +1309,7 @@ fn warm_once(body: &mut Body, sink: &mut Sink) {
 fn warm_up(case: &mut Case, rows: bool, now: &dyn Fn() -> Tasks, bits: u64) -> Result<(), String> {
     let name = case.meta.name.clone();
     case.state_start = (case.state)();
-    if !case.meta.resettable {
+    if case.meta.warming != Warming::Iteration {
         return Ok(());
     }
     let before = case.state_start;
@@ -1465,7 +1500,7 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
         "fingerprint": case.fingerprint, "count": completed, "digest": sum, "expect": case.expect,
         "digest_checked": case.expect.is_some(), "allocator": case.allocator, "threads": threads,
         "state_digest": case.state_start, "end_state_digest": (case.state)(),
-        "warm_count": case.warm.count, "cold": case.warm.cold,
+        "warm_count": case.warm.count, "cold": case.meta.warming == Warming::Cold,
         "slice_cap": case.cap.bytes, "slice_cap_source": case.cap.source,
         "view_id": "none",
     });
@@ -1585,12 +1620,12 @@ mod tests {
                 Box::new(|_| u64::MAX)
             })
             .expect(u64::MAX),
-            Arm::new("fixed", 2, || {
+            Arm::new("fixed", 1, || {
                 select(b"fixed");
                 Box::new(|_| 1)
             })
             .expect(1)
-            .non_resettable()
+            .cold()
             .interference_sensitive(false),
             Arm::sunk("returned", 3, || {
                 select(b"returned");
@@ -1805,7 +1840,7 @@ mod tests {
                 Box::new(move |_| digest)
             })
             .expect(7)
-            .non_resettable()
+            .cold()
         };
         let check = |digest: u64| {
             let mut case = build_case("W1", &[cold(digest)], "cold-one", ENV);
@@ -1839,10 +1874,21 @@ mod tests {
         assert!(message.contains("iteration 2:"), "{message}");
     }
 
-    /// A reset with no declared state checks nothing, and a throwaway warm on a resettable arm has
-    /// its count replaced by the warm iteration's.
+    /// A reset with no declared state checks nothing, and a throwaway warm must match the arm's
+    /// declaration: a resettable arm's warm iteration would replace its count, a cold arm declared it
+    /// runs none, and a non-resettable arm without one would count cold undeclared.
     #[test]
-    fn a_reset_without_state_and_a_throwaway_on_a_resettable_arm_stop_setup() {
+    fn a_reset_without_state_and_a_throwaway_the_arm_doesnt_declare_stop_setup() {
+        fn arm(name: &'static str, warm: bool) -> Arm {
+            Arm::new(name, 1, move || {
+                select(name.as_bytes());
+                if warm {
+                    warm_throwaway(|| {});
+                }
+                Box::new(|_| 1)
+            })
+            .expect(1)
+        }
         let reset_only = || {
             Arm::new("reset-only", 1, || {
                 select(b"reset-only");
@@ -1851,25 +1897,18 @@ mod tests {
             })
             .expect(1)
         };
-        let throwaway = || {
-            Arm::new("throwaway", 1, || {
-                select(b"throwaway");
-                warm_throwaway(|| {});
-                Box::new(|_| 1)
-            })
-            .expect(1)
-        };
+        let throwaway = || arm("throwaway", true);
+        let cold_warmed = || arm("cold-warmed", true).cold();
+        let unwarmed = || arm("unwarmed", false).non_resettable();
         for (make, name, why) in [
             (
                 reset_only as fn() -> Arm,
                 "reset-only",
                 "a reset and no state",
             ),
-            (
-                throwaway as fn() -> Arm,
-                "throwaway",
-                "resettable arm is warmed",
-            ),
+            (throwaway, "throwaway", "resettable arm is warmed"),
+            (cold_warmed, "cold-warmed", "cold() arm runs none"),
+            (unwarmed, "unwarmed", "or the arm is cold()"),
         ] {
             let stopped = std::panic::catch_unwind(|| build_case("W1", &[make()], name, ENV))
                 .map(|_| ())
@@ -2084,14 +2123,14 @@ mod tests {
     }
 
     #[test]
-    fn a_non_resettable_arm_runs_no_warm_iteration_and_is_cold_unless_setup_warmed_it() {
+    fn a_non_resettable_arm_runs_no_warm_iteration_and_a_cold_arm_no_throwaway() {
         let ran = Rc::new(Cell::new(0_u32));
-        let arm = |throwaway: bool| {
+        let arm = |cold: bool| {
             let ran = Rc::clone(&ran);
-            Arm::new("once", 2, move || {
+            let arm = Arm::new("once", 1, move || {
                 select(b"once");
                 let body = Rc::clone(&ran);
-                if throwaway {
+                if !cold {
                     let warm = Rc::clone(&ran);
                     warm_throwaway(move || warm.set(warm.get() + 10));
                 }
@@ -2100,29 +2139,26 @@ mod tests {
                     1
                 })
             })
-            .expect(1)
-            .non_resettable()
+            .expect(1);
+            if cold {
+                arm.cold()
+            } else {
+                arm.non_resettable()
+            }
         };
-        for (throwaway, cold, warmed_by_setup) in [(false, true, 0), (true, false, 10)] {
+        for (cold, warmed_by_setup) in [(true, 0), (false, 10)] {
             ran.set(0);
-            let mut case = build_case("W1", &[arm(throwaway)], "once", ENV);
+            let mut case = build_case("W1", &[arm(cold)], "once", ENV);
             case.tasks = main_only();
             let then = [case.tasks.clone()];
             assert_eq!(warmed(&mut case, &then), Ok(()));
             assert_eq!(ran.get(), warmed_by_setup, "no warm iteration ran");
-            assert_eq!(
-                (case.warm.cold, case.warm.count),
-                (cold, None),
-                "{throwaway}"
-            );
+            assert_eq!(case.warm.count, None, "{cold}");
         }
-        let inert = observed("fixed", &[]).expect("a non-resettable arm");
+        let inert = observed("fixed", &[]).expect("a cold arm");
         assert_eq!(inert["cold"], json!(true));
-        let mut sunk = build_case("W1", &arms(), "returned", ENV);
-        sunk.tasks = main_only();
-        let then = [sunk.tasks.clone()];
-        assert_eq!(warmed(&mut sunk, &then), Ok(()));
-        assert!(!sunk.warm.cold);
+        let sunk = observed("returned", &[]).expect("a resettable arm");
+        assert_eq!(sunk["cold"], json!(false));
     }
 
     #[test]
@@ -2436,7 +2472,7 @@ mod tests {
 
     #[test]
     fn the_inventory_has_a_line_an_arm_with_its_declaration() {
-        let text = inventory("bench", "m::g", &[("W1", "f", arms())], None);
+        let text = inventory("bench", "m::g", &[("W1", "f", arms())], None).expect("declarations");
         let rows: Vec<Value> = text
             .lines()
             .map(|l| {
@@ -2473,18 +2509,36 @@ mod tests {
                 .all(|row| row["interference_sensitive"].is_boolean()),
             "every arm's line carries the key"
         );
-        // Row 0 never declares it and counts as sensitive, row 9 declares itself insensitive.
-        for (row, resettable, sensitive) in [(0, true, true), (9, false, false)] {
+        // Row 0 never declares it and counts as sensitive, row 9 declares itself insensitive and cold.
+        for (row, resettable, cold, sensitive) in [(0, true, false, true), (9, false, true, false)]
+        {
             assert_eq!(
                 (
                     get(row, "resettable"),
+                    get(row, "cold"),
                     get(row, "interference_sensitive"),
                     get(row, "view_id")
                 ),
-                (json!(resettable), json!(sensitive), json!("none")),
+                (
+                    json!(resettable),
+                    json!(cold),
+                    json!(sensitive),
+                    json!("none")
+                ),
                 "row {row}"
             );
         }
+        let cold = |n: usize| {
+            let arm = Arm::new("cold", n, || Box::new(|_| 1)).expect(1).cold();
+            inventory("bench", "m::g", &[("W1", "f", vec![arm])], None)
+        };
+        let why = cold(4).expect_err("a cold arm of 4 iterations");
+        assert!(
+            why.contains("W1/cold") && why.contains("declares 4"),
+            "{why}"
+        );
+        let line = cold(1).expect("a cold arm of one iteration");
+        assert!(line.contains(r#""cold":true"#), "{line}");
     }
 
     #[test]
@@ -2718,6 +2772,7 @@ mod tests {
         }
         let rows = |n| -> Vec<Value> {
             inventory("bench", "m::g", &[("W1", "f", arms())], n)
+                .expect("declarations")
                 .lines()
                 .map(|l| {
                     let row = l.strip_prefix("BENCH_ROW ").expect("the prefix");
@@ -2736,8 +2791,12 @@ mod tests {
         assert!(
             rows(Some(7))
                 .iter()
-                .all(|row| row["n"] == json!(7) && row["diagnosis_n"] == json!(true)),
-            "set, every inventory line has the count and the mark"
+                .all(|row| if row["cold"] == json!(true) {
+                    row["n"] == json!(1) && row.get("diagnosis_n").is_none()
+                } else {
+                    row["n"] == json!(7) && row["diagnosis_n"] == json!(true)
+                }),
+            "set, every inventory line but the cold one has the count and the mark"
         );
         let mut case = built("tens", &[]);
         case.meta.diagnosis(3);
