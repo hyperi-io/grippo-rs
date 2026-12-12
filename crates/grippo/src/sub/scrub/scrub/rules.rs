@@ -175,7 +175,9 @@ impl ScrubRules {
             .rules
             .iter()
             .map(|r| {
-                r.regex.memory_usage() + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
+                r.regex.memory_usage()
+                    + r.track.as_ref().map_or(0, |t| t.get_nfa().memory_usage())
+                    + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
             })
             .sum();
         rules
