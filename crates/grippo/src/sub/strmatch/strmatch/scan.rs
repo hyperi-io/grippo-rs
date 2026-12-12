@@ -204,8 +204,8 @@ const WALK_BUDGET: usize = 1 << 20;
 
 /// An estimate, from above, of the bytes aho-corasick's DFA over `literals`
 /// takes: a state a literal byte, each a row of 4-byte ids as wide as the
-/// literals' byte classes rounded up to a power of 2, and a match list and
-/// length a literal.
+/// literals' byte classes rounded up to a power of 2, a match list and
+/// length a literal, and 1 KiB of fixed tables.
 pub(crate) fn dfa_bytes<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> usize {
     let mut seen = [false; 256];
     let mut states = 3_usize;
@@ -225,7 +225,7 @@ pub(crate) fn dfa_bytes<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> usize {
         .next_power_of_two();
     states
         .saturating_mul(classes * size_of::<StateID>())
-        .saturating_add(literals.len() * 64)
+        .saturating_add(literals.len() * 64 + 1024)
 }
 
 /// aho-corasick's DFA over a set's literals in the caller's order, walked a
@@ -2321,16 +2321,19 @@ mod tests {
     /// is while another thread builds it, builds its own on its next fill.
     #[test]
     fn a_clone_mid_build_builds_its_own_walker() {
-        let build = || Walker::words(["ab", "cd"]);
+        let make = || Walker::words(["ab", "cd"]);
         for fills in [WALK_AFTER - 1, WALK_AFTER, WALK_AFTER + 5] {
-            let walks = Walks::default();
-            walks.fills.store(fills, Ordering::Relaxed);
-            let clone = walks.clone();
-            assert!(matches!(clone.ready(build), Ready::Walk(_)), "{fills}");
+            let source = Walks::default();
+            source.fills.store(fills, Ordering::Relaxed);
+            let copy = source.clone();
+            assert!(matches!(copy.ready(make), Ready::Walk(_)), "{fills}");
+            assert!(source.walker.get().is_none(), "{fills}");
         }
-        let built = Walks::default();
-        let _ = built.built(build);
-        assert!(matches!(built.clone().ready(build), Ready::Walk(_)));
+        let source = Walks::default();
+        let _ = source.built(make);
+        let copy = source.clone();
+        assert!(matches!(copy.ready(make), Ready::Walk(_)));
+        assert!(source.walker.get().is_some());
     }
 
     /// 8 threads search one matcher past both rungs' byte counts and each
