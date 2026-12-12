@@ -755,6 +755,17 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             Box::new(move |_| regex::bytes::Regex::new(pattern).unwrap().captures_len() as u64)
         }));
     }
+    probe_arms(arms);
+    arms.push(theirs_rewritten_stepped(
+        "x-pcre-line-end-lazy-for-stepped",
+        r"[^ ]+?(\n)?\z",
+        long_line_nl,
+    ));
+}
+
+/// The kv pattern through the regex crate's own settings, to find what its
+/// cost on a long line depends on.
+fn probe_arms(arms: &mut Vec<Arm>) {
     for (name, pattern) in [
         ("probe-kv-nc", r"[^=]+=[^;]+(?:;|$)"),
         ("probe-kv-m", r"([^=]+)=([^;]+)(;|(?m:$))"),
@@ -816,11 +827,6 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             }));
         }
     }
-    arms.push(theirs_rewritten_stepped(
-        "x-pcre-line-end-lazy-for-stepped",
-        r"[^ ]+?(\n)?\z",
-        long_line_nl,
-    ));
 }
 
 fn main() -> ExitCode {
