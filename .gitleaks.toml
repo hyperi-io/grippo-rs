@@ -3,7 +3,7 @@
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Test data made of fake secrets"
 paths = [
     '''tests/fixtures/scrub/gitleaks_vectors\.json''', # gitleaks' own true and false positive vectors
@@ -14,3 +14,9 @@ paths = [
 regexes = [
     '''q8f3k2l9m1n4b7v6''', # the fake quoted cookie token in the scrub field tests
 ]
+
+[[allowlists]]
+description = "The fake tokens in the scrub quote tests"
+condition = "AND"
+paths = ['''^crates/grippo/src/sub/scrub/scrub/tests\.rs$''']
+regexes = ['''^(?:val=)?(?:Zq8Lm3Np7Rt2|Zq0b1cde)$''']

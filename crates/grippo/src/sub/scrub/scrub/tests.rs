@@ -3071,6 +3071,445 @@ proptest::proptest! {
     }
 }
 
+/// A quote inside a credential value, written as a doubled quote, a PowerShell
+/// backtick escape or an unclosed quote in a JSON string, neither leaks the
+/// value's tail nor masks the text after it.
+#[test]
+fn a_quote_inside_a_credential_value_hides_the_whole_value() {
+    // hyperi-agent's 4688 record, whose ` 2"` came through after the mask.
+    let command = "tool.exe -Password \"hun`\"ter 2\" -x";
+    let event = serde_json::json!({
+        "event_data": { "CommandLine": command },
+        "message": format!("Process Command Line:\t{command}\r\n"),
+    })
+    .to_string();
+    let token = ["gh", "p_", "Zq8Lm3Np7Rt2Vw5Yb1Cd4Fg6Hj9Kk0Ll2Mm3"].concat();
+    let token = &[token.as_str()][..];
+    assert_quotes_hidden(&[
+        (
+            r#"Password="ab"" cd" next=1"#.to_owned(),
+            &["ab", "cd"][..],
+            &["next=1"][..],
+        ),
+        (
+            r#"name="Password"; value="ab"" cd" next=1"#.to_owned(),
+            &["ab", "cd"],
+            &["next=1"],
+        ),
+        (
+            "Password=\"a`\" b\" next=1".to_owned(),
+            &["a`", " b"],
+            &["next=1"],
+        ),
+        (
+            "name=\"Password\"; value=\"a`\" b\" next=1".to_owned(),
+            &["a`", " b"],
+            &["next=1"],
+        ),
+        (command.to_owned(), &["hun", "ter", " 2"], &[" -x"]),
+        (
+            event,
+            &["hun", "ter", " 2"],
+            &[" -x", "Process Command Line"],
+        ),
+        (
+            r#"{"m":"Password='secret","other":"visible"}"#.to_owned(),
+            &["secret"],
+            &[r#""other":"visible""#],
+        ),
+        // A matching quote in a later field doesn't close the open one.
+        (
+            r#"{"m":"password='secret1","other":"token='secret2'"}"#.to_owned(),
+            &["secret1", "secret2"],
+            &[r#""other":"token="#],
+        ),
+        (
+            r#"{"m":"password: 'secret1","other":"token: 'secret2'"}"#.to_owned(),
+            &["secret1", "secret2"],
+            &[r#""other":"token: "#],
+        ),
+        (
+            "{\"m\":\"password: \u{201c}secret\",\"other\":\"visible\"}".to_owned(),
+            &["secret"],
+            &[r#""other":"visible""#],
+        ),
+        // A quoted value inside another quoted string.
+        (
+            r#"msg="foo password="hunter2" bar""#.to_owned(),
+            &["hunter2"],
+            &[" bar"],
+        ),
+        // A `\` escapes the `\` after it, and a backtick the backtick after it.
+        (
+            r#"Password="a\\"" b" next=1"#.to_owned(),
+            &[" b"],
+            &["next=1"],
+        ),
+        ("Password=\"a\\`\" x=\"v\"".to_owned(), &["a\\"], &["x="]),
+        (
+            "Password=\"hunter2``\" other=\"visible\"".to_owned(),
+            &["hunter2"],
+            &["other="],
+        ),
+        // A close before a single quote or any space ends the value.
+        (
+            "msg='Password=\"hun`\"ter2\"' next=1".to_owned(),
+            &["hun", "ter2"],
+            &["next=1"],
+        ),
+        (
+            "Password=\"hun`\"ter2\"\u{a0}next=1".to_owned(),
+            &["hun", "ter2"],
+            &["next=1"],
+        ),
+        // An empty value, then a stray quote.
+        (
+            r#"password=""" other="visible""#.to_owned(),
+            &[],
+            &["other="],
+        ),
+        // A secret before a quote that closes a string.
+        (
+            format!(r#"<tag attr="prefix {}">body</tag>"#, token[0]),
+            token,
+            &[">body"],
+        ),
+        (
+            format!(r#"cmd "prefix {}"|grep ok"#, token[0]),
+            token,
+            &["|grep ok"],
+        ),
+        (
+            format!(r#"cmd "prefix {}">out"#, token[0]),
+            token,
+            &[">out"],
+        ),
+        // A single-quoted value closed by its own quote inside a longer string.
+        (
+            r#"msg="foo password='ab"cd' next=1""#.to_owned(),
+            &["ab", "cd"],
+            &["next=1"],
+        ),
+        // A backslash after the next quote starts a path, not a close.
+        (
+            r#"tool.exe -Password "abc`" -Path "\\srv\share""#.to_owned(),
+            &["abc"],
+            &["-Path", "share"],
+        ),
+        // The next argument's opening quote, after a blank, closes nothing.
+        (
+            r#"tool.exe -Password "abc`" -Path "\temp""#.to_owned(),
+            &["abc"],
+            &["-Path", "temp"],
+        ),
+        (
+            r#"tool.exe -Password "abc`" -Sep ",""#.to_owned(),
+            &["abc"],
+            &["-Sep"],
+        ),
+        // The value's string ends at the field's own closing quote.
+        (
+            r#"{"m":"Password=\"abc`\" user=alice","other":"say \" hi"}"#.to_owned(),
+            &["abc"],
+            &["user=alice", "say"],
+        ),
+        (
+            r#"{"m":"Password=\"abc\"\" user=alice","other":"say \" hi"}"#.to_owned(),
+            &["abc"],
+            &["user=alice", "say"],
+        ),
+        // A quote a blank sets apart from the secret still opens it.
+        (
+            "users' token_foo=' Zq8Lm3Np7Rt2'next".to_owned(),
+            &["Zq8Lm3Np7Rt2"],
+            &["'next"],
+        ),
+        (
+            format!(r#"cmd "a`"b" msg="prefix {}"next=1"#, token[0]),
+            token,
+            &["next=1"],
+        ),
+    ]);
+}
+
+/// A quote that ends a credential value, or one that opens the next value,
+/// leaves the text after it as it was.
+#[test]
+fn a_quote_after_a_credential_value_leaves_what_follows() {
+    let token = ["gh", "p_", "Zq8Lm3Np7Rt2Vw5Yb1Cd4Fg6Hj9Kk0Ll2Mm3"].concat();
+    let token = &[token.as_str()][..];
+    assert_quotes_hidden(&[
+        // A value ending in a backtick or a doubled quote before the next key.
+        (
+            r#"password="abc`" other="visible""#.to_owned(),
+            &["abc"],
+            &["other="],
+        ),
+        // The `","` between the fields survives in either key order.
+        (
+            r#"{"password":"abc`","other":"visible"}"#.to_owned(),
+            &["abc"],
+            &[r#"",""#, r#""other":"visible""#],
+        ),
+        (
+            r#"password="ab"" other="visible""#.to_owned(),
+            &["ab"],
+            &["other="],
+        ),
+        // Two backslashes, then a backtick that escapes the quote.
+        (
+            r#"Password="a\\`" b" next=1"#.to_owned(),
+            &[" b"],
+            &["next=1"],
+        ),
+        // An escaped quote, then the quote that closes the string.
+        (
+            format!(r#"msg="a\" {}"next=1"#, token[0]),
+            token,
+            &["next=1"],
+        ),
+        // The next value's quote after a blank.
+        (
+            r#"{"password": "abc`", "token": "hunter2secret"}"#.to_owned(),
+            &["abc", "hunter2secret"],
+            &[r#""token""#],
+        ),
+        // A `"` value inside a single-quoted string.
+        (
+            r#"note='a "b' c='d password="secret'hunter2""#.to_owned(),
+            &["secret", "hunter2"],
+            &["note="],
+        ),
+        // An apostrophe inside a word, then a quoted secret.
+        (
+            format!("it's 'prefix {}'next=1", token[0]),
+            token,
+            &["next=1"],
+        ),
+        // A provider token's regex holds the whole token.
+        (format!(r#"val={}"tail"#, token[0]), token, &[r#""tail"#]),
+        // A quote opened past the look-back.
+        (
+            format!("msg=\"{} {}\"next=1", "x".repeat(1100), token[0]),
+            token,
+            &["next=1"],
+        ),
+        // A skipped quote, then no close before the end.
+        (r#"Password="a\"secret"""#.to_owned(), &["secret"], &[]),
+        (r#"{"password":"a\"secret`"}"#.to_owned(), &["secret"], &[]),
+        (
+            r#"{"m":"{\"password\":\"abc`\"}"}"#.to_owned(),
+            &["abc"],
+            &[r#"\"}"}"#],
+        ),
+        (
+            r#"{"m":"Password=\"abc`\" user=alice"}"#.to_owned(),
+            &["abc"],
+            &["user=alice"],
+        ),
+        (
+            r#"{"m":"Password=\"abc\"\" user=alice"}"#.to_owned(),
+            &["abc"],
+            &["user=alice"],
+        ),
+        // A skipped quote, then an unrelated quoted value.
+        (
+            r#"tool.exe -Password "abc`" -User "alice""#.to_owned(),
+            &["abc"],
+            &["-User", "alice"],
+        ),
+        (
+            r#"Password="abc`" other=visible "note""#.to_owned(),
+            &["abc"],
+            &["other=visible"],
+        ),
+        (
+            r#"{"m":"Password=\"abc`\" \"other\":\"visible\""}"#.to_owned(),
+            &["abc"],
+            &[r#"\"other\""#],
+        ),
+        // A secret closed by the quote that opened it.
+        (
+            format!("users' password='{}'next=1", token[0]),
+            token,
+            &["next=1"],
+        ),
+        (
+            format!(r#"note="'" password='{}'next=1"#, token[0]),
+            token,
+            &["next=1"],
+        ),
+        (
+            format!(r#"cmd "a`"b" password="{}"next=1"#, token[0]),
+            token,
+            &["next=1"],
+        ),
+    ]);
+}
+
+/// A key glued on after a generic value's stray quote stays, and so does
+/// its value's mask. Raw text only: inside a JSON string the pair reader
+/// runs on through `\"`.
+#[test]
+fn a_key_after_a_stray_quote_stays_for_its_value() {
+    let s = &*PAIR_SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (text, kept) in [
+        (
+            r#"key=Password, val=Zq0b1cde"password="hunter2""#,
+            "password=",
+        ),
+        ("key=Password, val=Zq0b1cde\"password= hunter2", "password="),
+        ("key=Password, val=Zq0b1cde\"secret : hunter2", "secret :"),
+        // A credential's name, `bearer` or a credential switch, however quoted.
+        (r#"token_foo=Zq8Lm3Np7Rt2"password"=hunter2"#, "password"),
+        (
+            r#"{"m":"token_foo=Zq8Lm3Np7Rt2'password' : 'hunter2'"}"#,
+            "password",
+        ),
+        (
+            r#"token_foo=Zq8Lm3Np7Rt2"user[password]=hunter2"#,
+            "user[password]=",
+        ),
+        (r#"token_foo=Zq8Lm3Np7Rt2"bearer hunter2xyz"#, "bearer"),
+        (r#"token_foo=Zq8Lm3Np7Rt2"--password hunter2"#, "--password"),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes()));
+        assert!(
+            out.contains(kept)
+                && !out.contains("Zq0b1cde")
+                && !out.contains("Zq8Lm3Np7Rt2")
+                && !out.contains("hunter2"),
+            "{text} -> {out}"
+        );
+    }
+}
+
+/// A secret after a stray quote, a credential name or a quoted string that
+/// never closes stays masked through every scrub, as text and inside a JSON
+/// string.
+#[test]
+fn a_secret_after_a_stray_quote_stays_masked() {
+    let ghp = ["gh", "p_", "Zq8Lm3Np7Rt2Vw5Yb1Cd4Fg6Hj9Kk0Ll2Mm3"].concat();
+    let p = "token_foo=Zq8Lm3Np7Rt2\"";
+    let rows = [
+        (format!("val={ghp}\"password= hunter2"), "hunter2"),
+        (format!("val={ghp}\"password = hunter2"), "hunter2"),
+        (
+            format!("val={ghp}\"password=\u{201c}hunter2\u{201d}"),
+            "hunter2",
+        ),
+        (format!("val={ghp}\"Bearer abcdefgh123"), "abcdefgh123"),
+        (format!("{p}password\"=hunter2"), "hunter2"),
+        (
+            r#"{"m":"token_foo=Zq8Lm3Np7Rt2'password' : 'hunter2'"}"#.to_owned(),
+            "hunter2",
+        ),
+        (format!("{p}user[password]=hunter2"), "hunter2"),
+        (format!("{p}--password hunter2"), "hunter2"),
+        (format!("{p}bearer hunter2xyz"), "hunter2xyz"),
+        (
+            format!("{p}illegal header value 'hunter2secret'"),
+            "hunter2secret",
+        ),
+        (
+            format!("{p}ConvertTo-SecureString 'hunter2secret' -AsPlainText"),
+            "hunter2secret",
+        ),
+        (format!("{p}API Key: hunter2secret"), "hunter2secret"),
+        (
+            format!("{p}Proxy Authentication: Custom hunter2secret"),
+            "hunter2secret",
+        ),
+        (
+            format!("{p}name\u{a0}=Password; value=hunter2secret"),
+            "hunter2secret",
+        ),
+        (format!("{p}secr\u{200b}et=hunter2secret"), "hunter2secret"),
+        ("say \"hi password='secret1\" hunter2".to_owned(), "hunter2"),
+        (
+            format!("{p}abc msg=\"hello password='secret1\" secret2"),
+            "secret2",
+        ),
+    ];
+    let s = &*PAIR_SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (text, secret) in &rows {
+        let json = serde_json::json!({ "m": text, "other": "visible" }).to_string();
+        for input in [text.as_str(), json.as_str()] {
+            let mut outs = vec![s.scrub_text_with(input.as_bytes(), &mut scratch, &mut report)];
+            if input.starts_with('{') {
+                outs.push(s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report));
+                #[cfg(feature = "scrub-json")]
+                {
+                    let mut record: serde_json::Value = serde_json::from_str(input).unwrap();
+                    s.scrub_in_place_with(&mut record, &mut scratch, &mut report);
+                    outs.push(Some(record.to_string().into_bytes()));
+                }
+            }
+            for out in outs {
+                let out = String::from_utf8_lossy(out.as_deref().unwrap_or(input.as_bytes()))
+                    .into_owned();
+                assert!(!out.contains(secret), "{input}\n  got {out}");
+            }
+        }
+    }
+}
+
+/// Each text, the parts of its secret and the text that must survive, as it
+/// is and as a JSON string beside another field, through every scrub.
+fn assert_quotes_hidden(cases: &[(String, &[&str], &[&str])]) {
+    let s = &*PAIR_SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut wrong = Vec::new();
+    for (text, secret, kept) in cases {
+        // Each text as it is, then as a JSON string beside another field.
+        let mut inputs = vec![(text.clone(), false)];
+        if !text.starts_with('{') {
+            inputs.push((
+                serde_json::json!({ "m": text, "other": "visible" }).to_string(),
+                true,
+            ));
+        }
+        for (input, wrapped) in inputs {
+            let json = input.starts_with('{');
+            let mut outs = vec![(
+                "text",
+                s.scrub_text_with(input.as_bytes(), &mut scratch, &mut report),
+            )];
+            if json {
+                outs.push((
+                    "json",
+                    s.scrub_json_with(input.as_bytes(), &mut scratch, &mut report),
+                ));
+                #[cfg(feature = "scrub-json")]
+                {
+                    let mut record: serde_json::Value = serde_json::from_str(&input).unwrap();
+                    s.scrub_in_place_with(&mut record, &mut scratch, &mut report);
+                    outs.push(("in place", Some(record.to_string().into_bytes())));
+                }
+            }
+            for (how, out) in outs {
+                let out = String::from_utf8_lossy(out.as_deref().unwrap_or(input.as_bytes()))
+                    .into_owned();
+                let leaked: Vec<_> = secret.iter().filter(|p| out.contains(*p)).collect();
+                let lost: Vec<_> = kept
+                    .iter()
+                    .chain(wrapped.then_some(&"visible"))
+                    .filter(|p| !out.contains(*p))
+                    .collect();
+                if !leaked.is_empty() || !lost.is_empty() {
+                    wrong.push(format!(
+                        "{how} {input}\n  got  {out}\n  leaked {leaked:?} lost {lost:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The `net user` rule docs/scrub.md ships masks the password in the
 /// `attack_data` T1078 Sysmon events, run through net1, net.exe and
 /// PowerShell, and finds nothing in the three that only enable the account.
