@@ -6411,6 +6411,7 @@ mod python_dialect {
 /// replaces: each matcher is built a second time with it turned off.
 mod line_end_cut {
     use super::*;
+    use crate::sub::strmatch::strmatch::classify::WHOLE_OFF;
     use crate::sub::strmatch::strmatch::plan::{JavaEnd, Plan};
 
     /// Each haystack is tried ending in each of these.
@@ -6429,6 +6430,21 @@ mod line_end_cut {
             le.cut = false;
         }
         m
+    }
+
+    /// `pattern` built with whole ends turned off: a [`Plan::LineEnd`] with
+    /// its marked search wherever the pattern has a `$`.
+    fn marked(builder: &StrMatcherBuilder, pattern: &str) -> Result<StrMatcher, BuildError> {
+        WHOLE_OFF.with(|off| off.set(true));
+        let built = builder.build(pattern);
+        WHOLE_OFF.with(|off| off.set(false));
+        built
+    }
+
+    /// Whether `m` reads each `$` as the end, where `marked` keeps the marked
+    /// search.
+    fn wholes(m: &StrMatcher, marked: &StrMatcher) -> bool {
+        !matches!(m.plan, Plan::LineEnd(_)) && matches!(marked.plan, Plan::LineEnd(_))
     }
 
     fn has_eol(m: &StrMatcher) -> bool {
@@ -6571,7 +6587,7 @@ mod line_end_cut {
     fn the_cut_and_eol_find_what_the_marked_search_finds_over_the_corpus() {
         let lines = corpus_lines();
         let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
-        let (mut cut, mut eol, mut kept, mut compared) = (0_usize, 0_usize, 0_usize, 0_usize);
+        let (mut cut, mut whole, mut eol, mut kept, mut compared) = (0_usize, 0, 0, 0, 0_usize);
         for (dialect, text) in dialects() {
             let (patterns, hays) = fixture(text);
             let builder = StrMatcher::builder().dialect(dialect);
@@ -6579,11 +6595,15 @@ mod line_end_cut {
                 let Ok(m) = builder.build(pattern) else {
                     continue;
                 };
-                if !matches!(m.plan, Plan::LineEnd(_)) {
+                let line_end = marked(&builder, pattern).unwrap();
+                if !matches!(line_end.plan, Plan::LineEnd(_)) {
                     continue;
                 }
                 assert!(dialect != Dialect::Java || !has_eol(&m), "{pattern:?}");
-                let oracle = if cuts(&m) {
+                let oracle = if wholes(&m, &line_end) {
+                    whole += 1;
+                    line_end
+                } else if cuts(&m) {
                     cut += 1;
                     uncut(builder.build(pattern).unwrap())
                 } else if has_eol(&m) {
@@ -6603,11 +6623,77 @@ mod line_end_cut {
             }
         }
         println!(
-            "cut {cut} patterns, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
+            "cut {cut} patterns, whole {whole}, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
         );
         assert!(cut >= 100, "{cut} patterns cut");
-        assert!(eol >= 20, "{eol} patterns with eol");
-        assert!(kept >= 15, "{kept} patterns kept");
+        assert!(whole >= 5, "{whole} patterns whole");
+        assert!(eol >= 15, "{eol} patterns with eol");
+        assert!(kept >= 12, "{kept} patterns kept");
+    }
+
+    /// Each `$` after a greedy, unbounded repeat of a class holding every
+    /// terminator: the last field, path segment or value of a line.
+    const WHOLE: [&str; 10] = [
+        r"[^ ]+$",
+        r"[^,]*$",
+        r#"[^"]+$"#,
+        r"[^=]+$",
+        r"([^/]*)$",
+        r"\D+$",
+        r"\W*$",
+        r"(?s).*$",
+        r"(?s)(.+)$",
+        r"(?:x[^ ]+|[^,]*)$",
+    ];
+
+    /// Near misses that keep the marked search: lazy, bounded, a look between,
+    /// a branch without the repeat, a class missing a terminator, and text
+    /// after `$`, which the dialect refuses or hands to the backtracking tier.
+    const NOT_WHOLE: [&str; 6] = [
+        r"[^ ]+?$",
+        r"[^ ]{1,5}$",
+        r"[^ ]+\b$",
+        r"(?:foo|[^ ]+)$",
+        r"[^ \n]+$",
+        r"[^ ]*$\r\n",
+    ];
+
+    /// In every dialect, each [`WHOLE`] pattern is built whole and finds what
+    /// the marked search finds on real log lines, alone and joined three to a
+    /// haystack, ending in every terminator, in none and in two `\n`. Each
+    /// [`NOT_WHOLE`] pattern isn't whole.
+    #[test]
+    fn a_whole_end_finds_what_the_marked_search_finds() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        let mut near = 0_usize;
+        for (dialect, _) in dialects() {
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in WHOLE {
+                let m = builder.build(pattern).unwrap();
+                let oracle = marked(&builder, pattern).unwrap();
+                assert!(wholes(&m, &oracle), "{dialect:?} {pattern:?} is whole");
+                for hay in lines.iter().chain(&joined) {
+                    for hay in endings(hay).chain([format!("{hay}\n\n")]) {
+                        let label = format!("{dialect:?} {pattern:?} on {hay:?}");
+                        assert_same(&m, &oracle, hay.as_bytes(), &label);
+                    }
+                }
+            }
+            for pattern in NOT_WHOLE {
+                // A dialect may refuse one, which builds no plan at all.
+                let Ok(m) = builder.build(pattern) else {
+                    continue;
+                };
+                let line_end = marked(&builder, pattern).unwrap();
+                assert!(
+                    !wholes(&m, &line_end),
+                    "{dialect:?} {pattern:?} isn't whole"
+                );
+                near += 1;
+            }
+        }
+        assert!(near >= 10, "{near} near misses built");
     }
 
     #[test]
