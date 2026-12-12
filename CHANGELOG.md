@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.6](https://github.com/hyperi-io/grippo-rs/compare/v0.4.5...v0.4.6) (2026-12-12)
+
+### Bug Fixes
+
+* **scrub:** mask values after -Password prefixes in text ([#145](https://github.com/hyperi-io/grippo-rs/issues/145)) ([b4ef330](https://github.com/hyperi-io/grippo-rs/commit/b4ef3306791b5d23896dd25fb85f5f47e81dedf8))
+* **xml:** keep attributes with the same local name ([#163](https://github.com/hyperi-io/grippo-rs/issues/163)) ([ed90c8d](https://github.com/hyperi-io/grippo-rs/commit/ed90c8dbe866c577bab5af7c4c0b5fbdd218b666))
+
 ## [0.4.5](https://github.com/hyperi-io/grippo-rs/compare/v0.4.4...v0.4.5) (2026-12-11)
 
 ### Bug Fixes
