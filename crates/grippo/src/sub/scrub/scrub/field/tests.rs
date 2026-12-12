@@ -1908,6 +1908,79 @@ fn url_passwords_lists_each_password_in_order() {
     assert_eq!(url_passwords(&line), [secret.as_str(), "p@ss/x"]);
 }
 
+/// Each URL's userinfo as [`url_userinfos`] reads the grammar, a char at a time: after `://` the
+/// authority runs to the first `/`, `?`, `#` or white space, its userinfo to the last `@` in it,
+/// and a userinfo holding no credential, empty or a lone `:`, is left out.
+fn reference_userinfos(chars: &[char]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i + 3 <= chars.len() {
+        if chars[i..i + 3] != [':', '/', '/'] {
+            i += 1;
+            continue;
+        }
+        let start = i + 3;
+        let end = (start..chars.len())
+            .find(|&k| chars[k].is_whitespace() || "/?#".contains(chars[k]))
+            .unwrap_or(chars.len());
+        match (start..end).rev().find(|&k| chars[k] == '@') {
+            Some(at) if at > start + 1 || (at == start + 1 && chars[start] != ':') => {
+                found.push(chars[start..at].iter().collect());
+                i = at;
+            }
+            _ => i += 1,
+        }
+    }
+    found
+}
+
+/// The rows scalo-py's managed config decides on, then rows where a masker and a URL parser part.
+#[test]
+fn url_userinfos_lists_a_user_with_or_without_a_password() {
+    let rows: [(&str, &[&str]); 22] = [
+        ("https://u:p@h/x", &["u:p"]),
+        ("https://u@h/x", &["u"]),
+        ("postgres://svc@db:5432/app", &["svc"]),
+        ("https://h/x?a=b@c", &[]),
+        ("https://h/a@b", &[]),
+        ("https://h/#u@x", &[]),
+        ("u:p@h", &[]),
+        ("mailto:u@h", &[]),
+        ("ssh://git@host", &["git"]),
+        ("https://:p@h", &[":p"]),
+        ("https://@h", &[]),
+        ("https://:@h", &[]),
+        ("https://host:8443/@scope/pkg", &[]),
+        ("https://u:p@ss/w@h/x", &["u:p"]),
+        (
+            "ftp://user@domain.com:pass@ftp.host/",
+            &["user@domain.com:pass"],
+        ),
+        ("a://u@h?next=b://v:w@x/", &["u", "v:w"]),
+        ("https://u%40x:p%2F@h", &["u%40x:p%2F"]),
+        ("https://\u{fc}:p@h", &["\u{fc}:p"]),
+        ("//u@h/", &[]),
+        ("https://h?x=a@b", &[]),
+        ("https://u @h", &[]),
+        ("", &[]),
+    ];
+    for (text, want) in rows {
+        assert_eq!(url_userinfos(text), want, "{text}");
+    }
+    // The masker reads a password past `/`, so these two answer differently by design.
+    assert_eq!(url_passwords("https://u:p@ss/w@h/x"), ["p@ss/w"]);
+    assert_eq!(url_passwords("https://host:8443/@scope/pkg"), ["8443/"]);
+    // A user with no password is no password, so the masker and its list leave it as it is.
+    assert_eq!(
+        url_passwords("ssh://git@host https://u@h/x"),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        mask_url_userinfo("ssh://git@host", "***", false),
+        "ssh://git@host"
+    );
+}
+
 const ALPHABET: [&str; 16] = [
     "a", "B", "1", ".", ",", ":", ":", "/", "/", "@", "@", "?", "#", " ", "\\", "://",
 ];
@@ -1924,6 +1997,98 @@ proptest! {
         prop_assert_eq!(mask_url_userinfo(&text, "***", false), reference_mask(&text, "***", false));
         prop_assert_eq!(url_passwords(&text), reference_passwords(&text));
     }
+
+    #[test]
+    fn the_userinfo_list_reads_random_text_as_the_grammar_does(
+        parts in proptest::collection::vec(proptest::sample::select(ALPHABET.to_vec()), 0..24)
+    ) {
+        let text = parts.concat();
+        let chars: Vec<char> = text.chars().collect();
+        prop_assert_eq!(url_userinfos(&text), reference_userinfos(&chars));
+    }
+}
+
+/// Every URL userinfo the real corpus holds, and the default masker's answers on the same lines.
+#[test]
+fn url_userinfos_read_the_corpus_as_the_grammar_does() {
+    use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
+    // The URL parser's own cases, `uri`, have a test of their own below.
+    let tags = [
+        "syslog", "cef", "leef", "kv", "mixed", "access", "text", "csv", "tsv", "json", "ndjson",
+        "naughty", "xml", "http", "ua",
+    ];
+    let (mut records, mut with_scheme, mut urls) = (0_usize, 0_usize, 0_usize);
+    let mut listed: Vec<(String, Vec<String>)> = Vec::new();
+    for_each_record_of(&tags, |r| {
+        records += 1;
+        let text = String::from_utf8_lossy(r.bytes);
+        if !text.contains("://") {
+            assert!(url_userinfos(&text).is_empty(), "{}", r.at());
+            return;
+        }
+        with_scheme += 1;
+        urls += text.matches("://").count();
+        let chars: Vec<char> = text.chars().collect();
+        let found = url_userinfos(&text);
+        assert_eq!(found, reference_userinfos(&chars), "{}", r.at());
+        assert_eq!(
+            url_passwords(&text),
+            reference_passwords(&text),
+            "{}",
+            r.at()
+        );
+        if !found.is_empty() {
+            listed.push((r.at(), found.into_iter().map(str::to_owned).collect()));
+        }
+    });
+    println!("{records} records, {with_scheme} with a scheme, {urls} `://`, {listed:?}");
+    assert!(urls > 500, "{urls} `://` in {records} records");
+    // A committed user-agent string carries `mailto://webindexerv1@yahoo.com`. The local tier adds
+    // Akka addresses, `akka.tcp://sparkExecutorActorSystem@host`, and an account name as a user.
+    assert!(
+        listed.iter().any(|(_, found)| *found == ["webindexerv1"]),
+        "{listed:?}"
+    );
+}
+
+/// web-platform-tests' URL cases: an absolute URL has userinfo where the parser reads a user or a
+/// password from it.
+#[test]
+fn url_userinfos_agree_with_the_url_parser_tests() {
+    let bytes =
+        crate::shared_tests::corpus::file_bytes("wpt-url", "url/resources/urltestdata.json");
+    let cases: Vec<Value> = serde_json::from_slice(&bytes).expect("parse urltestdata.json");
+    let (mut agreed, mut with_userinfo) = (0_usize, 0_usize);
+    let mut parted: Vec<String> = Vec::new();
+    for case in cases.iter().filter(|c| c.is_object()) {
+        let input = case["input"].as_str().expect("input");
+        if case["failure"].as_bool() == Some(true) || !input.contains("://") {
+            continue;
+        }
+        let reads = |key: &str| !case[key].as_str().unwrap_or_default().is_empty();
+        let credential = reads("username") || reads("password");
+        let found = !url_userinfos(input).is_empty();
+        if found == credential {
+            agreed += 1;
+            with_userinfo += usize::from(found);
+        } else {
+            parted.push(input.to_owned());
+        }
+    }
+    println!("{agreed} agreed, {with_userinfo} of them with userinfo, parted on {parted:#?}");
+    assert_eq!((agreed, with_userinfo), (316, 27));
+    // The parser skips extra slashes and drops the white space in front of a character that
+    // can't be in a userinfo. A text scan stops at white space, so these have none for it.
+    assert_eq!(
+        parted,
+        [
+            "http:////////user:@google.com:99?foo",
+            r#"foo:// !"$%&'()*+,-.;<=>@[\]^_`{|}~@host/"#,
+            r#"wss:// !"$%&'()*+,-.;<=>@[]^_`{|}~@host/"#,
+            r#"foo://joe: !"$%&'()*+,-.:;<=>@[\]^_`{|}~@host/"#,
+            r#"wss://joe: !"$%&'()*+,-.:;<=>@[]^_`{|}~@host/"#,
+        ]
+    );
 }
 
 /// The end of the quoted value opening at `start`, past `\` escapes, or `None` when it never closes.

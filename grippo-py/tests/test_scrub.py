@@ -29,7 +29,13 @@ from uuid import UUID
 
 import grippo
 import pytest
-from grippo import MASK_VALUE, is_credential_name, mask_url_userinfo, url_passwords
+from grippo import (
+    MASK_VALUE,
+    is_credential_name,
+    mask_url_userinfo,
+    url_passwords,
+    url_userinfos,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "scrub"
 CORPUS = json.loads(
@@ -498,6 +504,33 @@ def test_a_name_and_its_holder_are_judged_by_position(
 def test_url_passwords_list_what_the_masker_replaces(
     text: str, passwords: list[str]
 ) -> None:
+    assert url_passwords(text) == passwords
+
+
+@pytest.mark.parametrize(
+    ("text", "userinfos", "passwords"),
+    [
+        # The rows scalo-py's managed config refuses a value on, or keeps.
+        ("https://u:p@h/x", ["u:p"], ["p"]),
+        ("https://u@h/x", ["u"], []),
+        ("postgres://svc@db:5432/app", ["svc"], []),
+        ("https://h/x?a=b@c", [], []),
+        ("https://h/a@b", [], []),
+        ("https://h/#u@x", [], []),
+        ("u:p@h", [], []),
+        ("mailto:u@h", [], []),
+        # Where the list reads the authority and the masker reads further.
+        ("https://u:p@ss/w@h/x", ["u:p"], ["p@ss/w"]),
+        ("https://host:8443/@scope/pkg", [], ["8443/"]),
+        ("https://@h https://:@h", [], []),
+        ("ssh://git@host a://u:p@h b://v@h", ["git", "u:p", "v"], ["p"]),
+        ("db://u:p\ud800w@h/a", ["u:p\ufffdw"], ["p\ufffdw"]),
+    ],
+)
+def test_url_userinfos_list_a_user_with_or_without_a_password(
+    text: str, userinfos: list[str], passwords: list[str]
+) -> None:
+    assert url_userinfos(text) == userinfos
     assert url_passwords(text) == passwords
 
 
