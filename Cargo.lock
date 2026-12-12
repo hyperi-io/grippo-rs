@@ -928,6 +928,8 @@ name = "grippo-bench-harness"
 version = "0.1.0"
 dependencies = [
  "gungraun",
+ "perf-event",
+ "rustix",
  "serde_json",
  "xxhash-rust",
 ]

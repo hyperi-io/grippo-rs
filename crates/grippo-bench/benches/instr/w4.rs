@@ -21,10 +21,8 @@ use grippo::record::Xml;
 use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
 use grippo_testkit::corpus;
 
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, select};
-
-/// Iterations each arm counts.
-const N: usize = 200_000;
 
 const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,
@@ -57,7 +55,7 @@ fn events() -> &'static [Vec<u8>] {
 }
 
 fn arm(name: &'static str) -> Arm {
-    Arm::new(name, N, move || {
+    sizes::arm("W4", name, move || {
         let recs = events();
         // Each step's machinery is built for the arms that run it only, since
         // compiling it varies by a few instructions in a million.
@@ -102,6 +100,7 @@ fn arm(name: &'static str) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// The copy every arm pays, each step on its own, and all of them.
