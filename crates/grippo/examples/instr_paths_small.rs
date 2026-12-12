@@ -19,10 +19,11 @@
 //! - `many`: `sonic_rs::get_many`, checked. `many-u` is `get_many_unchecked`.
 //! - `value`: `sonic_rs::Value` of the record, then a get a field.
 //!
-//! Three more picks go below the top level, on the records that have the shape: `nest` reads a
-//! member of a member (up to three keys deep), `idx` the first element of an array member, and
-//! `mask` the first and third of three elements, with the second slot of the set unwanted so the
-//! array walk skips a child that sits between two it reads. They run `sonic`, `many`, `value`
+//! Three more picks go below the top level, in the set `json-deep`: records of any size from every
+//! JSON corpus, up to 128 a pick, that have the shape. `nest` reads a member of a member (up to
+//! three keys deep), `idx` the first element of an array up to three keys down, and `mask` the
+//! first and third of three elements of such an array, with the second slot of the set unwanted so
+//! the array walk skips a child that sits between two it reads. They run `sonic`, `many`, `value`
 //! (a pointer into the `Value`), `paths` and `walk`.
 //!
 //! The sonic rows pay for the checks the grippo rows do (`get` and `get_many` validate what they
@@ -280,23 +281,6 @@ fn digest(set: &Set) {
             inputs.len()
         );
     }
-    for (pick, shape) in SHAPES {
-        let prepared = prepare(&deep(set, shape), shape);
-        let (mut hash, mut found) = (OFFSET_BASIS, 0_usize);
-        for p in &prepared {
-            let values = read(p, &mut slots);
-            for &k in &p.slots {
-                let slot = values.get(k).unwrap();
-                found += usize::from(slot.found().is_some());
-                hash = fold(hash, format!("{slot:?}").as_bytes());
-            }
-        }
-        eprintln!(
-            "PATHS-DIGEST {} {pick} records={} found={found} hash={hash:016x}",
-            set.name,
-            prepared.len()
-        );
-    }
     let (mut hash, mut asked) = (OFFSET_BASIS, 0_usize);
     let mut counts = [0_usize; 5];
     for input in &inputs {
@@ -329,6 +313,32 @@ fn digest(set: &Set) {
         set.name,
         inputs.len()
     );
+}
+
+/// A hash of every slot each deep pick reads, for two builds to compare. Printed with
+/// `PATHS_DIGEST` set.
+fn deep_digest(set: &Set) {
+    if std::env::var_os("PATHS_DIGEST").is_none() {
+        return;
+    }
+    let mut slots = Slots::new();
+    for (pick, shape) in SHAPES {
+        let prepared = prepare(&deep(set, shape), shape);
+        let (mut hash, mut found) = (OFFSET_BASIS, 0_usize);
+        for p in &prepared {
+            let values = read(p, &mut slots);
+            for &k in &p.slots {
+                let slot = values.get(k).unwrap();
+                found += usize::from(slot.found().is_some());
+                hash = fold(hash, format!("{slot:?}").as_bytes());
+            }
+        }
+        eprintln!(
+            "PATHS-DIGEST {} {pick} records={} found={found} hash={hash:016x}",
+            set.name,
+            prepared.len()
+        );
+    }
 }
 
 /// The arms every pick of a set runs.
@@ -498,6 +508,28 @@ const SHAPES: [(&str, Shape); 3] = [
     ("mask", Shape::Masked),
 ];
 
+/// The corpus tags that hold JSON records. A line that isn't JSON in a mixed file is passed over.
+const DEEP_TAGS: &[&str] = &[
+    "json",
+    "ndjson",
+    "hec",
+    "hec-batch",
+    "beats",
+    "otlp-logs",
+    "otlp-trace",
+    "otlp-metrics",
+    "otlp-events",
+    "mixed",
+];
+
+/// Records of every size, which the deep picks read.
+const fn deep_set() -> Set {
+    Set {
+        name: "json-deep",
+        range: 0..=usize::MAX,
+    }
+}
+
 /// A record and every path a deep pick has for it, in slot order.
 type Deep = Vec<(&'static [u8], Vec<Vec<Seg>>)>;
 
@@ -531,26 +563,47 @@ fn shape_paths(v: &serde_json::Value, shape: Shape) -> Option<Vec<Vec<Seg>>> {
         }),
         Shape::Indexed | Shape::Masked => {
             let need = if matches!(shape, Shape::Masked) { 3 } else { 1 };
-            map.iter().filter(|(k, _)| plain(k)).find_map(|(k, child)| {
-                let serde_json::Value::Array(items) = child else {
-                    return None;
-                };
-                (items.len() >= need).then(|| {
-                    (0..need)
-                        .map(|i| vec![Seg::Key(k.clone()), Seg::Index(i)])
-                        .collect()
-                })
-            })
+            array_in(map, need, 0)
         }
     }
 }
 
-/// Up to 64 records of the set that have the shape.
+/// The paths to the first `need` elements of the first array of that many below `map`, at most
+/// three keys down.
+fn array_in(
+    map: &serde_json::Map<String, serde_json::Value>,
+    need: usize,
+    depth: usize,
+) -> Option<Vec<Vec<Seg>>> {
+    map.iter()
+        .filter(|(k, _)| plain(k))
+        .find_map(|(k, child)| match child {
+            serde_json::Value::Array(items) if items.len() >= need => Some(
+                (0..need)
+                    .map(|i| vec![Seg::Key(k.clone()), Seg::Index(i)])
+                    .collect(),
+            ),
+            serde_json::Value::Object(inner) if depth < 2 => {
+                array_in(inner, need, depth + 1).map(|paths| {
+                    paths
+                        .into_iter()
+                        .map(|mut path| {
+                            path.insert(0, Seg::Key(k.clone()));
+                            path
+                        })
+                        .collect()
+                })
+            }
+            _ => None,
+        })
+}
+
+/// Up to 128 records of the set that have the shape, from every JSON-bearing corpus tag.
 fn deep(set: &Set, shape: Shape) -> Deep {
     let ndjson = Ndjson::new();
     let mut all: Deep = Vec::new();
-    corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        if all.len() >= 64 {
+    corpus::for_each_record_of(DEEP_TAGS, |r| {
+        if all.len() >= 128 {
             return;
         }
         let mut fields = FieldBuffers::new().open(r.bytes);
@@ -760,9 +813,17 @@ fn main() -> ExitCode {
         for (pick, keys_of) in PICKS {
             pick_arms(&set, pick, keys_of, &mut arms);
         }
-        for (pick, shape) in SHAPES {
-            deep_arms(&set, pick, shape, &mut arms);
+    }
+    let deep = deep_set();
+    arms.push(Arm::new("json-deep-digest".to_owned(), {
+        let set = deep.clone();
+        move || {
+            deep_digest(&set);
+            Box::new(|_: usize| 0_u64)
         }
+    }));
+    for (pick, shape) in SHAPES {
+        deep_arms(&deep, pick, shape, &mut arms);
     }
     instr::run("instr_paths_small", &arms)
 }
