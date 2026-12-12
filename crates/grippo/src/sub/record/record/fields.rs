@@ -26,6 +26,7 @@ use std::fmt::NumBuffer;
 use std::ops::Range;
 
 use thiserror::Error;
+use wide::u8x32;
 
 use crate::sub::core::Value;
 use crate::sub::core::escape::{Spelling, escape_pieces};
@@ -1365,8 +1366,35 @@ fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
 /// Appends `s` as a JSON string.
 fn write_string(s: &str, out: &mut String) {
     out.push('"');
-    escape_pieces(s, Spelling::Named, |piece| out.push_str(piece));
+    if escape_free(s.as_bytes()) {
+        out.push_str(s);
+    } else {
+        escape_pieces(s, Spelling::Named, |piece| out.push_str(piece));
+    }
     out.push('"');
+}
+
+/// Whether no byte of `bytes` needs a JSON escape: `"`, `\` or one below U+0020.
+fn escape_free(bytes: &[u8]) -> bool {
+    let (quote, backslash, high, zero) = (
+        u8x32::splat(b'"'),
+        u8x32::splat(b'\\'),
+        u8x32::splat(0xE0),
+        u8x32::splat(0),
+    );
+    // A byte below U+0020 has none of its top three bits set.
+    let escapes = |block: &[u8; 32]| {
+        let v = u8x32::new(*block);
+        (v.simd_eq(quote) | v.simd_eq(backslash) | (v & high).simd_eq(zero)).to_bitmask() != 0
+    };
+    let (blocks, tail) = bytes.as_chunks::<32>();
+    if blocks.iter().any(escapes) {
+        return false;
+    }
+    bytes.last_chunk::<32>().map_or_else(
+        || !tail.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20),
+        |last| tail.is_empty() || !escapes(last),
+    )
 }
 
 #[cfg(test)]
