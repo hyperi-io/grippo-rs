@@ -20,7 +20,8 @@ pub struct SinkMark(pub usize);
 /// Receives fields from parsers.
 ///
 /// A sink that sits between a parser and the caller forwards every method, or
-/// says in its docs which one it turns to text.
+/// says in its docs which one it turns to text. [`FieldSink::field_with`] may
+/// keep its default where the sink reads the bytes before it forwards them.
 ///
 /// A name may arrive more than once: the sink collects the values as a list.
 /// The full name of a field is every pushed prefix, concatenated, then the
@@ -54,6 +55,24 @@ pub trait FieldSink<'a> {
     /// what it keeps, and the default copies them into an owned value.
     fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
         self.field(name, FieldValue::owned(bytes.to_vec(), hint));
+    }
+
+    /// Write a value `fill` builds by appending its bytes to the buffer it is
+    /// given, which may hold other fields' bytes: `fill` only appends. A sink
+    /// that keeps bytes in a buffer lends it, so the value is made in place,
+    /// and `len_hint` is the room to make for it. The default builds an owned
+    /// value, which a sink that has to read the bytes before it forwards them
+    /// keeps.
+    fn field_with(
+        &mut self,
+        name: &str,
+        hint: Hint,
+        len_hint: usize,
+        fill: &mut dyn FnMut(&mut Vec<u8>),
+    ) {
+        let mut bytes = Vec::with_capacity(len_hint);
+        fill(&mut bytes);
+        self.field(name, FieldValue::owned(bytes, hint));
     }
 
     /// Put later fields under `prefix`, such as `syslog.`, until the matching

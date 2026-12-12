@@ -573,12 +573,26 @@ impl<'a> Fields<'a> {
     }
 
     fn push_arena(&mut self, bytes: &[u8], home: u8, hint: Hint) {
+        self.push_arena_with(bytes.len(), home, hint, |arena| {
+            arena.extend_from_slice(bytes);
+        });
+    }
+
+    /// A value `fill` appends to the arena, in place.
+    fn push_arena_with(
+        &mut self,
+        len_hint: usize,
+        home: u8,
+        hint: Hint,
+        fill: impl FnOnce(&mut Vec<u8>),
+    ) {
         if self.b.arena.capacity() == 0 {
-            self.b.arena.reserve(FIRST_ARENA.max(bytes.len()));
+            self.b.arena.reserve(FIRST_ARENA.max(len_hint));
         }
         let start = self.b.arena.len();
-        self.b.arena.extend_from_slice(bytes);
-        self.push_value(start, bytes.len(), home, hint);
+        fill(&mut self.b.arena);
+        let len = self.b.arena.len().saturating_sub(start);
+        self.push_value(start, len, home, hint);
     }
 
     /// A borrow inside the input is a span of it, and any other is kept as
@@ -625,6 +639,19 @@ impl<'a> FieldSink<'a> for Fields<'a> {
     fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
         self.push_name(name);
         self.push_arena(bytes, IN_ARENA, hint);
+    }
+
+    /// `fill` appends straight to the arena, so the value is never a `Vec` of
+    /// its own.
+    fn field_with(
+        &mut self,
+        name: &str,
+        hint: Hint,
+        len_hint: usize,
+        fill: &mut dyn FnMut(&mut Vec<u8>),
+    ) {
+        self.push_name(name);
+        self.push_arena_with(len_hint, IN_ARENA, hint, fill);
     }
 
     fn push_prefix(&mut self, prefix: &str) {

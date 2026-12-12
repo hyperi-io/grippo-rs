@@ -108,6 +108,25 @@ impl<'s, 'a> Tree<'s, 'a> {
         Ok(())
     }
 
+    /// Write the value `fill` appends to the sink's buffer under `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::Limit`] past the name budget.
+    #[cfg(any(feature = "format-toml", feature = "format-protobuf"))]
+    pub fn with(
+        &mut self,
+        name: Option<&str>,
+        hint: crate::sub::parser::parse::Hint,
+        len_hint: usize,
+        fill: &mut dyn FnMut(&mut Vec<u8>),
+    ) -> Result<(), ParseError> {
+        if let Some(name) = self.charged(name)? {
+            self.out.field_with(name, hint, len_hint, fill);
+        }
+        Ok(())
+    }
+
     /// Run `body` one container deeper.
     fn deeper(
         &mut self,

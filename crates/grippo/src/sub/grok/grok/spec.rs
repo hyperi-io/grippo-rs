@@ -276,10 +276,8 @@ pub(super) fn run_steps<'a>(
         Steps::Matched => {
             for (c, &(start, end)) in captures.iter().zip(caps.iter()) {
                 // A capture in an optional group that wasn't taken.
-                if start != usize::MAX
-                    && let Some(v) = c.value(&input[start..end])
-                {
-                    out.field(&c.field, v);
+                if start != usize::MAX {
+                    c.write(&input[start..end], out);
                 }
             }
             Ok(Parsed::Done)
