@@ -3281,6 +3281,31 @@ fn the_documented_net_use_rule_is_the_one_built_from_its_pieces() {
     );
 }
 
+/// A rule's groups are read where its match sits, so `$` sees the text after
+/// it, and a mask never splits a backslash escape: masked JSON stays JSON.
+#[test]
+fn a_mask_leaves_json_text_json() {
+    let toml = r#"[[rules]]
+id = "k"
+description = "k"
+regex = '''k=([a-z\\]+(?:"$)?)"?'''
+"#;
+    let s = Scrubber::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for text in [
+        r#"{"m":"k=abc"}"#,
+        r#"{"m":"k=abc\" x"}"#,
+        r#"{"m":"x \"k=abc\\\""}"#,
+    ] {
+        assert!(serde_json::from_str::<serde_json::Value>(text).is_ok(), "{text}");
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = out.unwrap_or_else(|| text.as_bytes().to_vec());
+        let shown = String::from_utf8_lossy(&out);
+        assert!(!shown.contains("abc"), "{text}: {shown}");
+        assert!(serde_json::from_slice::<serde_json::Value>(&out).is_ok(), "{text}: {shown}");
+    }
+}
+
 /// One generated `net use` command and where its password sits: a drive,
 /// share, user and switch around one password, in the orders `net use` takes
 /// them, with what may follow the password straight after it.

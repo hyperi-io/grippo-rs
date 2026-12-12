@@ -709,11 +709,10 @@ impl Rule {
                 continue;
             }
             let line = &text[span];
-            let Some((local, fallback)) = self.secret_in(&text[matched.clone()], caps) else {
+            let Some((secret, fallback)) = self.secret_in(text, matched.clone(), caps) else {
                 on(Outcome::Dropped);
                 continue;
             };
-            let secret = matched.start + local.start..matched.start + local.end;
             // The secret left last, found again from a later start.
             if left_secret.as_ref() == Some(&secret) {
                 if cost <= room {
@@ -760,42 +759,84 @@ impl Rule {
         }
     }
 
-    /// The secret within one match, as gitleaks picks it: the regex re-run on
-    /// the match, then the configured group, else the first non-empty group,
-    /// else the whole match. A configured group that is empty or took no part
-    /// gives the whole match, flagged `true`, so the match is masked rather
-    /// than kept. `None` when the configured group doesn't exist.
-    fn secret_in(&self, whole: &[u8], caps: &mut Captures) -> Option<(Range<usize>, bool)> {
+    /// The secret within the match at `matched` in `text`: the configured
+    /// group, else the first non-empty group, else the whole match, read from
+    /// the search that found it so `$` and `\b` see the text around it. A
+    /// configured group that is empty or took no part gives the whole match,
+    /// flagged `true`, so the match is masked rather than kept. `None` when the
+    /// configured group doesn't exist. The secret never splits a backslash
+    /// escape, so masked JSON text stays JSON.
+    fn secret_in(
+        &self,
+        text: &[u8],
+        matched: Range<usize>,
+        caps: &mut Captures,
+    ) -> Option<(Range<usize>, bool)> {
         // A regex with no group of its own has nothing to pick from.
         if caps.group_info().group_len(PatternID::ZERO) < 2 {
-            return Some((0..whole.len(), false));
+            return Some((escape_whole(text, matched), false));
         }
-        // The match nearly always starts the text it is re-run on, and a
-        // search held to the start can read the groups in one pass. Where
-        // it finds nothing, a search from anywhere runs instead and gives the
-        // same answer.
-        self.regex
-            .search_captures(&Input::new(whole).anchored(Anchored::Yes), caps);
-        if !caps.is_match() {
-            self.regex.search_captures(&Input::new(whole), caps);
-        }
+        // Held to the match's start, the search finds the same match.
+        let input = Input::new(text).range(matched.start..).anchored(Anchored::Yes);
+        self.regex.search_captures(&input, caps);
         let groups = caps.group_len();
-        if groups < 2 {
-            return Some((0..whole.len(), self.secret_group.is_some()));
+        if !caps.is_match() || groups < 2 {
+            return Some((escape_whole(text, matched), self.secret_group.is_some()));
         }
-        match self.secret_group {
-            Some(g) if g >= groups => None,
-            Some(g) => Some(
-                caps.get_group(g)
-                    .filter(|s| !s.is_empty())
-                    .map_or((0..whole.len(), true), |s| (s.range(), false)),
-            ),
-            None => Some((
+        let (secret, fallback) = match self.secret_group {
+            Some(g) if g >= groups => return None,
+            Some(g) => caps
+                .get_group(g)
+                .filter(|s| !s.is_empty())
+                .map_or((matched, true), |s| (s.range(), false)),
+            None => (
                 (1..groups)
                     .find_map(|g| caps.get_group(g).filter(|s| !s.is_empty()))
-                    .map_or(0..whole.len(), |s| s.range()),
+                    .map_or(matched, |s| s.range()),
                 false,
-            )),
+            ),
+        };
+        Some((escape_whole(text, secret), fallback))
+    }
+}
+
+/// `span` of `text` grown to take the backslash that escapes its first
+/// character and shrunk to leave a last backslash that escapes the character
+/// after it, so a mask over it leaves every escape whole.
+fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
+    let Range { mut start, mut end } = span;
+    if escaped(text, start) {
+        start -= 1;
+    }
+    if end < text.len() && end > start + 1 && escaped(text, end) {
+        end -= 1;
+    }
+    start..end
+}
+
+/// Whether an odd run of backslashes ends just before `at`. Runs past 256
+/// are read as their last 256.
+fn escaped(text: &[u8], at: usize) -> bool {
+    let run = text[..at].iter().rev().take(256).take_while(|&&b| b == b'\\').count();
+    run % 2 == 1
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::escape_whole;
+
+    #[test]
+    fn a_span_never_splits_a_backslash_escape() {
+        for (text, span, whole) in [
+            (r#"p4ss\""#, 0..5, 0..4),
+            (r#"p4ss\\""#, 0..6, 0..6),
+            (r#"p4ss\\\""#, 0..7, 0..6),
+            (r#"\"p4ss"#, 1..6, 0..6),
+            (r"\\p4ss", 2..6, 2..6),
+            (r"p4ss\", 0..5, 0..5),
+            (r"x\y", 1..2, 1..2),
+        ] {
+            assert_eq!(escape_whole(text.as_bytes(), span), whole, "{text}");
         }
     }
 }
