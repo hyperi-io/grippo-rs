@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w3.rs
+// File:      crates/grippo-bench/benches/instr/w3.rs
 // Purpose:   W3, a receiver: frame, syslog, a 1,008-row literal set, five has() rules, scrub defaults
 // Language:  Rust
 //
@@ -28,7 +28,10 @@ use grippo::scrub::Scrubber;
 use grippo::strmatch::StrMatcherSet;
 use grippo_testkit::corpus;
 
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select};
+
+/// Iterations each arm counts.
+const N: usize = 200_000;
 
 const LITERALS: usize = 1008;
 
@@ -48,6 +51,7 @@ fn lines() -> &'static [Vec<u8>] {
     corpus::for_each_record("syslog", |r| {
         let mut fields = Fields::new();
         if plan.parse(r.bytes, &mut fields).status == ParseStatus::Parsed {
+            select(r.bytes);
             let mut line = r.bytes.to_vec();
             line.push(b'\n');
             out.push(line);
@@ -79,7 +83,10 @@ fn literals() -> Vec<String> {
         .into_iter()
         .step_by(step)
         .take(LITERALS)
-        .map(|w| regex::escape(&w))
+        .map(|w| {
+            select(w.as_bytes());
+            regex::escape(&w)
+        })
         .collect()
 }
 
@@ -89,7 +96,7 @@ const ARMS: [&str; 5] = ["frame", "parse", "literals", "has", "scrub"];
 /// Each step's machinery is built for the arms that run it only, since compiling
 /// it varies by a few instructions in a million and would blur the arms before it.
 fn arm(level: usize) -> Arm {
-    Arm::new(ARMS[level], move || {
+    Arm::new(ARMS[level], N, move || {
         let recs = lines();
         let plan = plan(true);
         let mut state = FrameState::default();
