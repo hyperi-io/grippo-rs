@@ -619,6 +619,10 @@ name = "scrub_alloc_bound"
 required-features = ["scrub", "parse"]
 
 [[test]]
+name = "scrub_clean_allocs"
+required-features = ["scrub", "record"]
+
+[[test]]
 name = "sink_in_place_alloc"
 required-features = ["format-ndjson", "format-kv", "grok"]
 

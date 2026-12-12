@@ -1685,10 +1685,19 @@ fn string(raw: &str) -> Result<Cow<'_, str>, Miss> {
         .get(1..raw.len().saturating_sub(1))
         .ok_or(Miss::Malformed)?;
     if has_backslash(inner.as_bytes()) {
-        backend::decode(raw).map(Cow::Owned)
+        decode(inner).map(Cow::Owned)
     } else {
         Ok(Cow::Borrowed(inner))
     }
+}
+
+/// A JSON string's text between its quotes, holding an escape, decoded into
+/// one allocation: decoding never makes the text longer.
+fn decode(inner: &str) -> Result<String, Miss> {
+    let mut out = Vec::with_capacity(inner.len());
+    crate::sub::core::path::unescape(inner.as_bytes(), |piece| out.extend_from_slice(piece))
+        .map_err(|_| Miss::Malformed)?;
+    String::from_utf8(out).map_err(|_| Miss::Malformed)
 }
 
 /// The text between a JSON string's quotes, `None` for any other value.
@@ -1837,11 +1846,6 @@ mod simd {
         }
     }
 
-    /// A JSON string with an escape, decoded.
-    pub(super) fn decode(raw: &str) -> Result<String, Miss> {
-        sonic_rs::from_str(raw).map_err(|_| Miss::Malformed)
-    }
-
     pub(super) fn object_keys(obj: &str) -> Result<Vec<String>, Miss> {
         sonic_rs::to_object_iter(obj)
             .map(|pair| {
@@ -1950,11 +1954,6 @@ mod portable {
             Some(Slot::MissingKey) => Ok(None),
             _ => Err(Miss::Malformed),
         }
-    }
-
-    /// A JSON string with an escape, decoded.
-    pub(super) fn decode(raw: &str) -> Result<String, Miss> {
-        serde_json::from_str(raw).map_err(|_| Miss::Malformed)
     }
 
     pub(super) fn object_keys(obj: &str) -> Result<Vec<String>, Miss> {
@@ -2551,8 +2550,24 @@ mod tests {
                 assert_eq!(portable::object_keys(obj), want, "{obj}");
             }
         }
-        for raw in [r#""a\nb""#, r#""\u00e9""#, r#""\q""#] {
-            assert_eq!(portable::decode(raw), simd::decode(raw), "{raw}");
+        for raw in [
+            r#""a\nb""#,
+            r#""\u00e9""#,
+            r#""\q""#,
+            r#""\ud83d\ude00 \/ \"\\""#,
+            r#""\ud83d""#,
+            r#""\ude00x""#,
+            "\"a\\tb\u{1}\"",
+            r#""\u12""#,
+            r#""\""#,
+            r#""\tat com.example.billing.Invoice.verify(Invoice.java:88)""#,
+        ] {
+            let want = serde_json::from_str::<String>(raw).ok();
+            assert_eq!(
+                super::text(raw).ok().map(std::borrow::Cow::into_owned),
+                want,
+                "{raw}"
+            );
         }
         assert_eq!(portable::lookup(b"{}", &["a"]), None);
         assert_eq!(portable::lookup_str("{}", &["a"]), None);
@@ -4165,6 +4180,63 @@ mod differential {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use std::borrow::Cow;
+
+    use proptest::prelude::*;
+
+    /// The decoded text of `raw`, `None` where it's malformed.
+    fn ours(raw: &str) -> Option<String> {
+        super::text(raw).ok().map(Cow::into_owned)
+    }
+
+    /// Every escaped string in the JSON corpora decodes as `serde_json` decodes it.
+    #[test]
+    fn escaped_corpus_strings_decode_as_serde_json_does() {
+        let mut checked = 0;
+        grippo_testkit::corpus::for_each_record_of(&["json", "ndjson", "json-suite"], |record| {
+            let bytes = record.bytes;
+            let mut at = 0;
+            while let Some(i) = memchr::memchr(b'"', &bytes[at..]) {
+                let start = at + i;
+                let Ok((end, escaped)) = crate::sub::core::path::string_end(bytes, start + 1)
+                else {
+                    break;
+                };
+                at = end + 1;
+                let Ok(raw) = std::str::from_utf8(&bytes[start..=end]) else {
+                    continue;
+                };
+                if escaped {
+                    let want = serde_json::from_str::<String>(raw).ok();
+                    assert_eq!(ours(raw), want, "{raw}");
+                    checked += 1;
+                }
+            }
+        });
+        assert!(checked > 100, "{checked} escaped strings in the corpora");
+    }
+
+    proptest! {
+        #[test]
+        fn any_string_decodes_back(s in any::<String>()) {
+            let raw = serde_json::to_string(&s).unwrap();
+            prop_assert_eq!(ours(&raw), Some(s));
+        }
+
+        #[test]
+        fn escaped_text_decodes_as_serde_json_does(
+            inner in r#"(\\(["\\/bfnrtq]|u[0-9a-fA-FdD]{0,4})|[^"\\])*"#,
+        ) {
+            // Text with no escape is lent as it stands, unchecked.
+            prop_assume!(inner.contains('\\'));
+            let raw = format!("\"{inner}\"");
+            prop_assert_eq!(ours(&raw), serde_json::from_str::<String>(&raw).ok());
         }
     }
 }

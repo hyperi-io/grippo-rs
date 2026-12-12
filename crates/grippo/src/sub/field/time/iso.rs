@@ -10,8 +10,8 @@ use jiff::tz::Offset;
 
 use super::kernel::{self, Wall, Zone, instant};
 use super::{
-    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, check_fields, civil, digits_at, nanos,
-    num, offset, place, run,
+    Stamp, TimeDefaults, TimeError, ZoneRead, check_fields, civil, date_fits, date_range,
+    digits_at, nanos, num, offset, place, run,
 };
 
 /// What a [`TimeFormat::Iso`](super::TimeFormat::Iso) reading takes past
@@ -113,15 +113,32 @@ impl IsoProfile {
     };
 }
 
-/// Read `h` as `p` says.
-#[inline(never)]
+/// Read `h` as `p` says. A text with no date and time joined at byte 10 goes straight to
+/// [`date_only`], so it pays for no frame.
+#[allow(
+    clippy::inline_always,
+    reason = "the entry is a byte test and a jump, and a call that stays costs more than it does"
+)]
+#[inline(always)]
 pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
+    match h.get(10) {
+        Some(b'T') => timed(h, d, p),
+        Some(b't' | b' ') if p.loose_separator => timed(h, d, p),
+        _ => date_only(h, d, p),
+    }
+}
+
+/// [`parse`] for a text whose byte 10 joins a date and a time.
+#[inline(never)]
+fn timed(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("an ISO 8601 timestamp");
-    let Some((y, mo, day, hour, minute)) = kernel::iso_head(h, p.loose_separator) else {
-        return date_only(h, d, p);
+    let Some((y, mo, day, hour, minute)) = kernel::iso_head(h) else {
+        return Err(shape());
     };
     if kernel::on() {
-        check_date(y, mo, day)?;
+        if !date_fits(y, mo, day) {
+            return date_range(mo);
+        }
         if let Some((second, nanos, zone)) = tail(h, p) {
             #[cfg(test)]
             kernel::probe::count(kernel::probe::Id::IsoTail);
@@ -224,13 +241,18 @@ fn tail(h: &[u8], p: IsoProfile) -> Option<(i64, i32, Option<Offset>)> {
 
 /// The nanoseconds of the fraction after the mark at 19 and the text after its digits, or none
 /// with no digit.
-#[inline]
+#[allow(
+    clippy::inline_always,
+    reason = "out of line it cost 57 instructions a call, more than its body"
+)]
+#[inline(always)]
 fn fraction(h: &[u8]) -> Option<(i32, &[u8])> {
     let (nanos, digits) = kernel::fraction(h)?;
     Some((nanos, &h[kernel::FRACTION_AT + digits..]))
 }
 
 /// A date alone, where the profile reads one, else not a timestamp.
+#[inline(never)]
 fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let date = h.len() == 10
         && digits_at(h, 0, 4)
@@ -250,8 +272,20 @@ fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeErr
         second: 0,
         nanos: 0,
     };
-    instant(wall, Zone::Default(d))
-        .map_or_else(|| general(wall, None, d), |placed| Ok(placed.stamp()))
+    let Some(placed) = instant(wall, Zone::Default(d)) else {
+        return general(
+            wall.year,
+            wall.month,
+            wall.day,
+            wall.hour,
+            wall.minute,
+            wall.second,
+            wall.nanos,
+            None,
+            d,
+        );
+    };
+    Ok(placed.stamp())
 }
 
 /// The offset after the clock, if the text has one, and the text's end there.
@@ -306,18 +340,38 @@ fn finish(wall: Wall, zone: Option<Offset>, d: &TimeDefaults) -> Result<Stamp, T
         }
         return Ok(placed.stamp());
     }
-    general(wall, zone, d)
+    general(
+        wall.year,
+        wall.month,
+        wall.day,
+        wall.hour,
+        wall.minute,
+        wall.second,
+        wall.nanos,
+        zone,
+        d,
+    )
 }
 
 /// The fields `instant` refused, read as the general reader reads them: its range errors, and
 /// jiff's for an instant out of its range.
 #[cold]
-fn general(w: Wall, zone: Option<Offset>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
-    let dt = civil(
-        w.year,
-        w.month,
-        w.day,
-        (w.hour, w.minute, w.second, w.nanos),
-    )?;
+#[inline(never)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the fields as scalars keep the caller's Wall out of memory"
+)]
+fn general(
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    nanos: i32,
+    zone: Option<Offset>,
+    d: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    let dt = civil(year, month, day, (hour, minute, second, nanos))?;
     place(dt, zone.map(ZoneRead::Fixed), d)
 }

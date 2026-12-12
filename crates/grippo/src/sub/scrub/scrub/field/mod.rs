@@ -713,7 +713,7 @@ pub(super) fn joined_words(name: &str) -> String {
 /// Anything else separates words, so a name is never normalised: `cafe` and
 /// `cafe` with a combining acute are different names, and a zero-width
 /// character splits the word it sits in.
-fn joined_words_into(name: &str, out: &mut String) {
+pub(super) fn joined_words_into(name: &str, out: &mut String) {
     // Lower-case ASCII words set apart by single `_`, `-` or `.` need no
     // reading: each separator becomes `_`.
     let b = name.as_bytes();
