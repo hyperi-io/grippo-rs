@@ -67,6 +67,21 @@ const CAP_SOURCE_VAR: &str = "BENCH_SLICE_CAP_SOURCE";
 /// The grant `hyperi-ai remote` exports to an admitted job, in MiB.
 const GRANT_VAR: &str = "HYPERI_BUDGET_MEM_MB";
 
+/// The iteration count a diagnosis run gives every arm, read by [`config`].
+const N_VAR: &str = "BENCH_N";
+
+/// `BENCH_N` as a count: none when it is unset or empty, an error when it isn't a positive integer.
+fn n_override(raw: Option<&str>) -> Result<Option<usize>, String> {
+    let Some(text) = raw.filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    text.parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .map(Some)
+        .ok_or_else(|| format!("{N_VAR}={text}: not a positive integer"))
+}
+
 /// One record or prepare iteration: the work, and a sum of what it made. Every iteration returns the
 /// arm's committed digest, so the sum of N is that digest times N.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -681,11 +696,14 @@ fn slice_cap_now() -> Result<Cap, String> {
 /// It also hands over the cap on the slices an arm's setup may build, a quarter of the run's memory,
 /// as `BENCH_SLICE_CAP` in bytes and `BENCH_SLICE_CAP_SOURCE` (`grant`, `cgroup` or `meminfo`).
 ///
+/// `BENCH_N`, when set, replaces every arm's iteration count for a diagnosis run of one arm, and unset
+/// leaves each arm's count alone.
+///
 /// # Panics
 ///
 /// When a workload doesn't have exactly one control arm, two arms share a row id or a bench key, no
-/// fixtures, home or memory reading can be found, or the output directory or the inventory can't be
-/// written, so no run starts without a complete inventory.
+/// fixtures, home or memory reading can be found, `BENCH_N` isn't a positive integer, or the output
+/// directory or the inventory can't be written, so no run starts without a complete inventory.
 #[must_use]
 pub fn config(
     allocator: Allocator,
@@ -717,9 +735,14 @@ pub fn config(
     let cap = slice_cap_now().unwrap_or_else(|why| panic!("{why}"));
     config.env(CAP_VAR, cap.bytes.to_string());
     config.env(CAP_SOURCE_VAR, cap.source);
+    let n = n_override(std::env::var(N_VAR).ok().as_deref()).unwrap_or_else(|why| panic!("{why}"));
+    if let Some(n) = n {
+        config.env(N_VAR, n.to_string());
+        eprintln!("{N_VAR}={n}: every arm counts {n} iterations, so this run is no gate result");
+    }
     let args: Vec<String> = std::env::args().collect();
     let path = home(&args).join(inventory_name(module));
-    write_inventory(&path, &inventory(&class, module, workloads))
+    write_inventory(&path, &inventory(&class, module, workloads, n))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     config
 }
@@ -828,12 +851,21 @@ fn inventory_name(module: &str) -> String {
     format!("{target}-inventory.jsonl")
 }
 
-fn inventory(class: &str, module: &str, workloads: &[Workload<'_>]) -> String {
+fn inventory(
+    class: &str,
+    module: &str,
+    workloads: &[Workload<'_>],
+    n_override: Option<usize>,
+) -> String {
     let arms = workloads.iter().flat_map(|(label, function, arms)| {
         arms.iter().map(move |arm| (label, function, &arm.meta))
     });
     arms.map(|(label, function, m)| {
         let key = bench_key(module, function, &m.name);
+        let m = &Meta {
+            n: n_override.unwrap_or(m.n),
+            ..m.clone()
+        };
         let extra = json!({
             "required": m.required, "control": m.control, "threads": m.threads, "bench_key": key,
             "resettable": m.resettable, "interference_sensitive": m.interference_sensitive,
@@ -1019,6 +1051,11 @@ pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
         [&allocator, &class, &var("GLIBC_TUNABLES"), &cap, &source],
     );
     case.slot = slot;
+    if let Some(n) =
+        n_override(std::env::var(N_VAR).ok().as_deref()).unwrap_or_else(|why| panic!("{why}"))
+    {
+        case.meta.n = n;
+    }
     let counted: Vec<u32> = case
         .tasks
         .iter()
@@ -2307,7 +2344,7 @@ mod tests {
 
     #[test]
     fn the_inventory_has_a_line_an_arm_with_its_declaration() {
-        let text = inventory("bench", "m::g", &[("W1", "f", arms())]);
+        let text = inventory("bench", "m::g", &[("W1", "f", arms())], None);
         let rows: Vec<Value> = text
             .lines()
             .map(|l| {
@@ -2563,6 +2600,30 @@ mod tests {
         assert_eq!(root_from(Some("/v".into())), Ok("/v".into()));
         let why = root_from(None).expect_err("unset");
         assert!(why.contains(CORPUS_VAR), "{why}");
+    }
+
+    #[test]
+    fn bench_n_replaces_every_count_only_when_it_is_set() {
+        for unset in [None, Some("")] {
+            assert_eq!(n_override(unset), Ok(None), "{unset:?}");
+        }
+        assert_eq!(n_override(Some("5000")), Ok(Some(5000)));
+        for bad in ["0", "-1", "x", "1e6", " 5"] {
+            let why = n_override(Some(bad)).expect_err(bad);
+            assert!(why.contains(N_VAR) && why.contains(bad), "{why}");
+        }
+        let counts = |n| -> Vec<Value> {
+            inventory("bench", "m::g", &[("W1", "f", arms())], n)
+                .lines()
+                .map(|l| {
+                    let row = l.strip_prefix("BENCH_ROW ").expect("the prefix");
+                    serde_json::from_str::<Value>(row).expect("JSON")["n"].clone()
+                })
+                .collect()
+        };
+        let declared: Vec<Value> = arms().iter().map(|arm| json!(arm.meta.n)).collect();
+        assert_eq!(counts(None), declared, "unset, the gate's counts stand");
+        assert!(counts(Some(7)).iter().all(|n| *n == json!(7)));
     }
 
     /// The verb reads its counter floor from `setup_only::bare` and asserts `setup_only::burnt` equals it.
