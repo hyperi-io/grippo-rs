@@ -743,26 +743,26 @@ Teddy skips text between matches, but where matches sit a few bytes apart each s
 - The DFA is built once the scan's iterators have filled 1024 times, so a one-off dense search stays on Teddy and never builds it.
 - The walk runs out of line, one call a dense run, so a scan that never walks keeps the Teddy loop it had.
 
-Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run on the build host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
+Base beta before the walk, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run on the bench host, 12 Dec 2026, 20,000 iterations and 2,000 for the cold jobs, 3 repeats, spread at most 0.01%):
 
 | Row | Before | After | aho-corasick default |
 | --- | --- | --- | --- |
-| 17 words, hit | 99,685 | 91,558 | 108,451 |
-| 32 words, hit | 164,974 | 79,841 | 119,511 |
-| 64 words, hit | 210,777 | 81,620 | 123,151 |
-| 17 words, hit, a line at a time | 110,264 | 88,771 | 104,131 |
-| 32 words, hit, a line at a time | 171,320 | 95,064 | 113,332 |
-| 64 words, hit, a line at a time | 210,854 | 98,619 | 116,362 |
-| 32 words, 3 that hit about twice a line | 34,470 | 33,661 | 71,071 |
-| 32 words, 4 that hit in a run a line | 68,749 | 61,476 | 82,411 |
-| 32 words, 2 that hit side by side | 37,058 | 36,502 | 71,071 |
-| 32 words, hit, 256 KiB with every match in the first 4 KiB | 723,031 | 638,178 | |
-| 8 words without case, hit | 119,833 | 102,703 | |
+| 17 words, hit | 99,685 | 92,202 | 108,451 |
+| 32 words, hit | 164,974 | 79,851 | 119,511 |
+| 64 words, hit | 210,777 | 81,630 | 123,151 |
+| 17 words, hit, a line at a time | 110,264 | 89,162 | 104,131 |
+| 32 words, hit, a line at a time | 171,320 | 95,441 | 113,332 |
+| 64 words, hit, a line at a time | 210,854 | 98,972 | 116,362 |
+| 32 words, 3 that hit about twice a line | 34,470 | 33,762 | 71,071 |
+| 32 words, 4 that hit in a run a line | 68,749 | 61,690 | 82,411 |
+| 32 words, 2 that hit side by side | 37,058 | 36,649 | 71,071 |
+| 32 words, hit, 256 KiB with every match in the first 4 KiB | 723,031 | 638,188 | |
+| 8 words without case, hit | 119,833 | 103,035 | |
 
-- Every other strmatch row moves under 2%, misses included: 32 words missing a line at a time pays 36 instructions, +0.15%.
-- A cold job builds the set and searches once. The sshd head moves +0.6% to +1.0% and never builds the DFA. 64 KiB of it builds the DFA part way through and drops 11%, to 3.41M against aho-corasick's 2.68M.
-- A `for` loop takes each match from `next`, a call into the walk a match: 32 words, hit takes 125,842, down 35%.
-- The DFA alone builds in 454K, 733K and 1.72M instructions for 17, 32 and 64 words.
+- Every other strmatch row moves under 2%, misses included: 32 words missing a line at a time pays 144 instructions, +0.59%.
+- A cold job builds the set and searches once. The sshd head moves +0.7% to +1.3% and never builds the DFA. 64 KiB of it builds the DFA part way through and drops 11%, to 3.41M against aho-corasick's 2.68M.
+- A `for` loop takes each match from `next`, a call into the walk a match: 32 words, hit takes 127,107, down 34%.
+- The DFA alone builds in 453K, 730K and 1.71M instructions for 17, 32 and 64 words.
 
 ## The driver
 
