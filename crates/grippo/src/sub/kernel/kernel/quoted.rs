@@ -30,6 +30,19 @@ pub fn stop_or_control(h: &[u8]) -> Option<usize> {
     scan::<true>(h)
 }
 
+/// `h` as text, checked as UTF-8 only where it holds a byte past ASCII.
+#[allow(unsafe_code, reason = "bytes that are all ASCII are UTF-8")]
+#[inline]
+#[must_use]
+pub fn text(h: &[u8]) -> Option<&str> {
+    if h.is_ascii() {
+        // SAFETY: bytes that are all ASCII are UTF-8.
+        Some(unsafe { std::str::from_utf8_unchecked(h) })
+    } else {
+        std::str::from_utf8(h).ok()
+    }
+}
+
 /// What the whole steps of a slice found.
 enum Steps {
     /// A stop byte at this offset.

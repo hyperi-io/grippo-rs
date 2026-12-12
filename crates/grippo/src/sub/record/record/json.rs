@@ -651,7 +651,7 @@ impl<'a> Json<'a> {
                 if read.is_absent(i, absent) {
                     Err(Miss::MissingRoot)
                 } else {
-                    self.broken(self.find_on_with::<B, _>(&read.paths_keys[i], read.named.get(i)))
+                    self.find_planned_on::<B>(read, i)
                 },
             );
         }
@@ -800,7 +800,7 @@ impl<'a> Json<'a> {
 
     /// What [`Record::find`] gives for path `i` of `read`, its root key ruled
     /// out with the finder `read` built once. A path of plain keys whose root
-    /// key first matches near the record's start is read in one strict pass.
+    /// key first matches is read in one strict pass.
     #[doc(hidden)]
     pub fn find_planned(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
         self.find_planned_on::<Active>(read, i)
@@ -823,7 +823,6 @@ impl<'a> Json<'a> {
         // The lone read only accepts: anything it can't settle goes to `find`.
         if let Some(h) = hit
             && read.lone[i]
-            && h <= keyed::LONE_BYTES
             && let Some(settled) = keyed::lone(path, self.bytes, h)
             && (B::STRICT || settled != Err(Miss::Malformed))
         {
@@ -2063,7 +2062,7 @@ mod planned_tests {
     /// plan hands the path to it: `None` where `find` answers.
     fn lone_of<'a>(plan: &ReadPlan, i: usize, bytes: &'a [u8]) -> Option<Result<&'a str, Miss>> {
         let hit = plan.roots.get(plan.root_of[i])?.find(bytes)?;
-        (plan.lone[i] && hit <= super::keyed::LONE_BYTES)
+        plan.lone[i]
             .then(|| super::keyed::lone(&plan.paths_keys[i], bytes, hit))
             .flatten()
     }
@@ -2155,7 +2154,7 @@ mod planned_tests {
 
     /// The lone read gives what `find` gives at each rule's edge: repeated and
     /// escaped keys, a match of the key's spelling that isn't its member,
-    /// empty objects, the nesting cap, the 256-byte bounds and white space at
+    /// empty objects, the nesting cap, members of every length and white space at
     /// every separator.
     #[test]
     fn a_lone_read_gives_what_find_gives_at_each_rule() {
@@ -2190,8 +2189,7 @@ mod planned_tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        // The root key's first match at 256 and 257, and a value or a passed
-        // member ending either side of 256 bytes past it.
+        // The root key's first match, a value and a passed member of 240 to 262 bytes.
         for n in 244..=248 {
             texts.push(format!(r#"{{"pad":"{}","a":{{"b":1}}}}"#, pad(n)));
         }
@@ -2208,6 +2206,53 @@ mod planned_tests {
             texts.push(format!(r#"{{"a":{{"b":{open}1{close}}}}}"#));
             texts.push(format!(r#"{{"a":{{"c":1}},"x":{open}1{close}}}"#));
         }
+        // The same read starting past 4,096 bytes and 65,536, and running across them.
+        for n in [4_090, 4_100, 65_530, 65_540] {
+            texts.push(format!(r#"{{"pad":"{}","a":{{"b":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"pad":"{}","a":{{"x":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"x":"{}","b":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"b":["{}"]}},"c":1}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"x":["{}"],"b":2}}}}"#, pad(n)));
+            // A repeated key after the pad, where the first member lacks the key below it.
+            texts.push(format!(
+                r#"{{"a":{{"x":1}},"pad":"{}","a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                r#"{{"pad":"{}","a":{{"x":1}},"a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                r#"{{"a":{{"b":1}},"pad":"{}","a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(r#"{{"pad":"{}","a":{{"b":1,"b":2}}}}"#, pad(n)));
+            // The key's text in a string, an escaped spelling of it and a byte order mark.
+            texts.push(format!(r#"{{"pad":"{} \"a\" ","a":{{"b":1}}}}"#, pad(n)));
+            texts.push(format!(
+                r#"{{"pad":"{}","a":{{"b":1}},"a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                "\u{feff}{{\"pad\":\"{}\",\"a\":{{\"b\":1}}}}",
+                pad(n)
+            ));
+        }
+        for depth in 119..=121 {
+            let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+            let wide = pad(5_000);
+            texts.push(format!(r#"{{"pad":"{wide}","x":{open}1{close},"a":1}}"#));
+            texts.push(format!(
+                r#"{{"pad":"{wide}","a":{{"x":{open}1{close},"b":2}}}}"#
+            ));
+            texts.push(format!(
+                r#"{{"a":{{"c":1}},"pad":"{wide}","x":{open}1{close}}}"#
+            ));
+        }
+        // A container that never closes, 1 MB long, before and after the key.
+        let open = "1,".repeat(500_000);
+        texts.push(format!(r#"{{"a":{{"x":[{open}"#));
+        texts.push(format!(r#"{{"pad":"{}","a":{{"x":[{open}"#, pad(5_000)));
         for text in &texts {
             for path in paths {
                 agrees_on_both_backends(text.as_bytes(), path);
@@ -2215,12 +2260,114 @@ mod planned_tests {
         }
     }
 
+    /// Past 4,096 bytes the lone read settles a hit and a miss, and leaves a miss below a
+    /// repeated parent key to `find`, which reads the first member of the key.
+    #[test]
+    fn a_lone_read_settles_a_wide_record_and_leaves_a_repeated_parent() {
+        fn settle<'a>(
+            text: &'a str,
+            path: &[&str],
+        ) -> (Option<Result<&'a str, Miss>>, Result<&'a str, Miss>) {
+            let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
+            let plan = ReadPlan::new(&[&keys]);
+            (
+                lone_of(&plan, 0, text.as_bytes()),
+                Json::new(text.as_bytes()).find(&keys),
+            )
+        }
+        let pad = "x".repeat(5_000);
+        let hit: [(String, &[&str], &str); 4] = [
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"b":1}}}}"#),
+                &["a", "b"],
+                "1",
+            ),
+            (
+                format!(r#"{{"a":{{"x":"{pad}","b":2}}}}"#),
+                &["a", "b"],
+                "2",
+            ),
+            (
+                format!(r#"{{"a":{{"b":3}},"pad":"{pad}","c":4}}"#),
+                &["a", "b"],
+                "3",
+            ),
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"b":5,"b":6}}}}"#),
+                &["a", "b"],
+                "5",
+            ),
+        ];
+        let miss: [(String, &[&str]); 3] = [
+            (format!(r#"{{"pad":"{pad}","a":{{"x":1}}}}"#), &["a", "b"]),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","c":2}}"#),
+                &["a", "b"],
+            ),
+            (format!(r#"{{"a":{{"x":"{pad}"}}}}"#), &["a", "b"]),
+        ];
+        // A repeated parent key reads as its first member, so a later one that holds the key
+        // changes nothing, and the lone read leaves the miss to `find` where one repeats.
+        let repeated: [(String, bool, Result<&str, Miss>); 6] = [
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"x":1}},"a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":1}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":1,"pad":"{pad}","a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::WrongParentType),
+            ),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"x":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":{{"b":1}},"pad":"{pad}","a":{{"b":2}}}}"#),
+                true,
+                Ok("1"),
+            ),
+        ];
+        for (text, path, want) in &hit {
+            let (lone, found) = settle(text, path);
+            assert_eq!(lone, Some(Ok(*want)), "lone {path:?} on {}", &text[..40]);
+            assert_eq!(found, Ok(*want), "find {path:?} on {}", &text[..40]);
+        }
+        for (text, path) in &miss {
+            let (lone, found) = settle(text, path);
+            assert!(
+                matches!(lone, Some(Err(_))),
+                "lone {path:?} on {}",
+                &text[..40]
+            );
+            assert_eq!(lone, Some(found), "{path:?} on {}", &text[..40]);
+        }
+        for (text, settled, want) in &repeated {
+            let (lone, found) = settle(text, &["a", "b"]);
+            assert_eq!(lone.is_some(), *settled, "lone on {}", &text[..40]);
+            assert_eq!(found, *want, "find on {}", &text[..40]);
+        }
+    }
+
     /// The lone read gives what `find` gives with a fault before the value, in
     /// it, after it and after a miss, on a torn record, and with bytes after
-    /// the root.
+    /// the root, each with the key and the fault near the front and past 4,096
+    /// bytes.
     #[test]
     fn a_lone_read_fails_closed_as_find_does() {
-        let faults: [&[u8]; 16] = [
+        let faults: [&[u8]; 17] = [
             b"\"\x01\"",
             br#""\q""#,
             br#""\u12""#,
@@ -2231,6 +2378,7 @@ mod planned_tests {
             b"1.",
             b"-",
             b"1e",
+            b"1e999",
             b"[1,]",
             br#"{"k" 1}"#,
             br#"{"k":1,}"#,
@@ -2238,23 +2386,56 @@ mod planned_tests {
             b"\"\xff\"",
             b"\"\xc3\"",
         ];
-        let shapes: [(&[u8], &[u8]); 5] = [
+        let near: [(&[u8], &[u8]); 5] = [
             (br#"{"p":"#, br#","a":{"b":1}}"#),
             (br#"{"a":{"p":"#, br#","b":1}}"#),
             (br#"{"a":{"b":"#, b"}}"),
             (br#"{"a":{"b":1},"q":"#, b"}"),
             (br#"{"a":{"c":1},"q":"#, b"}"),
         ];
+        // The same shapes with 5 KB of string ahead of them, and with the key's
+        // value or the fault 5 KB on from it.
+        let pad = "x".repeat(5_000);
+        let ahead = format!(r#"{{"pad":"{pad}","#);
+        let mut shapes: Vec<(Vec<u8>, &[u8])> = near
+            .iter()
+            .map(|&(head, tail)| (head.to_vec(), tail))
+            .collect();
+        shapes.extend(
+            near.iter()
+                .map(|&(head, tail)| ([ahead.as_bytes(), &head[1..]].concat(), tail)),
+        );
+        let far: [(Vec<u8>, &[u8]); 3] = [
+            (format!(r#"{{"a":{{"pad":"{pad}","b":"#).into_bytes(), b"}}"),
+            (
+                format!(r#"{{"a":{{"b":1}},"pad":"{pad}","q":"#).into_bytes(),
+                b"}",
+            ),
+            (
+                format!(r#"{{"a":{{"c":1}},"pad":"{pad}","q":"#).into_bytes(),
+                b"}",
+            ),
+        ];
+        shapes.extend(far);
         let paths: &[&[&str]] = &[&["a"], &["a", "b"], &["a", "c"], &["q"]];
-        for (head, tail) in shapes {
+        for (head, tail) in &shapes {
             for fault in faults {
-                let bytes = [head, fault, tail].concat();
+                let bytes = [head.as_slice(), fault, tail].concat();
                 for path in paths {
                     agrees_on_both_backends(&bytes, path);
                 }
             }
-            let whole = [head, b"1".as_slice(), tail].concat();
+            let whole = [head.as_slice(), b"1".as_slice(), tail].concat();
+            // Every cut of a short record, and of a long one every 97th and each
+            // byte around the head and the end.
+            let step = if whole.len() > 256 { 97 } else { 1 };
             for cut in 0..whole.len() {
+                if !cut.is_multiple_of(step)
+                    && cut.abs_diff(head.len()) > 3
+                    && cut + 40 < whole.len()
+                {
+                    continue;
+                }
                 for path in paths {
                     agrees_on_both_backends(&whole[..cut], path);
                 }
@@ -3627,6 +3808,16 @@ mod differential {
         NestFirst(usize),
         /// A member `n` levels deep, last in the root.
         NestLast(usize),
+        /// A string member `n` bytes long, first in the root, which pushes the rest of the
+        /// record past the 4,096 and 65,536 bytes a read once stopped at.
+        PadFirst(usize),
+        /// A string member `n` bytes long, last in the root.
+        PadLast(usize),
+    }
+
+    /// A pad length either side of 4,096 and of 65,536.
+    fn pad_len() -> impl Strategy<Value = usize> {
+        prop_oneof![4_090usize..4_106, 65_530usize..65_545]
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -3640,6 +3831,8 @@ mod differential {
             (any::<usize>(), 0..SNIPPETS.len()).prop_map(|(at, k)| Op::Late(at, k)),
             (120usize..140).prop_map(Op::NestFirst),
             (120usize..140).prop_map(Op::NestLast),
+            pad_len().prop_map(Op::PadFirst),
+            pad_len().prop_map(Op::PadLast),
         ]
     }
 
@@ -3686,6 +3879,23 @@ mod differential {
                     member.extend(std::iter::repeat_n(b'[', n));
                     member.push(b'1');
                     member.extend(std::iter::repeat_n(b']', n));
+                    bytes.splice(close..close, member);
+                }
+            }
+            Op::PadFirst(n) => {
+                if let Some(open) = bytes.iter().position(|&b| b == b'{') {
+                    let mut member = br#""pad":""#.to_vec();
+                    member.extend(std::iter::repeat_n(b'x', n));
+                    member.extend_from_slice(br#"","#);
+                    let at = open + 1;
+                    bytes.splice(at..at, member);
+                }
+            }
+            Op::PadLast(n) => {
+                if let Some(close) = bytes.iter().rposition(|&b| b == b'}') {
+                    let mut member = br#","pad":""#.to_vec();
+                    member.extend(std::iter::repeat_n(b'x', n));
+                    member.push(b'"');
                     bytes.splice(close..close, member);
                 }
             }

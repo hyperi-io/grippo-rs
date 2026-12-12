@@ -409,7 +409,7 @@ impl KeyTree {
                             member = json.get(at) != Some(&b'}');
                             continue;
                         }
-                        let end = value_end::<H>(json, start, used, usize::MAX)?;
+                        let end = value_end::<H>(json, start, used)?;
                         if own & *left != 0 {
                             let raw = whole::<H>(json, start, end, &mut valid_to)?;
                             *left &= !own;
@@ -423,9 +423,9 @@ impl KeyTree {
                         if self.nodes[c].under & *left != 0 {
                             return Err(H::UNSURE);
                         }
-                        at = value_end::<H>(json, start, used, usize::MAX)?;
+                        at = value_end::<H>(json, start, used)?;
                     }
-                    None => at = value_end::<H>(json, start, used, usize::MAX)?,
+                    None => at = value_end::<H>(json, start, used)?,
                 }
                 if *left == 0 {
                     return Ok(());
@@ -500,11 +500,6 @@ impl KeyTree {
     }
 }
 
-/// How far past the root key's first match a lone read goes below the root,
-/// and the furthest that match may sit: past it, sonic-rs's SIMD skip costs
-/// less.
-pub(super) const LONE_BYTES: usize = 4096;
-
 /// Whether [`lone`] takes a path whose keys below its root are `below`: fewer
 /// than [`MAX_DEPTH`] of them, each spelt with no escape. The caller holds the
 /// same of the root key.
@@ -515,8 +510,7 @@ pub(super) fn lone_takes(below: &[String]) -> bool {
 /// What `find` gives for one path of `keys` in `json`, its value or its miss,
 /// where `hit` is the first match of the root key's quoted spelling.
 /// `Malformed` past a control byte in a string the read passes over, which
-/// only a strict lookup gives. `None` for any other fault, an escaped key, or
-/// a read below the root that runs [`LONE_BYTES`] past `hit`.
+/// only a strict lookup gives. `None` for any other fault or an escaped key.
 #[inline]
 pub(super) fn lone<'a>(
     keys: &[String],
@@ -546,19 +540,15 @@ fn lone_read<'a, H: Halt>(
     json: &'a [u8],
     hit: usize,
 ) -> Result<Option<Result<&'a str, Miss>>, H> {
-    let stop = hit + LONE_BYTES;
     let mut at = skip(json, 0);
     if json.get(at) != Some(&b'{') {
         return Ok(None);
     }
     at = skip(json, at + 1);
     let mut level = 0;
-    // A root member is read however long it is: no member before `hit` can be
-    // the root key, and the member at `hit` is it.
-    let mut bound = usize::MAX;
     // Where the object being read closed with no member of the wanted name.
     let close = loop {
-        if at > bound || json.get(at) != Some(&b'"') {
+        if json.get(at) != Some(&b'"') {
             return Ok(None);
         }
         let key = keys[level].as_bytes();
@@ -593,23 +583,22 @@ fn lone_read<'a, H: Halt>(
         if wanted {
             level += 1;
             if level == keys.len() {
-                let Ok(end) = value_end::<Stuck>(json, start, used, stop) else {
+                let Ok(end) = value_end::<Stuck>(json, start, used) else {
                     return Ok(None);
                 };
                 return Ok(whole::<Stuck>(json, start, end, &mut 0).ok().map(Ok));
             }
             if json.get(start) != Some(&b'{') {
-                return Ok(lone_wrong(keys, json, level, start, bound));
+                return Ok(lone_wrong(keys, json, level, start));
             }
             at = skip(json, start + 1);
-            bound = stop;
             // An object with no member holds no key.
             if json.get(at) == Some(&b'}') {
                 break at;
             }
             continue;
         }
-        at = skip(json, value_end::<H>(json, start, used, bound)?);
+        at = skip(json, value_end::<H>(json, start, used)?);
         match json.get(at) {
             Some(b',') => at = skip(json, at + 1),
             Some(b'}') => break at,
@@ -633,10 +622,9 @@ fn lone_wrong<'a>(
     json: &'a [u8],
     level: usize,
     start: usize,
-    bound: usize,
 ) -> Option<Result<&'a str, Miss>> {
     let used = u32::try_from(level).ok()?;
-    let end = value_end::<Stuck>(json, start, used, bound).ok()?;
+    let end = value_end::<Stuck>(json, start, used).ok()?;
     lone_missed(keys, json, level, end - 1, Miss::WrongParentType)
 }
 
@@ -680,7 +668,7 @@ fn lone_missed<'a>(
                 }
                 let start = skip(json, colon + 1);
                 let used = u32::try_from(depth).ok()?;
-                at = value_end::<Stuck>(json, start, used, usize::MAX).ok()?;
+                at = value_end::<Stuck>(json, start, used).ok()?;
             }
             _ => return None,
         }
@@ -805,22 +793,22 @@ fn whole<'a, H: Halt>(
             return Err(H::UNSURE);
         }
     }
-    let raw = std::str::from_utf8(&json[start..end]).map_err(|_| H::UNSURE)?;
+    let raw = crate::sub::kernel::kernel::quoted::text(&json[start..end]).ok_or(H::UNSURE)?;
     *valid_to = (*valid_to).max(end);
     Ok(raw)
 }
 
 /// The end of the value at `at`, checked as strictly as JSON's grammar, with
-/// `used` containers open around it. A container read [`Stuck`]s past `stop`.
+/// `used` containers open around it.
 #[allow(
     clippy::inline_always,
     reason = "made generic over `Halt`, #[inline] left it a call that cost a lone read 22 instructions"
 )]
 #[inline(always)]
-fn value_end<H: Halt>(json: &[u8], at: usize, used: u32, stop: usize) -> Result<usize, H> {
+fn value_end<H: Halt>(json: &[u8], at: usize, used: u32) -> Result<usize, H> {
     match json.get(at) {
         Some(b'"') => Ok(string_end::<H>(json, at + 1)?.0 + 1),
-        Some(b'{' | b'[') => container_end::<H>(json, at, used, stop),
+        Some(b'{' | b'[') => container_end::<H>(json, at, used),
         _ => literal_end::<H>(json, at),
     }
 }
@@ -843,15 +831,15 @@ fn literal_end<H: Halt>(json: &[u8], at: usize) -> Result<usize, H> {
 }
 
 /// The end of the object or array opening at `open`, every member, element,
-/// separator and nested container in it checked, [`Stuck`] once it runs past
-/// `stop`. Each container open is one bit, set for an object.
-fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> Result<usize, H> {
+/// separator and nested container in it checked. Each container open is one
+/// bit, set for an object.
+fn container_end<H: Halt>(json: &[u8], open: usize, used: u32) -> Result<usize, H> {
     let mut objects = 0_u128;
     let mut depth = 0_u32;
     let mut at = open;
     loop {
         // `at` is a container's opening byte.
-        if used + depth >= MAX_OPEN || at > stop {
+        if used + depth >= MAX_OPEN {
             return Err(H::UNSURE);
         }
         let object = json[at] == b'{';
@@ -885,7 +873,7 @@ fn container_end<H: Halt>(json: &[u8], open: usize, used: u32, stop: usize) -> R
             after_value = false;
             let closer = if objects & 1 == 1 { b'}' } else { b']' };
             match json.get(at) {
-                Some(b',') if at <= stop => at = skip(json, at + 1),
+                Some(b',') => at = skip(json, at + 1),
                 Some(&b) if b == closer => {
                     depth -= 1;
                     objects >>= 1;

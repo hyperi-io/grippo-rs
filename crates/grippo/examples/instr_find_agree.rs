@@ -17,6 +17,16 @@
 //! same for 8. Their arms are named for the least record size in bytes they
 //! read.
 //!
+//! `{set}-{pick}-{reader}` reads a few root keys of the widest corpus records (`wide`, `wideN` with
+//! a second root member, and `4k`) through `find` and each reader a developer would reach for:
+//! sonic-rs `get`, `get_many` and a `Value` tree, and a `serde_json` tree. The picks are the first
+//! and last four root keys, the first and last key alone, an absent key below the first or the
+//! last root key (`belowf`, `belowl`), and the last key of a record with a control byte halfway
+//! (`broken`). `find`, sonic-rs `get` and a sonic-rs `Value` read the first member of a repeated
+//! key, and `get_many` and `serde_json` the last. Each arm checks at setup what its reader gives on
+//! a repeated parent key past 4,096 bytes, and only a reader that gives `find`'s answer there can
+//! gate a `find` row.
+//!
 //! `reg{N}-k{K}-eager` and `-lazy` register a set of N paths and ask a record
 //! for K of them, through a stage that calls `fill` first (eager) and one that
 //! finds each slot asked for (lazy, as raw JSON does). The K asked are root
@@ -41,6 +51,7 @@ use grippo::parse::{Fields, Parser};
 use grippo::record::ReadPlan;
 use grippo::record::{Found, Json, Kind, Miss, Reads, Record, Slot, Walk};
 use instr::{Arm, Iteration};
+use sonic_rs::{JsonValueTrait, PointerTree};
 
 /// A corpus JSON record: its bytes, the top-level key of its middle field, the
 /// top-level key of a scalar field, a key found only below the root, and its
@@ -285,6 +296,324 @@ fn build(name: String, n: usize) -> Arm {
     })
 }
 
+/// The corpus records a wide row asks of: the widest with at least 100 fields, those with a second
+/// root member, and the records of 4 KB or more.
+fn wide_records(set: &str) -> Vec<Case> {
+    match set {
+        "wide" => records(&(100..=usize::MAX)).into_iter().take(16).collect(),
+        "wideN" => records(&(100..=usize::MAX))
+            .into_iter()
+            .filter(|c| c.4.len() >= 2)
+            .take(16)
+            .collect(),
+        _ => sized(&(4096..16384)),
+    }
+}
+
+/// A key no record holds.
+const ABSENT: &str = "zz_absent_key_zz";
+
+/// What a wide row asks of each record.
+#[derive(Clone, Copy)]
+struct Pick {
+    name: &'static str,
+    /// The keys come from the end of the record, and else from the front.
+    back: bool,
+    /// How many root keys.
+    n: usize,
+    /// Each key is asked for with [`ABSENT`] below it.
+    below: bool,
+    /// The record has a control byte halfway.
+    broken: bool,
+}
+
+const PICKS: [Pick; 7] = [
+    Pick {
+        name: "first4",
+        back: false,
+        n: 4,
+        below: false,
+        broken: false,
+    },
+    Pick {
+        name: "get1f",
+        back: false,
+        n: 1,
+        below: false,
+        broken: false,
+    },
+    Pick {
+        name: "get1l",
+        back: true,
+        n: 1,
+        below: false,
+        broken: false,
+    },
+    Pick {
+        name: "last4",
+        back: true,
+        n: 4,
+        below: false,
+        broken: false,
+    },
+    Pick {
+        name: "belowf",
+        back: false,
+        n: 1,
+        below: true,
+        broken: false,
+    },
+    Pick {
+        name: "belowl",
+        back: true,
+        n: 1,
+        below: true,
+        broken: false,
+    },
+    Pick {
+        name: "broken",
+        back: true,
+        n: 1,
+        below: false,
+        broken: true,
+    },
+];
+
+/// Up to `n` distinct root keys with no quote, escape or control byte, from the front or the back.
+fn root_keys(roots: &[String], back: bool, n: usize) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in roots {
+        let plain = !key.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20);
+        if plain && !keys.contains(key) {
+            keys.push(key.clone());
+        }
+    }
+    if back {
+        keys.split_off(keys.len().saturating_sub(n))
+    } else {
+        keys.truncate(n);
+        keys
+    }
+}
+
+/// The record with a control byte after the first comma past its middle.
+fn broken(bytes: &[u8]) -> Vec<u8> {
+    let mid = bytes.len() / 2;
+    let at = bytes[mid..]
+        .iter()
+        .position(|&b| b == b',')
+        .map_or(bytes.len() - 1, |p| mid + p + 1);
+    let mut out = bytes.to_vec();
+    out.insert(at, 0x01);
+    out
+}
+
+/// What a wide row reads a record with.
+#[derive(Clone, Copy, Debug)]
+enum Reader {
+    /// `find` through one stage that fills first.
+    Find,
+    /// sonic-rs `get`.
+    SonicGet,
+    /// sonic-rs `get_many`.
+    SonicMany,
+    /// A sonic-rs `Value` tree, then `get`.
+    SonicValue,
+    /// A `serde_json` `Value` tree, then `get`.
+    Serde,
+}
+
+impl Reader {
+    const ALL: [Self; 5] = [
+        Self::Find,
+        Self::SonicGet,
+        Self::SonicMany,
+        Self::SonicValue,
+        Self::Serde,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Find => "find",
+            Self::SonicGet => "sonic",
+            Self::SonicMany => "many",
+            Self::SonicValue => "value",
+            Self::Serde => "serde",
+        }
+    }
+
+    /// Whether this reader gives `find`'s answer on a repeated parent key, so its rows can gate a
+    /// `find` row. `check_repeated_parent` holds that at setup.
+    const fn comparable(self) -> bool {
+        matches!(self, Self::Find | Self::SonicGet | Self::SonicValue)
+    }
+
+    /// The raw text of `path` in `bytes`.
+    fn answer(self, bytes: &[u8], path: &[&str]) -> Option<String> {
+        match self {
+            Self::Find => Json::new(bytes).find(path).ok().map(str::to_owned),
+            Self::SonicGet => sonic_rs::get(bytes, path)
+                .ok()
+                .map(|v| v.as_raw_str().to_owned()),
+            Self::SonicMany => {
+                let mut tree = PointerTree::new();
+                tree.add_path(path);
+                let found = sonic_rs::get_many(bytes, &tree).ok()?;
+                found.into_iter().next()?.map(|v| v.as_raw_str().to_owned())
+            }
+            Self::SonicValue => {
+                let tree: sonic_rs::Value = sonic_rs::from_slice(bytes).ok()?;
+                path.iter()
+                    .try_fold(&tree, |at, k| at.get(*k))
+                    .map(ToString::to_string)
+            }
+            Self::Serde => {
+                let tree: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+                path.iter()
+                    .try_fold(&tree, |at, k| at.get(*k))
+                    .map(ToString::to_string)
+            }
+        }
+    }
+
+    /// Reads a record that repeats a parent key past 4,096 bytes, the first `a` lacking the key
+    /// below it. A comparable reader must give `find`'s answer, which is a miss. Set
+    /// `FIND_DUP_SHOW` to print what every reader gives.
+    fn check_repeated_parent(self) {
+        let pad = "x".repeat(5_000);
+        let record = format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"b":2}}}}"#).into_bytes();
+        let path = ["a", "b"];
+        let want = Self::Find.answer(&record, &path);
+        assert!(
+            want.is_none(),
+            "find reads the first repeated parent: {want:?}"
+        );
+        if self.comparable() {
+            assert_eq!(
+                self.answer(&record, &path),
+                want,
+                "{self:?} must give find's answer"
+            );
+        }
+        if matches!(self, Self::Find) && std::env::var_os("FIND_DUP_SHOW").is_some() {
+            for reader in Self::ALL {
+                eprintln!("DUP {reader:?} gives {:?}", reader.answer(&record, &path));
+            }
+        }
+    }
+}
+
+/// One wide row: `reader` asks `pick` of each record of `set`.
+fn wide_row(set: &'static str, pick: Pick, reader: Reader) -> Arm {
+    Arm::new(
+        format!("{set}-{}-{}", pick.name, reader.label()),
+        move || {
+            reader.check_repeated_parent();
+            let recs: &'static [Case] = Vec::leak(
+                wide_records(set)
+                    .into_iter()
+                    .map(|mut c| {
+                        if pick.broken {
+                            c.0 = broken(&c.0);
+                        }
+                        c
+                    })
+                    .collect(),
+            );
+            // Each record's paths, one for each key asked.
+            let paths: Vec<Vec<Vec<&'static str>>> = recs
+                .iter()
+                .map(|c| {
+                    root_keys(&c.4, pick.back, pick.n)
+                        .into_iter()
+                        .map(|k| {
+                            let mut path: Vec<&'static str> = vec![Box::leak(k.into_boxed_str())];
+                            if pick.below {
+                                path.push(ABSENT);
+                            }
+                            path
+                        })
+                        .collect()
+                })
+                .collect();
+            let len = |raw: &str| raw.len() as u64;
+            match reader {
+                Reader::Find => {
+                    let plans: Vec<(Reads, Vec<Slot>)> = paths
+                        .iter()
+                        .map(|ps| {
+                            let mut builder = Reads::builder();
+                            let slots = ps.iter().map(|p| builder.path(p)).collect();
+                            (builder.build(), slots)
+                        })
+                        .collect();
+                    Box::new(move |i: usize| {
+                        let at = i % recs.len();
+                        let (reads, slots) = &plans[at];
+                        let mut frame: [Found<&str>; 4] = [None; 4];
+                        let mut stage = reads.stage(Json::new(&recs[at].0), &mut frame);
+                        stage.fill();
+                        slots
+                            .iter()
+                            .map(|s| stage.at(*s).map_or(1, len))
+                            .sum::<u64>()
+                    }) as Iteration
+                }
+                Reader::SonicGet => Box::new(move |i: usize| {
+                    let at = i % recs.len();
+                    let bytes = recs[at].0.as_slice();
+                    paths[at]
+                        .iter()
+                        .map(|p| sonic_rs::get(bytes, p).map_or(1, |v| len(v.as_raw_str())))
+                        .sum::<u64>()
+                }) as Iteration,
+                Reader::SonicMany => {
+                    let trees: Vec<PointerTree> = paths
+                        .iter()
+                        .map(|ps| {
+                            let mut tree = PointerTree::new();
+                            for p in ps {
+                                tree.add_path(p);
+                            }
+                            tree
+                        })
+                        .collect();
+                    Box::new(move |i: usize| {
+                        let at = i % recs.len();
+                        sonic_rs::get_many(recs[at].0.as_slice(), &trees[at]).map_or(1, |found| {
+                            found
+                                .iter()
+                                .flatten()
+                                .map(|v| len(v.as_raw_str()))
+                                .sum::<u64>()
+                        })
+                    }) as Iteration
+                }
+                Reader::SonicValue => Box::new(move |i: usize| {
+                    let at = i % recs.len();
+                    let Ok(tree) = sonic_rs::from_slice::<sonic_rs::Value>(&recs[at].0) else {
+                        return 1;
+                    };
+                    paths[at]
+                        .iter()
+                        .map(|p| u64::from(p.iter().try_fold(&tree, |at, k| at.get(*k)).is_some()))
+                        .sum::<u64>()
+                }) as Iteration,
+                Reader::Serde => Box::new(move |i: usize| {
+                    let at = i % recs.len();
+                    let Ok(tree) = serde_json::from_slice::<serde_json::Value>(&recs[at].0) else {
+                        return 1;
+                    };
+                    paths[at]
+                        .iter()
+                        .map(|p| u64::from(p.iter().try_fold(&tree, |at, k| at.get(*k)).is_some()))
+                        .sum::<u64>()
+                }) as Iteration,
+            }
+        },
+    )
+}
+
 fn main() -> ExitCode {
     instr::run_lazy("instr_find_agree", arms)
 }
@@ -358,6 +687,23 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
     }
     for n in [250, 1000, 4000] {
         arms.push(build(format!("build-{n}"), n));
+    }
+    for set in ["wide", "wideN", "4k"] {
+        let picked = mode.is_some_and(|m| {
+            m.starts_with(&format!("{set}-")) && PICKS.iter().any(|p| m.contains(p.name))
+        });
+        if !fits(picked, &|| wide_records(set).is_empty()) {
+            eprintln!("{set}: no corpus record fits");
+            continue;
+        }
+        for pick in PICKS {
+            for reader in Reader::ALL {
+                let many = matches!(reader, Reader::SonicMany);
+                if !(many && (pick.below || pick.broken)) {
+                    arms.push(wide_row(set, pick, reader));
+                }
+            }
+        }
     }
     arms
 }
