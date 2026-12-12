@@ -317,6 +317,7 @@ required-features = ["framing", "format-ndjson"]
 name = "instr_detect"
 required-features = [
     "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf", "format-xml",
+    "format-hec", "format-beats",
 ]
 
 [[example]]
