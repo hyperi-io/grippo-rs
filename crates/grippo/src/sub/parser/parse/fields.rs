@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
-use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+use std::hash::{BuildHasher as _, BuildHasherDefault, Hasher, RandomState};
 use std::ops::Range;
 use std::str::Utf8Error;
 
@@ -166,6 +166,30 @@ fn ends(name: &str) -> impl Iterator<Item = usize> + '_ {
 /// each walk, and its length.
 type Key = (u64, usize);
 
+/// Hashes a [`Key`] as its hash half, which is already a seeded hash.
+#[derive(Default)]
+struct KeyHash(u64);
+
+impl Hasher for KeyHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+
+    fn write_usize(&mut self, _len: usize) {}
+}
+
+type Keyed<V> = HashMap<Key, V, BuildHasherDefault<KeyHash>>;
+
 /// The repeat marks waiting for a field in their element. A name is known by
 /// its [`Key`], and a name's prefixes are hashed as one pass over its bytes
 /// reaches each, so finding every name above a field costs its length once.
@@ -173,9 +197,11 @@ type Key = (u64, usize);
 struct Waiting {
     seed: RandomState,
     /// The mark each name waits on.
-    open: HashMap<Key, usize>,
+    open: Keyed<usize>,
     /// The marks waiting below each name, each with its own name's key.
-    below: HashMap<Key, Vec<(usize, Key)>>,
+    below: Keyed<Vec<(usize, Key)>>,
+    /// The keys of a name's prefixes, kept between calls.
+    keys: Vec<Key>,
 }
 
 impl Waiting {
@@ -199,19 +225,19 @@ impl Waiting {
     /// Mark `k` of `name` waits. It ends the element of each mark waiting on
     /// `name` or a name below it.
     fn wait(&mut self, name: &str, k: usize) {
-        let mut key = (0, 0);
-        Self::prefixes(&self.seed, name, |prefix| key = prefix);
+        Self::prefixes(&self.seed, name, |prefix| self.keys.push(prefix));
+        let Some(key) = self.keys.pop() else {
+            return;
+        };
         self.open.insert(key, k);
         for (j, of) in self.below.remove(&key).unwrap_or_default() {
             if self.open.get(&of) == Some(&j) {
                 self.open.remove(&of);
             }
         }
-        Self::prefixes(&self.seed, name, |prefix| {
-            if prefix != key {
-                self.below.entry(prefix).or_default().push((k, key));
-            }
-        });
+        for prefix in self.keys.drain(..) {
+            self.below.entry(prefix).or_default().push((k, key));
+        }
     }
 
     /// Calls `found` with each mark waiting on a name `field` is under, which
