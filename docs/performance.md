@@ -730,6 +730,36 @@ Against what a developer would otherwise call on the same words: `regex::Regex::
 - aho-corasick's default scan beats grippo on the hit rows, 119,511 against 164,973 instructions at 32 words. It reports matches by the standard kind, not leftmost-first. Built leftmost-first it takes 232,937.
 - At 256 words aho-corasick builds in a third of grippo's instructions. regex-syntax's parse of the alternation alone takes 2.54M. 256 words skip the planner, since Teddy takes 64 patterns at most.
 
+## A dense literal set
+
+Teddy skips text between matches, but where matches sit a few bytes apart each search pays its start-up and its false candidates for a short skip. So an iterator over a set of more than 8 patterns switches to a walk of aho-corasick's DFA, a byte at a time with no prefilter, once 2 matches in a row start within 32 bytes of where their search began. It hands back to Teddy once the walk has gone 32 bytes with no match and the DFA sits in its start state, where no literal is part way through. The DFA is built at the first switch, so a set that never sees dense text never builds it. A set of 8 or fewer has a Teddy bucket a pattern and raises no false candidates, so it never switches. Single `find` and `is_match` calls stay on Teddy.
+
+The same rows as above, base the planner's head, in instructions an iteration (`scripts/bench_optimised.py instr_strmatch --instructions`, both builds and aho-corasick from one run, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
+
+| Row | Before | After | aho-corasick default |
+| --- | --- | --- | --- |
+| 17 words, hit | 99,685 | 94,473 | 108,451 |
+| 32 words, hit | 164,974 | 104,517 | 119,511 |
+| 64 words, hit | 210,777 | 107,716 | 123,151 |
+| 17 words, hit, a line at a time | 110,229 | 100,697 | 104,131 |
+| 32 words, hit, a line at a time | 171,285 | 110,523 | 113,332 |
+| 64 words, hit, a line at a time | 210,819 | 116,272 | 116,362 |
+| 8 words without case, hit | 119,833 | 99,639 | |
+
+The walk costs where matches come in short bursts on sparse text:
+
+| Row | Before | After |
+| --- | --- | --- |
+| 32 words, 3 that hit about twice a line | 34,470 | 43,004 |
+| 32 words, 4 that hit in a run a line | 68,749 | 70,846 |
+| 17, 32, 64 firewall words on one firewall line | 1,887, 3,138, 6,436 | 1,971, 3,443, 6,784 |
+| 17, 32, 64 firewall words on 4 KB of an nginx log | 8,731, 27,646, 33,174 | 9,075, 28,414, 34,566 |
+| `and \|or ` without case | 6,813 | 7,068 |
+
+- A miss pays 13 to 14 instructions an iterator, under 0.2% of every whole-head miss row and 1.2% searched a line at a time. Builds move under 0.5%.
+- The nginx rows and `and |or ` lose the same 3-4% at every setting tried, all of it in the iterator's own loop, so it is a cost each match pays rather than a walk. The 32-word sparse row's 25% is walks of 32 bytes that find nothing.
+- Settings tried: a streak of 2, 3 and 4 by 16 and 32 bytes, and a hand-back after 4, 8, 16 and 32 bytes. A hand-back after 8 bytes keeps the sparse row to +11% but leaves every line-at-a-time row over aho-corasick's.
+
 ## The driver
 
 `ParsePlan` runs a chain: it picks each hop's parser, hands bodies and values on, and keeps fields in order. Its cost on top of the parsers, ns a record, built with PGO and BOLT trained on the bench (28 Nov 2026, bench host, 3 alternating rounds, medians of rounds 2 and 3, widest spread 0.10, `cargo bench --bench driver`):

@@ -1034,14 +1034,22 @@ fn literal_scan_takes_the_first_rule_that_holds() {
             .find_in(hay, 0, hay.len())
             .map(|m| (m.start(), m.end()));
         assert_eq!(found, *first, "{literals:?}");
-        // A match lies wholly inside its span.
+        // A match lies wholly inside its span, and the walk finds Teddy's.
+        let walker = scan.walker();
         for from in 0..=hay.len() {
             for to in from..=hay.len() {
-                let inside = scan.find_in(hay, from, to).map(|m| (m.start(), m.end()));
+                let inside = scan.find_in(hay, from, to);
                 assert!(
-                    inside.is_none_or(|(s, e)| from <= s && e <= to),
+                    inside.is_none_or(|m| from <= m.start() && m.end() <= to),
                     "{literals:?} {from}..{to}"
                 );
+                if let Some(w) = walker {
+                    assert_eq!(
+                        w.find_in(hay, from, to),
+                        inside,
+                        "{literals:?} {from}..{to}"
+                    );
+                }
             }
         }
         assert_eq!(scan.find_in(hay, 2, 1), None);
@@ -6891,5 +6899,273 @@ mod tier_snapshot {
             want.lines().count(),
             moved.join("\n")
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 13. The walk a dense literal scan switches to
+// ---------------------------------------------------------------------------
+
+mod walk {
+    use aho_corasick::{AhoCorasick, Match, MatchKind};
+    use proptest::prelude::*;
+
+    use super::scan::{LiteralScan, Walker};
+    use super::{StrMatcher, StrMatcherSet};
+    use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
+
+    /// Each match's start, end and pattern id.
+    type Found = Vec<(usize, usize, usize)>;
+
+    fn listed(it: impl Iterator<Item = Match>) -> Found {
+        it.map(|m| (m.start(), m.end(), m.pattern().as_usize()))
+            .collect()
+    }
+
+    /// The walker's matches alone, each search from the last match's end.
+    fn walked(w: &Walker, hay: &[u8]) -> Found {
+        let mut at = 0;
+        std::iter::from_fn(|| {
+            let m = w.find_in(hay, at, hay.len())?;
+            at = m.end();
+            Some(m)
+        })
+        .map(|m| (m.start(), m.end(), m.pattern().as_usize()))
+        .collect()
+    }
+
+    /// aho-corasick in the caller's order: leftmost-first under `fold`, and
+    /// leftmost-longest as a merged set builds it.
+    fn references(words: &[String], fold: bool) -> Vec<(LiteralScan, AhoCorasick)> {
+        let ac = |kind| {
+            AhoCorasick::builder()
+                .match_kind(kind)
+                .ascii_case_insensitive(fold)
+                .build(words)
+                .unwrap()
+        };
+        let mut out = Vec::new();
+        if let Some(scan) = LiteralScan::new(words, fold) {
+            out.push((scan, ac(MatchKind::LeftmostFirst)));
+        }
+        if !fold {
+            let scan = LiteralScan::longest(words, false).unwrap();
+            out.push((scan, ac(MatchKind::LeftmostLongest)));
+        }
+        out
+    }
+
+    /// The switching iterator, the walk from the first byte and the walker
+    /// alone against the references, as a pass flag and a message each.
+    fn agree(words: &[String], fold: bool, hay: &[u8]) -> Vec<(bool, String)> {
+        let mut out = Vec::new();
+        for (scan, ac) in references(words, fold) {
+            let want = listed(ac.find_iter(hay));
+            let Some(w) = scan.walker() else { continue };
+            let mut forced = scan.find_iter(hay);
+            forced.switch();
+            for (name, got) in [
+                ("switching", listed(scan.find_iter(hay))),
+                ("walked from 0", listed(forced)),
+                ("walker", walked(w, hay)),
+            ] {
+                let kind = ac.match_kind();
+                out.push((
+                    got == want,
+                    format!("{kind:?} fold {fold} {name}: {got:?} vs {want:?}"),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The first `max` bytes of a corpus file cut at a line end, and its
+    /// lines each followed by 40 bytes no literal matches, so a scan of them
+    /// switches both ways.
+    fn heads(source: &str, path: &str, max: usize) -> [Vec<u8>; 2] {
+        let log = file_bytes(source, path);
+        let cut = log.len().min(max);
+        let end = log[..cut]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(cut, |i| i + 1);
+        let head = log[..end].to_vec();
+        let spaced = head
+            .split_inclusive(|&b| b == b'\n')
+            .flat_map(|line| line.iter().copied().chain([b'~'; 40]))
+            .collect();
+        [head, spaced]
+    }
+
+    /// Words of the sshd, nginx and firewall logs, each searched on its own
+    /// log's heads and on sshd's.
+    fn corpus(max: usize) -> Vec<(Vec<String>, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (source, path) in [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ] {
+            let log = file_bytes(source, path);
+            for n in [6, 17, 32, 64] {
+                let w = words(&log, n);
+                let sshd = heads("own-syslog", "3164/sshd.log", max);
+                for hay in heads(source, path, max).into_iter().chain(sshd) {
+                    out.push((w.clone(), hay));
+                }
+            }
+        }
+        out
+    }
+
+    /// Test 1 on the corpus: every engine agrees with the references.
+    #[test]
+    fn walk_agrees_on_the_corpus_heads() {
+        for (words, hay) in corpus(4096) {
+            for fold in [false, true] {
+                for (ok, msg) in agree(&words, fold, &hay) {
+                    assert!(ok, "{} words: {msg}", words.len());
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(1024))]
+
+        /// Test 1 on generated sets: words from a small alphabet, so many
+        /// start one another, with fillers short enough to switch and long
+        /// enough to hand back.
+        #[test]
+        fn walk_agrees_with_the_references(
+            words in prop::collection::vec("[aqbr1A]{1,6}", 2..48),
+            picks in prop::collection::vec(
+                (0..48usize, prop::sample::select(vec!["", " ", "q", "A1", "~~~~~~~~~~~~~~~~~~~~"])),
+                0..80,
+            ),
+            fold in any::<bool>(),
+        ) {
+            let mut hay: Vec<u8> = Vec::new();
+            for (i, filler) in picks {
+                hay.extend_from_slice(words[i % words.len()].as_bytes());
+                hay.extend_from_slice(filler.as_bytes());
+            }
+            for (ok, msg) in agree(&words, fold, &hay) {
+                prop_assert!(ok, "{}", msg);
+            }
+            let re = regex::bytes::RegexBuilder::new(
+                &words.iter().map(|w| regex::escape(w)).collect::<Vec<_>>().join("|"),
+            )
+            .case_insensitive(fold)
+            .unicode(false)
+            .build()
+            .unwrap();
+            let want: Vec<(usize, usize)> = re.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+            if let Some(scan) = LiteralScan::new(&words, fold) {
+                let got: Vec<(usize, usize)> = scan.find_iter(&hay).map(|m| (m.start(), m.end())).collect();
+                prop_assert_eq!(got, want);
+            }
+        }
+    }
+
+    /// Test 3: the walker finds Teddy's match in every span of short
+    /// haystacks, where the walk can end on either side of a match.
+    #[test]
+    fn walker_keeps_inside_every_span() {
+        let mut walked = 0;
+        for (words, hay) in corpus(160) {
+            for fold in [false, true] {
+                for (scan, _) in references(&words, fold) {
+                    let Some(w) = scan.walker() else { continue };
+                    walked += 1;
+                    for from in 0..=hay.len() {
+                        for to in from..=hay.len() {
+                            assert_eq!(
+                                w.find_in(&hay, from, to),
+                                scan.find_in(&hay, from, to),
+                                "{} words fold {fold} {from}..{to}",
+                                words.len()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(walked > 0);
+    }
+
+    /// Test 2: the walk forced at every match index, and the hand-back to
+    /// Teddy at every byte the walk is in its start state, leave the matches
+    /// as they were.
+    #[test]
+    fn every_switch_point_keeps_the_matches() {
+        for (words, hay) in corpus(1024) {
+            for fold in [false, true] {
+                for (scan, ac) in references(&words, fold) {
+                    let Some(w) = scan.walker() else { continue };
+                    let want = listed(ac.find_iter(&hay));
+                    let label = format!("{} words {:?} fold {fold}", words.len(), ac.match_kind());
+                    for k in 0..=want.len() {
+                        let mut it = scan.find_iter(&hay);
+                        let mut got = listed(it.by_ref().take(k));
+                        it.switch();
+                        got.extend(listed(it));
+                        assert_eq!(got, want, "{label} walk at match {k}");
+                    }
+                    for at in w.start_states(&hay) {
+                        let before = want.iter().take_while(|m| m.1 <= at).count();
+                        let mut it = scan.find_iter(&hay);
+                        let mut got = listed(it.by_ref().take(before));
+                        it.hand_back(at);
+                        got.extend(listed(it));
+                        assert_eq!(got, want, "{label} hand back at {at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Test 5: 8 threads search one matcher, one merged set and one scan on
+    /// text that switches both ways, until the scan's last rung is planned
+    /// and 2 passes on, and each finds the references' matches every pass.
+    #[test]
+    fn threads_switch_on_one_matcher() {
+        let [_, hay] = heads("own-syslog", "3164/sshd.log", usize::MAX);
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let words = words(&log, 32);
+        let re = regex::bytes::Regex::new(&words.join("|")).unwrap();
+        let spans: Vec<(usize, usize)> = re.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+        let longest = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(&words)
+            .unwrap();
+        let merged = listed(longest.find_iter(&hay));
+        assert_ne!(spans, []);
+        let m = StrMatcher::new(&words.join("|")).unwrap();
+        let set = StrMatcherSet::new(&words).unwrap();
+        let scan = LiteralScan::new(&words, false).unwrap();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let mut after = 0;
+                    while after < 2 {
+                        if scan.rungs_planned() == Some(2) {
+                            after += 1;
+                        }
+                        let got: Vec<(usize, usize)> =
+                            m.find_iter(&hay).map(|g| (g.start, g.end)).collect();
+                        assert_eq!(got, spans);
+                        let got: Found = set
+                            .find_iter(&hay)
+                            .map(|g| (g.start, g.end, g.pattern_idx))
+                            .collect();
+                        assert_eq!(got, merged);
+                        let got: Vec<(usize, usize)> =
+                            scan.find_iter(&hay).map(|g| (g.start(), g.end())).collect();
+                        assert_eq!(got, spans);
+                    }
+                });
+            }
+        });
     }
 }
