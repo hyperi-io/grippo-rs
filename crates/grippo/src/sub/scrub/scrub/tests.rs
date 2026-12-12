@@ -3002,6 +3002,247 @@ fn the_documented_net_use_rule_masks_its_password() {
     }
 }
 
+/// Each `ParameterBinding(<cmdlet>): name=...; value=...` of `out`: the
+/// bound name, and whether its value is the mask.
+fn parameter_bindings(out: &str) -> Vec<(String, bool)> {
+    out.split("ParameterBinding(")
+        .skip(1)
+        .filter_map(|binding| {
+            let binding = binding.replace("\\\"", "\"");
+            let (_, rest) = binding.split_once("): name=\"")?;
+            let (name, rest) = rest.split_once('"')?;
+            let masked = rest.starts_with("; value=\"[CREDENTIAL_FIELD_REDACTED]\"");
+            Some((name.to_owned(), masked))
+        })
+        .collect()
+}
+
+/// PowerShell module logging writes each bound parameter as
+/// `ParameterBinding(<cmdlet>): name="..."; value="..."`. The value of a
+/// parameter named for a credential is masked, as JSON and as raw text, in
+/// the OTRF Empire records, and every other binding keeps its value.
+#[test]
+fn a_parameter_binding_named_for_a_credential_masks_its_value() {
+    use crate::sub::scrub::shared_tests::corpus::{MANIFEST, lines, load};
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let named = [
+        "SafemodeAdministratorPassword",
+        "DomainAdministratorCredential",
+    ];
+    let source = MANIFEST.iter().find(|s| s.id == "otrf-empire").unwrap();
+    match load(source, &source.files[0]) {
+        None => println!("otrf-empire not in the cache: run scripts/corpus_fetch.py"),
+        Some(bytes) => {
+            let (mut masked, mut kept) = (0, 0);
+            for (n, line) in lines(&bytes) {
+                let json = s.scrub_json_with(line, &mut scratch, &mut report);
+                let json = String::from_utf8_lossy(json.as_deref().unwrap_or(line)).into_owned();
+                let raw = s.scrub_text_with(line, &mut scratch, &mut report);
+                let raw = String::from_utf8_lossy(raw.as_deref().unwrap_or(line)).into_owned();
+                for out in [json, raw] {
+                    for (name, is_masked) in parameter_bindings(&out) {
+                        assert_eq!(is_masked, named.contains(&name.as_str()), "{n}: {name}");
+                        masked += usize::from(is_masked);
+                        kept += usize::from(!is_masked);
+                    }
+                }
+            }
+            println!("otrf-empire bindings: masked {masked}, kept {kept}");
+            assert_eq!((masked, kept), (24, 26_400), "bindings masked and kept");
+        }
+    }
+    let mut wrong = Vec::new();
+    // Hand-written supplements: hyperi-agent's report as text and as a JSON
+    // field, then pairs that name no credential or hold no value.
+    let report_lines = "ParameterBinding(Connect-Thing): name=\"Name\"; value=\"bob\"\n\
+                        ParameterBinding(Connect-Thing): name=\"AdminPassword\"; value=\"hunter2\"";
+    let json = serde_json::json!({ "Payload": report_lines }).to_string();
+    // A `\"` inside the value doesn't close it, in text or escaped again in JSON.
+    let escaped = r#"name="Password"; value="abc\" def""#.to_owned();
+    let masked = r#"name="Password"; value="[CREDENTIAL_FIELD_REDACTED]""#.to_owned();
+    let escaped_json = serde_json::json!({ "Payload": escaped }).to_string();
+    // A bare value runs on through a quote that doesn't end it.
+    let suffixed = r#"name=Password; value=abc"secret""#;
+    let suffix_masked = "name=Password; value=[CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (
+            report_lines.to_owned(),
+            report_lines.replace("hunter2", "[CREDENTIAL_FIELD_REDACTED]"),
+        ),
+        (
+            json.clone(),
+            json.replace("hunter2", "[CREDENTIAL_FIELD_REDACTED]"),
+        ),
+        (
+            "key=api_token, val=abc123 next".to_owned(),
+            "key=api_token, val=[CREDENTIAL_FIELD_REDACTED] next".to_owned(),
+        ),
+        (
+            r#"{"m":"key=api_token, val=abc123"}"#.to_owned(),
+            r#"{"m":"key=api_token, val=[CREDENTIAL_FIELD_REDACTED]"}"#.to_owned(),
+        ),
+        (
+            "name='Password' value='two words'".to_owned(),
+            "name='Password' value='[CREDENTIAL_FIELD_REDACTED]'".to_owned(),
+        ),
+        (
+            "<add key=\"DbPassword\" value=\"x9\"/>".to_owned(),
+            "<add key=\"DbPassword\" value=\"[CREDENTIAL_FIELD_REDACTED]\"/>".to_owned(),
+        ),
+        (escaped, masked.clone()),
+        // A name spelled with an escape, as text and inside a JSON string.
+        (
+            r#"name="Pass\u0077ord"; value="secret""#.to_owned(),
+            r#"name="Pass\u0077ord"; value="[CREDENTIAL_FIELD_REDACTED]""#.to_owned(),
+        ),
+        (
+            serde_json::json!({ "m": r#"name="Pass\u0077ord"; value="secret""# }).to_string(),
+            serde_json::json!({ "m": r#"name="Pass\u0077ord"; value="[CREDENTIAL_FIELD_REDACTED]""# })
+                .to_string(),
+        ),
+        (suffixed.to_owned(), suffix_masked.to_owned()),
+        // Pairs set apart by U+00A0 and U+3000.
+        (
+            "name=\"Password\"\u{a0}value=\"secret\"".to_owned(),
+            "name=\"Password\"\u{a0}value=\"[CREDENTIAL_FIELD_REDACTED]\"".to_owned(),
+        ),
+        (
+            "name=Password\u{3000}value=secret".to_owned(),
+            "name=Password\u{3000}value=[CREDENTIAL_FIELD_REDACTED]".to_owned(),
+        ),
+        (
+            serde_json::json!({ "Payload": suffixed }).to_string(),
+            serde_json::json!({ "Payload": suffix_masked }).to_string(),
+        ),
+        (
+            escaped_json,
+            serde_json::json!({ "Payload": masked }).to_string(),
+        ),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        if out != want {
+            wrong.push(format!("{text}\n  got  {out}\n  want {want}"));
+        }
+    }
+    // An unclosed quote in a JSON string, the `""` and backtick escapes and an
+    // empty value leave the same bytes after a paired name as after `Password=`.
+    for value in ["'secret", r#""ab"" cd""#, "\"a`\" b\"", r#""""#, ""] {
+        for json in [false, true] {
+            let wrap = |text: String| {
+                if json {
+                    serde_json::json!({ "m": text, "other": "visible" }).to_string()
+                } else {
+                    text
+                }
+            };
+            let paired = wrap(format!("name=Password; value={value}"));
+            let plain = wrap(format!("Password={value}"));
+            let out = s.scrub_text_with(paired.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or(paired.as_bytes()))
+                .replacen("name=Password; value=", "Password=", 1);
+            let want = s.scrub_text_with(plain.as_bytes(), &mut scratch, &mut report);
+            let want =
+                String::from_utf8_lossy(want.as_deref().unwrap_or(plain.as_bytes())).into_owned();
+            if out != want {
+                wrong.push(format!("{paired}\n  got  {out}\n  want {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for text in [
+        "ParameterBinding(Import-Module): name=\"PassThru\"; value=\"True\"",
+        "ParameterBinding(Connect-Thing): name=\"AdminPassword\"",
+        "filename=\"password.txt\"; value=\"report\"",
+        "name=\"Password\"; owner=\"bob\"; value=\"x\"",
+        // 20,000 values on one line, each read past once: unclosed, then
+        // closed by the line's last quote.
+        "name='a'; value=\"b ".repeat(20_000).as_str(),
+        format!("{}\"", "name=x; value=\"abc ".repeat(20_000)).as_str(),
+        // An empty name at a JSON string's close.
+        r#"{"m":"name=","x":"value=visible"}"#,
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        if let Some(out) = out {
+            let cut = |t: &str| t.chars().take(120).collect::<String>();
+            wrong.push(format!(
+                "{}\n  got  {}",
+                cut(text),
+                cut(&String::from_utf8_lossy(&out))
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One bundled scrubber for the pair properties, built once.
+static PAIR_SCRUBBER: std::sync::LazyLock<Scrubber> =
+    std::sync::LazyLock::new(|| Scrubber::bundled().unwrap());
+
+/// Pieces of text around a name/value pair: quotes, escapes, blanks and the
+/// keys themselves.
+const PAIR_PIECES: &[&str] = &[
+    "name=", "value=", "key=", "val=", "\"", "'", "\\\"", "\\", "\\\\\\\"", "`\"", "\"\"", ";",
+    ",", "&", " ", "\u{a0}", "\u{3000}", "Password", "x", "{", "}", "/>", "\n",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
+
+    /// A value after a `name=` naming a credential is hidden wherever the same
+    /// value after `Password=` is, whatever its keys, quotes, gap, surroundings
+    /// or JSON wrapping.
+    #[test]
+    fn a_named_credential_never_reaches_the_output(
+        name in proptest::sample::select(vec!["Password", "AdminPassword", "DbPassword", "api_token"]),
+        keys in proptest::sample::select(vec![("name", "value"), ("key", "val"), ("field", "value"), ("header", "value")]),
+        quote in proptest::sample::select(vec!["", "\"", "'"]),
+        head in "Zq[a-z0-9]{6}",
+        tail in "Zq[a-z0-9]{6}",
+        inner in proptest::sample::select(vec!["", "\\\"", "\""]),
+        gap in proptest::sample::select(vec!["; ", ", ", " ", "&", "\u{a0}", "; \u{3000}"]),
+        prefix in proptest::sample::select(vec!["", "ParameterBinding(Connect-Thing): ", "<add "]),
+        suffix in proptest::sample::select(vec!["", " next=1", "/>", ";"]),
+        json in proptest::bool::ANY,
+    ) {
+        // A `"` value takes an escaped quote inside it. A bare value takes none,
+        // since a quote inside it leaves where it ends a guess.
+        let inner = if quote == "\"" && inner == "\\\"" { inner } else { "" };
+        let (name_key, value_key) = keys;
+        let text = format!(
+            "{prefix}{name_key}={quote}{name}{quote}{gap}{value_key}={quote}{head}{inner}{tail}{quote}{suffix}"
+        );
+        let plain = format!("{prefix}{name}={quote}{head}{inner}{tail}{quote}{suffix}");
+        let wrap = |text: String| if json { serde_json::json!({ "Payload": text }).to_string() } else { text };
+        let s = &*PAIR_SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let mut scrub = |text: &str| {
+            let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+            !out.contains(&head) && !out.contains(&tail)
+        };
+        let (text, plain) = (wrap(text), wrap(plain));
+        let hidden = scrub(&plain);
+        proptest::prop_assert!(scrub(&text) || !hidden, "{text}");
+    }
+
+    /// Text of quotes, escapes, blanks and pair keys never panics the scrub, and
+    /// what it writes is UTF-8.
+    #[test]
+    fn pair_text_of_any_shape_never_panics(
+        parts in proptest::collection::vec(proptest::sample::select(PAIR_PIECES.to_vec()), 0..24),
+        json in proptest::bool::ANY,
+    ) {
+        let text = parts.concat();
+        let text = if json { serde_json::json!({ "m": text }).to_string() } else { text };
+        let s = &*PAIR_SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        proptest::prop_assert!(out.is_none_or(|out| std::str::from_utf8(&out).is_ok()));
+    }
+}
+
 /// The `net user` rule docs/scrub.md ships masks the password in the
 /// `attack_data` T1078 Sysmon events, run through net1, net.exe and
 /// PowerShell, and finds nothing in the three that only enable the account.

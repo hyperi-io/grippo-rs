@@ -50,7 +50,7 @@ use std::hint::black_box;
 
 #[cfg(target_os = "linux")]
 use grippo_bench_harness::{
-    Allocator, Arm, CORPUS_VAR, Case, Done, bundle, case, corpus_root, gungraun, run, teardown,
+    Allocator, Arm, Case, Done, Workload, case, corpus_root, gungraun, run, teardown,
 };
 #[cfg(target_os = "linux")]
 use grippo_testkit::corpus;
@@ -61,24 +61,47 @@ use gungraun::{LibraryBenchmarkConfig, library_benchmark, library_benchmark_grou
 #[cfg(target_os = "linux")]
 const LOCAL_VAR: &str = "GRIPPO_CORPUS";
 
+/// The target and group names as Gungraun prints them, the front of each arm's `bench_key`.
 #[cfg(target_os = "linux")]
-const WORKLOADS: [(&str, fn() -> Vec<Arm>); 7] = [
-    ("W1", w1::arms),
-    ("W2", w2::arms),
-    ("W3", w3::arms),
-    ("W4", w4::arms),
-    ("W5", w5::arms),
-    ("W6", w6::arms),
-    ("W7", w7::arms),
+const MODULE: &str = "instr::app";
+
+/// Each bench function below, the workload its arms belong to, and those arms. A workload's control
+/// arm joins the first function it names, which is the one that lists `#[bench::control]`.
+#[cfg(target_os = "linux")]
+const WORKLOADS: [(&str, &str, fn() -> Vec<Arm>); 8] = [
+    ("W1", "loader", w1::arms),
+    ("W2", "transform", w2::arms),
+    ("W3", "receiver", w3::arms),
+    ("W4", "agent", w4::arms),
+    ("W5", "hostile", w5::arms),
+    ("W6", "binary", w6::arms),
+    ("W7", "filters", w7::filters),
+    ("W7", "compile", w7::compile),
 ];
+
+/// Every bench function with its arms, each workload's control arm on its first function.
+#[cfg(target_os = "linux")]
+fn workloads() -> Vec<Workload<'static>> {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut table = Vec::new();
+    for (label, function, make) in WORKLOADS {
+        let mut arms = make();
+        if !seen.contains(&label) {
+            seen.push(label);
+            arms.push(control::arm());
+        }
+        table.push((label, function, arms));
+    }
+    table
+}
 
 /// A workload's arms and the control every workload carries.
 #[cfg(target_os = "linux")]
 fn arms(workload: &str) -> Vec<Arm> {
-    let make = WORKLOADS.iter().find(|(label, _)| *label == workload);
-    let mut arms = make.map_or_else(Vec::new, |(_, make)| make());
-    arms.push(control::arm());
-    arms
+    let in_workload = workloads()
+        .into_iter()
+        .filter(|(label, _, _)| *label == workload);
+    in_workload.flat_map(|(_, _, arms)| arms).collect()
 }
 
 /// Build an arm with the corpus read from `corpus_root()`, not the checkout the bench was built in.
@@ -126,39 +149,14 @@ fn setup_w7(name: &str) -> Case {
     setup("W7", name)
 }
 
-/// The `tests/corpus` of the checkout this executable was built in, when cargo started it.
-///
-/// Cargo is the parent process of a bench it runs. An environment variable such as `CARGO_MANIFEST_DIR`
-/// is inherited by anything cargo starts, so a saved executable launched from a test or build script
-/// would otherwise read a checkout it wasn't asked to.
-#[cfg(target_os = "linux")]
-fn checkout_corpus() -> Option<std::path::PathBuf> {
-    let parent = format!("/proc/{}/comm", std::os::unix::process::parent_id());
-    if std::fs::read_to_string(parent).ok()?.trim() != "cargo" {
-        return None;
-    }
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::fs::canonicalize(manifest.join("../../tests/corpus")).ok()
-}
-
 /// The harness's config, and the local corpus tier `grippo-testkit` reads from `GRIPPO_CORPUS`.
 ///
-/// The committed tier is read from `BENCH_CORPUS`, else the bundle beside the executable, else the
-/// checkout's `tests/corpus` when cargo started the bench. A run with none of them stops.
+/// The harness resolves the committed tier, with this checkout's `tests/corpus` as the cargo fallback.
 #[cfg(target_os = "linux")]
 fn config() -> LibraryBenchmarkConfig {
-    let workloads: Vec<_> = WORKLOADS
-        .iter()
-        .map(|(label, _)| (*label, arms(label)))
-        .collect();
-    let mut config = grippo_bench_harness::config(Allocator::Glibc, &workloads);
+    let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
+    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &workloads(), checkout);
     config.pass_through_env(LOCAL_VAR);
-    if std::env::var_os(CORPUS_VAR).is_none()
-        && bundle().is_none()
-        && let Some(dir) = checkout_corpus()
-    {
-        config.env(CORPUS_VAR, dir);
-    }
     config
 }
 

@@ -1,0 +1,1449 @@
+// Project:   grippo
+// File:      crates/grippo/tests/hostile_input.rs
+// Purpose:   Hostile input through each entry point, on a worker's stack, with its bytes counted
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! Each row runs on a thread with the 2 MiB stack a tokio worker gets, so a
+//! recursion with no bound aborts the test process instead of passing. A row
+//! passes when its call returns, `Ok` or a typed `Err`, and the most bytes it
+//! held live at once stay under the bound the row states.
+
+#![allow(unsafe_code, reason = "a counting global allocator over System")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test setup"
+)]
+#![allow(
+    clippy::literal_string_with_formatting_args,
+    reason = "grok patterns are `%{NAME:field}`"
+)]
+#![cfg_attr(
+    not(all(
+        feature = "backtracking",
+        feature = "decode-base64",
+        feature = "decode-gzip",
+        feature = "expr",
+        feature = "format-access",
+        feature = "format-csv",
+        feature = "format-dissect",
+        feature = "format-gelf",
+        feature = "format-kv",
+        feature = "format-kv-patterns",
+        feature = "format-msgpack",
+        feature = "format-ndjson",
+        feature = "format-prometheus",
+        feature = "format-query",
+        feature = "format-toml",
+        feature = "format-uri",
+        feature = "format-w3c",
+        feature = "format-yaml",
+        feature = "framing",
+        feature = "glob",
+        feature = "grok",
+        feature = "parse",
+        feature = "record",
+        feature = "scrub-json"
+    )),
+    allow(
+        dead_code,
+        reason = "a helper's rows are gated on features this build leaves out"
+    )
+)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::fmt::Debug;
+use std::sync::Arc;
+
+thread_local! {
+    /// Bytes this thread holds: its allocations less its frees.
+    static LIVE: Cell<isize> = const { Cell::new(0) };
+    /// The most [`LIVE`] has been since the last reset.
+    static PEAK: Cell<isize> = const { Cell::new(0) };
+    /// Every byte this thread has asked for, reallocations included.
+    static REQUESTED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// [`System`], counting each thread's live, peak and requested bytes.
+struct Counting;
+
+fn count(grew: usize, shrank: usize) {
+    let _ = REQUESTED.try_with(|n| n.set(n.get().saturating_add(grew)));
+    let Ok(live) = LIVE.try_with(|live| {
+        let now = live
+            .get()
+            .saturating_add_unsigned(grew)
+            .saturating_sub_unsigned(shrank);
+        live.set(now);
+        now
+    }) else {
+        return;
+    };
+    let _ = PEAK.try_with(|peak| peak.set(peak.get().max(live)));
+}
+
+// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size(), 0);
+        // SAFETY: the caller's contract for `alloc` is passed on as it came.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size(), 0);
+        // SAFETY: the caller's contract for `alloc_zeroed` is passed on as it came.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count(0, layout.size());
+        // SAFETY: `ptr` came from `System`, as every allocation here does.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size, layout.size());
+        // SAFETY: the caller's contract for `realloc` is passed on as it came.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// The stack a tokio worker and `std::thread::spawn` get.
+const WORKER_STACK: usize = 2 << 20;
+
+/// `call` run on a thread with [`WORKER_STACK`], and the most bytes it held
+/// live there, or the row's name if it panicked. A stack overflow aborts the
+/// process.
+fn try_on_worker<T: Send + 'static>(
+    row: &str,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> Result<(T, usize), String> {
+    std::thread::Builder::new()
+        .name(row.to_owned())
+        .stack_size(WORKER_STACK)
+        .spawn(move || {
+            let before = LIVE.with(Cell::get);
+            PEAK.with(|peak| peak.set(before));
+            let asked = REQUESTED.with(Cell::get);
+            let out = call();
+            let peak = PEAK.with(Cell::get) - before;
+            let requested = REQUESTED.with(Cell::get) - asked;
+            (out, peak.unsigned_abs(), requested)
+        })
+        .unwrap()
+        .join()
+        .map(|(out, peak, requested)| {
+            eprintln!("hostile {row}: {requested} bytes requested in all");
+            (out, peak)
+        })
+        .map_err(|_| format!("{row}: panicked"))
+}
+
+fn on_worker<T: Send + 'static>(
+    row: &str,
+    call: impl FnOnce() -> T + Send + 'static,
+) -> (T, usize) {
+    try_on_worker(row, call).unwrap_or_else(|broke| panic!("{broke}"))
+}
+
+/// What a parser may allocate on any input, however short: its setup.
+const SETUP: usize = 64 << 10;
+
+/// One hostile row: its name, its input, the allocation bound as a multiple
+/// of the input's length, and a floor, [`SETUP`] or a fixed cap.
+#[derive(Clone)]
+struct Row {
+    name: &'static str,
+    input: Arc<[u8]>,
+    per_byte: usize,
+    floor: usize,
+}
+
+impl Row {
+    fn new(name: &'static str, input: impl Into<Vec<u8>>, per_byte: usize) -> Self {
+        let input: Vec<u8> = input.into();
+        Self {
+            name,
+            input: input.into(),
+            per_byte,
+            floor: SETUP,
+        }
+    }
+
+    const fn floor(mut self, floor: usize) -> Self {
+        self.floor = floor;
+        self
+    }
+
+    fn bound(&self) -> usize {
+        (self.per_byte * self.input.len()).max(self.floor)
+    }
+
+    /// `call` over the row's input on a worker, named `label` and the row's
+    /// name: what it returned, or how it panicked or broke its bound.
+    fn try_run<T: Send + Debug + 'static>(
+        &self,
+        label: &str,
+        call: impl FnOnce(&[u8]) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (bound, input) = (self.bound(), Arc::clone(&self.input));
+        let (name, len) = (format!("{label}{}", self.name), input.len());
+        let (out, used) = try_on_worker(&name, move || call(&input))?;
+        eprintln!("hostile {name}: {len} bytes in, peak {used}, bound {bound}, {out:?}");
+        if used > bound {
+            return Err(format!("{name}: peak {used} bytes, bound {bound}"));
+        }
+        Ok(out)
+    }
+
+    fn run<T: Send + Debug + 'static>(&self, call: impl FnOnce(&[u8]) -> T + Send + 'static) -> T {
+        self.try_run("", call)
+            .unwrap_or_else(|broke| panic!("{broke}"))
+    }
+}
+
+/// An error when `work` at 8 times the size costs more than 12 times the
+/// instructions it costs at the size, net of the empty input: linear work
+/// costs 8 times, work that rereads its input from each position 64. Prints
+/// and passes where the kernel gives no full count.
+fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
+    let count = |n: usize| grippo_testkit::instructions::user_instructions(|| work(n));
+    work(0);
+    let counted = (|| Ok::<_, String>((count(0)?, count(size)?, count(8 * size)?)))();
+    let (base, once, eight) = match counted {
+        Ok(counts) => counts,
+        Err(why) => {
+            eprintln!("hostile {name}: no instruction count, {why}");
+            return Ok(());
+        }
+    };
+    let (once, eight) = (once.saturating_sub(base), eight.saturating_sub(base));
+    eprintln!(
+        "hostile {name}: {once} instructions at {size}, {eight} at {}",
+        8 * size
+    );
+    if eight > 12 * once + 10_000 {
+        return Err(format!(
+            "{name}: {once} instructions at {size}, {eight} at 8x"
+        ));
+    }
+    Ok(())
+}
+
+fn grows_linearly(name: &str, work: impl Fn(usize), size: usize) {
+    linear(name, work, size).unwrap_or_else(|broke| panic!("{broke}"));
+}
+
+/// `open` nested `n` times around `inner`, closed by `close`.
+fn nested(open: &str, n: usize, inner: &str, close: &str) -> Vec<u8> {
+    let mut out = String::with_capacity((open.len() + close.len()) * n + inner.len());
+    for _ in 0..n {
+        out.push_str(open);
+    }
+    out.push_str(inner);
+    for _ in 0..n {
+        out.push_str(close);
+    }
+    out.into_bytes()
+}
+
+/// A GELF record whose additional field `_a` nests `n` objects deep.
+#[cfg(feature = "format-gelf")]
+fn deep_gelf(n: usize) -> Vec<u8> {
+    let mut out = br#"{"version":"1.1","host":"h","short_message":"x","_a":"#.to_vec();
+    out.extend(nested(r#"{"a":"#, n, "1", "}"));
+    out.push(b'}');
+    out
+}
+
+/// Deep JSON through GELF and through `auto` over the stock formats: a typed
+/// answer on a worker's stack, never an overflow.
+#[cfg(all(feature = "format-gelf", feature = "format-ndjson"))]
+#[test]
+fn deep_json_returns_on_a_worker_stack() {
+    use grippo::format::Formats;
+    use grippo::format::gelf::Gelf;
+    use grippo::parse::{Fields, ParseConfig, ParsePlan, Parsed, Parser};
+
+    let rows = || {
+        [
+            Row::new("gelf 65 levels", deep_gelf(65), 16),
+            Row::new("gelf 200,000 levels", deep_gelf(200_000), 16),
+            Row::new("ndjson 200,000 arrays", nested("[", 200_000, "1", "]"), 16),
+            Row::new(
+                "gelf 200,000 levels, never closed",
+                deep_gelf(200_000)[..1_000_000].to_vec(),
+                16,
+            ),
+        ]
+    };
+    for row in rows() {
+        let got = row.run(|input| {
+            let mut out = Fields::new();
+            Gelf::new().parse(input, &mut out).map(|p| (p, out.len()))
+        });
+        // Past 64 levels is a limit error, and an array isn't GELF at all.
+        assert!(!matches!(got, Ok((Parsed::Done, _))), "{got:?}");
+    }
+    // The floor is the stock plan's compile, which the row counts too.
+    for row in rows() {
+        row.floor(1 << 20).run(|input| {
+            let config = ParseConfig::from_chain("auto").unwrap();
+            let plan = ParsePlan::compile(&config, &Formats::stock()).unwrap();
+            let mut out = Fields::new();
+            plan.parse(input, &mut out).status
+        });
+    }
+}
+
+/// Definitions that double at every level, or nest past the depth limit, are
+/// refused at build with a typed error, and the build allocates a bounded
+/// multiple of the 1 MiB expansion cap.
+#[cfg(feature = "grok")]
+#[test]
+fn grok_expansion_is_bounded() {
+    use grippo::grok::{Dialect, Grok, Library, expand};
+
+    fn doubling(leaf: &str) -> Library {
+        let mut lib = Library::empty();
+        for k in 0..40 {
+            lib.add(format!("A{k}"), format!("%{{A{}}}%{{A{}}}", k + 1, k + 1));
+        }
+        lib.add("A40", leaf.to_owned());
+        lib
+    }
+    let chain = || {
+        let mut lib = Library::empty();
+        lib.add("D0", "a");
+        for k in 1..=10_000 {
+            lib.add(format!("D{k}"), format!("%{{D{}}}", k - 1));
+        }
+        lib
+    };
+    let cycle = || {
+        let mut lib = Library::empty();
+        lib.add("C0", "%{C1}");
+        lib.add("C1", "%{C0}");
+        lib
+    };
+    let cases: [(&'static str, &'static str, fn() -> Library); 5] = [
+        ("doubling to 2^40 bytes", "%{A0}", || doubling("x")),
+        ("doubling to an empty leaf", "%{A0}", || doubling("")),
+        ("doubling with captures", "%{A0:f}", || doubling("x")),
+        ("a chain 10,000 deep", "%{D10000}", chain),
+        ("a cycle", "%{C0}", cycle),
+    ];
+    // The pattern lowers through `expand` and through the builder: 64 MiB is
+    // the 1 MiB cap with room for the doubling growth of every buffer.
+    for (name, pattern, lib) in cases {
+        let built = Row::new(name, pattern, 0).floor(64 << 20).run(move |p| {
+            let p = std::str::from_utf8(p).unwrap();
+            Grok::builder("grok:hostile")
+                .pattern(p)
+                .library(lib())
+                .build()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        assert!(built.is_err(), "{name}");
+        let expanded = Row::new(name, pattern, 0).floor(64 << 20).run(move |p| {
+            let p = std::str::from_utf8(p).unwrap();
+            expand(p, &lib(), Dialect::Rust).map(|e| e.regex.len())
+        });
+        assert!(expanded.is_err(), "{name}");
+    }
+}
+
+/// A plan's limits: a `max_depth` past 64 is refused before anything is
+/// sized from it, and `max_invocations` at its largest still stops a nested
+/// `auto*` at `max_depth`.
+#[cfg(all(feature = "format-ndjson", feature = "decode-base64"))]
+#[test]
+fn plan_limits_are_bounded() {
+    use grippo::format::Formats;
+    use grippo::parse::{Fields, ParseConfig, ParsePlan, PlanError};
+
+    for depth in [65, 1_000_000_000_000, usize::MAX] {
+        let (got, used) = on_worker("max_depth", move || {
+            let mut config = ParseConfig::from_chain("auto").unwrap();
+            config.max_depth = depth;
+            ParsePlan::compile(&config, &Formats::stock()).map(|_| ())
+        });
+        assert!(
+            matches!(
+                got,
+                Err(PlanError::OverLimit {
+                    key: "max_depth",
+                    ..
+                })
+            ),
+            "{depth}: {got:?}"
+        );
+        assert!(used < 1 << 20, "{depth}: {used} bytes");
+    }
+    // base64 of base64 ... of a JSON record, 40 deep.
+    let mut record = br#"{"a":1}"#.to_vec();
+    for _ in 0..40 {
+        record = base64_encode(&record);
+    }
+    let row = Row::new("auto* over 40 layers of base64", record, 64).floor(1 << 20);
+    row.run(|input| {
+        let mut config = ParseConfig::from_chain("auto*").unwrap();
+        config.max_depth = 64;
+        config.max_invocations = usize::MAX;
+        let plan = ParsePlan::compile(&config, &Formats::stock()).unwrap();
+        let mut out = Fields::new();
+        plan.parse(input, &mut out).status
+    });
+}
+
+#[cfg(all(feature = "format-ndjson", feature = "decode-base64"))]
+fn base64_encode(bytes: &[u8]) -> Vec<u8> {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i)) as usize & 63]);
+            } else {
+                out.push(b'=');
+            }
+        }
+    }
+    out
+}
+
+/// A `kv` line of `n` distinct keys.
+#[cfg(feature = "format-kv")]
+fn many_keys(n: usize) -> Vec<u8> {
+    let keys: Vec<String> = (0..n).map(|k| format!("k{k}=1")).collect();
+    keys.join(" ").into_bytes()
+}
+
+/// A record of 50,000 distinct names walked through a layered record: every
+/// field is visited once, and the walk allocates in proportion to the line.
+/// Its instructions at 50,000 and 400,000 keys are the `fields-walk` arms of
+/// the `instr_hostile` example.
+#[cfg(all(feature = "format-kv", feature = "record"))]
+#[test]
+fn a_walk_over_many_fields_is_linear() {
+    use grippo::format::Formats;
+    use grippo::record::{LayerCache, LayerPlan, Walk};
+
+    for (name, keys) in [("kv 50,000 keys", 50_000), ("kv 5,000 keys", 5_000)] {
+        let visited = Row::new(name, many_keys(keys), 64).run(|line| {
+            let layers = LayerPlan::from_chain("kv", &Formats::stock()).unwrap();
+            let cache = LayerCache::new();
+            let layered = layers.open(line, &cache).unwrap();
+            let mut visited = 0_usize;
+            layered.walk(|_| visited += 1).map(|()| visited)
+        });
+        assert_eq!(visited, Ok(keys), "{name}");
+    }
+    let layers = LayerPlan::from_chain("kv", &Formats::stock()).unwrap();
+    let lines: Vec<Vec<u8>> = [0, 5_000, 40_000].map(many_keys).into();
+    grows_linearly(
+        "kv walk",
+        |n| {
+            let line = &lines[[0, 5_000, 40_000].iter().position(|&k| k == n).unwrap()];
+            let cache = LayerCache::new();
+            if let Ok(layered) = layers.open(line, &cache) {
+                let _ = layered.walk(|_| {});
+            }
+        },
+        5_000,
+    );
+}
+
+/// The records a push scanner reads from `stream`, handed it one more byte
+/// at a time, then told the input has ended.
+#[cfg(feature = "framing")]
+fn pushed(config: &grippo::framing::StreamConfig, stream: &[u8]) -> Vec<usize> {
+    use grippo::framing::{ScanStep, Scanner};
+
+    let mut scanner = Scanner::new(config);
+    let (mut start, mut records) = (0, Vec::new());
+    let mut step = |buf: &[u8], eof: bool| {
+        let step = scanner.next(buf, eof);
+        if let ScanStep::Record { record, .. } = &step {
+            records.push(record.len());
+        }
+        (step == ScanStep::Need, step.consume(buf))
+    };
+    for end in 1..=stream.len() {
+        start += step(&stream[start..end], false).1;
+    }
+    while start < stream.len() {
+        let (need, took) = step(&stream[start..], true);
+        if need || took == 0 {
+            break;
+        }
+        start += took;
+    }
+    records
+}
+
+/// The frames the pull reader reads from `stream`, its buffer filled one
+/// byte at a time.
+#[cfg(feature = "framing")]
+fn pulled(config: &grippo::framing::StreamConfig, stream: &[u8]) -> std::io::Result<usize> {
+    use grippo::framing::{StreamFrame, frames};
+
+    let reader = std::io::BufReader::with_capacity(1, stream);
+    let read: Vec<StreamFrame<Vec<u8>>> = frames(reader, config).collect::<Result<_, _>>()?;
+    Ok(read.len())
+}
+
+/// A run of ASCII digits that never ends, arriving one byte at a time, read
+/// as an octet count by the push scanner and the pull reader. Past the 20
+/// digits a `u64` count holds it is a line, and each byte costs the same
+/// however long the run, as the `octet-digits` arms of `instr_hostile` show.
+#[cfg(feature = "framing")]
+#[test]
+fn an_endless_octet_count_is_a_line() {
+    use grippo::framing::{StreamConfig, StreamSplit};
+
+    fn config() -> StreamConfig {
+        let mut config = StreamConfig::default();
+        config.split = StreamSplit::OctetCounted;
+        config
+    }
+    let then_a_frame = |n: usize| {
+        let mut stream = vec![b'7'; n];
+        stream.extend_from_slice(b"\n5 <1>ab");
+        stream
+    };
+    // The pull reader holds a frame up to the 1 MiB cap, so 8 bytes a byte.
+    let rows = || {
+        [
+            Row::new("20 digits", vec![b'9'; 20], 8),
+            Row::new("21 digits", vec![b'9'; 21], 8),
+            Row::new("64 KiB of digits", vec![b'7'; 64 << 10], 8),
+            Row::new("64 KiB of digits then a frame", then_a_frame(64 << 10), 8),
+        ]
+    };
+    for row in rows() {
+        let records = row.run(|stream| pushed(&config(), stream));
+        assert!(!records.is_empty(), "the digits read as a line");
+    }
+    for row in rows() {
+        let got = row.run(|stream| pulled(&config(), stream));
+        assert!(matches!(got, Ok(n) if n >= 1), "{got:?}");
+    }
+    let digits = vec![b'7'; 32 << 10];
+    grows_linearly(
+        "octet digits pushed",
+        |n| drop(pushed(&config(), &digits[..n])),
+        4 << 10,
+    );
+    grows_linearly(
+        "octet digits pulled",
+        |n| drop(pulled(&config(), &digits[..n])),
+        4 << 10,
+    );
+}
+
+/// `bytes` gzipped.
+#[cfg(feature = "decode-gzip")]
+fn gzipped(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    out.write_all(bytes).unwrap();
+    out.finish().unwrap()
+}
+
+/// A protobuf message holding field 1 as a message, `n` deep.
+#[cfg(feature = "parse")]
+fn nested_protobuf(n: usize) -> Vec<u8> {
+    let mut out = vec![0x08, 0x01];
+    for _ in 0..n {
+        let mut head = vec![0x0a];
+        let mut len = out.len();
+        while len >= 0x80 {
+            head.push(u8::try_from(len & 0x7f).unwrap() | 0x80);
+            len >>= 7;
+        }
+        head.push(u8::try_from(len).unwrap());
+        head.extend_from_slice(&out);
+        out = head;
+    }
+    out
+}
+
+/// A YAML document whose aliases expand to 9 to the power 10 strings.
+#[cfg(feature = "parse")]
+fn yaml_alias_bomb() -> Vec<u8> {
+    let mut lines = vec![format!("a0: &a0 [{}]", ["lol"; 9].join(","))];
+    for k in 1..10 {
+        let refs = vec![format!("*a{}", k - 1); 9].join(",");
+        lines.push(format!("a{k}: &a{k} [{refs}]"));
+    }
+    lines.join("\n").into_bytes()
+}
+
+/// An XML document whose entities expand to 10 to the power 9 strings.
+#[cfg(feature = "parse")]
+fn xml_entity_bomb() -> Vec<u8> {
+    let mut lines = vec![
+        r#"<?xml version="1.0"?>"#.to_owned(),
+        "<!DOCTYPE lolz [".to_owned(),
+        r#"<!ENTITY lol0 "lol">"#.to_owned(),
+    ];
+    for k in 1..10 {
+        let refs = format!("&lol{};", k - 1).repeat(10);
+        lines.push(format!(r#"<!ENTITY lol{k} "{refs}">"#));
+    }
+    lines.push("]>".to_owned());
+    lines.push("<lolz>&lol9;</lolz>".to_owned());
+    lines.join("\n").into_bytes()
+}
+
+/// Every hostile row a reader gets, built from its size.
+#[cfg(feature = "parse")]
+fn hostile_data() -> Vec<Row> {
+    let deep = |prefix: &str, n| [prefix.as_bytes(), &nested("[", n, "1", "]")[..]].concat();
+    let then = |head: &[u8], byte, n| [head, &vec![byte; n][..]].concat();
+    vec![
+        Row::new("1 MiB of [", vec![b'['; 1 << 20], 64),
+        Row::new(
+            "200,000 nested objects",
+            nested(r#"{"a":"#, 200_000, "1", "}"),
+            64,
+        ),
+        Row::new(
+            "100,000 nested elements",
+            nested("<a>", 100_000, "x", "</a>"),
+            64,
+        ),
+        Row::new("an XML entity bomb", xml_entity_bomb(), 64),
+        Row::new("a YAML alias bomb", yaml_alias_bomb(), 64),
+        Row::new("YAML flows 100,000 deep", deep("a: ", 100_000), 64),
+        Row::new("TOML arrays 100,000 deep", deep("a = ", 100_000), 64),
+        Row::new(
+            "a TOML key of 100,000 parts",
+            format!("{}b = 1", "a.".repeat(100_000)),
+            64,
+        ),
+        Row::new("1 MiB of msgpack fixarrays", then(&[], 0x91, 1 << 20), 64),
+        Row::new(
+            "a msgpack array32 claiming 4G",
+            [0xdd, 0xff, 0xff, 0xff, 0xff, 0xc0],
+            64,
+        ),
+        Row::new(
+            "1M msgpack nils",
+            then(&[0xdd, 0x00, 0x10, 0x00, 0x00], 0xc0, 1 << 20),
+            64,
+        ),
+        Row::new("protobuf 200 messages deep", nested_protobuf(200), 64),
+        Row::new(
+            "a raw snappy block claiming 16 MiB",
+            [0x80, 0x80, 0x80, 0x08, 0x00],
+            64,
+        ),
+        Row::new("a 1 MiB line", vec![b'a'; 1 << 20], 64),
+        Row::new("kv quotes that never close", "k=\"v ".repeat(50_000), 64),
+        Row::new("csv quotes that never close", "\"a,".repeat(100_000), 64),
+        Row::new(
+            "syslog SD that never closes",
+            format!("<1>1 - - - - - {}", "[a b=\"".repeat(50_000)),
+            64,
+        ),
+        Row::new("1 MiB of backslashes", then(b"CEF:0|", b'\\', 1 << 20), 64),
+        Row::new("64 KiB of 0xff", vec![0xff; 64 << 10], 64),
+        Row::new("64 KiB of NUL", vec![0; 64 << 10], 64),
+        #[cfg(feature = "format-kv")]
+        Row::new("50,000 kv keys", many_keys(50_000), 64),
+        #[cfg(feature = "decode-gzip")]
+        Row::new("a gzip of 64 MiB of zeros", gzipped(&vec![0; 64 << 20]), 0).floor(64 << 20),
+    ]
+}
+
+/// The committed suites (`JSONTestSuite`, yaml-test-suite, toml-test,
+/// msgpack-test-suite, the Big List of Naughty Strings, the XML documents),
+/// each record also with a 0xff in the middle and cut in half. The W3C XML
+/// conformance suite (<https://www.w3.org/XML/Test/>) can't be committed under
+/// its licence, so `GRIPPO_XMLCONF` names an unpacked copy to add its files.
+#[cfg(feature = "parse")]
+fn corpus_records() -> Vec<Vec<u8>> {
+    let tags = [
+        "json-suite",
+        "yaml",
+        "toml-invalid",
+        "toml-valid",
+        "msgpack",
+        "naughty",
+        "xml",
+        "mixed",
+    ];
+    let mut whole = Vec::new();
+    grippo_testkit::corpus::for_each_record_of(&tags, |r| whole.push(r.bytes.to_vec()));
+    if let Some(dir) = std::env::var_os("GRIPPO_XMLCONF") {
+        let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir)];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "xml") {
+                    whole.push(std::fs::read(path).unwrap());
+                }
+            }
+        }
+    }
+    eprintln!("hostile corpus: {} records", whole.len());
+    let mut out = Vec::with_capacity(3 * whole.len());
+    for bytes in whole {
+        let half = bytes.len() / 2;
+        out.push([&bytes[..half], b"\xff", &bytes[half..]].concat());
+        out.push(bytes[..half].to_vec());
+        out.push(bytes);
+    }
+    assert!(out.len() > 3_000, "{} corpus records", out.len());
+    out
+}
+
+/// The hostile rows that grow with a length `n`, for the step bound.
+#[cfg(feature = "parse")]
+fn sized_data() -> [(&'static str, fn(usize) -> Vec<u8>); 10] {
+    [
+        ("[", |n| vec![b'['; n]),
+        ("nested objects", |n| nested(r#"{"a":"#, n / 6, "1", "}")),
+        ("nested elements", |n| nested("<a>", n / 7, "x", "</a>")),
+        ("unclosed kv quotes", |n| {
+            "k=\"v ".repeat(n / 5).into_bytes()
+        }),
+        ("unclosed csv quotes", |n| "\"a,".repeat(n / 3).into_bytes()),
+        ("unclosed syslog SD", |n| {
+            format!("<1>1 - - - - - {}", "[a b=\"".repeat(n / 6)).into_bytes()
+        }),
+        ("CEF backslashes", |n| {
+            [&b"CEF:0|"[..], &vec![b'\\'; n]].concat()
+        }),
+        ("0xff", |n| vec![0xff; n]),
+        ("msgpack fixarrays", |n| vec![0x91; n]),
+        ("a dotted TOML key", |n| {
+            format!("{}b = 1", "a.".repeat(n / 2)).into_bytes()
+        }),
+    ]
+}
+
+/// `row` as `chain` is allowed it, where the format's own crate needs more:
+/// the `toml` crate allocates about 73 bytes a byte before it refuses a deep
+/// or long document, and noyalib sets up about 340 KiB for a deep one.
+#[cfg(feature = "parse")]
+fn allowance(chain: &str, row: &Row) -> Row {
+    match (chain, row.name) {
+        ("toml", _) => Row {
+            per_byte: 80,
+            ..row.clone()
+        },
+        ("yaml", _) => row.clone().floor(512 << 10),
+        _ => row.clone(),
+    }
+}
+
+/// The stock formats and the parsers a caller registers by hand.
+#[cfg(feature = "parse")]
+fn all_formats() -> grippo::format::Formats {
+    use grippo::parse::Parser;
+
+    let extra: Vec<Arc<dyn Parser>> = vec![
+        #[cfg(feature = "format-yaml")]
+        Arc::new(grippo::format::yaml::Yaml::new()),
+        #[cfg(feature = "format-toml")]
+        Arc::new(grippo::format::toml::Toml::new()),
+        #[cfg(feature = "format-msgpack")]
+        Arc::new(grippo::format::msgpack::Msgpack::new()),
+        #[cfg(feature = "format-uri")]
+        Arc::new(grippo::format::uri::Uri::new()),
+        #[cfg(feature = "format-query")]
+        Arc::new(grippo::format::query::Query::new()),
+        #[cfg(feature = "format-prometheus")]
+        Arc::new(grippo::format::prometheus::Prometheus::new()),
+        #[cfg(feature = "format-access")]
+        Arc::new(
+            grippo::format::access::nginx(
+                r#"$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent""#,
+            )
+            .unwrap(),
+        ),
+    ];
+    let mut formats = grippo::format::Formats::stock();
+    for parser in extra {
+        formats.register(parser).unwrap();
+    }
+    formats
+}
+
+/// Each format, as a plan of that one format, and `auto*` given the hostile
+/// rows and the corpus: a typed answer on a worker's stack, and allocation a
+/// bounded multiple of the input, the corpus record by record.
+#[cfg(feature = "parse")]
+#[test]
+fn every_format_returns_on_hostile_data() {
+    use grippo::parse::{Fields, ParsePlan};
+
+    let formats = all_formats();
+    let mut chains: Vec<String> = formats.formats().into_iter().map(str::to_owned).collect();
+    chains.extend(["auto*".to_owned(), "syslog > auto*".to_owned()]);
+    let (rows, records) = (hostile_data(), Arc::new(corpus_records()));
+    let total: usize = records.iter().map(Vec::len).sum();
+    let (mut skipped, mut broke) = (Vec::new(), Vec::new());
+    for chain in &chains {
+        let plan = match ParsePlan::from_chain(chain, &formats) {
+            Ok(plan) => Arc::new(plan),
+            Err(e) => {
+                skipped.push(format!("{chain}: {e}"));
+                continue;
+            }
+        };
+        for row in &rows {
+            let plan = Arc::clone(&plan);
+            let ran = allowance(chain, row).try_run(&format!("{chain} "), move |input| {
+                let mut out = Fields::new();
+                plan.parse(input, &mut out).status
+            });
+            broke.extend(ran.err());
+        }
+        for (shape, make) in sized_data() {
+            let inputs = [0, 16 << 10, 128 << 10].map(make);
+            let work = |n: usize| {
+                let input = &inputs[[0, 16 << 10, 128 << 10]
+                    .iter()
+                    .position(|&k| k == n)
+                    .unwrap()];
+                let _ = plan.parse(input, &mut Fields::new());
+            };
+            broke.extend(linear(&format!("{chain} {shape}"), work, 16 << 10).err());
+        }
+        let (plan, records) = (Arc::clone(&plan), Arc::clone(&records));
+        let name = format!("{chain} corpus");
+        let each = allowance(chain, &Row::new("a corpus record", Vec::new(), 64));
+        let ran = try_on_worker(&name, move || {
+            let mut over = Vec::new();
+            for (k, record) in records.iter().enumerate() {
+                let before = LIVE.with(Cell::get);
+                PEAK.with(|peak| peak.set(before));
+                let mut out = Fields::new();
+                let _ = plan.parse(record, &mut out);
+                drop(out);
+                let used = (PEAK.with(Cell::get) - before).unsigned_abs();
+                if used > (each.per_byte * record.len()).max(each.floor) {
+                    over.push(format!("record {k}: {used} bytes for {}", record.len()));
+                }
+            }
+            over
+        });
+        match ran {
+            Ok((over, used)) => {
+                eprintln!("hostile {name}: {total} bytes in, peak {used}");
+                broke.extend(over.into_iter().map(|o| format!("{name} {o}")));
+            }
+            Err(panicked) => broke.push(panicked),
+        }
+    }
+    eprintln!("hostile formats needing settings: {skipped:?}");
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// An alias bomb is refused with a typed error inside the yaml allowance.
+#[cfg(feature = "format-yaml")]
+#[test]
+fn a_yaml_alias_bomb_is_refused() {
+    use grippo::format::yaml::Yaml;
+    use grippo::parse::{Fields, Parser};
+
+    let row = allowance(
+        "yaml",
+        &Row::new("a YAML alias bomb", yaml_alias_bomb(), 64),
+    );
+    let got = row.run(|input| {
+        Yaml::new()
+            .parse(input, &mut Fields::new())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    assert!(got.is_err(), "{got:?}");
+}
+
+/// `part` written `n` times, then `tail`.
+#[cfg(any(
+    feature = "expr",
+    all(feature = "backtracking", feature = "glob", feature = "grok")
+))]
+fn repeated(part: &str, n: usize, tail: &str) -> Vec<u8> {
+    [part.repeat(n).as_bytes(), tail.as_bytes()].concat()
+}
+
+/// `n` terms of `term`, each with its own number, joined by `join`.
+#[cfg(any(
+    feature = "expr",
+    all(feature = "backtracking", feature = "glob", feature = "grok"),
+    all(
+        feature = "format-dissect",
+        feature = "format-csv",
+        feature = "format-kv-patterns",
+        feature = "format-w3c",
+        feature = "grok"
+    )
+))]
+fn terms(term: &str, n: usize, join: &str) -> String {
+    let all: Vec<String> = (0..n).map(|k| term.replace('#', &k.to_string())).collect();
+    all.join(join)
+}
+
+/// Fails with every broken row listed.
+#[cfg(any(
+    feature = "expr",
+    feature = "scrub-json",
+    all(feature = "backtracking", feature = "glob", feature = "grok"),
+    all(
+        feature = "format-dissect",
+        feature = "format-csv",
+        feature = "format-kv-patterns",
+        feature = "format-w3c",
+        feature = "grok"
+    )
+))]
+fn none_broke(broke: &[String]) {
+    assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// CEL text as an operator writes it, compiled with and without the cel
+/// fallback: a typed answer on a worker's stack and allocation a bounded
+/// multiple of the text, and compile instructions linear in the text.
+#[cfg(feature = "expr")]
+#[test]
+fn cel_text_is_bounded() {
+    use grippo::expr::{Fallback, Options, Program, ProgramSet};
+
+    // cel's ANTLR parser peaks near 1,600 bytes a byte on chained indexes,
+    // 144 MiB under the 100,000 code point cap.
+    const CEL_PARSER: usize = 160 << 20;
+
+    // Every row but the last is under cel's 100,000 code points, so it
+    // reaches cel's parser. grippo's lexer holds about 66 bytes a byte.
+    let rows = [
+        Row::new("parens 40,000 deep", nested("(", 40_000, "a == 1", ")"), 96),
+        Row::new("parens that never close", repeated("(", 90_000, "a"), 96),
+        Row::new(
+            "a list 40,000 deep",
+            [&b"a in "[..], &nested("[", 40_000, "1", "]")].concat(),
+            96,
+        ),
+        Row::new(
+            "a map 20,000 deep",
+            [&b"a == "[..], &nested("{1:", 20_000, "1", "}")].concat(),
+            96,
+        ),
+        Row::new(
+            "calls 15,000 deep",
+            [&nested("size(", 15_000, "a", ")")[..], b" == 1"].concat(),
+            96,
+        ),
+        Row::new("90,000 nots", repeated("!", 90_000, "true"), 96),
+        Row::new("90,000 minuses", repeated("-", 90_000, "1 == a"), 96).floor(CEL_PARSER),
+        Row::new(
+            "a path of 45,000 parts",
+            [&b"a"[..], &repeated(".b", 45_000, " == 1")].concat(),
+            96,
+        ),
+        Row::new(
+            "30,000 indexes",
+            [&b"a"[..], &repeated("[0]", 30_000, " == 1")].concat(),
+            96,
+        )
+        .floor(CEL_PARSER),
+        Row::new(
+            "a sum of 11,000 terms",
+            [&b"a == "[..], terms("#", 11_000, " + ").as_bytes()].concat(),
+            96,
+        )
+        .floor(CEL_PARSER),
+        Row::new("an or of 6,000 tests", terms("a == '#'", 6_000, " || "), 96),
+        Row::new(
+            "an and of 6,000 tests",
+            terms("a != '#'", 6_000, " && "),
+            96,
+        ),
+        Row::new(
+            "11,000 ternaries",
+            [
+                &repeated("a ? ", 11_000, "1")[..],
+                &repeated(" : 2", 11_000, " == 1"),
+            ]
+            .concat(),
+            96,
+        )
+        .floor(CEL_PARSER),
+        Row::new(
+            "a 90,000 byte string",
+            [&b"a == '"[..], &vec![b'x'; 90_000], b"'"].concat(),
+            96,
+        ),
+        Row::new(
+            "a string that never closes",
+            [&b"a == '"[..], &vec![b'x'; 90_000]].concat(),
+            96,
+        ),
+        Row::new(
+            "90,000 backslashes",
+            [&b"a == '"[..], &vec![b'\\'; 90_000]].concat(),
+            96,
+        ),
+        Row::new("90,000 bytes of 0xff", vec![0xff; 90_000], 96).floor(CEL_PARSER),
+        Row::new(
+            "a 1 MiB string",
+            [&b"a == '"[..], &vec![b'x'; 1 << 20], b"'"].concat(),
+            96,
+        ),
+    ];
+    let mut broke = Vec::new();
+    for fallback in [Fallback::Refuse, Fallback::Cel] {
+        let label = format!("{fallback:?} ");
+        for row in &rows {
+            // The fallback's first compile builds cel's tables, about 1 MiB.
+            let row = row.clone().floor(row.floor.max(4 << 20));
+            let ran = row.try_run(&label, move |text| {
+                let mut options = Options::default();
+                options.fallback = fallback;
+                let text = String::from_utf8_lossy(text);
+                Program::compile_with(&text, &options)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            });
+            broke.extend(ran.err());
+        }
+        let sized: [(&str, fn(usize) -> String); 4] = [
+            ("or", |n| terms("a == '#'", n, " || ")),
+            ("sum", |n| format!("a == {}", terms("#", n, " + "))),
+            ("path", |n| format!("a{} == 1", ".b".repeat(n))),
+            ("nots", |n| format!("{}true", "!".repeat(n))),
+        ];
+        for (name, make) in sized {
+            let texts = [0, 512, 4096].map(make);
+            let mut options = Options::default();
+            options.fallback = fallback;
+            let work = |n: usize| {
+                let text = &texts[[0, 512, 4096].iter().position(|&k| k == n).unwrap()];
+                let _ = Program::compile_with(text, &options);
+            };
+            broke.extend(linear(&format!("{label}cel {name}"), work, 512).err());
+        }
+    }
+    let texts: Vec<String> = (0..20_000).map(|k| format!("a == '{k}'")).collect();
+    let set = Row::new("a set of 20,000 programs", Vec::new(), 0).floor(64 << 20);
+    broke.extend(
+        set.try_run("", move |_| {
+            ProgramSet::compile(&texts, &Options::default())
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .err(),
+    );
+    none_broke(&broke);
+}
+
+/// Patterns as an operator writes them, in each dialect, through strmatch,
+/// globs, literal sets and grok: a typed answer on a worker's stack and
+/// allocation under a stated cap. A backreference search's cost is printed,
+/// not bounded: fancy-regex counts backtracks, and each one compares the
+/// backreference again.
+#[cfg(all(feature = "backtracking", feature = "glob", feature = "grok"))]
+#[test]
+fn patterns_are_bounded() {
+    use grippo::Dialect;
+    use grippo::grok::Grok;
+    use grippo::strmatch::{GlobMatcher, StrMatcher, StrMatcherSet};
+
+    // A regex the engines size past their own limits fails, so 64 MiB is the
+    // NFA and DFA limits with room for the builders' growth.
+    let cap = 64 << 20;
+    // The regex crate's parser peaks near 150 bytes a byte of a long
+    // alternation, before its 10 MiB NFA limit is checked.
+    let parser = 128 << 20;
+    let rows = [
+        Row::new("parens 100,000 deep", nested("(", 100_000, "a", ")"), 64),
+        Row::new("parens that never close", repeated("(", 100_000, "a"), 64),
+        Row::new("classes that never close", repeated("[", 100_000, "a"), 64),
+        Row::new("a repeat of a repeat", "((a{100}){100}){100}", 64),
+        Row::new("a counted repeat past the limit", "a{100000}{100000}", 64),
+        Row::new(
+            "an alternation of 100,000 words",
+            terms("w#", 100_000, "|"),
+            64,
+        )
+        .floor(parser),
+        Row::new("1 MiB of backslashes", vec![b'\\'; 1 << 20], 64).floor(parser),
+        Row::new("nested lookaheads", nested("(?=", 10_000, "a", ")"), 64),
+        Row::new("a backreference to a repeat", r"^(a+)+\1$", 64),
+        Row::new("1 MiB of 0xff", vec![0xff; 1 << 20], 64).floor(parser),
+    ];
+    let dialects = [
+        Dialect::Rust,
+        Dialect::Java,
+        Dialect::Pcre,
+        Dialect::JavaScript,
+        Dialect::Python,
+    ];
+    let mut broke = Vec::new();
+    for dialect in dialects {
+        for row in &rows {
+            let ran =
+                row.clone()
+                    .floor(row.floor.max(cap))
+                    .try_run(&format!("{dialect:?} "), move |p| {
+                        let p = String::from_utf8_lossy(p);
+                        StrMatcher::builder()
+                            .dialect(dialect)
+                            .backtracking(true)
+                            .build(&p)
+                            .map(|_| ())
+                            .map_err(|e| e.to_string())
+                    });
+            broke.extend(ran.err());
+        }
+    }
+    let globs = [
+        Row::new("100,000 stars", repeated("*", 100_000, "a"), 64),
+        Row::new("braces 10,000 deep", nested("{a,", 10_000, "b", "}"), 64),
+        Row::new("braces that never close", repeated("{a,", 100_000, "b"), 64),
+        Row::new("classes that never close", repeated("[", 100_000, "a"), 64),
+        Row::new("50,000 globstars", repeated("**/", 50_000, "a"), 64),
+        Row::new("1 MiB of 0xff", vec![0xff; 1 << 20], 64),
+    ];
+    for row in &globs {
+        let ran = row.clone().floor(cap).try_run("glob ", |g| {
+            GlobMatcher::new(&String::from_utf8_lossy(g))
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        broke.extend(ran.err());
+    }
+    let words: Vec<String> = (0..100_000).map(|k| format!("word{k}")).collect();
+    let set = Row::new("a set of 100,000 literals", Vec::new(), 0).floor(cap);
+    broke.extend(
+        set.try_run("", move |_| {
+            StrMatcherSet::new(&words)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+        .err(),
+    );
+    let groks = [
+        Row::new("100,000 references", repeated("%{WORD}", 100_000, ""), 64),
+        Row::new(
+            "references that never close",
+            repeated("%{", 100_000, "WORD"),
+            64,
+        ),
+        Row::new(
+            "a field name of 1 MiB",
+            [&b"%{WORD:"[..], &vec![b'a'; 1 << 20], b"}"].concat(),
+            64,
+        ),
+        Row::new(
+            "parens 100,000 deep",
+            nested("(", 100_000, "%{WORD}", ")"),
+            64,
+        ),
+        Row::new("a backreference to a repeat", r"^(a+)+\1$", 64),
+    ];
+    for row in &groks {
+        let ran = row.clone().floor(cap).try_run("grok ", |p| {
+            Grok::builder("grok:hostile")
+                .pattern(String::from_utf8_lossy(p))
+                .build()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        broke.extend(ran.err());
+    }
+    // The search cost at the budget, and linear past it.
+    let backref = StrMatcher::builder()
+        .backtracking(true)
+        .build(r"^(a+)+\1$")
+        .unwrap();
+    let hays = [0, 4096, 32_768].map(|n| [vec![b'a'; n], b"b".to_vec()].concat());
+    for (n, hay) in [0, 4096, 32_768].iter().zip(&hays) {
+        let found = backref.try_is_match(hay);
+        let cost = grippo_testkit::instructions::user_instructions(|| {
+            std::hint::black_box(backref.try_is_match(hay).is_ok());
+        });
+        eprintln!("hostile backtracking on {n} a's: {found:?}, {cost:?} instructions");
+    }
+    let work = |n: usize| {
+        std::hint::black_box(
+            backref
+                .try_is_match(&hays[[0, 4096, 32_768].iter().position(|&k| k == n).unwrap()])
+                .is_ok(),
+        );
+    };
+    // About n squared below fancy-regex's 1,000,000-backtrack budget.
+    if let Err(cost) = linear("backtracking search", work, 4096) {
+        eprintln!("hostile {cost}");
+    }
+    let glob = GlobMatcher::new(&format!("{}b", "*a".repeat(1000))).unwrap();
+    let work = |n: usize| {
+        std::hint::black_box(
+            glob.is_match(&hays[[0, 4096, 32_768].iter().position(|&k| k == n).unwrap()]),
+        );
+    };
+    broke.extend(linear("glob of 1,000 stars", work, 4096).err());
+    none_broke(&broke);
+}
+
+/// Format settings as an operator writes them, as the JSON a config loader
+/// hands over: the plan compiles or fails typed, and compiling and parsing a
+/// line allocates a bounded multiple of the settings.
+#[cfg(all(
+    feature = "format-dissect",
+    feature = "format-csv",
+    feature = "format-kv-patterns",
+    feature = "format-w3c",
+    feature = "grok"
+))]
+#[test]
+fn format_settings_are_bounded() {
+    use grippo::format::Formats;
+    use grippo::format::w3c::{W3c, W3cConfig};
+    use grippo::parse::{Fields, ParseConfig, ParsePlan};
+
+    let json = |hop: &str, settings: serde_json::Value| {
+        serde_json::to_vec(&serde_json::json!({ hop: settings })).unwrap()
+    };
+    let names: Vec<String> = (0..100_000).map(|k| format!("c{k}")).collect();
+    let rows = [
+        Row::new(
+            "dissect of 100,000 keys",
+            json(
+                "dissect:h",
+                serde_json::json!({ "pattern": terms("%{k#}", 100_000, " ") }),
+            ),
+            64,
+        ),
+        Row::new(
+            "dissect of 1 MiB of text",
+            json(
+                "dissect:h",
+                serde_json::json!({ "pattern": format!("{}%{{a}}", "x".repeat(1 << 20)) }),
+            ),
+            64,
+        ),
+        Row::new(
+            "dissect keys that never close",
+            json(
+                "dissect:h",
+                serde_json::json!({ "pattern": "%{".repeat(100_000) }),
+            ),
+            64,
+        ),
+        Row::new(
+            "csv of 100,000 columns",
+            json("csv:h", serde_json::json!({ "header": names })),
+            64,
+        ),
+        Row::new(
+            "csv of the largest record",
+            json("csv:h", serde_json::json!({ "max_bytes": u64::MAX })),
+            64,
+        ),
+        Row::new(
+            "kv of a 1 MiB separator",
+            json(
+                "kv:h",
+                serde_json::json!({ "separator": "=".repeat(1 << 20) }),
+            ),
+            64,
+        ),
+        Row::new(
+            "kv of a backtracking pair",
+            json(
+                "kv:h",
+                serde_json::json!({ "pair_pattern": r"(?<key>(a+)+)=(?<value>\1)" }),
+            ),
+            64,
+        ),
+        Row::new(
+            "kv of parens 100,000 deep",
+            json(
+                "kv:h",
+                serde_json::json!({ "pair_pattern": String::from_utf8(nested("(", 100_000, "a", ")")).unwrap() }),
+            ),
+            64,
+        ),
+        Row::new(
+            "grok of a backtracking pattern",
+            json(
+                "grok:h",
+                serde_json::json!({ "patterns": [r"^(?<a>(a+)+)\1$"] }),
+            ),
+            64,
+        ),
+    ];
+    let line: Arc<[u8]> = [vec![b'a'; 64 << 10], b"b".to_vec()].concat().into();
+    // The plan the settings JSON compiles to, run over `line`.
+    let compile = |text: &[u8], line: &[u8]| {
+        let settings: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(text).unwrap();
+        let hop = settings.keys().next().unwrap().clone();
+        let mut config = ParseConfig::from_chain(&hop).unwrap();
+        config.settings = settings.into_iter().collect();
+        let plan = ParsePlan::compile(&config, &Formats::stock()).map_err(|e| e.to_string())?;
+        let mut out = Fields::new();
+        Ok::<_, String>(plan.parse(line, &mut out).status)
+    };
+    let mut broke = Vec::new();
+    for row in &rows {
+        let line = Arc::clone(&line);
+        // Each compile builds the stock formats `Formats::stock()` holds.
+        let ran = row
+            .clone()
+            .floor(64 << 20)
+            .try_run("settings ", move |text| compile(text, &line));
+        broke.extend(ran.err());
+    }
+    // Each grok pattern builds its own regex, so the peak grows with the
+    // count, and 10,000 patterns pass the regex crate's NFA limit.
+    let mut peaks = Vec::new();
+    for count in [100, 1_000, 10_000] {
+        let text = json(
+            "grok:h",
+            serde_json::json!({ "patterns": vec!["%{WORD:a} %{INT:b}"; count] }),
+        );
+        let line = Arc::clone(&line);
+        let name = format!("settings grok of {count} patterns");
+        match try_on_worker(&name, move || compile(&text, &line)) {
+            Ok((ran, peak)) => {
+                eprintln!("hostile {name}: peak {peak}, {ran:?}");
+                if count == 10_000 && ran.is_ok() {
+                    broke.push(format!("{name}: built"));
+                }
+                peaks.push(peak);
+            }
+            Err(panicked) => broke.push(panicked),
+        }
+    }
+    for pair in peaks.windows(2) {
+        if pair[1] > 12 * pair[0] {
+            broke.push(format!("grok peaks {pair:?} grow faster than the count"));
+        }
+    }
+    // A W3C reader takes its names from its own config, not a plan's settings.
+    let w3c = Row::new("w3c of 100,000 names", terms("c#", 100_000, " "), 64);
+    let ran = w3c.try_run("settings ", move |text| {
+        let names = String::from_utf8_lossy(text)
+            .split(' ')
+            .map(str::to_owned)
+            .collect();
+        let mut config = W3cConfig::default();
+        config.names = Some(names);
+        let line = vec![b'a'; 64 << 10];
+        let mut out = Fields::new();
+        W3c::from_config(&config)
+            .line(&line, &mut out)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    broke.extend(ran.err());
+    none_broke(&broke);
+}
+
+/// A JSON value with `leaf` under `n` objects keyed `a`, built with no
+/// recursion.
+#[cfg(feature = "scrub-json")]
+fn deep_value(n: usize, leaf: serde_json::Value) -> serde_json::Value {
+    (0..n).fold(leaf, |inner, _| under("a", inner))
+}
+
+/// `value` as the one entry of an object, under `key`. `json!` would clone
+/// it, recursively.
+#[cfg(feature = "scrub-json")]
+fn under(key: &str, value: serde_json::Value) -> serde_json::Value {
+    serde_json::Value::Object(std::iter::once((key.to_owned(), value)).collect())
+}
+
+/// `value` dropped one level at a time, as `serde_json` drops recursively.
+#[cfg(feature = "scrub-json")]
+fn drop_flat(value: serde_json::Value) {
+    let mut todo = vec![value];
+    while let Some(mut v) = todo.pop() {
+        match &mut v {
+            serde_json::Value::Object(map) => {
+                todo.extend(std::mem::take(map).into_iter().map(|(_, c)| c));
+            }
+            serde_json::Value::Array(items) => todo.append(items),
+            _ => {}
+        }
+    }
+}
+
+/// `Scrubber::scrub_value` walks with its own stack, so a value deeper than
+/// any parser builds returns on a worker's stack. A value it replaces whole
+/// is dropped by `serde_json`, which recurses, so that depth is the caller's
+/// to bound: `serde_json`'s parser refuses 128 levels, and grippo-py's walk at its
+/// `max_depth`, 1,000 at most.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn scrub_value_depth_is_bounded() {
+    use grippo::scrub::{RuleConfig, Scrubber};
+
+    let parsed = |n| format!("{}1{}", "[".repeat(n), "]".repeat(n));
+    assert!(serde_json::from_str::<serde_json::Value>(&parsed(127)).is_ok());
+    assert!(serde_json::from_str::<serde_json::Value>(&parsed(128)).is_err());
+    let cases: [(&str, usize, &str, usize); 4] = [
+        ("100,000 deep, nothing found", 100_000, "x", 0),
+        (
+            "100,000 deep, a secret at the bottom",
+            100_000,
+            "password=hunter2hunter2",
+            0,
+        ),
+        ("1,000 deep under a credential name", 1_000, "x", 1),
+        ("128 deep under a credential name", 128, "x", 1),
+    ];
+    // The rules compile once, outside the bound.
+    let scrubber = Arc::new(Scrubber::new(&RuleConfig::default()).unwrap());
+    let mut broke = Vec::new();
+    for (name, depth, leaf, credential) in cases {
+        let scrubber = Arc::clone(&scrubber);
+        // A level is a map of one entry and its walk event, under 1 KiB.
+        let bound = (depth << 10).max(SETUP);
+        let ran = try_on_worker(name, move || {
+            let mut value = deep_value(depth, serde_json::Value::from(leaf));
+            if credential == 1 {
+                value = under("password", value);
+            }
+            let changed = scrubber.scrub_value(&mut value);
+            drop_flat(value);
+            changed
+        });
+        match ran {
+            Ok((changed, used)) => {
+                eprintln!("hostile scrub {name}: peak {used}, bound {bound}, changed {changed}");
+                if used > bound {
+                    broke.push(format!("scrub {name}: peak {used} bytes, bound {bound}"));
+                }
+            }
+            Err(panicked) => broke.push(panicked),
+        }
+    }
+    none_broke(&broke);
+}

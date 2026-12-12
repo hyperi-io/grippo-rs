@@ -1425,13 +1425,22 @@ fn head(bytes: &[u8], limit: u64) -> Head {
         Some(b'1'..=b'9') => {}
         Some(_) => return Head::Line,
     }
-    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
-    let count = bytes[..digits].iter().try_fold(0_u64, |n, &d| {
-        n.checked_mul(10)?.checked_add(u64::from(d - b'0'))
-    });
-    let Some(count) = count.filter(|&count| count <= limit) else {
-        return Head::Line;
-    };
+    // One pass that stops at the first digit past `limit`, so a run of digits
+    // that never ends is read only as far as a count could go.
+    let (mut count, mut digits) = (0_u64, 0);
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        let Some(next) = count
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(u64::from(b - b'0')))
+            .filter(|&n| n <= limit)
+        else {
+            return Head::Line;
+        };
+        (count, digits) = (next, digits + 1);
+    }
     match (bytes.get(digits), bytes.get(digits + 1)) {
         (Some(b' '), Some(b'<')) => Head::Counted {
             count,
