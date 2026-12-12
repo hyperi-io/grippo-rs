@@ -648,9 +648,11 @@ impl Rule {
 
     /// Call `on` with the outcome of every match in `text`.
     ///
-    /// A match left in place, one an allowlist or the entropy gate exempts or
-    /// a find `on` answers `true` to, hides nothing: the rule reads on from a
-    /// character past its start, so an overlapping match is found. One that
+    /// After a secret the rule reads on from the secret's end, so text a
+    /// match read past its secret can start the next match. A match left in
+    /// place, one an allowlist or the entropy gate exempts or a find `on`
+    /// answers `true` to, hides nothing: the rule reads on from a character
+    /// past its start, so an overlapping match is found. One that
     /// gives the same secret again is that secret, and passed over, as is a
     /// keyword start the left match reached. Those reads cover at most four
     /// times the text and 1 KiB, so the work stays linear. Past that a match
@@ -709,10 +711,13 @@ impl Rule {
                 continue;
             }
             let line = &text[span];
-            let Some((secret, fallback)) = self.secret_in(text, matched.clone(), caps) else {
+            let Some((found, fallback)) = self.secret_in(text, matched.clone(), caps) else {
                 on(Outcome::Dropped);
                 continue;
             };
+            let secret = escape_whole(text, found.clone());
+            // Text the match read after the secret is searched again, so it can start the next match.
+            at = secret.end.max(matched.start + 1);
             // The secret left last, found again from a later start.
             if left_secret.as_ref() == Some(&secret) {
                 if cost <= room {
@@ -721,7 +726,7 @@ impl Rule {
                 }
                 continue;
             }
-            let bytes = &text[secret.clone()];
+            let bytes = &text[found];
             let leave = cost <= room;
             // The entropy floor is for the secret, which a fallback never read.
             let low = !fallback && self.entropy.is_some_and(|min| entropy(bytes) <= min);
@@ -764,8 +769,7 @@ impl Rule {
     /// the search that found it so `$` and `\b` see the text around it. A
     /// configured group that is empty or took no part gives the whole match,
     /// flagged `true`, so the match is masked rather than kept. `None` when the
-    /// configured group doesn't exist. The secret never splits a backslash
-    /// escape, so masked JSON text stays JSON.
+    /// configured group doesn't exist.
     fn secret_in(
         &self,
         text: &[u8],
@@ -774,14 +778,14 @@ impl Rule {
     ) -> Option<(Range<usize>, bool)> {
         // A regex with no group of its own has nothing to pick from.
         if caps.group_info().group_len(PatternID::ZERO) < 2 {
-            return Some((escape_whole(text, matched), false));
+            return Some((matched, false));
         }
         // Held to the match's start, the search finds the same match.
         let input = Input::new(text).range(matched.start..).anchored(Anchored::Yes);
         self.regex.search_captures(&input, caps);
         let groups = caps.group_len();
         if !caps.is_match() || groups < 2 {
-            return Some((escape_whole(text, matched), self.secret_group.is_some()));
+            return Some((matched, self.secret_group.is_some()));
         }
         let (secret, fallback) = match self.secret_group {
             Some(g) if g >= groups => return None,
@@ -796,29 +800,60 @@ impl Rule {
                 false,
             ),
         };
-        Some((escape_whole(text, secret), fallback))
+        Some((secret, fallback))
     }
 }
 
 /// `span` of `text` grown to take the backslash that escapes its first
-/// character and shrunk to leave a last backslash that escapes the character
-/// after it, so a mask over it leaves every escape whole.
+/// character, and moved off a last backslash that escapes the character after
+/// it, so a mask over it leaves every escape whole. The secret is masked
+/// where it is found, so the masked text stays JSON when it was. A span that
+/// is only that backslash takes the character it escapes, and an edge inside
+/// a `\uXXXX` escape takes the whole escape. An empty span stays.
 fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
     let Range { mut start, mut end } = span;
-    if escaped(text, start) {
+    if start == end {
+        return span;
+    }
+    if let Some(at) = unicode_escape_around(text, start) {
+        start = at;
+    } else if escaped(text, start) {
         start -= 1;
     }
-    if end < text.len() && end > start + 1 && escaped(text, end) {
-        end -= 1;
+    if let Some(at) = unicode_escape_around(text, end) {
+        end = at + 6;
+    } else if end < text.len() && escaped(text, end) {
+        end = if end > start + 1 {
+            end - 1
+        } else {
+            end + utf8_width(text[end])
+        };
     }
     start..end
 }
 
-/// Whether an odd run of backslashes ends just before `at`. Runs past 256
-/// are read as their last 256.
+/// The start of the `\uXXXX` escape that `at` falls strictly inside.
+fn unicode_escape_around(text: &[u8], at: usize) -> Option<usize> {
+    (at.saturating_sub(5)..at).find(|&e| {
+        text.get(e..e + 6).is_some_and(|esc| {
+            esc.starts_with(b"\\u") && esc[2..].iter().all(u8::is_ascii_hexdigit)
+        }) && !escaped(text, e)
+    })
+}
+
+/// Whether an odd run of backslashes ends just before `at`.
 fn escaped(text: &[u8], at: usize) -> bool {
-    let run = text[..at].iter().rev().take(256).take_while(|&&b| b == b'\\').count();
-    run % 2 == 1
+    text[..at].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1
+}
+
+/// The bytes of the UTF-8 character that opens with `lead`, 1 for a byte that opens none.
+const fn utf8_width(lead: u8) -> usize {
+    match lead {
+        0xF0..=0xF7 => 4,
+        0xE0..=0xEF => 3,
+        0xC0..=0xDF => 2,
+        _ => 1,
+    }
 }
 
 #[cfg(test)]
@@ -834,10 +869,20 @@ mod escape_tests {
             (r#"\"p4ss"#, 1..6, 0..6),
             (r"\\p4ss", 2..6, 2..6),
             (r"p4ss\", 0..5, 0..5),
-            (r"x\y", 1..2, 1..2),
+            (r"x\y", 1..2, 1..3),
+            (r#"a\"b"#, 2..2, 2..2),
+            (r#"a\"b"#, 1..2, 1..3),
+            ("a\\\u{e9}b", 1..2, 1..4),
+            (r"p4\u00e9ss", 0..4, 0..8),
+            (r"p4\u00e9ss", 5..10, 2..10),
+            (r"p4\u00e9ss", 2..8, 2..8),
+            (r"p4\\u00e9ss", 0..5, 0..5),
+            (r"p4\u00zzss", 0..3, 0..2),
         ] {
             assert_eq!(escape_whole(text.as_bytes(), span), whole, "{text}");
         }
+        let long = ["\\".repeat(257).as_str(), "\"p4ss"].concat();
+        assert_eq!(escape_whole(long.as_bytes(), 257..262), 256..262);
     }
 }
 

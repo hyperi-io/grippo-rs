@@ -2520,8 +2520,8 @@ impl Scrubber {
         held
     }
 
-    /// `text` with each run of overlapping secrets replaced by one token,
-    /// named for the rule whose secret starts first, the longest on a tie.
+    /// `text` with each run of overlapping or touching secrets replaced by one
+    /// token, named for the rule whose secret starts first, the longest on a tie.
     fn redact(&self, text: &[u8], found: &mut [Hit], written: &mut Written) -> Vec<u8> {
         found.sort_unstable_by(|a, b| {
             (a.secret.start, b.secret.end, a.rule).cmp(&(b.secret.start, a.secret.end, b.rule))
@@ -2533,7 +2533,7 @@ impl Scrubber {
             let first = &found[i];
             let mut end = first.secret.end;
             let mut j = i + 1;
-            while j < found.len() && found[j].secret.start < end {
+            while j < found.len() && found[j].secret.start <= end {
                 end = end.max(found[j].secret.end);
                 j += 1;
             }

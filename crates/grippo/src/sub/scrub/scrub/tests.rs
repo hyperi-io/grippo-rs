@@ -578,7 +578,8 @@ fn secret_is_the_first_non_empty_group_else_the_named_one() {
         "#,
     );
     assert_eq!(secrets(&first, "key=abc"), ["abc"]);
-    assert_eq!(secrets(&first, "xkey=abc"), ["x"]);
+    // `key=abc` after the secret `x` is searched again and matches too.
+    assert_eq!(secrets(&first, "xkey=abc"), ["x", "abc"]);
     let named = one_rule(
         r#"
         [[rules]]
@@ -654,6 +655,28 @@ fn a_secret_group_past_the_regex_skips_the_rule() {
         .strictness(Strictness::Strict)
         .build(&config);
     assert!(strict.is_err());
+}
+
+#[test]
+fn a_rule_reads_on_from_the_end_of_each_secret() {
+    for (regex, text, found, out) in [
+        // The text after a secret starts the next match.
+        (r"k=([a-z]+) k", "k=aa k=bb k", &["aa", "bb"][..], "k=[T] k=[T] k"),
+        // A secret at the match start, and a secret touching the last.
+        (r"([a-z]+)=k", "aa=kbb=k", &["aa", "kbb"], "[T]=[T]=k"),
+        (r"(a|b)b?", "abb", &["a", "b", "b"], "[T]"),
+        // An empty match moves on a character.
+        ("z*", "ab", &["", "", ""], "ab"),
+    ] {
+        let s = one_rule(&format!("[[rules]]\nid = \"t\"\nregex = '''{regex}'''"));
+        assert_eq!(secrets(&s, text), found, "{regex} on {text}");
+        let mut scratch = s.scratch();
+        let mut report = s.report();
+        let scrubbed = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let scrubbed =
+            scrubbed.map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap());
+        assert_eq!(scrubbed.replace("[T_REDACTED]", "[T]"), out, "{regex} on {text}");
+    }
 }
 
 #[test]
