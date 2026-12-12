@@ -306,6 +306,11 @@ fn a_text_credential_hashes_as_its_field_does() {
             r#"{"password":"hun\"ter2","user":"bob"}"#,
             field("hun\"ter2"),
         ),
+        (r#""password=""hunter2""","x""#, field("hunter2")),
+        (
+            r#"{"m":"a=\"password=\"\"hunter2\"\"\""}"#,
+            field("hunter2"),
+        ),
         ("dsn postgres://svc:hunter2@db/app", field("hunter2")),
         ("Authorization: Basic dXNlcjpwYXNz", pair(basic)),
         ("Authorization: Basic dXNlcjpwYXNz", flag(basic)),
@@ -3343,6 +3348,103 @@ fn a_quote_after_a_credential_value_leaves_what_follows() {
             format!(r#"cmd "a`"b" password="{}"next=1"#, token[0]),
             token,
             &["next=1"],
+        ),
+        // A CSV cell writes a quote inside it as `""`.
+        (
+            r#""password=""hunter2""","x""#.to_owned(),
+            &["hunter2"],
+            &[r#""password="#],
+        ),
+        // A value opening with a blank and holding a pair, with or without a
+        // stray quote earlier on the line.
+        (
+            r#"{"password": " a='hunter2'"}"#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+        (r#"password: ' a="hunter2"'"#.to_owned(), &["hunter2"], &[]),
+        (
+            r#"{"note":"'","m":"password: ' a=\"hunter2\"'"}"#.to_owned(),
+            &["hunter2"],
+            &[r#""note":"'""#, r#""}"#],
+        ),
+        (
+            r#"x=" ' " password: ' a="hunter2"'"#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+        (
+            r#"token_foo=Zq8Lm3Np7Rt2" password=" a='hunter2'""#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+        (
+            r#"{"m":"say \"hi password=\" a='hunter2'\""}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+    ]);
+}
+
+/// A value opening with a CSV cell's doubled quote is masked to its closing
+/// doubled quote, its string's close or its line's end. An empty one masks
+/// nothing past the next pair's key.
+#[test]
+fn a_doubled_quote_value_is_masked_to_its_close() {
+    assert_quotes_hidden(&[
+        // A doubled-quote value stops at its string's close.
+        (
+            r#"{"m":"a=\"password: \"\"hunter2\"","secret":"\"\"mysecret\"\""}"#.to_owned(),
+            &["hunter2", "mysecret"],
+            &[r#""secret":"#],
+        ),
+        (
+            r#"{"msg":"a=\"password=\"\"hunter2\"\"\""}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+        // A doubled-quote value that never closes runs to its line's end, or
+        // to its string's close.
+        (
+            r#""password=""hunter2 and more"#.to_owned(),
+            &["hunter2", "more"],
+            &[r#""password="#],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"hunter2","k":"visible"}"#.to_owned(),
+            &["hunter2"],
+            &[r#""k":"visible""#],
+        ),
+        // An empty doubled-quote value, then the next pair.
+        (r#""password="",a=""b""""#.to_owned(), &[], &[",a="]),
+        (r#""password="";a=""b""""#.to_owned(), &[], &[";a="]),
+        // A value ending in `=` before its string's close, and one holding a
+        // quote a `\` escapes.
+        (
+            r#""password=""dXNlcjpwYXNz=","x""#.to_owned(),
+            &["dXNlcjpwYXNz"],
+            &[],
+        ),
+        (
+            r#"msg="password=""hun\"ter2" k=v"#.to_owned(),
+            &["ter2"],
+            &[" k=v"],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"hun\\\"ter2\"\"\"","k":"visible"}"#.to_owned(),
+            &["ter2"],
+            &[r#""k":"visible""#],
+        ),
+        // An empty doubled-quote value glued to the next pair.
+        (
+            r#"a="password=""token="hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"token=\"hunter2\""}"#.to_owned(),
+            &["hunter2"],
+            &["token=", r#""}"#],
         ),
     ]);
 }
