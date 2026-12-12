@@ -3173,13 +3173,17 @@ fn net_use_rule_regex() -> String {
     // Breaks before a closing quote, with a part word, or `net`, blanks and a part of `use`.
     let tq = format!(r"(?:(?:{br})+(?:(?:{WORDX}|{FULL}[ \t]+(?:[uU](?:[sS])?)?)(?:{br})*)?)?");
     let (inner_d, inner_s) = (inner("\""), inner(Q));
+    // The first unit after a bare `"` takes `,`, `:`, `}` or `]` only as `JC` allows.
+    let units = inner_d[3..inner_d.len() - 1]
+        .strip_prefix(r#"[^" \t\r\n\\&|;]|"#)
+        .expect("inner opens on one character");
     let dq_open = [
         r#"(?:\\""#,
         &inner_d,
         r#"*|"(?:(?:[^"\r\n\\&|;,:}\]]|"#,
         JC,
         "|",
-        &inner_d[3..inner_d.len() - 1],
+        units,
         ")",
         &inner_d,
         "*)?)",
@@ -3924,10 +3928,10 @@ fn assert_scrubbed_json_parses(text: &str) {
     });
 }
 
-/// A share that ends a JSON string written with blanks after `,` and `:`
-/// leaves the next value alone.
+/// A share that ends a JSON string leaves the next value alone, blanks after
+/// `,` and `:` or none.
 #[test]
-fn the_documented_net_use_rule_keeps_spaced_json_values() {
+fn the_documented_net_use_rule_keeps_the_next_json_value() {
     let s =
         Scrubber::new(&RuleConfig::from_toml(&opt_in_snippet("windows-net-use-password")).unwrap())
             .unwrap();
@@ -3939,6 +3943,8 @@ fn the_documented_net_use_rule_keeps_spaced_json_values() {
         r#"["net use \\\\srv\\share ", "k"]"#,
         r#"[["net use \\\\srv\\share "], "k"]"#,
         r#"{"a": {"c": "net use \\\\srv\\share "}, "k": "v"}"#,
+        r#"{"c":"net use /user:bob \\\\srv\\share ","":"x","k":1}"#,
+        r#"["net use /user:bob \\\\srv\\share ",true,"","k"]"#,
     ] {
         assert_scrubbed_json_parses(text);
         let (mut scratch, mut report) = (s.scratch(), s.report());
