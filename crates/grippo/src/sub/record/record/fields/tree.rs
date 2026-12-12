@@ -7,17 +7,19 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! [`NameTree`]: each key path the names spell is one node, made by the first
-//! name that reaches it, so a node's children come in first-written order. A
-//! node finds its child of a key through its sibling set, so a record is
-//! grouped once and not again at each level.
+//! name that reaches it, so a node's children come in first-written order. One
+//! table of `(parent, key)` finds a node for every name with one hash, so a
+//! record is grouped once and not again at each level.
 //!
-//! The nodes, their keys and the sibling table are kept on the thread between
-//! writes, so a write of a record whose shape the thread has seen allocates
-//! nothing.
+//! The nodes, their keys and the table are kept on the thread between writes,
+//! so a write of a record whose shape the thread has seen allocates nothing.
 
 use std::cell::Cell;
+use std::hash::{BuildHasher as _, Hasher as _};
 
-use crate::sub::core::siblings::{Names, Wide, linked};
+use hashbrown::HashTable;
+use hashbrown::hash_table::Entry;
+
 use crate::sub::parser::parse::fields::within;
 
 use super::{
@@ -62,8 +64,6 @@ struct Node {
     again: u32,
     /// On the first element of a name, its last.
     last_again: u32,
-    /// Its children's names.
-    names: Names,
 }
 
 impl Node {
@@ -79,7 +79,6 @@ impl Node {
             born,
             again: NONE,
             last_again: at,
-            names: Names::EMPTY,
         }
     }
 }
@@ -95,7 +94,17 @@ struct Scratch {
     same: Vec<u32>,
     /// The nodes of the name before, each with that name's bytes through its key.
     open: Vec<(u32, usize)>,
-    wide: Wide,
+    /// The first element of each `(parent, key)`.
+    table: HashTable<u32>,
+    hasher: ahash::RandomState,
+}
+
+/// The hash `(parent, key)` is kept under.
+fn hash(hasher: &ahash::RandomState, parent: u32, key: &[u8]) -> u64 {
+    let mut h = hasher.build_hasher();
+    h.write_u32(parent);
+    h.write(key);
+    h.finish()
 }
 
 impl Scratch {
@@ -104,7 +113,7 @@ impl Scratch {
         self.keys.clear();
         self.same.clear();
         self.open.clear();
-        self.wide.clear();
+        self.table.clear();
     }
 
     fn key(&self, at: u32) -> &str {
@@ -116,15 +125,14 @@ impl Scratch {
     fn first(&self, parent: u32, key: &str) -> Option<u32> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
-        let (nodes, keys) = (&self.nodes, &self.keys);
-        let up = &nodes[parent as usize];
-        let children = linked(up.first_child, |c| nodes[c as usize].next);
-        let name_of = |at: u32| {
-            let (start, end) = nodes[at as usize].key;
-            &keys.as_bytes()[start as usize..end as usize]
-        };
-        up.names
-            .find(parent, key.as_bytes(), &self.wide, children, name_of)
+        let (nodes, keys) = (&self.nodes, self.keys.as_bytes());
+        let key = key.as_bytes();
+        self.table
+            .find(hash(&self.hasher, parent, key), |&at| {
+                let node = &nodes[at as usize];
+                node.parent == parent && &keys[node.key.0 as usize..node.key.1 as usize] == key
+            })
+            .copied()
     }
 
     /// The node of `key` below `parent`, made by field `born` if it is new.
@@ -133,29 +141,38 @@ impl Scratch {
         LOOKUPS.with(|n| n.set(n.get() + 1));
         let at = id(self.nodes.len())?;
         let Self {
-            nodes, keys, wide, ..
+            nodes,
+            keys,
+            table,
+            hasher,
+            ..
         } = self;
-        let mut names = nodes[parent as usize].names;
-        let found = {
-            let nodes = &*nodes;
-            let children = linked(nodes[parent as usize].first_child, |c| {
-                nodes[c as usize].next
-            });
-            let name_of = |at: u32| {
-                let (start, end) = nodes[at as usize].key;
-                &keys.as_bytes()[start as usize..end as usize]
+        let bytes = key.as_bytes();
+        let entry = {
+            let (nodes, held) = (&*nodes, keys.as_bytes());
+            let key_of = |at: u32| {
+                let node = &nodes[at as usize];
+                (node.parent, &held[node.key.0 as usize..node.key.1 as usize])
             };
-            names.find_or_add(parent, key.as_bytes(), at, wide, children, name_of)
+            table.entry(
+                hash(hasher, parent, bytes),
+                |&at| key_of(at) == (parent, bytes),
+                |&at| {
+                    let (up, key) = key_of(at);
+                    hash(hasher, up, key)
+                },
+            )
         };
-        if let Some(first) = found {
-            return Ok(nodes[first as usize].last_again);
-        }
+        let vacant = match entry {
+            Entry::Occupied(first) => return Ok(nodes[*first.get() as usize].last_again),
+            Entry::Vacant(vacant) => vacant,
+        };
         let start = id(keys.len())?;
+        vacant.insert(at);
         keys.push_str(key);
         let span = (start, id(keys.len())?);
         nodes.push(Node::new(span, parent, born, at));
         let up = &mut nodes[parent as usize];
-        up.names = names;
         let last = std::mem::replace(&mut up.last_child, at);
         if last == NONE {
             up.first_child = at;
