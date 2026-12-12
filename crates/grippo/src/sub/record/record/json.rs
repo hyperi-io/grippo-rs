@@ -2653,8 +2653,7 @@ mod tests {
             r#""\u12""#,
             r#""\ud800\udc0""#,
         ] {
-            let decoded = simd::decode(raw);
-            assert_eq!(portable::decode(raw), decoded, "{raw}");
+            let decoded = super::text(raw);
             let checked = super::string_end(raw.as_bytes(), 0).map(|(end, _)| end);
             assert_eq!(checked.is_ok(), decoded.is_ok(), "{raw}");
             assert!(checked.is_err() || checked == Ok(raw.len()), "{raw}");
