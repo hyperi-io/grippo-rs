@@ -17,7 +17,9 @@
 //! - `scrub`: then `Scrubber::bundled()` over the fields, in place.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::time::Instant;
 
 use grippo::expr::{Options, ProgramSet};
@@ -28,7 +30,7 @@ use grippo::scrub::Scrubber;
 use grippo::strmatch::StrMatcherSet;
 use grippo_testkit::corpus;
 
-use grippo_bench_harness::{Arm, Iteration, select};
+use grippo_bench_harness::{Arm, Iteration, declare_reset, declare_state, digest_of, select};
 
 /// Iterations each arm counts.
 const N: usize = 200_000;
@@ -99,7 +101,11 @@ fn arm(level: usize) -> Arm {
     Arm::new(ARMS[level], N, move || {
         let recs = lines();
         let plan = plan(true);
-        let mut state = FrameState::default();
+        let state = Rc::new(RefCell::new(FrameState::default()));
+        let view = Rc::clone(&state);
+        declare_state(move || digest_of(format!("{:?}", view.borrow()).as_bytes()));
+        let rewind = Rc::clone(&state);
+        declare_reset(move || *rewind.borrow_mut() = FrameState::default());
         let mut scratch = plan.scratch();
         let now = Instant::now();
         let set = (level >= 2).then(|| StrMatcherSet::new(literals()).unwrap());
@@ -125,8 +131,13 @@ fn arm(level: usize) -> Arm {
         let mut buffers = FieldBuffers::new();
         let iteration: Iteration = Box::new(move |i: usize| {
             frames.clear();
-            plan.frame(&recs[i % recs.len()], &mut state, now, &mut frames)
-                .unwrap();
+            plan.frame(
+                &recs[i % recs.len()],
+                &mut state.borrow_mut(),
+                now,
+                &mut frames,
+            )
+            .unwrap();
             let mut sum = frames.len() as u64;
             for frame in &frames {
                 let Cow::Borrowed(bytes) = &frame.bytes else {
@@ -157,6 +168,7 @@ fn arm(level: usize) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// Each step added to the last.

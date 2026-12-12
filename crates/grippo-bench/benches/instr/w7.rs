@@ -324,6 +324,7 @@ fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// The rows that take `record`, then how many of `programs` take it, all read
@@ -391,6 +392,7 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// Bytes gzipped.
@@ -494,6 +496,7 @@ fn size_arm(name: &'static str) -> Arm {
         };
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// Every `path == "value"` rule of the corpus's JSON records whose value is
@@ -568,6 +571,7 @@ fn compile_arm() -> Arm {
     })
     .expect(1)
     .prepare()
+    .interference_sensitive(false)
 }
 
 /// The filter families on each record kind, then the size arms.

@@ -28,6 +28,8 @@
 #[cfg(target_os = "linux")]
 mod control;
 #[cfg(target_os = "linux")]
+mod pending;
+#[cfg(target_os = "linux")]
 #[path = "../../../grippo/benches/common/sinks.rs"]
 mod sinks;
 #[cfg(target_os = "linux")]
@@ -50,7 +52,7 @@ use std::hint::black_box;
 
 #[cfg(target_os = "linux")]
 use grippo_bench_harness::{
-    Allocator, Arm, Case, Done, Workload, case, corpus_root, gungraun, run, teardown,
+    Allocator, Arm, Case, Done, Workload, case, corpus_root, gungraun, row_id, run, teardown,
 };
 #[cfg(target_os = "linux")]
 use grippo_testkit::corpus;
@@ -90,9 +92,28 @@ fn workloads() -> Vec<Workload<'static>> {
             seen.push(label);
             arms.push(control::arm());
         }
-        table.push((label, function, arms));
+        let arms = arms.into_iter().map(|arm| {
+            let listed = pending::PENDING_DIGEST.contains(&row_id(label, arm.name()).as_str());
+            if listed { arm.digest_pending() } else { arm }
+        });
+        table.push((label, function, arms.collect()));
     }
     table
+}
+
+/// Every id on the pending list names an arm, so a renamed or dropped arm can't leave a stale entry.
+#[cfg(target_os = "linux")]
+fn check_pending(table: &[Workload<'_>]) {
+    let ids: Vec<String> = table
+        .iter()
+        .flat_map(|(label, _, arms)| arms.iter().map(|arm| row_id(label, arm.name())))
+        .collect();
+    for id in pending::PENDING_DIGEST {
+        assert!(
+            ids.iter().any(|have| have == id),
+            "{id} is on the pending list but names no arm"
+        );
+    }
 }
 
 /// A workload's arms and the control every workload carries.
@@ -155,7 +176,9 @@ fn setup_w7(name: &str) -> Case {
 #[cfg(target_os = "linux")]
 fn config() -> LibraryBenchmarkConfig {
     let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
-    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &workloads(), checkout);
+    let table = workloads();
+    check_pending(&table);
+    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &table, checkout);
     config.pass_through_env(LOCAL_VAR);
     config
 }

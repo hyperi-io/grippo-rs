@@ -21,7 +21,7 @@ use grippo::record::{Json, Record};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use grippo_bench_harness::{Arm, Iteration, select_all};
+use grippo_bench_harness::{Arm, Iteration, select_all, warm_throwaway};
 
 /// Iterations each arm counts.
 const N: usize = 100_000;
@@ -98,7 +98,8 @@ pub fn arms() -> Vec<Arm> {
                 ndjson.parse(&recs[i % recs.len()].0, &mut out).unwrap();
                 out.0
             }) as Iteration
-        }),
+        })
+        .interference_sensitive(false),
         Arm::new("numbers-typed", N, || {
             let recs = numbers();
             let ndjson = Ndjson::new();
@@ -113,12 +114,19 @@ pub fn arms() -> Vec<Arm> {
             let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
             drop(parsed);
             let mut out = RowSink::new(schema);
+            warm_throwaway(|| {
+                let mut spare = RowSink::new(schema);
+                ndjson.parse(&recs[0].0, &mut spare).unwrap();
+                spare.end_row();
+            });
             Box::new(move |i: usize| {
                 ndjson.parse(&recs[i % recs.len()].0, &mut out).unwrap();
                 out.end_row();
                 out.held() as u64
             })
-        }),
+        })
+        .non_resettable()
+        .interference_sensitive(false),
         Arm::new("wide-fields", N, || {
             let recs = wide();
             let ndjson = Ndjson::new();
@@ -130,7 +138,8 @@ pub fn arms() -> Vec<Arm> {
                 let at = record.find(&[key.as_str()]).unwrap();
                 u64::from(record.kind(at).is_ok()) + fields.len() as u64
             })
-        }),
+        })
+        .interference_sensitive(false),
         Arm::new("wide-json", N, || {
             let recs = wide();
             Box::new(move |i: usize| {
@@ -139,7 +148,8 @@ pub fn arms() -> Vec<Arm> {
                 let at = record.find(&[key.as_str()]).unwrap();
                 u64::from(record.kind(at).is_ok())
             })
-        }),
+        })
+        .interference_sensitive(false),
         Arm::new("held-store", N, || {
             let recs = wide();
             let ndjson = Ndjson::new();
@@ -149,11 +159,18 @@ pub fn arms() -> Vec<Arm> {
                 ndjson.parse(&recs[i % recs.len()].0, &mut f).unwrap();
                 held.put(&f);
             }
+            warm_throwaway(|| {
+                let mut f = Fields::new();
+                ndjson.parse(&recs[0].0, &mut f).unwrap();
+                Store::new().put(&f);
+            });
             Box::new(move |i: usize| {
                 let mut f = Fields::new();
                 ndjson.parse(&recs[i % recs.len()].0, &mut f).unwrap();
                 held.put(&f) as u64
             })
-        }),
+        })
+        .non_resettable()
+        .interference_sensitive(false),
     ]
 }

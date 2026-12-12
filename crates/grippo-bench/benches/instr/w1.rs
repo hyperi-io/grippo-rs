@@ -21,7 +21,7 @@ use grippo::parse::{Fields, Parser};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use grippo_bench_harness::{Arm, Iteration, select};
+use grippo_bench_harness::{Arm, Iteration, select, warm_throwaway};
 
 /// Iterations each arm counts.
 const N: usize = 200_000;
@@ -72,7 +72,7 @@ fn records(shape: &Shape) -> Vec<Vec<u8>> {
 }
 
 fn arm(shape: Shape, sink: &'static str) -> Arm {
-    Arm::new(format!("{}-{sink}", shape.name), N, move || {
+    let arm = Arm::new(format!("{}-{sink}", shape.name), N, move || {
         let recs = records(&shape);
         let ndjson = Ndjson::new();
         let n = recs.len();
@@ -100,6 +100,11 @@ fn arm(shape: Shape, sink: &'static str) -> Arm {
                 let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
                 drop(parsed);
                 let mut out = RowSink::new(schema);
+                warm_throwaway(|| {
+                    let mut spare = RowSink::new(schema);
+                    ndjson.parse(&recs[0], &mut spare).unwrap();
+                    spare.end_row();
+                });
                 Box::new(move |i: usize| {
                     ndjson.parse(&recs[at(i)], &mut out).unwrap();
                     out.end_row();
@@ -113,6 +118,11 @@ fn arm(shape: Shape, sink: &'static str) -> Arm {
                     ndjson.parse(&recs[at(i)], &mut f).unwrap();
                     held.put(&f);
                 }
+                warm_throwaway(|| {
+                    let mut f = Fields::new();
+                    ndjson.parse(&recs[0], &mut f).unwrap();
+                    Store::new().put(&f);
+                });
                 Box::new(move |i: usize| {
                     let mut f = Fields::new();
                     ndjson.parse(&recs[at(i)], &mut f).unwrap();
@@ -122,6 +132,14 @@ fn arm(shape: Shape, sink: &'static str) -> Arm {
         };
         iteration
     })
+    .interference_sensitive(false);
+    // The typed and store sinks hold what the iterations put in them, so a warm iteration would
+    // move the interval's start. Setup warms their code on a spare sink instead.
+    if matches!(sink, "typed" | "store") {
+        arm.non_resettable()
+    } else {
+        arm
+    }
 }
 
 /// Every shape with every sink.

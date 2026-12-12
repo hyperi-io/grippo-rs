@@ -37,7 +37,7 @@ use prost::Message;
 use prost_reflect::DynamicMessage;
 
 use crate::sinks::{Kind, RowSink, Schema};
-use grippo_bench_harness::{Arm, Iteration, select, select_all};
+use grippo_bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
 
 /// Iterations each arm counts.
 const N: usize = 20_000;
@@ -188,7 +188,7 @@ fn source(name: &str) -> (Vec<Vec<u8>>, Vec<Box<dyn Parser>>) {
 }
 
 fn arm(name: &'static str, sink: &'static str) -> Arm {
-    Arm::new(format!("{name}-{sink}"), N, move || {
+    let arm = Arm::new(format!("{name}-{sink}"), N, move || {
         let (records, parsers) = source(name);
         eprintln!("instr_w6 {name}: {} records", records.len());
         let parsed: Vec<Fields<'_>> = records
@@ -206,6 +206,11 @@ fn arm(name: &'static str, sink: &'static str) -> Arm {
         let n = records.len();
         let iteration: Iteration = if sink == "typed" {
             let mut out = RowSink::new(schema);
+            warm_throwaway(|| {
+                let mut spare = RowSink::new(schema);
+                parsers[0].parse(&records[0], &mut spare).unwrap();
+                spare.end_row();
+            });
             Box::new(move |i: usize| {
                 parsers[i % n].parse(&records[i % n], &mut out).unwrap();
                 out.end_row();
@@ -220,6 +225,13 @@ fn arm(name: &'static str, sink: &'static str) -> Arm {
         };
         iteration
     })
+    .interference_sensitive(false);
+    // The typed sink holds the rows the iterations put in it, so setup warms its code on a spare.
+    if sink == "typed" {
+        arm.non_resettable()
+    } else {
+        arm
+    }
 }
 
 /// Each source through each sink.

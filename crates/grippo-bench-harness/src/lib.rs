@@ -124,6 +124,7 @@ struct Meta {
     control: bool,
     resettable: bool,
     interference_sensitive: bool,
+    digest_pending: bool,
 }
 
 enum Body {
@@ -176,7 +177,9 @@ impl Arm {
             required: true,
             control: false,
             resettable: true,
-            interference_sensitive: false,
+            // A false "insensitive" is the worse error, so an arm is sensitive until its author says otherwise.
+            interference_sensitive: true,
+            digest_pending: false,
         };
         Self {
             meta,
@@ -209,8 +212,8 @@ impl Arm {
     }
 
     /// One iteration's expected result digest, from an independent source and never the bench's own
-    /// run. Every iteration returns it, so a run of N returns it N times over, and a setup with none
-    /// stops the run.
+    /// run. Every iteration returns it, so a run of N returns it N times over. A setup with none
+    /// stops the run, unless the arm is [`Arm::digest_pending`].
     #[must_use]
     pub const fn expect(mut self, digest: u64) -> Self {
         self.meta.expect = Some(digest);
@@ -239,6 +242,20 @@ impl Arm {
         self
     }
 
+    /// The arm's name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.meta.name
+    }
+
+    /// An arm that has no committed digest yet: its row writes `expect` null and `digest_checked`
+    /// false, and the run lists it. Without this a setup with no digest stops the run.
+    #[must_use]
+    pub const fn digest_pending(mut self) -> Self {
+        self.meta.digest_pending = true;
+        self
+    }
+
     /// An arm that can't reset its workload, which runs no warm iteration. Its row is cold unless
     /// setup warms its lazy init with [`warm_throwaway`].
     #[must_use]
@@ -247,10 +264,11 @@ impl Arm {
         self
     }
 
-    /// An arm whose count a job on the same host can change: two threads, or a timer, retry or poll path.
+    /// Whether a job on the same host can change the arm's count: it runs two threads, or sits on a
+    /// timer, retry or poll path. `false` is for a single-thread arm with none of those.
     #[must_use]
-    pub const fn interference_sensitive(mut self) -> Self {
-        self.meta.interference_sensitive = true;
+    pub const fn interference_sensitive(mut self, sensitive: bool) -> Self {
+        self.meta.interference_sensitive = sensitive;
         self
     }
 }
@@ -266,8 +284,8 @@ pub struct Case {
     tasks: Tasks,
     /// The `/proc/stat` ticks of each masked CPU at the end of setup, none for a run that isn't pinned.
     noise: Vec<Ticks>,
-    /// One iteration's committed digest.
-    expect: u64,
+    /// One iteration's committed digest, none on a pending arm.
+    expect: Option<u64>,
     /// The driver's record of the CPU it ran on.
     slot: Option<Arc<Slot>>,
     sink: Sink,
@@ -527,6 +545,12 @@ pub fn select(record: &[u8]) {
     )));
 }
 
+/// The xxh3-64 digest of `bytes` from seed 0, for an arm's declared state.
+#[must_use]
+pub fn digest_of(bytes: &[u8]) -> u64 {
+    xxh3_64_with_seed(bytes, 0)
+}
+
 /// [`select`] each of `records`, in order.
 pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
     for record in records {
@@ -670,6 +694,9 @@ pub fn config(
     if let Err(why) = declared(module, workloads) {
         panic!("{why}");
     }
+    if let Some(note) = pending_summary(workloads) {
+        eprintln!("{note}");
+    }
     let class = std::env::var(CLASS_VAR).unwrap_or_else(|_| "bench".into());
     let mut config = LibraryBenchmarkConfig::default();
     config.env(ALLOCATOR_VAR, allocator.label());
@@ -705,8 +732,25 @@ fn write_inventory(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, path))
 }
 
-/// Each workload carries one control arm, the drift check every comparison is read against, and no
-/// two arms share a row id or a bench key.
+/// The arms with no committed digest, which run unchecked: how many, and their row ids.
+fn pending_summary(workloads: &[Workload<'_>]) -> Option<String> {
+    let ids: Vec<String> = workloads
+        .iter()
+        .flat_map(|(label, _, arms)| arms.iter().map(move |arm| (label, arm)))
+        .filter(|(_, arm)| arm.meta.expect.is_none())
+        .map(|(label, arm)| row_id(label, &arm.meta.name))
+        .collect();
+    (!ids.is_empty()).then(|| {
+        format!(
+            "digest_checked false: {} arms have no committed digest: {}",
+            ids.len(),
+            ids.join(" ")
+        )
+    })
+}
+
+/// Each workload carries one control arm, the drift check every comparison is read against, no two
+/// arms share a row id or a bench key, and no arm that names threads calls itself insensitive.
 fn declared(module: &str, workloads: &[Workload<'_>]) -> Result<(), String> {
     let mut controls: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ids: BTreeMap<String, &str> = BTreeMap::new();
@@ -715,6 +759,16 @@ fn declared(module: &str, workloads: &[Workload<'_>]) -> Result<(), String> {
         *controls.entry(label).or_default() += arms.iter().filter(|arm| arm.meta.control).count();
         for arm in arms {
             let id = row_id(label, &arm.meta.name);
+            if arm.meta.digest_pending && arm.meta.expect.is_some() {
+                return Err(format!(
+                    "{id} is on the pending list but commits a digest, so take it off the list"
+                ));
+            }
+            if !arm.meta.interference_sensitive && !arm.meta.threads.is_empty() {
+                return Err(format!(
+                    "{id} declares threads, so it can't be interference-insensitive"
+                ));
+            }
             if let Some(other) = ids.insert(id.clone(), &arm.meta.name) {
                 return Err(format!(
                     "workload {label}: arms {other} and {} share a row id",
@@ -738,8 +792,9 @@ fn bench_id(arm: &str) -> String {
     arm.replace('-', "_")
 }
 
-/// The id a row of `arm` in `workload` is keyed by.
-fn row_id(workload: &str, arm: &str) -> String {
+/// The id a row of `arm` in `workload` is keyed by, as the inventory writes it.
+#[must_use]
+pub fn row_id(workload: &str, arm: &str) -> String {
     format!("{workload}/{}", bench_id(arm))
 }
 
@@ -969,6 +1024,17 @@ pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
     case
 }
 
+/// The digest an arm commits: its own, none for an arm on the pending list, and an error for any
+/// other arm without one, so a new arm can't ship unchecked.
+fn committed(name: &str, expect: Option<u64>, pending: bool) -> Result<Option<u64>, String> {
+    match (expect, pending) {
+        (Some(_), _) | (None, true) => Ok(expect),
+        (None, false) => Err(format!(
+            "{name}: no committed expected digest, and the arm isn't on the pending list: call .expect(d) with one iteration's digest, from an independent source"
+        )),
+    }
+}
+
 #[track_caller]
 fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case {
     let [allocator, class, tunables, cap, cap_source] = env;
@@ -994,11 +1060,8 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case 
     let Some(arm) = arms.iter().find(|arm| arm.meta.name == name) else {
         panic!("no arm {name}");
     };
-    let Some(expect) = arm.meta.expect else {
-        panic!(
-            "{name}: no committed expected digest: call .expect(d) with one iteration's digest, from an independent source"
-        );
-    };
+    let expect = committed(name, arm.meta.expect, arm.meta.digest_pending)
+        .unwrap_or_else(|why| panic!("{why}"));
     FINGERPRINT.set(None);
     DECLARED.with_borrow_mut(|declared| *declared = Declared::new());
     let body = (arm.setup)();
@@ -1176,12 +1239,14 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
             m.name
         ));
     }
-    let times_n = case.expect.wrapping_mul(m.n as u64);
-    if *sum != times_n {
-        return Err(format!(
-            "{}: digest {sum}, fixture expects {} x N = {times_n}",
-            m.name, case.expect
-        ));
+    if let Some(expect) = case.expect {
+        let times_n = expect.wrapping_mul(m.n as u64);
+        if *sum != times_n {
+            return Err(format!(
+                "{}: digest {sum}, fixture expects {expect} x N = {times_n}",
+                m.name
+            ));
+        }
     }
     let main = std::process::id();
     let mut threads: Vec<&str> = now
@@ -1202,7 +1267,7 @@ fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, Str
     }
     let mut extra = json!({
         "fingerprint": case.fingerprint, "count": completed, "digest": sum, "expect": case.expect,
-        "digest_checked": true, "allocator": case.allocator, "threads": threads,
+        "digest_checked": case.expect.is_some(), "allocator": case.allocator, "threads": threads,
         "state_digest": case.state_start, "end_state_digest": (case.state)(),
         "warm_count": case.warm.count, "cold": case.warm.cold,
         "slice_cap": case.cap.bytes, "slice_cap_source": case.cap.source,
@@ -1328,7 +1393,7 @@ mod tests {
             })
             .expect(1)
             .non_resettable()
-            .interference_sensitive(),
+            .interference_sensitive(false),
             Arm::sunk("returned", 3, || {
                 select(b"returned");
                 Box::new(|_, sink| sink.record(b"ab"))
@@ -1344,6 +1409,11 @@ mod tests {
                 Box::new(|_, _| {})
             })
             .expect(folded(b"ab")),
+            Arm::new("listed", 3, || {
+                select(b"listed");
+                Box::new(|_| 5)
+            })
+            .digest_pending(),
         ]
     }
 
@@ -1475,6 +1545,66 @@ mod tests {
             message.contains("bare") && message.contains("expected digest"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn a_pending_arm_runs_unchecked_and_any_other_arm_without_a_digest_stops() {
+        let row = observed("listed", &[]).expect("a pending arm");
+        assert_eq!(
+            (&row["expect"], &row["digest_checked"], &row["digest"]),
+            (&Value::Null, &json!(false), &json!(15))
+        );
+        let checked = observed("tens", &[]).expect("a digested arm");
+        assert_eq!(checked["digest_checked"], json!(true));
+        assert!(
+            observed("wrong", &[]).is_err_and(|e| e.contains("fixture expects 5")),
+            "a digested arm's mismatch fails even on a pending list"
+        );
+        for (expect, pending, want) in [
+            (Some(7), false, Ok(Some(7))),
+            (Some(7), true, Ok(Some(7))),
+            (None, true, Ok(None)),
+        ] {
+            assert_eq!(
+                committed("arm", expect, pending),
+                want,
+                "{expect:?} {pending}"
+            );
+        }
+        let why = committed("new-arm", None, false).expect_err("an arm that can't ship unchecked");
+        assert!(
+            why.contains("new-arm") && why.contains("pending list"),
+            "{why}"
+        );
+        let stopped = std::panic::catch_unwind(|| build_case("W1", &arms(), "bare", ENV))
+            .map(|_| ())
+            .expect_err("an arm off the list");
+        let message = stopped.downcast_ref::<String>().expect("a formatted panic");
+        assert!(message.contains("bare"), "{message}");
+        let stale = vec![(
+            "W1",
+            "f",
+            vec![
+                Arm::new("old", 1, || Box::new(|_| 1))
+                    .expect(1)
+                    .digest_pending()
+                    .control(),
+            ],
+        )];
+        let why = declared("m", &stale).expect_err("a digest and a pending flag");
+        assert!(
+            why.contains("W1/old") && why.contains("pending list"),
+            "{why}"
+        );
+        let summary = pending_summary(&[("W1", "f", arms())]).expect("two arms unchecked");
+        assert!(
+            summary.starts_with("digest_checked false: 2 arms")
+                && summary.ends_with("W1/bare W1/listed"),
+            "{summary}"
+        );
+        assert_eq!(pending_summary(&stale), None);
+        assert_eq!(row_id("W2", "flat15-count"), "W2/flat15_count");
+        assert_eq!(digest_of(b"ab"), xxh3_64_with_seed(b"ab", 0));
     }
 
     #[test]
@@ -1773,6 +1903,18 @@ mod tests {
         assert_eq!(row["cold"], json!(false));
         assert_ne!(row["host"]["cpu_model"], json!(""), "{row}");
         eprintln!("{row}");
+        let slot = done.case.slot.as_deref().expect("the driver's slot");
+        let tid = sys::current_tid();
+        let calls = 100_000_u64;
+        let counted = sys::count_instructions(&[tid], tid, 0, || {
+            for _ in 0..calls {
+                slot.note();
+            }
+        });
+        eprintln!(
+            "slot note: {:?} instructions a call",
+            counted.map(|n| n / calls)
+        );
     }
 
     /// The warm counters over threads that never run in the window: two named threads parked in setup.
@@ -1965,7 +2107,7 @@ mod tests {
                     .expect("JSON")
             })
             .collect();
-        assert_eq!(rows.len(), 13);
+        assert_eq!(rows.len(), 14);
         let get = |row: usize, key: &str| rows[row][key].clone();
         assert_eq!(get(0, "record"), json!("inventory"));
         assert_eq!(
@@ -1989,7 +2131,13 @@ mod tests {
             (get(0, "bench_key"), get(2, "bench_key")),
             (json!("m::g::f::tens"), json!("m::g::f::pairs"))
         );
-        for (row, resettable, sensitive) in [(0, true, false), (9, false, true)] {
+        assert!(
+            rows.iter()
+                .all(|row| row["interference_sensitive"].is_boolean()),
+            "every arm's line carries the key"
+        );
+        // Row 0 never declares it and counts as sensitive, row 9 declares itself insensitive.
+        for (row, resettable, sensitive) in [(0, true, true), (9, false, false)] {
             assert_eq!(
                 (
                     get(row, "resettable"),
@@ -2058,6 +2206,19 @@ mod tests {
             (
                 vec![("W2", "f", vec![arm("foo-bar").control(), arm("foo_bar")])],
                 "share a row id",
+            ),
+            (
+                vec![(
+                    "W2",
+                    "f",
+                    vec![
+                        arm("a")
+                            .control()
+                            .threads(["t"])
+                            .interference_sensitive(false),
+                    ],
+                )],
+                "can't be interference-insensitive",
             ),
             (
                 vec![

@@ -32,4 +32,5 @@ pub fn arm() -> Arm {
     })
     .expect(FIELDS)
     .control()
+    .interference_sensitive(false)
 }

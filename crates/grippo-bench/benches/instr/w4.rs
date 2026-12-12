@@ -102,6 +102,7 @@ fn arm(name: &'static str) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// The copy every arm pays, each step on its own, and all of them.

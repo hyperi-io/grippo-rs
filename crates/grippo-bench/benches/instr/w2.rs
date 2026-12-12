@@ -165,6 +165,7 @@ fn arm(name: &'static str) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// Each step on its own after the grok, and all of them.

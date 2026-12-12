@@ -16,13 +16,13 @@ use xxhash_rust::xxh3::xxh3_64_with_seed;
 /// previous value after. It folds into a fixed-size digest and never allocates.
 pub struct Sink {
     arm: String,
-    expect: u64,
+    expect: Option<u64>,
     iteration: usize,
     digest: u64,
 }
 
 impl Sink {
-    pub(crate) fn new(arm: &str, expect: u64) -> Self {
+    pub(crate) fn new(arm: &str, expect: Option<u64>) -> Self {
         Self {
             arm: arm.to_owned(),
             expect,
@@ -52,20 +52,21 @@ impl Sink {
         self.digest = 0;
     }
 
-    /// The iteration's digest, which must be the arm's committed one.
+    /// The iteration's digest, which must be the arm's committed one where it has one.
     ///
     /// # Panics
     ///
     /// When it isn't, naming the arm and the iteration.
     pub(crate) fn finish(&self) -> u64 {
-        assert!(
-            self.digest == self.expect,
-            "{}: iteration {}: the sink holds digest {}, and the arm commits {}",
-            self.arm,
-            self.iteration,
-            self.digest,
-            self.expect
-        );
+        if let Some(expect) = self.expect {
+            assert!(
+                self.digest == expect,
+                "{}: iteration {}: the sink holds digest {}, and the arm commits {expect}",
+                self.arm,
+                self.iteration,
+                self.digest,
+            );
+        }
         self.digest
     }
 }
