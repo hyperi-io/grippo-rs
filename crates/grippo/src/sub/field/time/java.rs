@@ -220,7 +220,11 @@ impl JavaPattern {
                 Op::Section { end, facts } => {
                     match self.walk(input, d, i + 1, path, seen.with(*facts)) {
                         Ok(ts) => return Ok(ts),
-                        Err(e) if e.is_context() => return Err(e),
+                        Err(e) if e.is_context() => {
+                            return self
+                                .walk(input, d, *end, path, seen)
+                                .map_err(|skipped| context_or(skipped, e));
+                        }
                         Err(_) => {}
                     }
                     i = *end;
@@ -256,7 +260,11 @@ impl JavaPattern {
                     if taken.iter().any(Option::is_some) {
                         match self.walk_split(split, input, d, i + 1, taken, inner) {
                             Ok(ts) => return Ok(ts),
-                            Err(e) if e.is_context() => return Err(e),
+                            Err(e) if e.is_context() => {
+                                return self
+                                    .walk_split(split, input, d, *end, paths, seen)
+                                    .map_err(|skipped| context_or(skipped, e));
+                            }
                             Err(_) => {}
                         }
                     }
@@ -702,6 +710,12 @@ impl<'i> Path<'i> {
 
 const fn miss() -> TimeError {
     TimeError::Shape("a timestamp in the Java pattern")
+}
+
+/// The error for a section that read to a context error and whose skip didn't read either:
+/// the skip's own context error, else the section's.
+fn context_or(skipped: TimeError, taken: TimeError) -> TimeError {
+    if skipped.is_context() { skipped } else { taken }
 }
 
 /// Why a step didn't read, kept to a few bytes so a step's result needn't

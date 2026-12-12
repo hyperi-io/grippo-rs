@@ -545,3 +545,35 @@ proptest! {
         }
     }
 }
+
+/// Inputs where the two readers disagreed: pattern, text, the default year and whether
+/// the defaults hold a clock.
+const FOUND: &[(&str, &str, Option<i16>, bool)] = &[
+    // A region id that names no zone, read by the zone section, leaves the rest to `X/`.
+    ("[[ZZZZ]][X/][dd]", "Z/30", Some(1990), true),
+    // With no year to default to, the month and day section gives way to the year one.
+    ("[MMdd][yyyy]", "1112", None, false),
+    ("[MMdd][yyyy][ a] hh", "1112 04", None, false),
+];
+
+#[test]
+fn one_pass_reads_the_found_inputs_as_trying_every_reading_does() {
+    for &(pattern, text, year, clock) in FOUND {
+        let walk = JavaPattern::build(pattern, false).unwrap();
+        let readings = build(pattern).unwrap();
+        let d = TimeDefaults {
+            zone: TimeZone::UTC,
+            year,
+            now: clock.then(|| Timestamp::from_second(1_764_460_800).unwrap()),
+            ..TimeDefaults::default()
+        };
+        let want = parse(&readings, text.as_bytes(), &d).ok();
+        assert!(want.is_some(), "{pattern} {text:?}");
+        let walk = crate::sub::field::time::TimeFormat::Java(walk);
+        assert_eq!(
+            crate::sub::field::time::parse(&walk, text.as_bytes(), &d).ok(),
+            want,
+            "{pattern} {text:?}"
+        );
+    }
+}
