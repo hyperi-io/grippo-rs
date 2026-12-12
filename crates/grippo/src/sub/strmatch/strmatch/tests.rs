@@ -6916,7 +6916,11 @@ mod dense_state_limit {
             (r"(ab){2,3}", 1, false),
         ] {
             let hir = regex_syntax::parse(pattern).unwrap();
-            assert_eq!(hir.properties().explicit_captures_len(), groups, "{pattern}");
+            assert_eq!(
+                hir.properties().explicit_captures_len(),
+                groups,
+                "{pattern}"
+            );
             let extra =
                 nfa_states(&hir, WhichCaptures::All) - nfa_states(&hir, WhichCaptures::Implicit);
             if exact {
@@ -6931,7 +6935,9 @@ mod dense_state_limit {
     /// fits under it. A pattern with no group keeps the default.
     #[test]
     fn the_kv_pattern_fits_the_raised_limit() {
-        let default = regex_automata::meta::Config::new().get_dfa_state_limit().unwrap();
+        let default = regex_automata::meta::Config::new()
+            .get_dfa_state_limit()
+            .unwrap();
         let kv = regex_syntax::parse(KV).unwrap();
         assert_eq!(dense_state_limit(&kv), Some(default + 6));
         assert!(nfa_states(&kv, WhichCaptures::All) <= default + 6);
@@ -6974,7 +6980,10 @@ mod dense_state_limit {
                 DENSE_DEFAULT.with(|on| on.set(false));
                 let default = default.unwrap();
                 patterns_run += 1;
-                let all = fixture_hays.iter().map(String::as_bytes).chain(hays.iter().map(Vec::as_slice));
+                let all = fixture_hays
+                    .iter()
+                    .map(String::as_bytes)
+                    .chain(hays.iter().map(Vec::as_slice));
                 for hay in all {
                     assert_eq!(
                         spans(&raised, hay),
