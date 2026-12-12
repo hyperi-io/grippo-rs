@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w7.rs
+// File:      crates/grippo-bench/benches/instr/w7.rs
 // Purpose:   W7, the arms the foundation bench matrix adds: first-match, numeric filters, consumers, size
 // Language:  Rust
 //
@@ -44,7 +44,10 @@ use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, Kind, Schema};
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select, select_all};
+
+/// Iterations each arm counts.
+const N: usize = 200_000;
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.
@@ -88,6 +91,7 @@ fn flat() -> Flat {
         .into_iter()
         .max_by_key(|(_, records)| records.len())
         .expect("the corpus has flat JSON records");
+    select_all(&raw);
     let parsed: Vec<Fields<'static>> = raw
         .iter()
         .map(|bytes| {
@@ -126,6 +130,7 @@ fn xml_events() -> Vec<&'static [u8]> {
     let mut out = Vec::new();
     corpus::for_each_record("xml-lines", |r| {
         if r.bytes.starts_with(b"<Event") && is_one.matches_record(Xml::new(r.bytes)) {
+            select(r.bytes);
             out.push(Vec::leak(r.bytes.to_vec()) as &'static [u8]);
         }
     });
@@ -253,7 +258,7 @@ impl Source {
 /// record. `firstloop`: the same twelve as separate programs run in order,
 /// stopping at the first that takes the record.
 fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
-    Arm::new(format!("{family}-{}", kind.name()), move || {
+    Arm::new(format!("{family}-{}", kind.name()), N, move || {
         let source = Source::new(kind);
         let texts = texts(family, kind, &source.flat);
         let first = family.starts_with("first");
@@ -344,7 +349,7 @@ fn rows_then_programs<'a, R: Record<'a>>(
 /// integer column, on one stage, with the rows read first. `rowslast`: the
 /// rows on the first record's last field.
 fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
-    Arm::new(format!("{family}-{}", kind.name()), move || {
+    Arm::new(format!("{family}-{}", kind.name()), N, move || {
         let source = Source::new(kind);
         let flat = &source.flat;
         let field = if family == "rowslast" {
@@ -406,6 +411,7 @@ fn big_syslog() -> Vec<u8> {
         }
     });
     let mut out = line.expect("the corpus has a syslog line");
+    select(&out);
     let chunk = out.clone();
     while out.len() < 64 * 1024 {
         out.push(b' ');
@@ -438,11 +444,12 @@ fn shortest_flat() -> Vec<Vec<u8>> {
     let mut all = records_with(3..=8, usize::MAX);
     all.sort_by_key(Vec::len);
     all.truncate(64);
+    select_all(&all);
     all
 }
 
 fn size_arm(name: &'static str) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name, N, move || {
         let ndjson = Ndjson::new();
         let iteration: Iteration = match name {
             "big-syslog" => {
@@ -458,10 +465,9 @@ fn size_arm(name: &'static str) -> Arm {
             "gzip-ndjson30" => {
                 let plan =
                     ParsePlan::from_chain("gzip > ndjson", &format::Formats::stock()).unwrap();
-                let zipped: Vec<Vec<u8>> = records_with(28..=36, usize::MAX)
-                    .iter()
-                    .map(|r| gzip(r))
-                    .collect();
+                let records = records_with(28..=36, usize::MAX);
+                select_all(&records);
+                let zipped: Vec<Vec<u8>> = records.iter().map(|r| gzip(r)).collect();
                 let mut scratch = plan.scratch();
                 Box::new(move |i| {
                     let mut fields = Fields::new();
@@ -549,16 +555,18 @@ fn corpus_rules() -> Vec<String> {
         "the corpus has {} rules, under 500",
         rules.len()
     );
+    select_all(&rules);
     rules
 }
 
 /// `compile-routing`: the rules of [`corpus_rules`] compiled as one set.
 fn compile_arm() -> Arm {
-    Arm::new("compile-routing", || {
+    Arm::new("compile-routing", 5, || {
         let texts = corpus_rules();
         assert!(ProgramSet::compile(&texts, &Options::default()).is_ok());
         Box::new(move |_| u64::from(ProgramSet::compile(&texts, &Options::default()).is_ok()))
     })
+    .prepare()
 }
 
 /// The filter families on each record kind, then the size arms and the set compile.
