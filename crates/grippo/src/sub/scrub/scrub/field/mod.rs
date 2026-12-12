@@ -948,7 +948,7 @@ impl<'m> Mask<'m> {
     /// without the quotes around it and a double-quoted one's escapes.
     fn write(self, value: &str, out: &mut String) {
         match self.keyed {
-            Some(write) => write(scheme_secret(&unquoted(value)), out),
+            Some(write) => write(scheme_secret(&unquoted(undoubled(value))), out),
             None => out.push_str(self.text),
         }
     }
@@ -1013,6 +1013,17 @@ impl<'m> Mask<'m> {
         }
         n
     }
+}
+
+/// `value` without the doubled quotes a CSV cell writes around it, plain or
+/// as `\"\"`, the closing pair optional.
+fn undoubled(value: &str) -> &str {
+    for quote in ["\"\"", "\\\"\\\""] {
+        if let Some(inner) = value.strip_prefix(quote) {
+            return inner.strip_suffix(quote).unwrap_or(inner);
+        }
+    }
+    value
 }
 
 /// `value` without one pair of quotes around it, a double-quoted one's JSON
@@ -3685,6 +3696,62 @@ impl<'a> Values<'a> {
         )
     }
 
+    /// The end of a value opening with a doubled quote in a pair inside a
+    /// quoted string, as a CSV cell writes a quote: past the next doubled
+    /// quote, else before a lone quote, which closes the string, else at the
+    /// end of the line. A quote a `\` escapes is part of the value. In a `\"`
+    /// string the quote is `\"` and the reading stops at the close of the
+    /// JSON string holding it. `None` outside a string or for an empty value.
+    fn doubled_quoted_end(&mut self, from: usize, enclosed: Enclosed) -> Option<usize> {
+        let text = self.text;
+        let quote = match enclosed.quote {
+            InQuote::Outside => return None,
+            InQuote::Plain => "\"",
+            InQuote::Escaped => "\\\"",
+        };
+        let start = from + 2 * quote.len();
+        let opens = text.get(from..)?.strip_prefix(quote)?.starts_with(quote);
+        if !opens || ends_value(text, start) {
+            return None;
+        }
+        let limit = match enclosed.quote {
+            InQuote::Escaped => self.strings.close_after(from),
+            _ => None,
+        };
+        let end = limit.unwrap_or_else(|| self.line(from));
+        let reach = text.get(start..end)?;
+        let found = reach
+            .match_indices('"')
+            .map(|(at, _)| at)
+            .find(|&at| {
+                let run = reach.as_bytes()[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|&&b| b == b'\\')
+                    .count();
+                match enclosed.quote {
+                    InQuote::Escaped => closes_inner_string(run),
+                    _ => run % 2 == 0,
+                }
+            })
+            .map(|at| at + 1 - quote.len());
+        if let Some(cr) = reach[..found.unwrap_or(reach.len())].find('\r') {
+            return Some(start + cr);
+        }
+        let Some(found) = found else {
+            return Some(end);
+        };
+        let close = start + found;
+        let after = close + quote.len();
+        if text[after..].starts_with(quote) {
+            return Some(after + quote.len());
+        }
+        // A lone quote after `=` or `:` with text after it opens the next
+        // pair's value, so the doubled quote held an empty value.
+        let pair = !ends_value(text, after) && text[start..close].trim_end().ends_with(['=', ':']);
+        (!pair).then_some(close)
+    }
+
     /// Whether the `"` at `from` closes the string holding it, a punctuation
     /// mark or the end of the line after it, so the value there is empty, as
     /// after `password=` in `{"cmd":"run --password=","x":1}`.
@@ -3749,6 +3816,9 @@ impl<'a> Values<'a> {
     /// stays around the mask.
     fn colon(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Read {
         let text = self.text;
+        if let Some(end) = self.doubled_quoted_end(from, enclosed) {
+            return Read::whole(end, Cover::Mask);
+        }
         if let Some(read) = self.escaped(from) {
             return read;
         }
@@ -3784,6 +3854,9 @@ impl<'a> Values<'a> {
     /// ASCII quote stays around the mask.
     fn equals(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Read {
         let text = self.text;
+        if let Some(end) = self.doubled_quoted_end(from, enclosed) {
+            return Read::whole(end, Cover::Mask);
+        }
         if let Some(read) = self.escaped(from) {
             return read;
         }
