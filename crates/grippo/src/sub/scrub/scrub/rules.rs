@@ -27,6 +27,7 @@ use super::{
 };
 use crate::sub::kernel::kernel::pool::Pool;
 use crate::sub::scrub::strmatch::{Signature, SignatureSet};
+use crate::sub::strmatch::strmatch::scan::Walker;
 
 /// Each rule set's and policy's id, so a scratch or report from another one
 /// is caught.
@@ -60,7 +61,7 @@ pub(super) struct Compiled {
     /// that cross or have no keyword starts, without ASCII case, to rule a
     /// name out before [`Compiled::keywords`] runs. `None` when one isn't
     /// ASCII.
-    pub name_words: Option<rule::ShortWords>,
+    pub name_words: Option<Walker>,
     pub unkeyed: Vec<usize>,
     /// The fewest bytes any rule's match takes, `usize::MAX` with no rules.
     pub shortest: usize,
@@ -192,6 +193,7 @@ impl ScrubRules {
             + c.global.iter().map(Allow::memory_usage).sum::<usize>()
             + c.pii.iter().map(Pii::memory_usage).sum::<usize>()
             + c.pii_gate.memory_usage()
+            + c.name_words.as_ref().map_or(0, Walker::memory_usage)
     }
 
     /// Buffers for one thread, good for every policy over these rules.
@@ -434,7 +436,7 @@ impl ScrubRulesBuilder {
         let name_words = name_words
             .iter()
             .all(|w| w.is_ascii())
-            .then(|| rule::ShortWords::new(&name_words))
+            .then(|| Walker::words(&name_words))
             .flatten();
         // A cut joins the byte before it to the bytes after, so a keyword
         // across a join holds that byte short of its end.

@@ -171,7 +171,10 @@ impl Parser for Msgpack {
             return Ok(Parsed::NoMatch);
         }
         let mut rest = input;
-        let value = read_value_ref_with_max_depth(&mut rest, MAX_DEPTH).map_err(|e| match e {
+        // rmpv spends two of its depth on a container and three on a string
+        // leaf, so `Tree` holds the 64.
+        let rmpv_depth = 2 * MAX_DEPTH + 3;
+        let value = read_value_ref_with_max_depth(&mut rest, rmpv_depth).map_err(|e| match e {
             Error::DepthLimitExceeded => ParseError::Limit {
                 what: "`MessagePack` nested deeper than 64 levels",
             },
@@ -292,7 +295,20 @@ mod tests {
         let mut trailing = encode(&map(vec![("a", 1.into())]));
         trailing.push(0xc0);
         let deep = (0..70).fold(Value::from(1), |v, _| map(vec![("a", v)]));
+        // 64 containers, the root counted, with a string at the bottom.
+        let maps = |n| (0..n).fold(Value::from("x"), |v, _| map(vec![("a", v)]));
+        let lists = |n| {
+            map(vec![(
+                "a",
+                (1..n).fold(Value::from("x"), |v, _| Value::Array(vec![v])),
+            )])
+        };
+        let deepest = vec!["a"; 64].join(".");
         let cases: Vec<(Vec<u8>, Want<'_>)> = vec![
+            (encode(&maps(64)), Ok(vec![(deepest.as_str(), b"x", Text)])),
+            (encode(&maps(65)), Err("limit")),
+            (encode(&lists(64)), Ok(vec![("a", b"x", Text)])),
+            (encode(&lists(65)), Err("limit")),
             (
                 encode(&nested),
                 Ok(vec![

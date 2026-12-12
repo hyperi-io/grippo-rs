@@ -13,8 +13,10 @@
 //! YAML is config, read once, so it goes through noyalib rather than one of
 //! grippo's own scanners: it doesn't need the speed. noyalib reads YAML 1.2,
 //! borrows a string that holds no escape, and bounds the document: 64
-//! containers deep, 1,024 expansions of an alias, and its node and event
-//! counts. A stream of several documents is split by framing first:
+//! containers deep, 1,024 expansions of an alias, its node and event counts,
+//! and the nodes all aliases expand to at 100 times the events read so far,
+//! so aliases of aliases can't multiply a short document into a large tree.
+//! A stream of several documents is split by framing first:
 //! `multi_line` with `start: "---"`.
 
 use std::borrow::Cow;
@@ -54,6 +56,7 @@ impl Yaml {
         let mut limits = ParserLimits::default();
         limits.max_depth = MAX_DEPTH;
         limits.max_documents = 1;
+        limits.alias_jump_event_factor = Some(100);
         Self {
             signature,
             config: ParserConfig::new().with_limits(limits),
