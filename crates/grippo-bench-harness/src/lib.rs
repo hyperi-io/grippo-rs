@@ -1067,22 +1067,38 @@ fn start_time(stat: &str) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// A `/proc/self/task/<tid>` file's text, `None` once the thread has exited between the directory
+/// listing and the read.
+///
+/// # Panics
+///
+/// On any other read error.
+fn read_task_file(path: &Path) -> Option<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if sys::thread_gone(&e) => None,
+        Err(e) => panic!("{}: {e}", path.display()),
+    }
+}
+
+/// The threads of this process, each with its name and start time. A thread that exits while the
+/// listing is read isn't in it.
 fn tasks() -> Tasks {
     let dir = std::fs::read_dir("/proc/self/task").expect("/proc/self/task");
-    dir.map(|entry| {
+    dir.filter_map(|entry| {
         let entry = entry.expect("a /proc/self/task entry");
         let tid: u32 = entry
             .file_name()
             .to_string_lossy()
             .parse()
             .expect("a thread id");
-        let name = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let name = read_task_file(&entry.path().join("comm"))?;
+        let stat = read_task_file(&entry.path().join("stat"))?;
         let Some(began) = start_time(&stat) else {
             panic!("thread {tid}: no start time in its stat {stat:?}");
         };
         let name = name.trim().to_owned();
-        (tid, Task { name, start: began })
+        Some((tid, Task { name, start: began }))
     })
     .collect()
 }
@@ -1496,8 +1512,8 @@ fn append_row(out: &mut impl Write, row: &str) -> std::io::Result<()> {
     out.write_all(format!("{row}\n").as_bytes())
 }
 
-/// Run these under nextest: each test reads the process's thread set, which libtest's parallel
-/// threads change.
+/// Run these under nextest. The warm tests compare the process's thread set, which libtest's
+/// parallel threads change, and the pin tests share one `RUN`.
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -2740,6 +2756,35 @@ mod tests {
             let got = verify(&done, &done.case.tasks, None);
             assert_eq!(got.is_ok(), clean, "{name}: {got:?}");
         }
+    }
+
+    #[test]
+    fn a_thread_that_exits_during_the_listing_read_is_skipped() {
+        assert!(sys::thread_gone(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        #[cfg(target_os = "linux")]
+        assert!(sys::thread_gone(&std::io::Error::from(
+            rustix::io::Errno::SRCH
+        )));
+        assert!(!sys::thread_gone(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert_eq!(
+            read_task_file(Path::new("/proc/self/task/4294967295/stat")),
+            None
+        );
+        let directory = std::panic::catch_unwind(|| read_task_file(Path::new("/proc/self/task")));
+        assert!(directory.is_err(), "a read error that isn't an exit fails");
+        let churn = std::thread::spawn(|| {
+            for _ in 0..300 {
+                std::thread::spawn(|| {}).join().ok();
+            }
+        });
+        for _ in 0..300 {
+            assert!(tasks().contains_key(&sys::current_tid()));
+        }
+        churn.join().expect("the churn ends");
     }
 
     #[test]

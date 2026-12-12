@@ -29,11 +29,17 @@ mod imp {
 
     use perf_event::Builder;
     use perf_event::events::Hardware;
+    use rustix::io::Errno;
     use rustix::thread::{CpuSet, Pid, gettid, sched_getaffinity, sched_getcpu, sched_setaffinity};
 
     /// The CPU this thread is running on now.
     pub fn current_cpu() -> usize {
         sched_getcpu()
+    }
+
+    /// Whether `e` says the thread whose file was read has exited: no such file, or no such process.
+    pub fn thread_gone(e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::NotFound || Errno::from_io_error(e) == Some(Errno::SRCH)
     }
 
     /// This thread's kernel thread id.
@@ -129,6 +135,10 @@ mod imp {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 
+    pub fn thread_gone(e: &io::Error) -> bool {
+        e.kind() == io::ErrorKind::NotFound
+    }
+
     pub const fn current_cpu() -> usize {
         0
     }
@@ -155,4 +165,4 @@ mod imp {
     }
 }
 
-pub use imp::{affinity, count_instructions, current_cpu, current_tid, pin};
+pub use imp::{affinity, count_instructions, current_cpu, current_tid, pin, thread_gone};
