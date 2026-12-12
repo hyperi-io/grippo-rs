@@ -280,6 +280,21 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
     // The same strings in a value no path wants are passed by their quotes.
     (r#"{"x":"\ud800","a":1}"#, P::Text("a"), found("1", N)),
     ("{\"x\":\"\u{1}\",\"a\":1}", P::Text("a"), found("1", N)),
+    // A node with few keys matches a member by its quoted bytes, so a key that is another's
+    // prefix, extension or escaped spelling must still match only its own.
+    (r#"{"ab":1,"a":2}"#, P::Text("a"), found("2", N)),
+    (r#"{"a":1,"ab":2}"#, P::Text("ab"), found("2", N)),
+    (r#"{"abc":1}"#, P::Text("ab"), KEY),
+    (r#"{"a":1}"#, P::Text("ab"), KEY),
+    (r#"{"ab\u0063":1}"#, P::Text("abc"), found("1", N)),
+    (r#"{"a\u0062c":1,"abc":2}"#, P::Text("abc"), found("1", N)),
+    (r#"{"abc":1,"a\u0062c":2}"#, P::Text("abc"), found("1", N)),
+    (r#"{"":1}"#, P::Keys(&[""]), found("1", N)),
+    (r#"{"x":1,"":2}"#, P::Keys(&[""]), found("2", N)),
+    ("{\"\u{e9}\":3}", P::Keys(&["\u{e9}"]), found("3", N)),
+    ("{\"\u{e9}x\":3}", P::Keys(&["\u{e9}"]), KEY),
+    (r#"{"a":{"ab":1,"b":2}}"#, P::Text("a.b"), found("2", N)),
+    (r#"{"a":{"ab":1}}"#, P::Text("a.b"), KEY),
     // Whitespace anywhere JSON allows it.
     ("{ \"a\" :\t{\n\"b\" : 1 } }", P::Text("a.b"), found("1", N)),
     (
@@ -541,6 +556,48 @@ fn a_string_cut_at_any_byte_is_whole_or_malformed() {
             );
         }
     }
+}
+
+/// A node with up to 8 keys matches a member by its quoted bytes and one with more searches, and
+/// both read the same, in a record that holds the keys in reverse beside near misses.
+#[test]
+fn keys_below_one_node_read_alike_by_comparison_and_by_search() {
+    let mut slots = Slots::new();
+    for n in [1, 2, 7, 8, 9, 10, 20] {
+        let keys: Vec<String> = (0..n).map(|i| format!("k{i}")).collect();
+        let paths = Paths::new(keys.iter().map(|k| Path::from_keys([k.as_str()]).unwrap()));
+        let mut json = String::from(r#"{"zz":0,"k":0,"k99":0"#);
+        for i in (0..n).rev() {
+            write!(json, r#","k{i}":{i}"#).unwrap();
+        }
+        json.push_str(r#","k1x":0,"k1":9}"#);
+        let values = paths.read_with(json.as_bytes(), &mut slots);
+        for (i, got) in values.iter().enumerate() {
+            let text = got.found().map(|raw| raw.text().to_owned());
+            assert_eq!(text, Some(i.to_string()), "k{i} of {n} in {json}");
+        }
+    }
+}
+
+/// A key a record can only spell with an escape is searched for, beside keys it spells plain.
+#[test]
+fn a_key_that_needs_an_escape_is_found_beside_plain_ones() {
+    let paths = Paths::new(
+        [&["a"][..], &["a\"b"], &["c\u{1}"], &["d"]]
+            .map(|keys| Path::from_keys(keys.iter().copied()).unwrap()),
+    );
+    let mut slots = Slots::new();
+    let json = r#"{"a\"b":1,"c":2,"a":3,"c\u0001":4,"d":5}"#;
+    let got: Vec<Option<&str>> = paths
+        .read_with(json.as_bytes(), &mut slots)
+        .iter()
+        .map(|slot| slot.found().map(Raw::text))
+        .collect();
+    assert_eq!(got, [Some("3"), Some("1"), Some("4"), Some("5")]);
+    let raw = "{\"a\":3,\"c\u{1}\":4,\"d\":5}";
+    let got: Vec<Slot<'_>> = paths.read_with(raw.as_bytes(), &mut slots).iter().collect();
+    assert_eq!(got[0].found().map(Raw::text), Some("3"));
+    assert_eq!(got[2], BAD);
 }
 
 /// A read of some slots of a set gives each of them what a set of those paths
@@ -1557,6 +1614,34 @@ proptest! {
                 String::from_utf8_lossy(&json)
             ),
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// A string checked on its own, as the walk hands it over with its own quotes, is accepted
+    /// where `serde_json` reads it and refused where it doesn't, with a control byte after an
+    /// escape included. The body stops where a quote would close the string.
+    #[test]
+    fn a_string_checked_alone_is_the_string_serde_json_reads(body in string_body()) {
+        let mut rest = body.iter();
+        let mut end = body.len();
+        while let Some(&b) = rest.next() {
+            match b {
+                b'\\' => _ = rest.next(),
+                b'"' => {
+                    end = body.len() - rest.len() - 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let body = &body[..end];
+        let json = [b"\"".as_slice(), body, b"\""].concat();
+        let want = serde_json::from_slice::<String>(&json).is_ok();
+        let got = checked(Kind::Str, &json).is_some();
+        prop_assert_eq!(got, want, "{}", String::from_utf8_lossy(&json));
     }
 }
 
