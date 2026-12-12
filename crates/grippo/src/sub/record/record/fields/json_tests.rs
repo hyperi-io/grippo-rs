@@ -220,6 +220,21 @@ fn repeated() -> Vec<Case> {
             Want::Json(r##"{"D":[{"@Name":"a","#text":"1"},"2"]}"##),
         ),
         case(
+            "a repeat and a quoted key below a parent past the scanned children",
+            EXACT,
+            |f| {
+                for i in 0..20 {
+                    put(f, &format!("r.k{i}"), i.to_string(), Text);
+                }
+                again(f, "r.k3");
+                put(f, "r.k3", "x", Text);
+                put(f, r#"r["a.b"]"#, "q", Text);
+            },
+            Want::Json(
+                r#"{"r":{"k0":"0","k1":"1","k2":"2","k3":["3","x"],"k4":"4","k5":"5","k6":"6","k7":"7","k8":"8","k9":"9","k10":"10","k11":"11","k12":"12","k13":"13","k14":"14","k15":"15","k16":"16","k17":"17","k18":"18","k19":"19","a.b":"q"}}"#,
+            ),
+        ),
+        case(
             "a repeated parent keeps its children apart",
             EXACT,
             |f| {
