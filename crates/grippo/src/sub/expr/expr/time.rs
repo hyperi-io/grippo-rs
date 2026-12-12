@@ -751,11 +751,8 @@ impl Zone {
 /// The zone the tz database names `name`, spelled with its exact case.
 /// `Factory`, which stands for no zone, is left out, as chrono-tz leaves it.
 fn zone(name: &str) -> Option<TimeZone> {
-    let (canonical, tzif) = jiff_tzdb::get(name)?;
-    if canonical != name || name == "Factory" {
-        return None;
-    }
-    TimeZone::tzif(canonical, tzif).ok()
+    let tz = crate::sub::tzdb::zone(name).ok()?;
+    (tz.iana_name() == Some(name) && name != "Factory").then_some(tz)
 }
 
 /// RFC 3339 text read as cel 0.16 reads it, through chrono: the UTC second
