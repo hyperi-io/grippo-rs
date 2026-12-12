@@ -15,6 +15,8 @@
 mod container;
 #[cfg(feature = "framing")]
 mod json;
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+mod msgpack;
 #[cfg(feature = "format-otlp")]
 mod otlp_protobuf;
 #[cfg(feature = "format-otlp")]
@@ -39,6 +41,8 @@ pub use container::{ContainerConfig, ContainerFormat};
 pub use json::{JsonPointer, JsonPointerConfig, PointerError};
 #[cfg(feature = "framing")]
 pub use json::{RS, Scan, Step as JsonStep, space};
+#[cfg(all(feature = "framing", feature = "format-msgpack"))]
+pub(crate) use msgpack::{Pack, PackStep};
 #[cfg(feature = "framing")]
 pub use stream::{CarriageReturns, StreamConfig, StreamEncoding, StreamSplit};
 
@@ -129,6 +133,15 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    /// Start a new stream, keeping the buffers. A stream's feed was restarted
+    /// as it ended, and a container's lines were released.
+    fn restart(&mut self) {
+        self.pending.clear();
+        self.lines = 0;
+        self.latest = None;
+        self.names = None;
+    }
+
     /// Bytes held of a stream frame cut across inputs.
     #[cfg(feature = "framing")]
     #[doc(hidden)]
@@ -181,7 +194,8 @@ pub enum FramingConfig {
     MultiLine(MultiLineConfig),
     /// Each input is the next bytes of a stream, cut wherever a read ended.
     /// Records split at LF, at an RFC 6587 octet count, at NUL or at the end
-    /// of a JSON value, and one cut across inputs waits for the rest.
+    /// of a JSON or `MessagePack` value, and one cut across inputs waits for
+    /// the rest.
     #[cfg(feature = "framing")]
     Stream(StreamConfig),
     /// Each input holds whole lines of a container log. The pieces of a line
@@ -285,6 +299,11 @@ pub enum FramingConfigError {
     #[cfg(feature = "framing")]
     #[error("octet_counted can't split a stream whose encoding isn't utf8")]
     OctetCountedEncoding,
+    /// A `MessagePack` stream whose encoding isn't UTF-8. The stream is
+    /// decoded to UTF-8 before it is read, which would change its bytes.
+    #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+    #[error("msgpack can't split a stream whose encoding isn't utf8")]
+    MsgpackEncoding,
 }
 
 /// A [`FramingConfig`] built once and shared: it splits or joins each
@@ -342,9 +361,10 @@ impl FramingPlan {
     /// # Errors
     ///
     /// [`FramingConfigError::Start`] for a `start` regex that doesn't build,
-    /// [`FramingConfigError::ZeroLimit`] for a bound set to 0, and
+    /// [`FramingConfigError::ZeroLimit`] for a bound set to 0,
     /// [`FramingConfigError::OctetCountedEncoding`] for octet counting over a
-    /// stream that isn't UTF-8.
+    /// stream that isn't UTF-8, and [`FramingConfigError::MsgpackEncoding`]
+    /// for a `MessagePack` one.
     pub fn new(config: FramingConfig) -> Result<Self, FramingConfigError> {
         if let Some((key, _)) = config.limits().into_iter().find(|&(_, value)| value == 0) {
             return Err(FramingConfigError::ZeroLimit { key });
@@ -355,6 +375,13 @@ impl FramingPlan {
             && c.encoding != StreamEncoding::Utf8
         {
             return Err(FramingConfigError::OctetCountedEncoding);
+        }
+        #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+        if let FramingConfig::Stream(c) = &config
+            && c.split == StreamSplit::Msgpack
+            && c.encoding != StreamEncoding::Utf8
+        {
+            return Err(FramingConfigError::MsgpackEncoding);
         }
         let start = match &config {
             FramingConfig::MultiLine(MultiLineConfig {
@@ -434,8 +461,9 @@ impl FramingPlan {
     /// an OTLP export of more than [`Self::max_groups`] resources and scopes.
     /// A stream framing skips the bad record
     /// and frames the rest of the input, so `out` still gets the records
-    /// after it, and the error is the input's first. A whole-document
-    /// framing that fails leaves `out` as it was.
+    /// after it, and the error is the input's first. A `MessagePack` stream
+    /// has no byte to start again at, so it drops the rest of the stream. A
+    /// whole-document framing that fails leaves `out` as it was.
     pub fn frame<'a>(
         &self,
         input: &'a [u8],
@@ -520,7 +548,7 @@ impl FramingPlan {
         #[cfg(not(feature = "framing"))]
         let result = Ok(());
         self.release_due(state, None, out);
-        *state = FrameState::default();
+        state.restart();
         result
     }
 
@@ -1365,6 +1393,58 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "framing")]
+    #[test]
+    fn a_finished_state_frames_by_the_next_plans_settings() {
+        let mut lines = Vec::new();
+        crate::sub::framing::shared_tests::corpus::for_each_record("syslog", |r| {
+            if lines.len() < 64 && !r.bytes.iter().any(|b| b"\n\r\0".contains(b)) {
+                lines.push(r.bytes.to_vec());
+            }
+        });
+        assert_eq!(lines.len(), 64, "the corpus holds 64 syslog lines");
+        // Each line twice, ended once by LF and once by NUL, so the splits differ.
+        let input: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| [&l[..], b"\n", l, b"\0"].concat())
+            .collect();
+        let stream = |split, max_bytes| {
+            plan(FramingConfig::Stream(StreamConfig {
+                split,
+                max_bytes,
+                ..StreamConfig::default()
+            }))
+        };
+        let short = lines.iter().map(Vec::len).min().unwrap_or(0) + 8;
+        let lf = stream(StreamSplit::Lf, 1 << 20);
+        let nul = stream(StreamSplit::Nul, 1 << 20);
+        let lf_short = stream(StreamSplit::Lf, short);
+        let run = |c: &FramingPlan, state: &mut FrameState| {
+            let (mut out, mut ended) = (Vec::new(), Vec::new());
+            let framed = c.frame(&input, state, Instant::now(), &mut out);
+            let finished = c.finish(state, &mut ended);
+            let records: Vec<Vec<u8>> =
+                out.iter().chain(&ended).map(|f| f.bytes.to_vec()).collect();
+            (records, framed, finished)
+        };
+        for (first, next) in [(&lf, &nul), (&nul, &lf), (&lf, &lf_short), (&lf_short, &lf)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        // A second finish with another plan and no frame between restarts the
+        // stream it has, so the plan after it still frames by its own settings.
+        for (first, again, next) in [(&lf, &nul, &nul), (&lf, &nul, &lf_short)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            again.finish(&mut state, &mut Vec::new()).unwrap();
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        let fresh = |c| run(c, &mut FrameState::default());
+        assert_ne!(fresh(&lf), fresh(&nul));
+        assert_ne!(fresh(&lf), fresh(&lf_short));
+    }
+
     #[cfg(feature = "format-ndjson")]
     #[test]
     fn a_json_array_splits_into_borrowed_records() {
@@ -1758,6 +1838,34 @@ mod tests {
             });
             assert!(FramingPlan::new(config).is_ok(), "{split:?} {encoding:?}");
         }
+    }
+
+    #[cfg(all(feature = "framing", feature = "format-msgpack"))]
+    #[test]
+    fn msgpack_over_a_decoded_stream_is_refused() {
+        for encoding in [
+            StreamEncoding::Utf16Le,
+            StreamEncoding::Utf16Be,
+            StreamEncoding::Bom,
+        ] {
+            let config = FramingConfig::Stream(StreamConfig {
+                split: StreamSplit::Msgpack,
+                encoding,
+                ..StreamConfig::default()
+            });
+            assert!(
+                matches!(
+                    FramingPlan::new(config),
+                    Err(FramingConfigError::MsgpackEncoding)
+                ),
+                "{encoding:?}"
+            );
+        }
+        let config = FramingConfig::Stream(StreamConfig {
+            split: StreamSplit::Msgpack,
+            ..StreamConfig::default()
+        });
+        assert!(FramingPlan::new(config).is_ok());
     }
 
     /// A lone object keeps its place whatever white space is before it, and a

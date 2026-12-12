@@ -359,7 +359,7 @@ An `each:` value, and every level below the first under `auto*`, is tried and le
 A record's work is bounded three ways:
 
 - `max_depth` (4) is the most parsers on one branch, from 1 to 64. A longer chain doesn't compile. `auto*` that gets there with something still detectable ends `DepthLimit`.
-- `max_invocations` (256) is the most parser calls a record takes, misses included.
+- `max_invocations` (256) is the most parser calls a record takes. A parser a chain names counts when it misses. An `auto` candidate that takes nothing is given back, and its input stays charged to the byte budget.
 - A byte budget of 8 x `max_depth` x the record's length, at least 64 KiB. Every `auto` signature scan, parser call and copy the driver makes is charged its input's length, and every value kept for the next hop 8 bytes. A parser its signature gate skips is charged its input's length and isn't a call. A chain that scans and parses each level once never reaches it.
 - Past the invocation limit or the budget, the record ends `Truncated` and keeps what parsed before.
 - Body detection has its own limit and budget of the same size, so a record does at most twice the configured work. Bytes a decoder writes add to both budgets, except inside a detection, where they add to the detection's alone. A detection past either drops its fields and layers. Parser counters keep its calls.
@@ -384,7 +384,7 @@ Each format's settings are a serde type in its module of `grippo::format`, `grip
 | `ndjson` | `ndjson::NdjsonConfig` | `arrays`: `each`, `json` or `json_compact`. `objects`: `flatten`, `json` or `json_compact`. `nulls`: `skip` or `keep` |
 | `kv` | `kv::KvConfig` | [Key=value lines](formats.md#keyvalue-lines) |
 | `csv` | `csv::CsvConfig` | [CSV options](formats.md#csv-options) |
-| `dissect` | `dissect::DissectConfig` | `pattern`, needed, and `append_separator` |
+| `dissect` | `dissect::DissectConfig` | `pattern`, needed, `append_separator`, and `trim_line_end` (default true, false matches the input as given) |
 | `xml` | `xml::XmlParserConfig` | `keyed` ([XML documents](formats.md#xml-documents)) |
 | `grok` | `grok::GrokConfig` | `patterns`, needed, `library`, `dialect`, `strict`, `validate`, `span`, `drop_empty` |
 | `ini`, `properties`, `dotenv` | `ini::IniConfig` | none: the name picks the syntax |

@@ -14,7 +14,7 @@
 //! - `literals`: then the message against a set of 1,008 literals, the words of
 //!   other corpus sources, so a hit is the exception.
 //! - `has`: then five `has()` rules over the fields.
-//! - `scrub`: then `Scrubber::gitleaks()` over the fields, in place.
+//! - `scrub`: then `Scrubber::bundled()` over the fields, in place.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -118,7 +118,7 @@ fn arm(level: usize) -> Arm {
             )
             .unwrap()
         });
-        let scrubber = (level >= 4).then(|| Scrubber::gitleaks().unwrap());
+        let scrubber = (level >= 4).then(|| Scrubber::bundled().unwrap());
         let mut kept = scrubber.as_ref().map(|s| (s.scratch(), s.report()));
         let mut frames = Vec::new();
         let mut matched = Vec::new();

@@ -39,7 +39,7 @@ mod scrubbed {
 
     #[test]
     fn credential_flags_mask_through_quoting() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let masked = "db.exe -Password [CREDENTIAL_FIELD_REDACTED]";
         for line in [
             "db.exe -Password hunter2",
@@ -94,7 +94,7 @@ mod scrubbed {
     /// low-9 and backtick quoting.
     #[test]
     fn every_credential_form_of_a_command_line_masks() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let leaks = |got: &str| got.contains("hunter") || got.contains(" 2");
         let mut leaked = Vec::new();
         for line in [
@@ -148,7 +148,7 @@ mod scrubbed {
     /// runs from `attack_data`.
     #[test]
     fn a_pair_holding_its_value_names_nothing_after_it() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let wmic = "datasets/attack_techniques/T1057/process_commandline_discovery/wmic-cmdline-sysmon.log";
         let soaphound = "datasets/attack_techniques/T1059.001/soaphound/sysmon_soaphound.log";
         let mut seen = 0;
@@ -194,7 +194,7 @@ mod scrubbed {
     /// hand-written to the syntax `sc.exe config /?` prints.
     #[test]
     fn a_credential_name_ending_in_a_separator_names_the_next_argument() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let mask = "[CREDENTIAL_FIELD_REDACTED]";
         for (line, want) in [
             (
@@ -241,7 +241,7 @@ mod scrubbed {
     /// these rows are hand-written.
     #[test]
     fn a_typographic_quoted_credential_masks_whole_on_every_path() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut text = |line: &str| {
             let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);
@@ -401,7 +401,7 @@ mod scrubbed {
     /// dash in prose opens no flag.
     #[test]
     fn a_powershell_dash_opens_a_flag_on_the_text_and_record_paths() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut text = |line: &str| {
             let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);
@@ -470,7 +470,7 @@ mod scrubbed {
     /// so these rows are hand-written.
     #[test]
     fn a_word_ending_in_pass_or_pw_names_the_next_argument() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let mask = "[CREDENTIAL_FIELD_REDACTED]";
         for word in [
             "dbpass",
@@ -507,7 +507,7 @@ mod scrubbed {
 
     #[test]
     fn the_raw_line_alone_is_dodged() {
-        let scrubber = Scrubber::gitleaks().unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let line = "db.exe -Pass\"word\"=hunter2";
         let out = scrubber.scrub_text_with(line.as_bytes(), &mut scratch, &mut report);

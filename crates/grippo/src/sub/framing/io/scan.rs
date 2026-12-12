@@ -20,6 +20,8 @@ use super::{StreamFrame, frame_of};
 use crate::sub::framing::frame::{
     CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit, space,
 };
+#[cfg(feature = "format-msgpack")]
+use crate::sub::framing::frame::{Pack, PackStep};
 
 /// What [`Scanner::next`] found at the front of the buffer.
 ///
@@ -59,7 +61,7 @@ pub enum ScanStep {
         /// frame's after its header, or `None` with `keep_head` at 0.
         head: Option<Box<[u8]>>,
     },
-    /// Bytes a JSON split couldn't read.
+    /// Bytes a JSON or `MessagePack` split couldn't read.
     Malformed {
         /// Bytes to drop.
         consume: usize,
@@ -74,12 +76,12 @@ pub enum ScanStep {
         /// Bytes to drop.
         consume: usize,
     },
-    /// The end of input came inside a counted frame, a JSON value, a sequence
-    /// text or a JSON array before its `]`. The last step of a stream: drop
-    /// the buffer. No bytes an earlier step reported as oversize or
-    /// malformed are counted again. An open array always gets one, after its
-    /// last element's own step. A stream with no `[`, empty or white space
-    /// only, opened no array and gets none.
+    /// The end of input came inside a counted frame, a JSON or `MessagePack`
+    /// value, a sequence text or a JSON array before its `]`. The last step
+    /// of a stream: drop the buffer. No bytes an earlier step reported as
+    /// oversize or malformed are counted again. An open array always gets
+    /// one, after its last element's own step. A stream with no `[`, empty or
+    /// white space only, opened no array and gets none.
     Cut {
         /// The bytes seen of it. An open array's Cut len is the bytes of the
         /// unfinished element that no earlier event reported. The array's own
@@ -154,8 +156,8 @@ pub struct Scanner {
     line: Option<(u8, bool)>,
     /// What `line` becomes once the start is settled.
     line_split: Option<(u8, bool)>,
-    /// Whether a byte order mark may still be at the stream's start.
-    bom: bool,
+    /// Where the stream's start stands on a byte order mark.
+    bom: Bom,
     max: usize,
     /// How many of an oversize frame's first bytes are kept: `keep_head`, at
     /// most `max`.
@@ -174,6 +176,11 @@ pub struct Scanner {
     /// The JSON value at the front of the buffer, when it has no end yet.
     value: Option<Value>,
     array: ArrayAt,
+    /// The `MessagePack` value at the front of the buffer, when it has no end
+    /// yet, and whether the stream met bytes it can't frame, so the rest is
+    /// dropped unread.
+    #[cfg(feature = "format-msgpack")]
+    pack: Pack,
     /// Whether the last bytes read were a run of junk already reported.
     junk: bool,
 }
@@ -188,6 +195,9 @@ enum Skip {
     Count(u64),
     /// To the end of this JSON value.
     Value(Value),
+    /// To the end of the `MessagePack` value the scanner's `pack` has read to.
+    #[cfg(feature = "format-msgpack")]
+    Pack,
 }
 
 /// An oversize frame being skipped.
@@ -247,6 +257,35 @@ enum Head {
     Line,
 }
 
+/// Where a stream's start stands on a byte order mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bom {
+    /// The stream looks for none.
+    Never,
+    /// One may still be at the start.
+    Maybe,
+    /// The start has ruled one in or out.
+    Ruled,
+}
+
+/// What a split's run loop found at the front of the bytes it was given,
+/// offsets from there.
+enum Front<'b> {
+    /// A record, and where the next frame starts.
+    Record(&'b [u8], usize),
+    /// Bytes before the next frame that hold no record.
+    Pass(usize),
+    /// The step [`Scanner::next`] takes starts at this offset.
+    Stop(usize),
+}
+
+impl Front<'_> {
+    /// Pass `n` bytes, or stop at none.
+    const fn pass(n: usize) -> Self {
+        if n > 0 { Self::Pass(n) } else { Self::Stop(0) }
+    }
+}
+
 const NO_VALUE: &str = "a byte no JSON value starts with";
 
 /// The UTF-8 byte order mark.
@@ -267,11 +306,16 @@ impl Scanner {
             StreamSplit::Nul => Some((0, false)),
             _ => None,
         };
+        let bom = if config.strip_bom && !config.split.binary() {
+            Bom::Maybe
+        } else {
+            Bom::Never
+        };
         Self {
             split: config.split,
-            line: if config.strip_bom { None } else { line_split },
+            line: if bom == Bom::Maybe { None } else { line_split },
             line_split,
-            bom: config.strip_bom,
+            bom,
             max: config.max_bytes,
             keep: config.keep_head.min(config.max_bytes),
             strip,
@@ -283,6 +327,8 @@ impl Scanner {
             over: None,
             value: None,
             array: ArrayAt::Open,
+            #[cfg(feature = "format-msgpack")]
+            pack: Pack::default(),
             junk: false,
         }
     }
@@ -324,9 +370,9 @@ impl Scanner {
     /// run until it would say [`ScanStep::Need`]. A [`StreamFrame::Cut`] ends the
     /// stream and drops all of `buf`.
     ///
-    /// The batch form of `next`: whole LF and NUL lines go through one
-    /// memchr loop with the scanner's state in locals, which costs less per
-    /// frame than a call each.
+    /// The batch form of `next`: whole records go through one loop a split
+    /// with the scanner's state in locals, which costs less per frame than a
+    /// call each.
     ///
     /// ```
     /// use grippo::framing::{StreamFrame, Scanner};
@@ -354,8 +400,13 @@ impl Scanner {
         let mut at = 0;
         loop {
             // The one inlined call of `f`, so the caller's closure builds its frame in place.
-            at += self.lines(&buf[at..], |line| f(StreamFrame::Record(line)));
+            at += self.records(&buf[at..], |record| f(StreamFrame::Record(record)));
             let rest = &buf[at..];
+            // An input that ends where a record ends needs no step to say so.
+            if rest.is_empty() && !eof {
+                self.partial = 0;
+                return at;
+            }
             let step = self.next(rest, eof);
             if step == ScanStep::Need {
                 return at;
@@ -368,46 +419,246 @@ impl Scanner {
         }
     }
 
-    /// Give `each` every whole LF or NUL line at the front of `buf`, blank
-    /// lines dropped, and return the bytes they took: one memchr a line with
-    /// the scanner's state kept in locals. It stops at the first frame that
-    /// needs [`next`](Self::next): an oversize line, a split that isn't LF or
-    /// NUL, a skip, or no delimiter, whose search it saves.
+    /// Give `each` every whole record at the front of `buf` and return the
+    /// bytes they took, blank lines, white space and an array's punctuation
+    /// before them included. It stops at the first frame that needs
+    /// [`next`](Self::next): one over the cap, cut short, malformed or not
+    /// yet ended. A frame not yet ended is left searched, as a `Need` step
+    /// leaves it, so `next` goes on from where the search stopped.
     #[inline]
-    pub(crate) fn lines<'b>(&mut self, buf: &'b [u8], mut each: impl FnMut(&'b [u8])) -> usize {
-        let Some((delimiter, strip)) = self.line else {
-            return 0;
-        };
-        // A line searched part way is the step's to finish.
-        if !matches!(self.skip, Skip::Off) || self.seen > 0 {
+    fn records<'b>(&mut self, buf: &'b [u8], each: impl FnMut(&'b [u8])) -> usize {
+        if !self.at_rest() {
             return 0;
         }
+        let Some(mark) = self.drop_bom(buf) else {
+            return 0;
+        };
+        let at = match self.split {
+            StreamSplit::Lf => self.lines(buf, mark, each, b'\n', self.strip),
+            StreamSplit::Nul => self.lines(buf, mark, each, 0, false),
+            StreamSplit::OctetCounted => self.run(buf, mark, each, Self::counted_front),
+            StreamSplit::JsonConcat => {
+                self.run(buf, mark, each, |s, rest| s.json_front(false, rest))
+            }
+            StreamSplit::JsonSeq => self.run(buf, mark, each, |s, rest| s.json_front(true, rest)),
+            StreamSplit::JsonArray => self.run(buf, mark, each, Self::array_front),
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => self.run(buf, mark, each, Self::pack_front),
+        };
+        self.partial = 0;
+        self.consumed += wide(at);
+        at
+    }
+
+    /// Whether no frame is in progress, so the front of the buffer starts
+    /// one.
+    #[inline]
+    const fn at_rest(&self) -> bool {
+        #[cfg(feature = "format-msgpack")]
+        if !self.pack.idle() {
+            return false;
+        }
+        matches!(self.skip, Skip::Off)
+            && self.seen == 0
+            && self.value.is_none()
+            && self.over.is_none()
+    }
+
+    /// The bytes of a byte order mark to drop from the front of `buf`, once
+    /// the stream's start rules one in or out, or `None` while it can't.
+    #[inline]
+    fn drop_bom(&mut self, buf: &[u8]) -> Option<usize> {
+        if self.bom != Bom::Maybe {
+            return Some(0);
+        }
+        if buf.starts_with(BOM) {
+            self.settle();
+            return Some(BOM.len());
+        }
+        if BOM.starts_with(buf) {
+            return None;
+        }
+        self.settle();
+        Some(0)
+    }
+
+    /// Run `front` from `at` in `buf` until it stops, giving `each` the
+    /// records it finds, and return where it stopped.
+    #[inline]
+    fn run<'b>(
+        &mut self,
+        buf: &'b [u8],
+        mut at: usize,
+        mut each: impl FnMut(&'b [u8]),
+        mut front: impl FnMut(&mut Self, &'b [u8]) -> Front<'b>,
+    ) -> usize {
+        loop {
+            let rest = &buf[at..];
+            match front(self, rest) {
+                Front::Record(record, end) => {
+                    each(record);
+                    at += end;
+                }
+                Front::Pass(end) => at += end,
+                Front::Stop(end) => return at + end,
+            }
+        }
+    }
+
+    /// The LF or NUL lines from `at` in `buf`, a loop of its own because a
+    /// line costs too few instructions to go through [`run`](Self::run).
+    #[inline]
+    fn lines<'b>(
+        &mut self,
+        buf: &'b [u8],
+        mut at: usize,
+        mut each: impl FnMut(&'b [u8]),
+        delimiter: u8,
+        strip: bool,
+    ) -> usize {
         let max = self.max;
-        let mut at = 0;
         loop {
             let Some(i) = memchr(delimiter, &buf[at..]) else {
                 // The next step starts its search past the bytes this one searched.
                 self.seen = buf.len() - at;
-                break;
+                return at;
             };
             let line = &buf[at..at + i];
             if line.len() > max {
-                break;
+                return at;
             }
             at += i + 1;
             let line = match line {
-                [rest @ .., b'\r'] if strip => trim_crs(rest),
+                [line @ .., b'\r'] if strip => trim_crs(line),
                 _ => line,
             };
             if !line.is_empty() {
                 each(line);
             }
         }
-        self.partial = 0;
-        self.consumed += wide(at);
-        at
     }
 
+    /// The octet-counted frame or LF line at the front of `rest`.
+    fn counted_front<'b>(&mut self, rest: &'b [u8]) -> Front<'b> {
+        match head(rest, self.limit) {
+            Head::Counted { count, body } => match usize::try_from(count) {
+                Ok(len) if len <= self.max && rest.len() - body >= len => {
+                    Front::Record(&rest[body..body + len], body + len)
+                }
+                _ => Front::Stop(0),
+            },
+            Head::More => Front::Stop(0),
+            Head::Line => {
+                let Some(i) = memchr(b'\n', rest) else {
+                    self.seen = rest.len();
+                    return Front::Stop(0);
+                };
+                if i > self.max {
+                    return Front::Stop(0);
+                }
+                let stop = if self.strip {
+                    before_crs(rest, 0, i)
+                } else {
+                    i
+                };
+                if stop > 0 {
+                    Front::Record(&rest[..stop], i + 1)
+                } else {
+                    Front::Pass(i + 1)
+                }
+            }
+        }
+    }
+
+    /// The JSON value at the front of `rest`, after the white space, and
+    /// under `seq` the RSs, before it.
+    fn json_front<'b>(&mut self, seq: bool, rest: &'b [u8]) -> Front<'b> {
+        let start = between(rest, 0, seq);
+        let Some(&byte) = rest.get(start) else {
+            return Front::pass(start);
+        };
+        let Some(scan) = Scan::open(byte) else {
+            return Front::Stop(start);
+        };
+        let mut value = Value::new(scan);
+        match value.scan.run(rest, start + 1, seq) {
+            // RFC 7464 drops a number with no whitespace after it up to the next RS.
+            JsonStep::End(end)
+                if end - start <= self.max && !(seq && value.scalar && !ends_well(rest, end)) =>
+            {
+                self.junk = false;
+                Front::Record(&rest[start..end], end)
+            }
+            JsonStep::End(_) | JsonStep::Cut(_) => Front::Stop(start),
+            JsonStep::More => self.hold(value, start, rest.len()),
+        }
+    }
+
+    /// The `json_array` element at the front of `rest`, or the punctuation
+    /// before it.
+    fn array_front<'b>(&mut self, rest: &'b [u8]) -> Front<'b> {
+        let at = between(rest, 0, false);
+        let Some(&byte) = rest.get(at) else {
+            return Front::pass(at);
+        };
+        match (self.array, byte) {
+            (ArrayAt::Open, b'[') => {
+                self.array = ArrayAt::First;
+                Front::Pass(at + 1)
+            }
+            (ArrayAt::After, b',') => {
+                self.junk = false;
+                self.array = ArrayAt::Next;
+                Front::Pass(at + 1)
+            }
+            (ArrayAt::First | ArrayAt::Next, _) => {
+                let Some(scan) = Scan::open(byte) else {
+                    return Front::Stop(at);
+                };
+                let mut value = Value::new(scan);
+                // Outside a sequence no RS cuts a value, so a cut is read as its end.
+                match value.scan.run(rest, at + 1, false) {
+                    JsonStep::End(end) | JsonStep::Cut(end) if end - at <= self.max => {
+                        self.junk = false;
+                        self.array = ArrayAt::After;
+                        Front::Record(&rest[at..end], end)
+                    }
+                    JsonStep::End(_) | JsonStep::Cut(_) => Front::Stop(at),
+                    JsonStep::More => self.hold(value, at, rest.len()),
+                }
+            }
+            _ => Front::Stop(at),
+        }
+    }
+
+    /// Stop at a JSON value that starts at `start` and has no end in the
+    /// `len` bytes searched, keeping the search for the next step.
+    const fn hold(&mut self, value: Value, start: usize, len: usize) -> Front<'static> {
+        self.junk = false;
+        self.value = Some(value);
+        self.seen = len - start;
+        Front::Stop(start)
+    }
+
+    /// The `MessagePack` value at the front of `rest`.
+    #[cfg(feature = "format-msgpack")]
+    #[inline]
+    fn pack_front<'b>(&mut self, rest: &'b [u8]) -> Front<'b> {
+        match self.pack.run(rest, 0) {
+            PackStep::End(end) if end <= self.max => Front::Record(&rest[..end], end),
+            PackStep::End(_) => Front::Stop(0),
+            // The step goes on from where the scan stopped.
+            PackStep::More(at) => {
+                self.seen = at;
+                Front::Stop(0)
+            }
+            // A scan that fails leaves containers open, and the step scans again from the front.
+            PackStep::Bad { .. } => {
+                self.pack.reset();
+                Front::Stop(0)
+            }
+        }
+    }
     /// Every step the inlined path in [`next`](Self::next) doesn't take.
     #[inline(never)]
     fn slow(&mut self, buf: &[u8], eof: bool) -> ScanStep {
@@ -453,8 +704,19 @@ impl Scanner {
 
     /// The stream's start has ruled a byte order mark in or out.
     const fn settle(&mut self) {
-        self.bom = false;
+        self.bom = Bom::Ruled;
         self.line = self.line_split;
+    }
+
+    /// Start a new stream, as [`Self::new`] does.
+    pub(crate) fn reset(&mut self) {
+        self.restart();
+        self.consumed = 0;
+        self.partial = 0;
+        if self.bom == Bom::Ruled {
+            self.bom = Bom::Maybe;
+            self.line = None;
+        }
     }
 
     /// Forget the frame in progress after a cut, keeping the count.
@@ -464,11 +726,13 @@ impl Scanner {
         self.over = None;
         self.value = None;
         self.array = ArrayAt::Open;
+        #[cfg(feature = "format-msgpack")]
+        self.pack.reset();
         self.junk = false;
     }
 
     fn step(&mut self, buf: &[u8], eof: bool) -> ScanStep {
-        if self.bom {
+        if self.bom == Bom::Maybe {
             if buf.starts_with(BOM) {
                 self.settle();
                 return ScanStep::Skip { consume: BOM.len() };
@@ -483,7 +747,7 @@ impl Scanner {
             if let Some(step) = self.pass(buf) {
                 return step;
             }
-            // Still skipping here means `buf` is empty.
+            // Still skipping here means `buf` is empty, or holds a `MessagePack` marker cut short.
             if !matches!(self.skip, Skip::Off) {
                 if !eof {
                     return ScanStep::Need;
@@ -492,8 +756,8 @@ impl Scanner {
                 self.skip = Skip::Off;
                 if let Some(over) = self.over.take() {
                     return ScanStep::Oversize {
-                        consume: 0,
-                        len: over.len,
+                        consume: buf.len(),
+                        len: over.len + wide(buf.len()),
                         cut,
                         head: over.head,
                     };
@@ -507,6 +771,8 @@ impl Scanner {
             StreamSplit::JsonConcat => self.json(false, buf, eof),
             StreamSplit::JsonSeq => self.json(true, buf, eof),
             StreamSplit::JsonArray => self.array(buf, eof),
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => self.msgpack(buf, eof),
         }
     }
 
@@ -517,6 +783,8 @@ impl Scanner {
         match frame {
             Skip::Off | Skip::To(_) => true,
             Skip::Count(_) => false,
+            #[cfg(feature = "format-msgpack")]
+            Skip::Pack => false,
             Skip::Value(value) => value.scalar && matches!(self.split, StreamSplit::JsonConcat),
         }
     }
@@ -563,6 +831,21 @@ impl Scanner {
                         }
                     }
                 }
+                #[cfg(feature = "format-msgpack")]
+                Skip::Pack => match self.pack.run(buf, 0) {
+                    PackStep::End(end) => {
+                        self.skip = Skip::Off;
+                        (end, true)
+                    }
+                    // A marker or length the buffer cut stays at its front until the rest arrives.
+                    PackStep::More(0) => return None,
+                    PackStep::More(at) => (at, false),
+                    PackStep::Bad { at, reason } => {
+                        self.skip = Skip::Off;
+                        self.over = None;
+                        return Some(self.spend(buf, at, reason));
+                    }
+                },
             };
             if let Some(over) = &mut self.over
                 && !over.counted
@@ -1016,6 +1299,65 @@ impl Scanner {
         }
     }
 
+    /// Read the `MessagePack` value at the front of `buf`.
+    #[cfg(feature = "format-msgpack")]
+    fn msgpack(&mut self, buf: &[u8], eof: bool) -> ScanStep {
+        if buf.is_empty() {
+            self.seen = 0;
+            return ScanStep::Need;
+        }
+        if self.pack.spent() {
+            self.seen = 0;
+            return ScanStep::Skip { consume: buf.len() };
+        }
+        match self.pack.run(buf, self.seen.min(buf.len())) {
+            PackStep::End(end) => {
+                self.seen = 0;
+                if end > self.max {
+                    return self.oversize(end, wide(end), &buf[..end]);
+                }
+                ScanStep::Record {
+                    consume: end,
+                    record: 0..end,
+                }
+            }
+            PackStep::Bad { at, reason } => self.spend(buf, at, reason),
+            PackStep::More(at) => {
+                // `buf` is all one value, so the input ending in it past the cap is
+                // that value's oversize event, a header cut at `at` included.
+                if eof && buf.len() > self.max {
+                    self.seen = 0;
+                    self.pack.reset();
+                    return ScanStep::Oversize {
+                        consume: buf.len(),
+                        len: wide(buf.len()),
+                        cut: true,
+                        head: self.head_of(buf),
+                    };
+                }
+                if at > self.max {
+                    return self.overflow(Skip::Pack, at, wide(at), false, buf);
+                }
+                if eof {
+                    self.seen = 0;
+                    return ScanStep::Cut {
+                        len: wide(buf.len()),
+                    };
+                }
+                self.wait(0, at)
+            }
+        }
+    }
+
+    /// Report bytes a `MessagePack` stream can't frame, at `at` in `buf`, and
+    /// drop `buf` and the rest of the stream unread.
+    #[cfg(feature = "format-msgpack")]
+    fn spend(&mut self, buf: &[u8], at: usize, reason: &'static str) -> ScanStep {
+        self.seen = 0;
+        self.pack.spend();
+        self.bad(buf.len(), at, reason)
+    }
+
     /// The end of input in a `json_array` stream: a cut whenever the array is
     /// open, its `]` missing, its length `element`: the bytes of the
     /// unfinished element no earlier step reported.
@@ -1044,7 +1386,6 @@ const fn before_crs(buf: &[u8], start: usize, end: usize) -> usize {
 
 /// Give `f` the frame `step` read from `buf`, when it has one, and return
 /// the bytes the step drops.
-#[cold]
 #[inline(never)]
 fn give<'b>(step: ScanStep, buf: &'b [u8], f: &mut impl FnMut(StreamFrame<&'b [u8]>)) -> usize {
     let consume = step.consume(buf);

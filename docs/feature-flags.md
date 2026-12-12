@@ -52,6 +52,8 @@ Each is a `Parser` in `grippo::format`. [formats.md](formats.md) says what each 
 | `format-leef` | no | parse | `format::leef::Leef`, registered as `leef` |
 | `format-ndjson` | no | parse, serde_json raw values, and sonic-rs on x86_64 and aarch64 | `format::ndjson::Ndjson`, registered as `ndjson`, and the `json_array` and `otlp_json` framers |
 | `format-gelf` | no | format-ndjson | `format::gelf::Gelf`, registered as `gelf` |
+| `format-hec` | no | format-ndjson | `format::hec::Hec`, registered as `hec` |
+| `format-beats` | no | format-ndjson | `format::beats::Beats`, registered as `beats` |
 | `format-cri` | no | parse | `format::cri::Cri`, registered as `cri` |
 | `format-w3c` | no | parse | `format::w3c::W3c`, the W3C extended log format read a line at a time, its `#Fields:` names kept per file |
 | `format-xml` | no | parse, xml | `format::xml::Xml`, registered as `xml`: one XML document read into fields |
@@ -68,7 +70,7 @@ Each is a `Parser` in `grippo::format`. [formats.md](formats.md) says what each 
 | `format-yaml` | no | parse, noyalib | `format::yaml::Yaml`, registered as `yaml` |
 | `format-toml` | no | parse, toml | `format::toml::Toml`, registered as `toml` |
 | `format-http` | no | parse, httparse | `format::http::Http`, registered as `http` or `headers` by its `HttpKind` |
-| `format-msgpack` | no | parse, rmpv | `format::msgpack::Msgpack`, registered as `msgpack` |
+| `format-msgpack` | no | parse, rmp, rmpv | `format::msgpack::Msgpack`, registered as `msgpack`, and with `framing` the `msgpack` stream split: MessagePack values back to back, as Fluent forward sends them |
 | `format-protobuf` | no | parse, prost, prost-reflect | `format::protobuf::Protobuf`, registered as `protobuf`, built from a descriptor set |
 | `format-otlp` | no | format-protobuf | The `otlp_protobuf` framer, and `Protobuf::otlp` with the OTLP logs schema built in |
 | `formats` | no | the `format-*` features that pull in no crate | cef, syslog, leef, csv, kv, dissect, cri, w3c, access, uri, query, prometheus and cloud |

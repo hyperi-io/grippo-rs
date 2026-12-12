@@ -146,3 +146,24 @@ proptest! {
         prop_assert_eq!(Path::parse(&name), Ok(path));
     }
 }
+
+proptest! {
+    /// A key of a run is the text `std::str::from_utf8` gives that slice, for a run
+    /// of any bytes, of ASCII, and of valid text cut inside its characters.
+    #[test]
+    fn a_run_reads_each_key_as_std_reads_the_slice(
+        run in prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..24),
+            "[ -~]{0,24}".prop_map(String::into_bytes),
+            "\\PC{0,12}".prop_map(String::into_bytes),
+        ],
+        from in 0_usize..32,
+        to in 0_usize..32,
+    ) {
+        let keys = KeyRun::new(&run);
+        for at in [from..to, from.min(to)..from.max(to)] {
+            let want = run.get(at.clone()).and_then(|b| std::str::from_utf8(b).ok());
+            prop_assert_eq!(keys.key(at), want);
+        }
+    }
+}

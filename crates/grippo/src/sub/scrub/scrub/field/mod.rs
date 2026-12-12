@@ -49,6 +49,7 @@ use std::sync::LazyLock;
 use super::ScrubError;
 use super::prefix::{Fold, Prefixes};
 use super::written::Written;
+use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use skeleton::{escape_before, escape_len, is_joiner, may_escape, sgr_before, sgr_len, skeleton};
 pub(super) use skeleton::{is_mark, skeleton as key_skeleton};
 
@@ -1682,9 +1683,10 @@ enum Binds {
 /// What the parameter `name` binds: an exact name, else the one parameter
 /// it is a prefix of, as PowerShell reads a unique prefix.
 fn ps_binds(name: &str) -> Binds {
-    let name = name.to_ascii_lowercase();
+    let mut buf = [0_u8; FOLD_BYTES];
+    let (name, _) = lower_part(name, &mut buf);
     let exact = PS_PARAMETERS.iter().find(|(p, _)| *p == name);
-    let mut starts = PS_PARAMETERS.iter().filter(|(p, _)| p.starts_with(&name));
+    let mut starts = PS_PARAMETERS.iter().filter(|(p, _)| p.starts_with(&*name));
     let ((Some(one), ..) | (None, Some(one), None)) = (exact, starts.next(), starts.next()) else {
         return Binds::PlainText;
     };

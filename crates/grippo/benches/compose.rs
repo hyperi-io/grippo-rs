@@ -78,8 +78,7 @@ fn access_log() -> Part {
 }
 
 fn syslog_line() -> Part {
-    let prog = Chars::range('\x21', '\x39')
-        .or(&Chars::range('\x3b', '\x5a'))
+    let prog = Chars::range('\x21', '\x5a')
         .or(&Chars::of("\\"))
         .or(&Chars::range('\x5e', '\x7e'));
     let facility = literal("<")

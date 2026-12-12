@@ -29,7 +29,7 @@ use crate::sub::scrub::path::keys;
 use crate::sub::scrub::record::Spot;
 #[cfg(feature = "parse")]
 use crate::sub::scrub::record::{FirstRead, LayerCache, LayerPlan};
-use crate::sub::scrub::record::{Json, Kind, Miss, Name, NameKeys, Walk, Walked};
+use crate::sub::scrub::record::{Json, KeyVisit, Kind, Miss, Name, NameKeys, Walk, Walked};
 #[cfg(feature = "xml")]
 use crate::sub::scrub::record::{Xml, XmlAt};
 
@@ -661,7 +661,7 @@ impl Scrubber {
         memo: &mut super::KeyMemo,
     ) {
         for name in names {
-            let path = |visit: &mut dyn FnMut(&str)| keys(name).for_each(|key| visit(&key));
+            let path = |visit: KeyVisit<'_>| keys(name).try_for_each(|key| visit(&key));
             self.keep_fixed(held, Name::Path(name.as_bytes()), Some(&path), memo);
         }
     }

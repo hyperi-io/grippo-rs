@@ -54,6 +54,30 @@ pub enum StreamSplit {
     /// a stray comma are malformed, and the end of input before the `]` is a
     /// cut.
     JsonArray,
+    /// `MessagePack` values back to back, as the Fluent forward protocol
+    /// sends them. No byte frames a value: it ends where its markers and
+    /// lengths say, and one cut across inputs waits for the rest. The reserved
+    /// marker 0xc1 and nesting past 64 containers are malformed, and as no
+    /// byte says where the next value starts, the rest of the stream is
+    /// dropped. The bytes aren't text, so no byte order mark is looked for and
+    /// `encoding` must be UTF-8.
+    #[cfg(feature = "format-msgpack")]
+    Msgpack,
+}
+
+impl StreamSplit {
+    /// Whether the split reads bytes that aren't text.
+    #[cfg(feature = "format-msgpack")]
+    pub(crate) const fn binary(self) -> bool {
+        matches!(self, Self::Msgpack)
+    }
+
+    /// Whether the split reads bytes that aren't text.
+    #[cfg(not(feature = "format-msgpack"))]
+    pub(crate) const fn binary(self) -> bool {
+        let _ = self;
+        false
+    }
 }
 
 /// What an LF line keeps of the `\r`s before its `\n`.
@@ -111,7 +135,7 @@ pub struct StreamConfig {
     pub max_frame_bytes: usize,
     /// Whether a UTF-8 byte order mark (EF BB BF) at the start of the stream
     /// is dropped, as a Windows tool often writes one. One anywhere else is
-    /// part of a record.
+    /// part of a record. A `MessagePack` stream drops none: 0xef is a value.
     pub strip_bom: bool,
     /// The bytes' text encoding. Anything but UTF-8 is decoded to UTF-8
     /// before the split, so offsets and lengths count the UTF-8 text and a
@@ -143,13 +167,20 @@ impl Default for StreamConfig {
 /// A source's stream between inputs: its scanner and the bytes of a frame
 /// cut across inputs.
 #[derive(Debug, Default, Clone)]
-pub(super) struct Joined(Option<Feed>);
+pub(super) struct Joined {
+    feed: Option<Feed>,
+    /// The settings `feed` was built with.
+    built: StreamConfig,
+    /// Whether `feed` was restarted by a finish and not used since, so the
+    /// next plan's settings are checked against `built`.
+    restarted: bool,
+}
 
 impl Joined {
     /// Bytes held of a frame cut across inputs.
     #[doc(hidden)]
     pub fn held(&self) -> usize {
-        self.0.as_ref().map_or(0, Feed::held)
+        self.feed.as_ref().map_or(0, Feed::held)
     }
 }
 
@@ -220,7 +251,16 @@ pub(super) fn frame<'a>(
     joined: &mut Joined,
     out: &mut Vec<Frame<'a>>,
 ) -> Result<(), FrameError> {
-    let feed = joined.0.get_or_insert_with(|| Feed::new(c));
+    if joined.restarted {
+        joined.restarted = false;
+        if joined.built != *c {
+            joined.feed = None;
+        }
+    }
+    let feed = joined.feed.get_or_insert_with(|| {
+        joined.built = c.clone();
+        Feed::new(c)
+    });
     let mut records = Records {
         base: feed.fed(),
         out,
@@ -236,14 +276,14 @@ pub(super) fn frame<'a>(
 /// One cut short, a counted frame or a JSON value, is dropped. The error is
 /// [`FrameError::Truncated`] when the stream ended inside a frame, over
 /// `max_bytes` or not, and otherwise the first the end of the stream raised,
-/// such as a last record over `max_bytes`. The feed goes with the stream, so
-/// the next input starts one.
+/// such as a last record over `max_bytes`. The feed then starts a new stream
+/// and keeps its buffers, and a plan with other settings builds a new one.
 pub(super) fn finish(
     c: &StreamConfig,
     joined: &mut Joined,
     out: &mut Vec<Frame<'static>>,
 ) -> Result<(), FrameError> {
-    let Some(mut feed) = joined.0.take() else {
+    let Some(feed) = &mut joined.feed else {
         return Ok(());
     };
     let mut records = Records {
@@ -254,6 +294,8 @@ pub(super) fn finish(
         max: c.max_bytes,
     };
     feed.push(&[], true, &mut records);
+    feed.restart(&joined.built);
+    joined.restarted = true;
     let truncated = records.truncated.map(|len| FrameError::Truncated { len });
     truncated.or(records.first).map_or(Ok(()), Err)
 }

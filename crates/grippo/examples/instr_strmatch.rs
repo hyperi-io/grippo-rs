@@ -29,6 +29,8 @@
 //! - `find-iter-set-17-hit` to `-64-miss`: every match of 17, 32 or 64 words in
 //!   the first 4 KiB of the sshd log, sshd words that hit on most lines or
 //!   firewall-log words that never hit.
+//! - `find-iter-set-32-miss-reversed`, `-sorted`: the 32 firewall words in
+//!   two more orders, for what word order costs Teddy on the same misses.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -55,11 +57,13 @@
 //!   hand.
 //! - `x-line-end-class-for`: Java's `$` after a class that takes the
 //!   terminator, against the regex crate's `captures_iter` on the pattern
-//!   rewritten to mark the terminator in group 1.
+//!   rewritten to mark the terminator in group 1, and `-strip` against the
+//!   regex crate on the line stripped by hand.
 //! - `x-pcre-line-end-for`, `x-pcre-line-end-3-for`: PCRE2's `$` after a
 //!   class that takes the terminator, on the firewall line and on three of
 //!   it, each ending in `\n`, against the regex crate on the haystack
-//!   stripped by hand.
+//!   stripped by hand, which ends its match before the `\n` PCRE2's takes.
+//! - `x-pcre-line-end-lazy-for`: the same with a lazy repeat, `[^ ]+?$`.
 //! - `x-once-end-for`, `x-once-start-for`: an end- and a start-anchored
 //!   pattern, which match once at most, in a `for` loop.
 //! - `x-start-digit-find`, `x-start-class-find`: `^\d` and `^[0-7]` on the
@@ -548,6 +552,11 @@ fn sshd_set(n: usize) -> &'static str {
 /// `n` words of a web firewall log that [`sshd_head`] never holds, as one
 /// alternation: every hit Teddy reports there is false.
 fn firewall_set(n: usize) -> &'static str {
+    String::leak(firewall_words(n).join("|"))
+}
+
+/// The words of [`firewall_set`] in a list.
+fn firewall_words(n: usize) -> Vec<String> {
     let head = sshd_head();
     let log = corpus::file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
     let words: Vec<String> = corpus::words(&log, usize::MAX)
@@ -556,11 +565,91 @@ fn firewall_set(n: usize) -> &'static str {
         .take(n)
         .collect();
     assert_eq!(words.len(), n);
-    String::leak(words.join("|"))
+    words
+}
+
+/// The 32 words of [`firewall_set`] reversed, and sorted: with no match to
+/// find, the order moves only which words share a Teddy bucket.
+fn firewall_orders() -> [(&'static str, &'static str); 2] {
+    let mut words = firewall_words(32);
+    words.reverse();
+    let reversed = String::leak(words.join("|"));
+    words.sort_unstable();
+    let sorted = String::leak(words.join("|"));
+    [
+        ("find-iter-set-32-miss-reversed", reversed),
+        ("find-iter-set-32-miss-sorted", sorted),
+    ]
+}
+
+/// The `find-iter-set-*` arms: 17, 32 and 64 words that hit or miss, each
+/// with its regex arm, and the 32 missing words in two more orders.
+fn push_set_arms(arms: &mut Vec<Arm>) {
+    for n in [17, 32, 64] {
+        for (hits, pattern) in [("hit", sshd_set(n)), ("miss", firewall_set(n))] {
+            let name = format!("find-iter-set-{n}-{hits}");
+            arms.push(ours(&name, pattern, sshd_head, Op::FindIter));
+            arms.push(theirs(
+                &format!("{name}-regex"),
+                pattern,
+                sshd_head,
+                Op::FindIter,
+            ));
+        }
+    }
+    for (name, pattern) in firewall_orders() {
+        arms.push(ours(name, pattern, sshd_head, Op::FindIter));
+    }
 }
 
 const fn short() -> &'static [u8] {
     SHORT
+}
+
+/// The arms that end a match at a line end, Java's and PCRE2's.
+fn line_end_arms(arms: &mut Vec<Arm>) {
+    for (name, pattern, line) in [
+        ("x-java-empty-for", EMPTY, short as fn() -> &'static [u8]),
+        ("x-line-end-for", LAST_PAIR, long_line_nl),
+        ("x-line-end-crlf-for", LAST_PAIR, long_line_crlf),
+    ] {
+        arms.push(ours_java(name, pattern, line));
+        arms.push(theirs_java(&format!("{name}-regex"), pattern, line));
+    }
+    arms.push(ours_java_find("x-line-end-find", LAST_PAIR, long_line_nl));
+    arms.push(theirs_java_find(
+        "x-line-end-find-regex",
+        LAST_PAIR,
+        long_line_nl,
+    ));
+    arms.push(ours_java("x-line-end-class-for", LAST_FIELD, long_line_nl));
+    arms.push(theirs_rewritten(
+        "x-line-end-class-for-regex",
+        LAST_FIELD_REWRITTEN,
+        long_line_nl,
+    ));
+    arms.push(theirs_java(
+        "x-line-end-class-for-strip",
+        LAST_FIELD,
+        long_line_nl,
+    ));
+    for (name, line) in [
+        ("x-pcre-line-end-for", long_line_nl as fn() -> &'static [u8]),
+        ("x-pcre-line-end-3-for", three_lines_nl),
+    ] {
+        arms.push(ours_pcre(name, LAST_FIELD, line));
+        arms.push(theirs_java(&format!("{name}-regex"), LAST_FIELD, line));
+    }
+    arms.push(ours_pcre(
+        "x-pcre-line-end-lazy-for",
+        r"[^ ]+?$",
+        long_line_nl,
+    ));
+    arms.push(theirs_java(
+        "x-pcre-line-end-lazy-for-regex",
+        r"[^ ]+?$",
+        long_line_nl,
+    ));
 }
 
 fn main() -> ExitCode {
@@ -677,45 +766,8 @@ fn main() -> ExitCode {
             Op::Find,
         ));
     }
-    for n in [17, 32, 64] {
-        for (hits, pattern) in [("hit", sshd_set(n)), ("miss", firewall_set(n))] {
-            let name = format!("find-iter-set-{n}-{hits}");
-            arms.push(ours(&name, pattern, sshd_head, Op::FindIter));
-            arms.push(theirs(
-                &format!("{name}-regex"),
-                pattern,
-                sshd_head,
-                Op::FindIter,
-            ));
-        }
-    }
-    for (name, pattern, line) in [
-        ("x-java-empty-for", EMPTY, short as fn() -> &'static [u8]),
-        ("x-line-end-for", LAST_PAIR, long_line_nl),
-        ("x-line-end-crlf-for", LAST_PAIR, long_line_crlf),
-    ] {
-        arms.push(ours_java(name, pattern, line));
-        arms.push(theirs_java(&format!("{name}-regex"), pattern, line));
-    }
-    arms.push(ours_java_find("x-line-end-find", LAST_PAIR, long_line_nl));
-    arms.push(theirs_java_find(
-        "x-line-end-find-regex",
-        LAST_PAIR,
-        long_line_nl,
-    ));
-    arms.push(ours_java("x-line-end-class-for", LAST_FIELD, long_line_nl));
-    arms.push(theirs_rewritten(
-        "x-line-end-class-for-regex",
-        LAST_FIELD_REWRITTEN,
-        long_line_nl,
-    ));
-    for (name, line) in [
-        ("x-pcre-line-end-for", long_line_nl as fn() -> &'static [u8]),
-        ("x-pcre-line-end-3-for", three_lines_nl),
-    ] {
-        arms.push(ours_pcre(name, LAST_FIELD, line));
-        arms.push(theirs_java(&format!("{name}-regex"), LAST_FIELD, line));
-    }
+    push_set_arms(&mut arms);
+    line_end_arms(&mut arms);
     arms.push(Arm::new("x-floor", || -> Iteration {
         let hay = short();
         Box::new(move |_| hay.len() as u64)

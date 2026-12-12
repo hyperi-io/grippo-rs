@@ -46,6 +46,7 @@ OTLP resources and scopes make no frames, so `max_records` doesn't count them. `
 | `nul` | At a NUL, as GELF goes over TCP. `\n` is a byte of the frame | A record, as if a NUL followed it |
 | `json_concat` | Where a JSON value closes, found by brackets and quotes with no parse | A number or literal is a record, anything else dropped |
 | `json_seq` | RFC 7464: RS (0x1E) before each value, `\n` after | Dropped, as RFC 7464 asks |
+| `msgpack` | `MessagePack` values back to back, as the Fluent forward protocol sends them. A value ends where its markers and lengths say, read through the `rmp` crate with the bodies skipped, not decoded | A value cut short is dropped and `finish` returns `FrameError::Truncated` with the bytes it had |
 | `json_array` | One top-level JSON array, each element a record as soon as it is complete. The `[`, `]`, whitespace and commas are consumed | An open array's last element is dropped, the ones before it already out. `Scanner` reports a `Cut` for the missing `]`. An open array's Cut len is the bytes of the unfinished element that no earlier event reported. The array's own `[`, commas and the white space between elements never count. The unfinished element's bytes count in full, nested punctuation included. So `[123456` at a cap of 4 is an `Oversize` of 6 with `cut: true`, then a `Cut` of 0. A stream with no `[`, empty or white space only, opened no array, so `finish` is `Ok` |
 
 A record over `max_bytes` (at least 1) is a `FrameError::TooLong` naming its length in the stream, a counted frame's header and a line's `\n` included. It is reported once, where it ends: at its `\n` or other delimiter, at the end of its count or JSON value, or at the end of the stream. The length is every byte the frame took, counted as it is dropped, with none held, and a counted frame's is its count. Neither the length nor any other part of an error depends on how the stream is read. The framer frames the records on both sides, and the call returns the input's first error. `plan.finish` returns the end's.
@@ -54,13 +55,15 @@ A record over `max_bytes` (at least 1) is a `FrameError::TooLong` naming its len
 
 A UTF-8 byte order mark (EF BB BF) at the start of the stream is dropped, as PowerShell 5.1 and other Windows tools write one. One anywhere else is text, and `strip_bom: false` keeps it. The `json_array` framing and the NDJSON parser drop one at the start of their input too.
 
-`encoding: utf16le`, `utf16be` or `bom` decodes the stream to UTF-8 before the split, for PowerShell 5.1's UTF-16 output. `bom` reads what a mark at the start names, UTF-8 with none. Records are then owned, offsets count the UTF-8 text, and `Scanner` and `Writer` stay UTF-8 only. `octet_counted` with another encoding than UTF-8 is `FramingConfigError::OctetCountedEncoding`, because a count is of the bytes on the wire and the stream is decoded before it is read.
+`encoding: utf16le`, `utf16be` or `bom` decodes the stream to UTF-8 before the split, for PowerShell 5.1's UTF-16 output. `bom` reads what a mark at the start names, UTF-8 with none. Records are then owned, offsets count the UTF-8 text, and `Scanner` and `Writer` stay UTF-8 only. `octet_counted` with another encoding than UTF-8 is `FramingConfigError::OctetCountedEncoding`, because a count is of the bytes on the wire and the stream is decoded before it is read. `msgpack` with one is `FramingConfigError::MsgpackEncoding`, because decoding would change its bytes.
 
 A count is not trusted past `max_frame_bytes` (16 MiB, read as at least `max_bytes`). One between `max_bytes` and that is skipped whole, and one over it is an LF line: the bytes from the count to the next `\n` are a record, or oversize, and counting resumes after it. A count of 20 digits on a syslog port can't swallow the stream.
 
 `json_array` is for a large API response read a piece at a time. Bytes before the `[` are malformed and the rest of the stream is dropped. Bytes after the `]`, a missing comma and a stray comma are malformed too, and in the last two the elements go on. An element over `max_bytes` is oversize and passes unheld.
 
 `FrameError::Truncated` is the plan's `StreamFrame::Cut`, and its `Oversize` with `cut: true`, the one event for a frame the end of input truncated too. An open `json_array` is always `Truncated`, even when its last element was `TooLong`. `finish` releases the records it holds, then returns it with the length `TooLong` would give. An LF or NUL line and a `json_concat` number end at the end of input, so an oversize one there is `TooLong`.
+
+`msgpack` reads structure, as the JSON splits do: a string isn't checked as UTF-8, an extension of any type is a value, and the parser that runs next judges what each holds. A Fluent forward message, whether Message, Forward or PackedForward mode, is one top-level value, so each is a record. The reserved marker 0xc1 and nesting past 64 containers, the root counted, are `FrameError::Malformed`. No byte says where the next value starts, so the rest of the stream is dropped, and the receiver should close the connection. A UTF-8 byte order mark isn't looked for, because 0xef is a value. A value over `max_bytes` is `FrameError::TooLong` and passes unheld, its length every byte it took, whatever the read size.
 
 The JSON splits read structure only, 64 bytes a step inside a container, so the parser that runs next rejects a malformed record. A byte no value starts with is an error and is skipped. In `json_seq`, a text an RS cuts short, or a number with no whitespace after it, is an error, and the framer skips to the next RS (RFC 7464 Section 2.3).
 
@@ -95,14 +98,14 @@ buf.drain(..used); // "c" waits for the rest of its line
 | --- | --- |
 | `Record { consume, record }` | One record at `record`, a range of the buffer |
 | `Oversize { consume, len, cut, head }` | A frame over `max_bytes`, reported once, where it ends. `len` is as `FrameError::TooLong` gives it, and `cut` says the end of input truncated the frame too: it came before the frame's own end. Only an open array's `Cut` follows it. The frame's bytes are dropped as they arrive. `head` is the first `keep_head` of them, or `None` with the default 0 |
-| `Malformed { consume, offset, reason }` | What a JSON split couldn't read, `offset` a stream offset |
+| `Malformed { consume, offset, reason }` | What a JSON or `MessagePack` split couldn't read, `offset` a stream offset |
 | `Skip { consume }` | Bytes with nothing to report: blank lines, whitespace, junk already reported, the rest of an oversize frame |
-| `Cut { len }` | The end of input inside a counted frame, a JSON value, a sequence text or an open array. An open array always gets one. An open array's Cut len is the bytes of the unfinished element that no earlier event reported. The array's own `[`, commas and the white space between elements never count. The unfinished element's bytes count in full, nested punctuation included. A stream with no `[` gets none. The last step: drop the buffer |
+| `Cut { len }` | The end of input inside a counted frame, a JSON or `MessagePack` value, a sequence text or an open array. An open array always gets one. An open array's Cut len is the bytes of the unfinished element that no earlier event reported. The array's own `[`, commas and the white space between elements never count. The unfinished element's bytes count in full, nested punctuation included. A stream with no `[` gets none. The last step: drop the buffer |
 | `Need` | No frame ends in the buffer yet |
 
 The buffer never holds more than one frame's start: `max_bytes` and a counted frame's header. `consumed()` is the stream offset of the buffer's front, `partial_len()` the bytes the last `Need` left, and `discarding()` is true while an oversize frame, reported when it ends, is dropped.
 
-`Writer` refuses a record a scanner with the same config wouldn't read back as itself, and writes nothing for it. `WriteRefused` names why: empty, its own delimiter, a trailing `\r` under `strip`, octet-counted without `<`, not one JSON value, over `max_bytes`, or a first record opening with a byte order mark.
+`Writer` refuses a record a scanner with the same config wouldn't read back as itself, and writes nothing for it. `WriteRefused` names why: empty, its own delimiter, a trailing `\r` under `strip`, octet-counted without `<`, not one JSON or `MessagePack` value, over `max_bytes`, or a first record opening with a byte order mark.
 
 ## tokio
 
