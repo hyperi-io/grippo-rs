@@ -751,6 +751,19 @@ fn url_passwords(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
     })
 }
 
+/// Every URL userinfo in `text`, as written: `user:password`, or `user` alone.
+/// A lone surrogate reads as U+FFFD.
+#[pyfunction]
+fn url_userinfos(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
+    guarded(|| {
+        let text = fields::readable(text)?;
+        Ok(field::url_userinfos(&text)
+            .into_iter()
+            .map(str::to_owned)
+            .collect())
+    })
+}
+
 /// The stem of the token rule `rule` writes: `[<stem>_REDACTED]`.
 #[pyfunction]
 fn rule_token(rule: &str) -> PyResult<String> {
@@ -775,6 +788,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mask_text, m)?)?;
     m.add_function(wrap_pyfunction!(mask_url_userinfo, m)?)?;
     m.add_function(wrap_pyfunction!(url_passwords, m)?)?;
+    m.add_function(wrap_pyfunction!(url_userinfos, m)?)?;
     m.add_function(wrap_pyfunction!(rule_token, m)?)?;
     m.add_function(wrap_pyfunction!(known_rules, m)?)?;
     m.add(

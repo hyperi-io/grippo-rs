@@ -41,6 +41,7 @@ __all__ = [
     "names",
     "rule_token",
     "url_passwords",
+    "url_userinfos",
 ]
 
 FIELD_NAMES: tuple[str, ...]
@@ -323,6 +324,20 @@ def mask_url_userinfo(
 
 def url_passwords(text: str) -> list[str]:
     """Return every URL password in `text`, as written."""
+
+def url_userinfos(text: str) -> list[str]:
+    """Return every URL userinfo in `text`, as written.
+
+    Each is `user:password`, or `user` alone as in `scheme://user@host`. The
+    userinfo is read from the URL's authority, the text after `://` up to the
+    first `/`, `?` or `#`, to the last `@` in it. So `https://h/a@b` and
+    `https://host:8443/@scope/pkg` have none. White space doesn't end an
+    authority, so `https://user :password@host` lists `user :password`, and an
+    empty userinfo is listed, so `https://@host` gives `""`. A guard on one
+    value can refuse it when the list isn't empty. `url_passwords` reads
+    further, past `/`, `?` and `#`, so that a password holding them is masked
+    whole.
+    """
 
 def _detached_calls() -> int:
     """Return how many calls have released the GIL since the module loaded.
