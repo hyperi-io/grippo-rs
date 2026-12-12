@@ -3493,7 +3493,8 @@ fn keyword_starts_give_the_matches_the_whole_search_gives() {
                 text.extend_from_slice(&hit[..keep]);
                 text.extend(around.new_tree(&mut runner).unwrap().current());
             }
-            let hits = starts.hits(&text);
+            let mut hits = Vec::new();
+            starts.hits(&text, &mut hits);
             let mut got = Vec::new();
             let mut at = 0;
             let mut from = Vec::new();

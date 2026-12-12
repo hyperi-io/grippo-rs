@@ -605,5 +605,9 @@ name = "scrub_alloc_bound"
 required-features = ["scrub", "parse"]
 
 [[test]]
+name = "scrub_clean_allocs"
+required-features = ["scrub", "record"]
+
+[[test]]
 name = "strmatch_alloc_free"
 required-features = ["strmatch"]

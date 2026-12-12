@@ -194,6 +194,26 @@ fn an_id_followed_by_more_is_found_at_its_own_end() {
     }
 }
 
+/// With no default region the phone parser refuses every number without a
+/// plus, so the check skipping those before the parser changes no answer.
+#[cfg(feature = "scrub-phone")]
+#[test]
+fn a_number_without_a_plus_never_parses_with_no_region() {
+    use rlibphonenumber::PHONE_NUMBER_UTIL;
+    for text in [
+        "0412 345 678",
+        "(415) 555-2671",
+        "020 7946 0958",
+        "00 44 20 7946 0958",
+        "011 44 20 7946 0958",
+        "14155552671",
+        "61412345678",
+        "tel:0412345678",
+    ] {
+        assert!(PHONE_NUMBER_UTIL.parse(text, None).is_err(), "{text}");
+    }
+}
+
 /// An AU keyword anchors its number as a whole word or its plural in the 30
 /// characters before it, as `TFNs`, `TFNo` and `ABNs` do, and never inside a
 /// longer word, as in `abnormally`, `outfname` or a name holding `acn`. A
