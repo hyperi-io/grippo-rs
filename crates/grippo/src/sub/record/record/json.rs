@@ -1399,13 +1399,8 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 continue;
             }
         } else {
-            let mut escaped = false;
             let end = match kind {
-                Kind::Str => {
-                    let (end, backslash) = string_end(b, at)?;
-                    escaped = backslash;
-                    end
-                }
+                Kind::Str => string_end(b, at)?.0,
                 Kind::Number => number_end(b, at)?,
                 _ => {
                     let word: &[u8] = match b[at] {
@@ -1420,9 +1415,6 @@ fn scan<'a, F: FnMut(Step<'a>)>(
                 }
             };
             let raw = &text[start..end];
-            if escaped && pass != Pass::Visit {
-                string(raw)?;
-            }
             if matches!(pass, Pass::Valid(_)) && kind == Kind::Number && !in_range(raw.as_bytes()) {
                 return Err(Miss::Malformed);
             }
@@ -1472,12 +1464,10 @@ fn member_key<'a>(text: &'a str, at: &mut usize, emit: bool) -> Result<Key<'a>, 
     }
     let (end, escaped) = string_end(b, *at)?;
     let raw = &text[*at..end];
-    let key = if escaped {
-        string(raw)?
-    } else if emit {
-        Cow::Borrowed(&text[*at + 1..end - 1])
-    } else {
-        Cow::Borrowed("")
+    let key = match (emit, escaped) {
+        (false, _) => Cow::Borrowed(""),
+        (true, true) => string(raw)?,
+        (true, false) => Cow::Borrowed(&text[*at + 1..end - 1]),
     };
     *at = space(b, end);
     if b.get(*at) != Some(&b':') {
@@ -1487,8 +1477,9 @@ fn member_key<'a>(text: &'a str, at: &mut usize, emit: bool) -> Result<Key<'a>, 
     Ok((key, raw))
 }
 
-/// The end of the JSON string opening at `at`, its escapes checked, and
-/// whether it holds one.
+/// The end of the JSON string opening at `at`, its escapes checked as the
+/// decoder checks them, and whether it holds one. A `\u` high surrogate must
+/// be followed by a `\u` low surrogate, and a low surrogate can't stand alone.
 fn string_end(b: &[u8], at: usize) -> Result<(usize, bool), Miss> {
     let mut i = at + 1;
     let mut escaped = false;
@@ -1500,15 +1491,26 @@ fn string_end(b: &[u8], at: usize) -> Result<(usize, bool), Miss> {
         escaped = true;
         i += match b.get(i + 1) {
             Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => 2,
-            Some(b'u')
-                if b.get(i + 2..i + 6)
-                    .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) =>
-            {
-                6
-            }
+            Some(b'u') => match hex4(b.get(i + 2..i + 6)) {
+                Some(0xD800..=0xDBFF)
+                    if b.get(i + 6..i + 8) == Some(b"\\u")
+                        && matches!(hex4(b.get(i + 8..i + 12)), Some(0xDC00..=0xDFFF)) =>
+                {
+                    12
+                }
+                Some(0xD800..=0xDFFF) | None => return Err(Miss::Malformed),
+                Some(_) => 6,
+            },
             _ => return Err(Miss::Malformed),
         };
     }
+}
+
+/// The value of 4 hex digits, `None` when `h` isn't 4 of them.
+fn hex4(h: Option<&[u8]>) -> Option<u32> {
+    let h: &[u8; 4] = h?.try_into().ok()?;
+    h.iter()
+        .try_fold(0, |n, &d| Some(n << 4 | char::from(d).to_digit(16)?))
 }
 
 /// Where the first `"` or `\` in `rest` sits. Malformed when a control byte
@@ -2636,6 +2638,27 @@ mod tests {
             r#""a\nb""#,
             r#""\u00e9""#,
             r#""\q""#,
+            r#""\ud83d\ude00""#,
+            r#""\ud83d\ude00x""#,
+            r#""\udbff\udfff""#,
+            r#""\ud800""#,
+            r#""\ud800x""#,
+            r#""\ud800A""#,
+            r#""\ud800\ud800""#,
+            r#""\ud800\n""#,
+            r#""\udc00""#,
+            r#""a\udfffb""#,
+            r#""\ud7ff\ue000""#,
+            r#""\u12g4""#,
+            r#""\u12""#,
+            r#""\ud800\udc0""#,
+        ] {
+            let decoded = super::text(raw);
+            let checked = super::string_end(raw.as_bytes(), 0).map(|(end, _)| end);
+            assert_eq!(checked.is_ok(), decoded.is_ok(), "{raw}");
+            assert!(checked.is_err() || checked == Ok(raw.len()), "{raw}");
+        }
+        for raw in [
             r#""\ud83d\ude00 \/ \"\\""#,
             r#""\ud83d""#,
             r#""\ude00x""#,
