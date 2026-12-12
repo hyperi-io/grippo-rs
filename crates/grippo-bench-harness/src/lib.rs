@@ -26,6 +26,7 @@ use std::fs::OpenOptions;
 use std::hint::black_box;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use gungraun::LibraryBenchmarkConfig;
 use serde_json::{Value, json};
@@ -42,9 +43,11 @@ pub const CORPUS_VAR: &str = "BENCH_FIXTURES";
 /// The file a run collects each arm's observed row in, because Gungraun captures a perf run's stdout.
 const ROWS_VAR: &str = "BENCH_ROWS_FILE";
 
+/// Says once a process that a plain `cargo bench` (no rows file, or an empty one) records no rows.
+static ROWS_UNSET: Once = Once::new();
+
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
-const INVENTORY: &str = "instr-inventory.jsonl";
 
 /// One record or prepare iteration: the work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -235,7 +238,7 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 
 /// The config every group's `main!` takes.
 ///
-/// It runs in the parent process only, so it also writes `instr-inventory.jsonl`, one `BENCH_ROW `
+/// It runs in the parent process only, so it also writes `<target>-inventory.jsonl`, one `BENCH_ROW `
 /// line an arm of `workloads`, into the run's output directory. That is Gungraun's home, which a
 /// saved executable run outside cargo must be given with `--home`. The file is written whole by a
 /// rename, so a reader never sees half of it.
@@ -244,16 +247,21 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 /// `bench_key` is `<module>::<function>::<id>`, the key of that arm's Gungraun result, so a count
 /// finds the row it belongs to.
 ///
+/// It resolves the fixtures once and hands the counted process that path as `BENCH_FIXTURES`. That's
+/// `BENCH_FIXTURES` if set, else the `corpus` bundle beside the executable, else `checkout` (the
+/// bench crate's corpus, from `env!("CARGO_MANIFEST_DIR")`) when cargo started the bench.
+///
 /// # Panics
 ///
 /// When a workload doesn't have exactly one control arm, two arms share a row id or a bench key, no
-/// home can be found, or the output directory or the inventory can't be written, so no run starts
-/// without a complete inventory.
+/// fixtures or home can be found, or the output directory or the inventory can't be written, so no
+/// run starts without a complete inventory.
 #[must_use]
 pub fn config(
     allocator: Allocator,
     module: &str,
     workloads: &[Workload<'_>],
+    checkout: &Path,
 ) -> LibraryBenchmarkConfig {
     if let Err(why) = declared(module, workloads) {
         panic!("{why}");
@@ -265,13 +273,19 @@ pub fn config(
     if allocator == Allocator::Glibc {
         config.env("GLIBC_TUNABLES", TCACHE);
     }
-    config.pass_through_env(CORPUS_VAR);
-    config.pass_through_env(ROWS_VAR);
+    config.env(
+        CORPUS_VAR,
+        fixtures(checkout).unwrap_or_else(|why| panic!("{why}")),
+    );
+    if let Some(rows) = std::env::var_os(ROWS_VAR).filter(|rows| !rows.is_empty()) {
+        let rows = std::path::absolute(&rows).unwrap_or_else(|e| panic!("{ROWS_VAR}: {e}"));
+        config.env(ROWS_VAR, rows);
+    }
     let args: Vec<String> = std::env::args().collect();
     let dir = home(&args);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let path = dir.join(INVENTORY);
-    let part = path.with_extension("jsonl.part");
+    let path = dir.join(inventory_name(module));
+    let part = path.with_extension(format!("jsonl.{}.part", std::process::id()));
     std::fs::write(&part, inventory(&class, module, workloads))
         .and_then(|()| std::fs::rename(&part, &path))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -335,6 +349,13 @@ fn line(m: &Meta, workload: &str, class: &str, record: &str, extra: Value) -> St
     format!("BENCH_ROW {row}")
 }
 
+/// `<target>-inventory.jsonl`, the bench target being the first segment of `module`, so two targets
+/// sharing a home keep separate inventories.
+fn inventory_name(module: &str) -> String {
+    let target = module.split("::").next().unwrap_or(module);
+    format!("{target}-inventory.jsonl")
+}
+
 fn inventory(class: &str, module: &str, workloads: &[Workload<'_>]) -> String {
     let arms = workloads.iter().flat_map(|(label, function, arms)| {
         arms.iter().map(move |arm| (label, function, &arm.meta))
@@ -369,31 +390,83 @@ fn home(args: &[String]) -> PathBuf {
 }
 
 /// The `corpus` directory beside the executable, where a saved executable carries its fixtures.
-#[must_use]
-pub fn bundle() -> Option<PathBuf> {
+fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join("corpus")).filter(|dir| dir.is_dir())
 }
 
-/// Where the fixtures are: `BENCH_FIXTURES`, else the [`bundle`].
+/// A set, non-empty `BENCH_FIXTURES`.
+fn fixtures_var() -> Option<PathBuf> {
+    std::env::var_os(CORPUS_VAR)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The fixtures a run reads: `BENCH_FIXTURES`, else the [`bundle`], else `checkout` when cargo
+/// started this process.
 ///
-/// Never `CARGO_MANIFEST_DIR` and never the working directory, because a saved executable runs away
-/// from its checkout and may start in a directory that holds some other corpus.
+/// Never `CARGO_MANIFEST_DIR` or the working directory at run time, because cargo's variables reach a
+/// saved executable that anything cargo started launches, and a saved executable may start in a
+/// directory that holds some other corpus.
+fn fixtures(checkout: &Path) -> Result<PathBuf, String> {
+    let var = fixtures_var().map(|dir| corpus_dir(&dir)).transpose()?;
+    let checkout = started_by_cargo()
+        .then(|| std::fs::canonicalize(checkout).ok())
+        .flatten();
+    fixtures_from(var, bundle(), checkout)
+}
+
+/// `dir` made absolute, because the counted process may start in another directory, and checked to
+/// be a directory, so a mistyped `BENCH_FIXTURES` stops the run before any arm starts.
+fn corpus_dir(dir: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(dir)
+        .ok()
+        .filter(|dir| dir.is_dir())
+        .ok_or_else(|| format!("{CORPUS_VAR}={}: not a directory", dir.display()))
+}
+
+fn fixtures_from(
+    var: Option<PathBuf>,
+    bundle: Option<PathBuf>,
+    checkout: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    var.or(bundle).or(checkout).ok_or_else(|| {
+        format!(
+            "no fixtures: set {CORPUS_VAR} to a corpus directory, or put a `corpus` directory beside the executable"
+        )
+    })
+}
+
+/// Whether cargo is this process's parent, as it is for a bench `cargo bench` runs.
+fn started_by_cargo() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = format!("/proc/{}/comm", std::os::unix::process::parent_id());
+        std::fs::read_to_string(parent).is_ok_and(|comm| is_cargo(&comm))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn is_cargo(comm: &str) -> bool {
+    comm.trim_end() == "cargo"
+}
+
+/// The fixtures [`config`] resolved, read in the counted process from `BENCH_FIXTURES` alone.
 ///
 /// # Panics
 ///
-/// When neither is set, so no run counts on inputs it wasn't given.
+/// When `BENCH_FIXTURES` is unset or empty, because only a run [`config`] set up may count.
 #[must_use]
 pub fn corpus_root() -> PathBuf {
-    let var = std::env::var_os(CORPUS_VAR).map(PathBuf::from);
-    root_from(var, bundle()).unwrap_or_else(|why| panic!("{why}"))
+    root_from(fixtures_var()).unwrap_or_else(|why| panic!("{why}"))
 }
 
-fn root_from(var: Option<PathBuf>, bundle: Option<PathBuf>) -> Result<PathBuf, String> {
-    var.or(bundle).ok_or_else(|| {
-        format!(
-            "no corpus: set {CORPUS_VAR} to a corpus directory, or put a `corpus` directory beside the executable"
-        )
+fn root_from(var: Option<PathBuf>) -> Result<PathBuf, String> {
+    var.ok_or_else(|| {
+        format!("{CORPUS_VAR} unset: the bench's config() sets it for the counted process")
     })
 }
 
@@ -546,6 +619,7 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
     let extra = json!({
         "fingerprint": case.fingerprint, "count": completed, "digest": sum,
         "digest_checked": m.expect.is_some(), "allocator": case.allocator, "threads": threads,
+        "view_id": "none",
     });
     Ok(line(m, &case.workload, &case.class, "observed", extra))
 }
@@ -555,7 +629,7 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
 /// It checks the completion count against N x B, the digest against the fixture's, and the thread set
 /// against setup's and the arm's declared names, then prints the arm's observed `BENCH_ROW ` line.
 /// A run that sets `BENCH_ROWS_FILE` also gets the line appended there, because Gungraun captures
-/// a perf run's stdout.
+/// a perf run's stdout. An unset or empty one records no row and says so once in each process.
 ///
 /// # Panics
 ///
@@ -568,13 +642,14 @@ pub fn teardown(done: Done) {
     match verify(&done, &tasks()) {
         Ok(row) => {
             println!("{row}");
-            if let Some(path) = std::env::var_os(ROWS_VAR) {
-                OpenOptions::new()
+            match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
+                Some(path) => OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(&path)
                     .and_then(|mut file| append_row(&mut file, &row))
-                    .unwrap_or_else(|e| panic!("{}: {e}", Path::new(&path).display()));
+                    .unwrap_or_else(|e| panic!("{}: {e}", Path::new(&path).display())),
+                None => ROWS_UNSET.call_once(|| eprintln!("{ROWS_VAR} unset: rows not recorded")),
             }
         }
         Err(why) => panic!("{why}"),
@@ -822,6 +897,7 @@ mod tests {
         let tens = observed("tens", &[]).expect("a clean arm");
         let pairs = observed("pairs", &[]).expect("a clean batch");
         assert!(tens["fingerprint"].is_u64() && tens["fingerprint"] != pairs["fingerprint"]);
+        assert_eq!(tens["view_id"], "none");
         let stopped = std::panic::catch_unwind(|| {
             build_case("W1", &arms(), "blind", ["glibc", "bench", TCACHE])
         });
@@ -842,15 +918,80 @@ mod tests {
     }
 
     #[test]
-    fn the_corpus_is_the_variable_then_the_bundle_and_never_the_working_directory() {
-        let (var, bundle) = (Some(PathBuf::from("/v")), Some(PathBuf::from("/b")));
-        assert_eq!(root_from(var.clone(), bundle.clone()), Ok("/v".into()));
-        assert_eq!(root_from(None, bundle), Ok("/b".into()));
-        assert_eq!(root_from(var, None), Ok("/v".into()));
-        let why = root_from(None, None).expect_err("no corpus");
+    fn the_fixtures_are_the_variable_then_the_bundle_then_the_checkout_under_cargo() {
+        let path = |p: &str| Some(PathBuf::from(p));
+        let cases = [
+            (path("/v"), path("/b"), path("/c"), "/v"),
+            (path("/v"), None, None, "/v"),
+            (None, path("/b"), path("/c"), "/b"),
+            (None, None, path("/c"), "/c"),
+        ];
+        for (var, bundle, checkout, want) in cases {
+            assert_eq!(fixtures_from(var, bundle, checkout), Ok(want.into()));
+        }
+        let why = fixtures_from(None, None, None).expect_err("no fixtures");
         assert!(
             why.contains(CORPUS_VAR) && why.contains("beside the executable"),
             "{why}"
         );
+        let here = std::env::current_dir().expect("a working directory");
+        assert_eq!(
+            corpus_dir(Path::new(".")),
+            std::fs::canonicalize(&here).map_err(|e| e.to_string())
+        );
+        for bad in ["/no/such/corpus", file!()] {
+            let why = corpus_dir(Path::new(bad)).expect_err(bad);
+            assert!(why.contains(CORPUS_VAR) && why.contains(bad), "{why}");
+        }
+        assert!(is_cargo("cargo\n") && is_cargo("cargo"));
+        assert_eq!(inventory_name("instr::app"), "instr-inventory.jsonl");
+        assert_eq!(inventory_name("proof::proof"), "proof-inventory.jsonl");
+        for comm in ["cargo-nextest\n", "gungraun-runner\n", "bash\n", ""] {
+            assert!(!is_cargo(comm), "{comm:?}");
+        }
+    }
+
+    /// Set in a copy of this test executable that [`a_saved_executable_reads_its_bundle_or_stops`]
+    /// runs, so [`saved_executable_child`] reports what it resolves.
+    const CHILD_VAR: &str = "GRIPPO_HARNESS_SAVED_CHILD";
+
+    #[test]
+    fn saved_executable_child() {
+        if std::env::var_os(CHILD_VAR).is_some() {
+            let checkout = std::env::current_dir().expect("a working directory");
+            println!("RESOLVED {:?}", fixtures(&checkout));
+        }
+    }
+
+    #[test]
+    fn a_saved_executable_reads_its_bundle_or_stops() {
+        let dir = std::env::temp_dir().join(format!("grippo-harness-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let exe = dir.join("saved");
+        std::fs::copy(std::env::current_exe().expect("this executable"), &exe).expect("a copy");
+        let resolve = || {
+            let out = std::process::Command::new(&exe)
+                .args(["tests::saved_executable_child", "--exact", "--nocapture"])
+                .env(CHILD_VAR, "1")
+                .env_remove(CORPUS_VAR)
+                .current_dir(&dir)
+                .output()
+                .expect("the copy runs");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let nothing = resolve();
+        assert!(nothing.contains("RESOLVED Err(\"no fixtures"), "{nothing}");
+        std::fs::create_dir(dir.join("corpus")).expect("a bundle");
+        let bundled = resolve();
+        let want = format!("RESOLVED Ok({:?})", dir.join("corpus"));
+        assert!(bundled.contains(&want), "{bundled}");
+        std::fs::remove_dir_all(&dir).expect("the temp dir goes");
+    }
+
+    #[test]
+    fn the_counted_process_reads_only_the_variable() {
+        assert_eq!(root_from(Some("/v".into())), Ok("/v".into()));
+        let why = root_from(None).expect_err("unset");
+        assert!(why.contains(CORPUS_VAR), "{why}");
     }
 }

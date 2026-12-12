@@ -50,8 +50,7 @@ use std::hint::black_box;
 
 #[cfg(target_os = "linux")]
 use grippo_bench_harness::{
-    Allocator, Arm, CORPUS_VAR, Case, Done, Workload, bundle, case, corpus_root, gungraun, run,
-    teardown,
+    Allocator, Arm, Case, Done, Workload, case, corpus_root, gungraun, run, teardown,
 };
 #[cfg(target_os = "linux")]
 use grippo_testkit::corpus;
@@ -150,35 +149,14 @@ fn setup_w7(name: &str) -> Case {
     setup("W7", name)
 }
 
-/// The `tests/corpus` of the checkout this executable was built in, when cargo started it.
-///
-/// Cargo is the parent process of a bench it runs. An environment variable such as `CARGO_MANIFEST_DIR`
-/// is inherited by anything cargo starts, so a saved executable launched from a test or build script
-/// would otherwise read a checkout it wasn't asked to.
-#[cfg(target_os = "linux")]
-fn checkout_corpus() -> Option<std::path::PathBuf> {
-    let parent = format!("/proc/{}/comm", std::os::unix::process::parent_id());
-    if std::fs::read_to_string(parent).ok()?.trim() != "cargo" {
-        return None;
-    }
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    std::fs::canonicalize(manifest.join("../../tests/corpus")).ok()
-}
-
 /// The harness's config, and the local corpus tier `grippo-testkit` reads from `GRIPPO_CORPUS`.
 ///
-/// The committed tier is read from `BENCH_FIXTURES`, else the bundle beside the executable, else the
-/// checkout's `tests/corpus` when cargo started the bench. A run with none of them stops.
+/// The harness resolves the committed tier, with this checkout's `tests/corpus` as the cargo fallback.
 #[cfg(target_os = "linux")]
 fn config() -> LibraryBenchmarkConfig {
-    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &workloads());
+    let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
+    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &workloads(), checkout);
     config.pass_through_env(LOCAL_VAR);
-    if std::env::var_os(CORPUS_VAR).is_none()
-        && bundle().is_none()
-        && let Some(dir) = checkout_corpus()
-    {
-        config.env(CORPUS_VAR, dir);
-    }
     config
 }
 

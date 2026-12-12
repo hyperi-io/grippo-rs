@@ -111,7 +111,8 @@ main!(
     config = config(
         Allocator::Glibc,
         "proof::proof",
-        &[("P1", "plain", arms()), ("P2", "busy", vec![sum_arm()])]
+        &[("P1", "plain", arms()), ("P2", "busy", vec![sum_arm()])],
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"))
     ),
     library_benchmark_groups = proof
 );
