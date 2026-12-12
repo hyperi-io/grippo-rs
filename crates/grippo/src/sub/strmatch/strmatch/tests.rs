@@ -2806,16 +2806,16 @@ mod ops {
         // (pattern, tier, haystack, Java's matches in order), read from the
         // Pattern docs and its `$` rules: none of these was run on a JVM.
         let rows: &[(&str, Tier, &str, &[(usize, usize)])] = &[
-            (r"\d+$", Regex, "12\n", &[(0, 2)]),
-            (r"\d+$", Regex, "12\r\n", &[(0, 2)]),
-            (r"\d+$", Regex, "12\r", &[(0, 2)]),
-            (r"\d+$", Regex, "12\n\n", &[]),
-            (r"\d+$", Regex, "12\r\r", &[]),
-            (r"\d+$", Regex, "12\u{2028}", &[(0, 2)]),
-            (r"\d+$", Regex, "12\u{2029}", &[(0, 2)]),
-            (r"\d+$", Regex, "12\u{85}", &[(0, 2)]),
-            (r"\d+$", Regex, "12", &[(0, 2)]),
-            (r"\d+$", Regex, "1\n2", &[(2, 3)]),
+            (r"\d+$", Byte, "12\n", &[(0, 2)]),
+            (r"\d+$", Byte, "12\r\n", &[(0, 2)]),
+            (r"\d+$", Byte, "12\r", &[(0, 2)]),
+            (r"\d+$", Byte, "12\n\n", &[]),
+            (r"\d+$", Byte, "12\r\r", &[]),
+            (r"\d+$", Byte, "12\u{2028}", &[(0, 2)]),
+            (r"\d+$", Byte, "12\u{2029}", &[(0, 2)]),
+            (r"\d+$", Byte, "12\u{85}", &[(0, 2)]),
+            (r"\d+$", Byte, "12", &[(0, 2)]),
+            (r"\d+$", Byte, "1\n2", &[(2, 3)]),
             ("$", Regex, "", &[(0, 0)]),
             ("$", Regex, "a", &[(1, 1)]),
             ("$", Regex, "a\n", &[(1, 1), (2, 2)]),
@@ -2829,11 +2829,11 @@ mod ops {
             ("a$|b", Regex, "ba\n", &[(0, 1), (1, 2)]),
             // Greedy takes the terminator and `$` holds at the end, lazy
             // stops where `$` first holds, which is never between \r and \n.
-            (r"\s+$", Regex, "a \n", &[(1, 3)]),
-            (r"\s+?$", Regex, "a \n", &[(1, 2), (2, 3)]),
-            (r"\s+?$", Regex, "a\r\n", &[(1, 3)]),
-            (r"\s+?$", Regex, "a \r\n", &[(1, 2), (2, 4)]),
-            (r"\s+$", Regex, "a \r\n", &[(1, 4)]),
+            (r"\s+$", Byte, "a \n", &[(1, 3)]),
+            (r"\s+?$", Byte, "a \n", &[(1, 2), (2, 3)]),
+            (r"\s+?$", Byte, "a\r\n", &[(1, 3)]),
+            (r"\s+?$", Byte, "a \r\n", &[(1, 2), (2, 4)]),
+            (r"\s+$", Byte, "a \r\n", &[(1, 4)]),
             (".*$", Regex, "ab\n", &[(0, 2), (2, 2), (3, 3)]),
             (r"\.log$", Literal, "x.log\n", &[(1, 5)]),
             (r"\.log$", Literal, "x.log\r\n", &[(1, 5)]),
@@ -6412,7 +6412,8 @@ mod python_dialect {
 mod line_end_cut {
     use super::*;
     use crate::sub::strmatch::strmatch::classify::WHOLE_OFF;
-    use crate::sub::strmatch::strmatch::plan::{JavaEnd, Plan};
+    use crate::sub::strmatch::strmatch::endrun::EndRun;
+    use crate::sub::strmatch::strmatch::plan::{EndRule, JavaEnd, Plan, ShapeOp};
 
     /// Each haystack is tried ending in each of these.
     const ENDINGS: [&str; 8] = [
@@ -6420,16 +6421,27 @@ mod line_end_cut {
     ];
 
     fn cuts(m: &StrMatcher) -> bool {
-        matches!(&m.plan, Plan::LineEnd(le) if le.cut)
+        matches!(&m.plan, Plan::LineEnd(le) if le.rule == EndRule::Cut)
     }
 
-    /// `m` with its cut turned off, so a haystack that ends in a terminator
-    /// runs the marked search.
-    fn uncut(mut m: StrMatcher) -> StrMatcher {
+    fn orders(m: &StrMatcher) -> bool {
+        matches!(&m.plan, Plan::LineEnd(le) if matches!(le.rule, EndRule::Ordered { .. }))
+    }
+
+    /// Whether `m` answers a final terminator through the literals that end
+    /// every match, which no rule changes.
+    fn ends_in_literals(m: &StrMatcher) -> bool {
+        matches!(&m.plan, Plan::LineEnd(le) if matches!(le.java, JavaEnd::Literals { .. }))
+    }
+
+    /// `m` with its cut or ordered rule turned off and any end run replaced by
+    /// its regex, so a haystack that ends in a terminator runs the marked
+    /// search.
+    fn unruled(mut m: StrMatcher) -> StrMatcher {
         if let Plan::LineEnd(le) = &mut m.plan {
-            le.cut = false;
+            le.rule = EndRule::Marked;
         }
-        m
+        by_regex(m)
     }
 
     /// `pattern` built with whole ends turned off: a [`Plan::LineEnd`] with
@@ -6467,28 +6479,28 @@ mod line_end_cut {
     }
 
     /// `find`, `find_from` at every offset, `find_iter`, `split` and the
-    /// count agree on `m` and `oracle`.
-    fn assert_same(m: &StrMatcher, oracle: &StrMatcher, hay: &[u8], label: &str) {
+    /// count agree on `m` and `reference`.
+    fn assert_same(m: &StrMatcher, reference: &StrMatcher, hay: &[u8], label: &str) {
         let first = |x: &StrMatcher| x.find(hay).map(|g| (g.start, g.end));
-        assert_eq!(first(m), first(oracle), "find {label}");
+        assert_eq!(first(m), first(reference), "find {label}");
         for from in 0..=hay.len() + 1 {
             let at = |x: &StrMatcher| {
                 x.try_find_from(hay, from)
                     .unwrap()
                     .map(|g| (g.start, g.end))
             };
-            assert_eq!(at(m), at(oracle), "find_from {from} {label}");
+            assert_eq!(at(m), at(reference), "find_from {from} {label}");
         }
         assert_eq!(
             spans(m.find_iter(hay)),
-            spans(oracle.find_iter(hay)),
+            spans(reference.find_iter(hay)),
             "find_iter {label}"
         );
         let pieces = |x: &StrMatcher| x.split(hay).collect::<Vec<&[u8]>>();
-        assert_eq!(pieces(m), pieces(oracle), "split {label}");
+        assert_eq!(pieces(m), pieces(reference), "split {label}");
         assert_eq!(
             m.find_iter(hay).count(),
-            oracle.find_iter(hay).count(),
+            reference.find_iter(hay).count(),
             "count {label}"
         );
     }
@@ -6503,9 +6515,9 @@ mod line_end_cut {
         ENDINGS.iter().map(move |e| format!("{base}{e}"))
     }
 
-    /// A dialect's oracle fixture: each pattern written with no flags, and
+    /// A dialect's reference fixture: each pattern written with no flags, and
     /// the haystacks it runs on.
-    fn fixture(text: &str) -> (Vec<String>, Vec<String>) {
+    pub(super) fn fixture(text: &str) -> (Vec<String>, Vec<String>) {
         let rows: Vec<serde_json::Value> = text
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -6527,7 +6539,7 @@ mod line_end_cut {
 
     /// Real log lines of at most 96 bytes from every committed source: one
     /// ASCII line in 500 and one other line in 20, 16 lines in all.
-    fn corpus_lines() -> Vec<String> {
+    pub(super) fn corpus_lines() -> Vec<String> {
         use std::collections::BTreeSet;
 
         use crate::sub::strmatch::shared_tests::corpus::{
@@ -6562,7 +6574,7 @@ mod line_end_cut {
     }
 
     /// The dialects whose fixtures read `$` before a final terminator.
-    fn dialects() -> [(Dialect, &'static str); 3] {
+    pub(super) fn dialects() -> [(Dialect, &'static str); 3] {
         [
             (
                 Dialect::Java,
@@ -6587,7 +6599,8 @@ mod line_end_cut {
     fn the_cut_and_eol_find_what_the_marked_search_finds_over_the_corpus() {
         let lines = corpus_lines();
         let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
-        let (mut cut, mut whole, mut eol, mut kept, mut compared) = (0_usize, 0, 0, 0, 0_usize);
+        let (mut cut, mut whole, mut ordered, mut eol, mut kept, mut compared) =
+            (0_usize, 0, 0, 0, 0, 0_usize);
         for (dialect, text) in dialects() {
             let (patterns, hays) = fixture(text);
             let builder = StrMatcher::builder().dialect(dialect);
@@ -6600,15 +6613,18 @@ mod line_end_cut {
                     continue;
                 }
                 assert!(dialect != Dialect::Java || !has_eol(&m), "{pattern:?}");
-                let oracle = if wholes(&m, &line_end) {
+                let reference = if wholes(&m, &line_end) {
                     whole += 1;
-                    line_end
+                    by_regex(line_end)
                 } else if cuts(&m) {
                     cut += 1;
-                    uncut(builder.build(pattern).unwrap())
+                    unruled(builder.build(pattern).unwrap())
+                } else if orders(&m) {
+                    ordered += 1;
+                    unruled(builder.build(pattern).unwrap())
                 } else if has_eol(&m) {
                     eol += 1;
-                    no_eol(builder.build(pattern).unwrap())
+                    by_regex(no_eol(builder.build(pattern).unwrap()))
                 } else {
                     kept += 1;
                     continue;
@@ -6616,14 +6632,14 @@ mod line_end_cut {
                 for hay in hays.iter().chain(&lines).chain(&joined) {
                     for hay in endings(hay) {
                         let label = format!("{dialect:?} {pattern:?} on {hay:?}");
-                        assert_same(&m, &oracle, hay.as_bytes(), &label);
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
                         compared += 1;
                     }
                 }
             }
         }
         println!(
-            "cut {cut} patterns, whole {whole}, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
+            "cut {cut} patterns, whole {whole}, ordered {ordered}, eol on {eol}, kept the marked search on {kept}, {compared} haystacks"
         );
         assert!(cut >= 100, "{cut} patterns cut");
         assert!(whole >= 5, "{whole} patterns whole");
@@ -6631,9 +6647,10 @@ mod line_end_cut {
         assert!(kept >= 12, "{kept} patterns kept");
     }
 
-    /// Each `$` after a greedy, unbounded repeat of a class holding every
-    /// terminator: the last field, path segment or value of a line.
-    const WHOLE: [&str; 10] = [
+    /// Each `$` reached after a greedy, unbounded repeat of a class holding
+    /// every terminator stops, through groups, branches and skippable
+    /// repeats: the last field, path segment, value or list item of a line.
+    const WHOLE: [&str; 16] = [
         r"[^ ]+$",
         r"[^,]*$",
         r#"[^"]+$"#,
@@ -6644,19 +6661,18 @@ mod line_end_cut {
         r"(?s).*$",
         r"(?s)(.+)$",
         r"(?:x[^ ]+|[^,]*)$",
+        r"([^=]+)=([^;]+)(;|$)",
+        r"^[^,]+(?:,[^,]+)*$",
+        r"^[^:]+(?:::(?:[^:]+))?$",
+        r"[^ ]+($)",
+        r"a?[^ ]+(?:=[^=]*)?$",
+        r"[^ ]+(?:,|$|[^k]*$)",
     ];
 
-    /// Near misses that keep the marked search: lazy, bounded, a look between,
-    /// a branch without the repeat, a class missing a terminator, and text
-    /// after `$`, which the dialect refuses or hands to the backtracking tier.
-    const NOT_WHOLE: [&str; 6] = [
-        r"[^ ]+?$",
-        r"[^ ]{1,5}$",
-        r"[^ ]+\b$",
-        r"(?:foo|[^ ]+)$",
-        r"[^ \n]+$",
-        r"[^ ]*$\r\n",
-    ];
+    /// Near misses that keep the marked search: a look between, a branch
+    /// without the repeat, a class missing a terminator, and text after `$`,
+    /// which the dialect refuses or hands to the backtracking tier.
+    const NOT_WHOLE: [&str; 4] = [r"[^ ]+\b$", r"(?:foo|[^ ]+)$", r"[^ \n]+$", r"[^ ]*$\r\n"];
 
     /// In every dialect, each [`WHOLE`] pattern is built whole and finds what
     /// the marked search finds on real log lines, alone and joined three to a
@@ -6671,12 +6687,12 @@ mod line_end_cut {
             let builder = StrMatcher::builder().dialect(dialect);
             for pattern in WHOLE {
                 let m = builder.build(pattern).unwrap();
-                let oracle = marked(&builder, pattern).unwrap();
-                assert!(wholes(&m, &oracle), "{dialect:?} {pattern:?} is whole");
+                let reference = marked(&builder, pattern).unwrap();
+                assert!(wholes(&m, &reference), "{dialect:?} {pattern:?} is whole");
                 for hay in lines.iter().chain(&joined) {
                     for hay in endings(hay).chain([format!("{hay}\n\n")]) {
                         let label = format!("{dialect:?} {pattern:?} on {hay:?}");
-                        assert_same(&m, &oracle, hay.as_bytes(), &label);
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
                     }
                 }
             }
@@ -6693,7 +6709,92 @@ mod line_end_cut {
                 near += 1;
             }
         }
-        assert!(near >= 10, "{near} near misses built");
+        assert!(near >= 7, "{near} near misses built");
+    }
+
+    /// A class loop after a prefix of one length that takes no terminator:
+    /// lazy, bounded, a single class or a short key before it.
+    const ORDERED: [&str; 10] = [
+        r"[^ ]+?$",
+        r"[^ ]{2,}?$",
+        r"[^ ]{1,5}$",
+        r"[^ ]{2,4}$",
+        r"\s$",
+        r"[^a]$",
+        r"k=[^ ]+?$",
+        r"k=[^ ]*?$",
+        r"[0-9]\s$",
+        r"[ab]k[^ ]{1,2}?$",
+    ];
+
+    /// Near misses that keep the marked search: a prefix of more than one
+    /// length, and a branch before `$`.
+    const NOT_ORDERED: [&str; 3] = [r"a*[^ ]+?$", r"\w+=[^ ]+?$", r"(?:k|[^ ]+)$"];
+
+    /// In every dialect, each [`ORDERED`] pattern is built ordered, or ends
+    /// in literals as Java's six-character `\s` does, and finds
+    /// what the marked search finds on real log lines, alone and joined three
+    /// to a haystack, ending in every terminator, in none and in two `\n`.
+    /// Each [`NOT_ORDERED`] pattern keeps the marked search, and
+    /// `a*[^ ]+?$` on `aaa\n` takes the `\n`.
+    #[test]
+    fn an_ordered_end_finds_what_the_marked_search_finds() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        for (dialect, _) in dialects() {
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in ORDERED {
+                let m = builder.build(pattern).unwrap();
+                assert!(
+                    orders(&m) || ends_in_literals(&m),
+                    "{dialect:?} {pattern:?} is ordered"
+                );
+                let reference = unruled(builder.build(pattern).unwrap());
+                for hay in lines.iter().chain(&joined) {
+                    for hay in endings(hay).chain([format!("{hay}\n\n")]) {
+                        let label = format!("{dialect:?} {pattern:?} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
+                }
+            }
+            for pattern in NOT_ORDERED {
+                let m = builder.build(pattern).unwrap();
+                assert!(!orders(&m), "{dialect:?} {pattern:?} isn't ordered");
+            }
+            let m = builder.build(r"a*[^ ]+?$").unwrap();
+            assert_eq!(
+                m.find(b"aaa\n").map(|g| (g.start, g.end)),
+                Some((0, 4)),
+                "{dialect:?}"
+            );
+        }
+    }
+
+    /// The lazy bench row's pattern on the firewall line with its `\n` finds
+    /// the two spans the marked search finds: the last field, then the `\n`.
+    #[test]
+    fn the_lazy_last_field_finds_two_spans() {
+        let line = "date=2024-01-01 action=deny src=10.0.0.1 dst=10.0.0.2\n";
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(r"[^ ]+?$")
+            .unwrap();
+        let t = line.len() - 1;
+        let start = line.rfind(' ').unwrap() + 1;
+        assert_eq!(
+            spans(m.find_iter(line.as_bytes())),
+            [(start, t), (t, t + 1)]
+        );
+        let reference = unruled(
+            StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(r"[^ ]+?$")
+                .unwrap(),
+        );
+        assert_eq!(
+            spans(m.find_iter(line.as_bytes())),
+            spans(reference.find_iter(line.as_bytes()))
+        );
     }
 
     #[test]
@@ -6732,11 +6833,11 @@ mod line_end_cut {
         for (builder, pattern, want) in rows {
             let m = builder.build(pattern).unwrap();
             assert_eq!(cuts(&m), *want, "{pattern:?}");
-            let oracle = uncut(builder.build(pattern).unwrap());
+            let reference = unruled(builder.build(pattern).unwrap());
             for hay in hays {
                 for hay in endings(hay) {
                     let label = format!("{pattern:?} on {hay:?}");
-                    assert_same(&m, &oracle, hay.as_bytes(), &label);
+                    assert_same(&m, &reference, hay.as_bytes(), &label);
                 }
             }
         }
@@ -6780,6 +6881,424 @@ mod line_end_cut {
         }
         println!("split: {checked} pattern and haystack pairs");
         assert!(checked >= 20_000, "{checked} pairs");
+    }
+
+    /// Chains of class runs that end the haystack, each inside its last class.
+    const RUNS: [&str; 24] = [
+        r"[^ ]+$",
+        r"[^ ]+?$",
+        r"[^ \n]+$",
+        r"[^\n]+$",
+        r"\w+=\S+$",
+        r"\w+=\S+?$",
+        r"key=\S+$",
+        r"\d+:\S+$",
+        r"\d+$",
+        r"\d{2,}$",
+        r"a\w+$",
+        r"\w{3}=\S+$",
+        r"\S\S+$",
+        r"[a-z]+$",
+        r"\w+$",
+        r"x+$",
+        r"[a-f0-9]{2}:[a-f0-9:]+$",
+        // A last class that takes the terminator, greedy and lazy: a start has
+        // two ends, at the haystack's end and before its final terminator.
+        r"\w+=[^ ]+$",
+        r"\w+=[^ ]+?$",
+        r"[^\n]+?$",
+        r"\s+$",
+        r"\s+?$",
+        r"[ \n]+$",
+        r"[ \n]+?$",
+    ];
+
+    /// How each dialect reads `$`.
+    fn run_builders() -> [(&'static str, StrMatcherBuilder); 6] {
+        [
+            ("plain", StrMatcher::builder()),
+            ("java_line_end", StrMatcher::builder().java_line_end(true)),
+            (
+                "ascii",
+                StrMatcher::builder()
+                    .java_line_end(true)
+                    .ascii_classes(true),
+            ),
+            ("pcre", StrMatcher::builder().dialect(Dialect::Pcre)),
+            ("java", StrMatcher::builder().dialect(Dialect::Java)),
+            ("python", StrMatcher::builder().dialect(Dialect::Python)),
+        ]
+    }
+
+    /// The plan `m` searches with, under any line-end wrapper.
+    fn core(m: &mut StrMatcher) -> &mut Plan {
+        match &mut m.plan {
+            Plan::LineEnd(le) => &mut le.inner,
+            plan => plan,
+        }
+    }
+
+    fn has_run(m: &mut StrMatcher) -> bool {
+        matches!(core(m), Plan::Shape(ShapeOp::EndRun(_)))
+    }
+
+    /// `m` with its end run, when it has one, replaced by what `f` makes of it.
+    fn rework(mut m: StrMatcher, f: impl FnOnce(EndRun) -> Plan) -> StrMatcher {
+        let slot = core(&mut m);
+        *slot = match std::mem::replace(slot, Plan::Shape(ShapeOp::ContainsByte(0))) {
+            Plan::Shape(ShapeOp::EndRun(run)) => f(*run),
+            other => other,
+        };
+        m
+    }
+
+    /// `m` searched by the regex behind its end run.
+    fn by_regex(m: StrMatcher) -> StrMatcher {
+        rework(m, |run| Plan::Meta(Box::new(run.into_regex())))
+    }
+
+    /// `m` with an end run whose regex finds nothing.
+    fn run_alone(m: StrMatcher) -> StrMatcher {
+        rework(m, |run| {
+            Plan::Shape(ShapeOp::EndRun(Box::new(run.with_failing_fallback())))
+        })
+    }
+
+    /// [`assert_same`], and `is_match` and `find_within` agree too.
+    fn assert_run_same(m: &StrMatcher, reference: &StrMatcher, hay: &[u8], label: &str) {
+        assert_same(m, reference, hay, label);
+        assert_eq!(m.is_match(hay), reference.is_match(hay), "is_match {label}");
+        for to in 0..=hay.len() {
+            let within = |x: &StrMatcher| x.find_within(hay, 0, to).map(|g| (g.start, g.end));
+            assert_eq!(within(m), within(reference), "find_within 0..{to} {label}");
+        }
+    }
+
+    /// Haystacks that end a chain at its edges: runs, the lead's byte, empty
+    /// and short ones, characters past ASCII at each end.
+    const RUN_HAYS: [&str; 33] = [
+        "",
+        "a",
+        " ",
+        "=",
+        "a=",
+        "=a",
+        "a=b",
+        "a=b c",
+        "x a=b",
+        "a=b a=b",
+        "a==b",
+        "k=v=w",
+        "key=value",
+        "ab cd=ef",
+        "1:2",
+        "12:3 4:5",
+        " a=b ",
+        "a  b",
+        "\u{e9}=x",
+        "x=\u{e9}",
+        "\u{e9}",
+        "a \u{e9}b=c",
+        "3f-a9",
+        "line one\nk=v",
+        "k=v\nk=w",
+        "k=v\r\nk=w",
+        "xx yy",
+        "\n",
+        " \n",
+        "a\n\n",
+        "k=\n",
+        "k=v \n",
+        "a \n b",
+    ];
+
+    /// Bytes that aren't UTF-8, inside and at the end of a run.
+    const RUN_BYTES: [&[u8]; 9] = [
+        b"a=b\xFF",
+        b"\xFFa=b",
+        b"a=\xFFb",
+        b"x \xC3",
+        b"k=v\xC3\xA9\xFF",
+        b"\x85",
+        b"a=b\xE2\x80",
+        b"a \xC3\xA9=b\xF0\x9F",
+        b"\xFF",
+    ];
+
+    fn ending_bytes(base: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+        ENDINGS.iter().map(move |e| [base, e.as_bytes()].concat())
+    }
+
+    #[test]
+    fn a_chain_of_class_runs_that_ends_the_haystack_is_an_end_run() {
+        for pattern in RUNS {
+            let m = StrMatcher::new(pattern).unwrap();
+            assert_eq!(
+                (m.tier(), m.reason()),
+                (Tier::Byte, "shape:end-run"),
+                "{pattern:?}"
+            );
+        }
+        let not = [
+            r"\w+\S+$",
+            r"\d+\S+$",
+            r"a*\S+$",
+            r"(\S+)$",
+            r"\S{1,5}$",
+            r"\S*$",
+            r"\S+\b$",
+            r"(?m)\S+$",
+            r"^\S+$",
+            r"\S+$|x",
+            r"[a-z]\d+$",
+            r"\w+=\u{e9}+$",
+            r"\w+=\S$",
+            r"\S+",
+            r"\w{1,3}=\S+$",
+            r"\w+=\w+=\S+$",
+        ];
+        for pattern in not {
+            let m = StrMatcher::new(pattern).unwrap();
+            assert_ne!(m.reason(), "shape:end-run", "{pattern:?}");
+        }
+        let folded = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(r"\w+=\S+$")
+            .unwrap();
+        assert_ne!(folded.reason(), "shape:end-run");
+    }
+
+    /// Each chain, under every reading of `$`, on real log lines, the fixtures'
+    /// haystacks and edge ones, each ending in every terminator, finds what
+    /// its regex finds. A second matcher whose regex finds nothing agrees on
+    /// ASCII haystacks, so the scan answered.
+    #[test]
+    fn an_end_run_finds_what_its_regex_finds_over_the_corpus() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        let (mut plain, mut wrapped, mut compared) = (0_usize, 0_usize, 0_usize);
+        for (reading, builder) in run_builders() {
+            for pattern in RUNS {
+                let Ok(mut m) = builder.build(pattern) else {
+                    continue;
+                };
+                if !has_run(&mut m) {
+                    continue;
+                }
+                if matches!(m.plan, Plan::LineEnd(_)) {
+                    wrapped += 1;
+                } else {
+                    plain += 1;
+                }
+                let reference = by_regex(builder.build(pattern).unwrap());
+                let alone = run_alone(builder.build(pattern).unwrap());
+                let texts = RUN_HAYS.iter().map(|h| (*h).to_owned());
+                for hay in texts
+                    .chain(lines.iter().cloned())
+                    .chain(joined.iter().cloned())
+                {
+                    for hay in endings(&hay) {
+                        let label = format!("{reading} {pattern:?} on {hay:?}");
+                        assert_run_same(&m, &reference, hay.as_bytes(), &label);
+                        if hay.is_ascii() {
+                            assert_run_same(&alone, &reference, hay.as_bytes(), &label);
+                        }
+                        compared += 1;
+                    }
+                }
+                for base in RUN_BYTES {
+                    for hay in ending_bytes(base) {
+                        let label = format!("{reading} {pattern:?} on {hay:?}");
+                        assert_run_same(&m, &reference, &hay, &label);
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        println!("end runs: {plain} plain, {wrapped} wrapped, {compared} haystacks");
+        assert!(plain >= 15, "{plain} plain end runs");
+        assert!(wrapped >= 60, "{wrapped} wrapped end runs");
+    }
+
+    /// A haystack with a byte past ASCII where the last class may hold one is
+    /// the regex's.
+    #[test]
+    fn a_wide_byte_in_the_run_goes_to_the_regex() {
+        let m = StrMatcher::new(r"[^ ]+$").unwrap();
+        let hay = "a \u{e9}\u{e9}".as_bytes();
+        assert_eq!(m.find(hay).map(|g| (g.start, g.end)), Some((2, 6)));
+        assert_eq!(m.find(b"a \xFF\xFF").map(|g| (g.start, g.end)), None);
+        assert_eq!(m.find(b"a b\xFFc").map(|g| (g.start, g.end)), Some((4, 5)));
+        let ascii = StrMatcher::builder()
+            .ascii_classes(true)
+            .build(r"\S+$")
+            .unwrap();
+        assert_eq!(
+            ascii.find("\u{e9} ab".as_bytes()).map(|g| (g.start, g.end)),
+            Some((3, 5))
+        );
+    }
+
+    mod random {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Each chain under each reading of `$`, built once, with the same
+        /// built on its regex.
+        static PAIRS: std::sync::LazyLock<Vec<(String, StrMatcher, StrMatcher)>> =
+            std::sync::LazyLock::new(|| {
+                let mut pairs = Vec::new();
+                for (reading, builder) in run_builders() {
+                    for pattern in RUNS {
+                        let Ok(mut m) = builder.build(pattern) else {
+                            continue;
+                        };
+                        if has_run(&mut m) {
+                            let reference = by_regex(builder.build(pattern).unwrap());
+                            pairs.push((format!("{reading} {pattern:?}"), m, reference));
+                        }
+                    }
+                }
+                pairs
+            });
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(512))]
+
+            #[test]
+            fn an_end_run_agrees_with_its_regex_on_random_bytes(
+                hay in prop::collection::vec(
+                    prop::sample::select(vec![
+                        b'a', b'b', b'x', b'1', b'f', b'-', b':', b' ', b'=', b'\n', b'\r',
+                        0xC3, 0xA9, 0x85, 0xC2, 0xFF, 0xE2, 0x80, 0xA8,
+                    ]),
+                    0..14,
+                ),
+            ) {
+                for (label, m, reference) in PAIRS.iter() {
+                    assert_run_same(m, reference, &hay, label);
+                }
+            }
+        }
+    }
+}
+
+/// meta's dense DFA gate, raised by two states a capture group.
+mod dense_state_limit {
+    use regex_automata::nfa::thompson::{self, WhichCaptures};
+    use regex_syntax::hir::Hir;
+
+    use super::line_end_cut::{corpus_lines, dialects, fixture};
+    use super::*;
+    use crate::sub::strmatch::strmatch::classify::{DENSE_DEFAULT, dense_state_limit};
+
+    const KV: &str = r"([^=]+)=([^;]+)(;|$)";
+
+    fn nfa_states(hir: &Hir, which: WhichCaptures) -> usize {
+        thompson::Compiler::new()
+            .configure(thompson::Config::new().which_captures(which))
+            .build_from_hir(hir)
+            .unwrap()
+            .states()
+            .len()
+    }
+
+    /// A group adds exactly two forward NFA states over ASCII classes, and at
+    /// least two where a repeat copies it or a Unicode class compiles
+    /// apart. An upstream change to capture states fails here.
+    #[test]
+    fn a_group_adds_two_nfa_states() {
+        for (pattern, groups, exact) in [
+            (KV, 3, true),
+            (r"^[^,]+(?:,[^,]+)*$", 0, true),
+            (r"(?P<k>\w+)=(?P<v>\S*)", 2, false),
+            (r"(?P<k>[a-z]+)=(?P<v>[a-z0-9]*)", 2, true),
+            (r"(a|b)*c", 1, true),
+            (r"(ab){2,3}", 1, false),
+        ] {
+            let hir = regex_syntax::parse(pattern).unwrap();
+            assert_eq!(
+                hir.properties().explicit_captures_len(),
+                groups,
+                "{pattern}"
+            );
+            let extra =
+                nfa_states(&hir, WhichCaptures::All) - nfa_states(&hir, WhichCaptures::Implicit);
+            if exact {
+                assert_eq!(extra, 2 * groups, "{pattern}");
+            } else {
+                assert!(extra >= 2 * groups, "{pattern}: {extra}");
+            }
+        }
+    }
+
+    /// The kv pattern's limit is meta's default plus 6, and its forward NFA
+    /// fits under it. A pattern with no group keeps the default.
+    #[test]
+    fn the_kv_pattern_fits_the_raised_limit() {
+        let default = regex_automata::meta::Config::new()
+            .get_dfa_state_limit()
+            .unwrap();
+        let kv = regex_syntax::parse(KV).unwrap();
+        assert_eq!(dense_state_limit(&kv), Some(default + 6));
+        assert!(nfa_states(&kv, WhichCaptures::All) <= default + 6);
+        assert!(nfa_states(&kv, WhichCaptures::All) > default);
+        let none = regex_syntax::parse(r"[^=]+=[^;]+(?:;|$)").unwrap();
+        assert_eq!(dense_state_limit(&none), Some(default));
+    }
+
+    fn spans(m: &StrMatcher, hay: &[u8]) -> (Vec<Match>, Vec<Vec<Option<Match>>>) {
+        let found = m.find_iter(hay).collect();
+        let groups = m
+            .captures_iter(hay)
+            .map(|c| (0..c.group_len()).map(|i| c.get(i)).collect())
+            .collect();
+        (found, groups)
+    }
+
+    /// Every fixture pattern of every dialect, built with the raised limit
+    /// and with meta's default, finds the same spans and groups on the
+    /// fixture's haystacks, real log lines, invalid UTF-8 and the empty
+    /// haystack.
+    #[test]
+    fn the_raised_limit_finds_what_the_default_finds() {
+        let mut hays: Vec<Vec<u8>> = corpus_lines().into_iter().map(String::into_bytes).collect();
+        hays.extend([
+            Vec::new(),
+            b"a=\xff\xfe;b=\xc3".to_vec(),
+            b"\x80key=value\n".to_vec(),
+        ]);
+        let (mut patterns_run, mut compared) = (0_usize, 0_usize);
+        for (dialect, text) in dialects() {
+            let (patterns, fixture_hays) = fixture(text);
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in &patterns {
+                let Ok(raised) = builder.build(pattern) else {
+                    continue;
+                };
+                DENSE_DEFAULT.with(|on| on.set(true));
+                let default = builder.build(pattern);
+                DENSE_DEFAULT.with(|on| on.set(false));
+                let default = default.unwrap();
+                patterns_run += 1;
+                let all = fixture_hays
+                    .iter()
+                    .map(String::as_bytes)
+                    .chain(hays.iter().map(Vec::as_slice));
+                for hay in all {
+                    assert_eq!(
+                        spans(&raised, hay),
+                        spans(&default, hay),
+                        "{dialect:?} {pattern:?} on {:?}",
+                        String::from_utf8_lossy(hay)
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        println!("{patterns_run} patterns, {compared} pattern and haystack pairs");
+        assert!(patterns_run >= 300, "{patterns_run} patterns");
     }
 }
 

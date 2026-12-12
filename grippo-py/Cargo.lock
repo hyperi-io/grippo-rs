@@ -375,6 +375,7 @@ dependencies = [
  "ahash",
  "aho-corasick",
  "cel",
+ "hashbrown 0.17.2",
  "hmac",
  "iban_validate",
  "jiff",
@@ -388,6 +389,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonic-rs",
+ "stacker",
  "thiserror 2.0.21",
  "toml",
  "unicode-security",
@@ -402,6 +404,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "grippo",
+ "memchr",
  "pyo3",
  "regex-automata",
  "serde",
@@ -496,6 +499,7 @@ checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",

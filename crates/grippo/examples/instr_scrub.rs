@@ -19,6 +19,9 @@
 //!   `naughty-strings` and `regex-testdata`.
 //! - `text-typographic-raw`: the same lines as they are, prose paragraphs
 //!   with their share of 0xE2 bytes.
+//! - `text-url`, `text-url-user`, `text-url-password`: `scrub_text_with` on the
+//!   same line ending in a URL with no userinfo, with a user alone, or with a
+//!   password the URL masker replaces.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -29,6 +32,8 @@
 //! - `argument-words`: `scrub_argument_with` on each argument of the Sysmon
 //!   command lines in the corpus, each after the argument before it, so bare
 //!   and dashed words name what follows as they do on a real command line.
+//! - `logfp-numbers`: `scrub_text_with` on the corpus lines that hold a bare
+//!   number of 8 to 19 digits, the epochs, dates and ids a `LogFP` member reads.
 //!
 //! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
@@ -73,6 +78,11 @@ fn line(n: usize, tail: &str) -> String {
     text
 }
 
+/// 300 log lines, each ending in the URL text `tail` makes.
+fn url_lines(tail: fn(usize) -> String) -> Vec<String> {
+    (0..300).map(|n| line(n, &tail(n))).collect()
+}
+
 /// The corpus source of typeset prose.
 const PROSE: &str = "standardebooks-pride-and-prejudice";
 
@@ -112,6 +122,47 @@ fn text_arm(name: &'static str, lines: fn() -> Vec<String>) -> Arm {
                 .map_or(0, |v| v.len() as u64)
         })
     })
+}
+
+/// Whether `line` holds a bare run of 8 to 19 digits: set apart from its
+/// neighbours by a blank, a quote, a bracket or a separator, as a `LogFP` member is.
+fn has_number(line: &[u8]) -> bool {
+    const APART: &[u8] = b"\"'`\\=:,;()[]{}<>|";
+    let apart = |b: Option<&u8>| b.is_none_or(|b| b.is_ascii_whitespace() || APART.contains(b));
+    let mut at = 0;
+    while at < line.len() {
+        if !line[at].is_ascii_digit() {
+            at += 1;
+            continue;
+        }
+        let len = line[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+        let before = at.checked_sub(1).map(|i| &line[i]);
+        if (8..=19).contains(&len) && apart(before) && apart(line.get(at + len)) {
+            return true;
+        }
+        at += len;
+    }
+    false
+}
+
+/// Each line of the corpus's text, key=value and JSON logs that holds a bare number of 8 to
+/// 19 digits, up to a kilobyte of it.
+fn number_lines() -> Vec<String> {
+    let mut out = Vec::new();
+    grippo_testkit::corpus::for_each_record_of(
+        &["text", "cef", "syslog", "kv", "logfmt", "access", "json"],
+        |r| {
+            if r.unit == grippo_testkit::corpus::Unit::Line
+                && r.bytes.len() <= 1024
+                && has_number(r.bytes)
+                && let Ok(line) = std::str::from_utf8(r.bytes)
+            {
+                out.push(line.to_owned());
+            }
+        },
+    );
+    assert!(!out.is_empty(), "the corpus has no line with a bare number");
+    out
 }
 
 /// A JSON log line about `size` bytes long, its message ending in `tail`.
@@ -258,6 +309,16 @@ fn arms() -> Vec<Arm> {
             })
         }),
         text_arm("text-typographic-raw", typographic_lines),
+        text_arm("logfp-numbers", number_lines),
+        text_arm("text-url", || {
+            url_lines(|n| format!("get https://cdn.example.net/v1/{n}?sig=a1b2"))
+        }),
+        text_arm("text-url-user", || {
+            url_lines(|n| format!("clone ssh://git@code{n}.example.net/repo.git"))
+        }),
+        text_arm("text-url-password", || {
+            url_lines(|n| format!("connect postgres://svc:hunter{n}@db.example.net/app"))
+        }),
         Arm::new("fields-clean", || {
             let mut record = fields("");
             let scrubber = Scrubber::bundled().unwrap();

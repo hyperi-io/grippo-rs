@@ -114,6 +114,7 @@ impl IsoProfile {
 }
 
 /// Read `h` as `p` says.
+#[inline(never)]
 pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeError> {
     let shape = || TimeError::Shape("an ISO 8601 timestamp");
     let Some((y, mo, day, hour, minute)) = kernel::iso_head(h, p.loose_separator) else {
@@ -249,7 +250,8 @@ fn date_only(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, TimeErr
         second: 0,
         nanos: 0,
     };
-    instant(wall, Zone::Default(d)).map_or_else(|| general(wall, None, d), Ok)
+    instant(wall, Zone::Default(d))
+        .map_or_else(|| general(wall, None, d), |placed| Ok(placed.stamp()))
 }
 
 /// The offset after the clock, if the text has one, and the text's end there.
@@ -295,14 +297,14 @@ fn zone_tail(h: &[u8], i: usize, p: IsoProfile) -> Result<Option<Offset>, TimeEr
 #[inline(always)]
 fn finish(wall: Wall, zone: Option<Offset>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let at = zone.map_or(Zone::Default(d), Zone::Text);
-    if let Some(stamp) = instant(wall, at) {
+    if let Some(placed) = instant(wall, at) {
         #[cfg(test)]
         {
             if kernel::on() {
                 kernel::probe::count(kernel::probe::Id::IsoHead);
             }
         }
-        return Ok(stamp);
+        return Ok(placed.stamp());
     }
     general(wall, zone, d)
 }

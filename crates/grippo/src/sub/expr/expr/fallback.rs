@@ -213,6 +213,13 @@ fn pratt_only(source: &str) -> bool {
         })
 }
 
+/// One of cel's two parsers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    Pratt,
+    Antlr,
+}
+
 /// cel's tree of `source` and its source info. The Pratt parser reads what it
 /// reads as ANTLR does, and ANTLR the rest, so every error comes from ANTLR
 /// and a refusal keeps its spans. `needs_info` is set where the caller reads
@@ -222,14 +229,23 @@ fn routed(
     source: &str,
     needs_info: bool,
 ) -> Result<(IdedExpr, SourceInfo), cel::ParseErrors> {
+    routed_via(lexed, source, needs_info).1
+}
+
+/// [`routed`], and the parser that gave its result.
+fn routed_via(
+    lexed: &Lexed<'_>,
+    source: &str,
+    needs_info: bool,
+) -> (Route, Result<(IdedExpr, SourceInfo), cel::ParseErrors>) {
     if lexed.error.is_none()
         && pratt_depth(lexed) <= PRATT_LEVELS
         && !pratt_only(source)
         && let Some(parsed) = pratt(lexed, source, needs_info)
     {
-        return Ok(parsed);
+        return (Route::Pratt, Ok(parsed));
     }
-    parser().parse_with_source_info(source)
+    (Route::Antlr, parser().parse_with_source_info(source))
 }
 
 /// The Pratt parser with the environment's macros and its source info.
@@ -557,39 +573,178 @@ impl fmt::Display for CelProgram {
 /// [`rewrite`] wrote with every byte length kept: each of cel's messages a
 /// line of `why`, and the span the character its first error is at.
 fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal {
+    let at = errors.errors.first().map_or(0, |e| error_offset(source, e));
+    let why: Vec<&str> = errors.errors.iter().map(|e| e.msg.as_str()).collect();
+    Refusal::new(
+        char_at(text, at),
+        Cow::Owned(why.join("\n")),
+        parse_class(errors),
+    )
+}
+
+/// Where cel's `error` is, as a byte offset into `source`.
+fn error_offset(source: &str, error: &cel::ParseError) -> usize {
     // A macro error counts its column in bytes, and grammar and token errors
     // count characters. cel 0.16 gives a token error a non-zero `expr_id` and
     // a grammar error the "Syntax error: " prefix, so a macro error has neither.
-    let first = errors.errors.first();
-    let bytes = first.is_some_and(|e| e.expr_id == 0 && !e.msg.starts_with("Syntax error: "));
-    // The rewritten text keeps each byte where it was, so its byte offset is
-    // the text's.
-    let at = first
-        .map_or(0, |e| offset(source, e.pos, bytes))
-        .min(text.len());
-    // A byte offset inside a character starts at that character.
+    let bytes = error.expr_id == 0 && !error.msg.starts_with("Syntax error: ");
+    offset(source, error.pos, bytes)
+}
+
+/// The character of `text` at byte `at`, or the empty range at its end. The
+/// rewritten text keeps each byte where it was, so its byte offset is the
+/// text's, and one inside a character starts at that character.
+fn char_at(text: &str, at: usize) -> Range<usize> {
+    let at = at.min(text.len());
     let at = (0..=at)
         .rev()
         .find(|&i| text.is_char_boundary(i))
         .unwrap_or(0);
     let end = text[at..].chars().next().map_or(at, |c| at + c.len_utf8());
-    let why: Vec<&str> = errors.errors.iter().map(|e| e.msg.as_str()).collect();
-    Refusal::new(at..end, Cow::Owned(why.join("\n")), parse_class(errors))
+    at..end
+}
+
+/// Why cel's parser gave no tree for a text.
+pub(super) enum Unread {
+    /// It nests past [`MAX_BRACKETS`], so the parser wasn't run.
+    TooDeep,
+    /// The parser's errors, and the text it read: the text with [`rewrite`]'s
+    /// variables written in.
+    Errors {
+        source: String,
+        errors: cel::ParseErrors,
+    },
+}
+
+/// One error of cel's parser, placed in the text.
+pub(super) struct Fault {
+    /// The bytes of the character the parser stopped at, or `None` where cel
+    /// gave no position.
+    pub(super) span: Option<Range<usize>>,
+    pub(super) msg: String,
+}
+
+impl Unread {
+    /// Each error of `text`, in cel's order.
+    pub(super) fn faults(self, text: &str) -> Vec<Fault> {
+        match self {
+            Self::TooDeep => {
+                let deep = too_deep(text);
+                vec![Fault {
+                    span: Some(deep.at),
+                    msg: deep.reason.into_owned(),
+                }]
+            }
+            Self::Errors { source, errors } => errors
+                .errors
+                .iter()
+                .map(|e| Fault {
+                    span: (e.pos.0 > 0 && e.pos.1 > 0)
+                        .then(|| char_at(text, error_offset(&source, e))),
+                    // The parser's top-level failure carries its cause in `source`.
+                    msg: match (&e.source, e.msg.as_str()) {
+                        (Some(cause), "UNKNOWN") => cause.to_string(),
+                        _ => e.msg.clone(),
+                    },
+                })
+                .collect(),
+        }
+    }
+}
+
+/// `f` of cel's tree of `text`, read as the fallback reads it, or why there's
+/// none. `f` runs on the stack the parse needs, which also drops the tree.
+pub(super) fn with_tree<R>(
+    text: &str,
+    root_presence: bool,
+    f: impl FnOnce(&IdedExpr) -> R,
+) -> Result<R, Unread> {
+    read_via(
+        text,
+        root_presence,
+        |lexed, source| routed(lexed, source, false),
+        f,
+    )
+}
+
+/// [`with_tree`], reading with `parse` in place of [`routed`].
+fn read_via<R>(
+    text: &str,
+    root_presence: bool,
+    parse: impl FnOnce(&Lexed<'_>, &str) -> Result<(IdedExpr, SourceInfo), cel::ParseErrors>,
+    f: impl FnOnce(&IdedExpr) -> R,
+) -> Result<R, Unread> {
+    let lexed = lex::lex(text);
+    let nested = nesting(&lexed);
+    if nested.brackets > MAX_BRACKETS {
+        return Err(Unread::TooDeep);
+    }
+    let (source, written) = rewrite(&lexed, root_presence);
+    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
+    let read = relexed.as_ref().unwrap_or(&lexed);
+    on_stack(nested.levels, || match parse(read, &source) {
+        Ok((tree, _)) => Ok(f(&tree)),
+        Err(errors) => Err(Unread::Errors {
+            source: source.to_string(),
+            errors,
+        }),
+    })
+}
+
+/// [`with_tree`], and the parser that read the text.
+#[cfg(test)]
+pub(super) fn tree_route<R>(
+    text: &str,
+    root_presence: bool,
+    f: impl FnOnce(&IdedExpr) -> R,
+) -> (Option<Route>, Result<R, Unread>) {
+    let used = std::cell::Cell::new(None);
+    let got = read_via(
+        text,
+        root_presence,
+        |lexed, source| {
+            let (route, parsed) = routed_via(lexed, source, false);
+            used.set(Some(route));
+            parsed
+        },
+        f,
+    );
+    (used.get(), got)
+}
+
+/// [`with_tree`] on `route`'s parser alone. `None` where the Pratt parser
+/// gives no tree, as it doesn't for text it refuses.
+#[cfg(test)]
+pub(super) fn with_tree_on<R>(
+    route: Route,
+    text: &str,
+    root_presence: bool,
+    f: impl FnOnce(&IdedExpr) -> R,
+) -> Option<Result<R, Unread>> {
+    let declined = std::cell::Cell::new(false);
+    let got = read_via(
+        text,
+        root_presence,
+        |lexed, source| match route {
+            Route::Antlr => parser().parse_with_source_info(source),
+            Route::Pratt => pratt(lexed, source, false).ok_or_else(|| {
+                declined.set(true);
+                cel::ParseErrors { errors: Vec::new() }
+            }),
+        },
+        f,
+    );
+    (!declined.get()).then_some(got)
 }
 
 /// cel's refusal of `text` when its parser rejects it, `None` when it parses.
 /// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
 pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
-    let lexed = lex::lex(text);
-    let nested = nesting(&lexed);
-    if nested.brackets > MAX_BRACKETS {
-        return Some(too_deep(text));
+    match with_tree(text, root_presence, |_| ()) {
+        Ok(()) => None,
+        Err(Unread::TooDeep) => Some(too_deep(text)),
+        Err(Unread::Errors { source, errors }) => Some(parse_refusal(text, &source, &errors)),
     }
-    let (source, written) = rewrite(&lexed, root_presence);
-    let relexed = (!written.is_empty()).then(|| lex::lex(&source));
-    let read = relexed.as_ref().unwrap_or(&lexed);
-    on_stack(nested.levels, || routed(read, &source, false).err())
-        .map(|errors| parse_refusal(text, &source, &errors))
 }
 
 /// The refusal of `text` nested deeper than [`MAX_BRACKETS`], with or

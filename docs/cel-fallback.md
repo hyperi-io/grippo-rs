@@ -54,7 +54,7 @@ cel's errors map onto `EvalError` as the lowered path names the same failure. An
 - A list or object the record's reader takes and cel can't is `Malformed` wherever the fallback reads it: one holding a number past `f64`, a lone surrogate escape, or nesting past 128 levels. Lowered, a comparison with a literal, `size()` and a string method look only at its type and length, so `a != 1` on `{"a":[1e999]}` is true there.
 - A filter whose value isn't a bool is `TypeMismatch`. A value expression gives a list or map as compact JSON with its keys sorted. A value JSON can't hold is an error: bytes are `TypeMismatch`, a NaN or infinity inside a list or map `OutOfRange`, and a map whose keys spell one JSON key, such as `1` and `"1"`, `DuplicateKey`, as is a map cel itself holds two equal keys in.
 
-Text cel's parser rejects is a `Malformed` `Refusal` with cel's messages as `why`, one a line, and its span the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices.
+Text cel's parser rejects is a `Malformed` `Refusal` with cel's messages as `why`, one a line, and its span the character cel's first error is at: `severity == && x` gives "Syntax error: ..." at bytes 12..13. That holds on the fallback, and with `expr-cel` built for text the lowering finds malformed. In Python the span is in `str` indices. `expr::check(text, &options)` gives every one of cel's errors as a `Diag` with a byte span, a line and a character column, and `Ok(Stats)`, cel's node count and deepest comprehension, where `compile_with` compiles, bar the `0X1F` and `1e999` literals only the lowering takes.
 
 ## Parsing
 
