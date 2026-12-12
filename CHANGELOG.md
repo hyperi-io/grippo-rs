@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.4.7](https://github.com/hyperi-io/grippo-rs/compare/v0.4.6...v0.4.7) (2026-12-12)
+
+### Bug Fixes
+
+* mask values after credential names ([7cfc037](https://github.com/hyperi-io/grippo-rs/commit/7cfc037f8cd08f229fe2e65525475e8345b6de74))
+
 ## [0.4.6](https://github.com/hyperi-io/grippo-rs/compare/v0.4.5...v0.4.6) (2026-12-12)
 
 ### Bug Fixes
