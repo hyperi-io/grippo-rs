@@ -7,7 +7,13 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
 [workspace]
-members = ["crates/grippo", "crates/grippo-bench", "crates/grippo-macros", "crates/grippo-testkit"]
+members = [
+    "crates/grippo",
+    "crates/grippo-bench",
+    "crates/grippo-bench-harness",
+    "crates/grippo-macros",
+    "crates/grippo-testkit",
+]
 # grippo-bench's dev-dependency turns on most of grippo's features, so a bare
 # cargo command leaves it out and tests grippo on its own defaults.
 default-members = ["crates/grippo", "crates/grippo-macros", "crates/grippo-testkit"]
@@ -19,7 +25,7 @@ resolver = "3"
 # hyperi-ci seeds the first release from this version, then stamps each release here and in [workspace.dependencies].
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 repository = "https://github.com/hyperi-io/grippo-rs"
 license = "Apache-2.0"
 

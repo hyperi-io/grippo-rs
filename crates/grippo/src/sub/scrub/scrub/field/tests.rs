@@ -2200,7 +2200,8 @@ fn instructions(scan: fn(&str), line: &str) -> Result<u64, String> {
 
 /// How a scan's instructions grow from a line to four times the line.
 enum Growth {
-    Linear,
+    /// The last row's net counts, as `1x=<n> 4x=<n>`.
+    Linear(String),
     /// The first row past five times, net of the row's empty form.
     Faster(String),
     /// No full count: the kernel refused the counter or it ran part-time.
@@ -2210,7 +2211,8 @@ enum Growth {
 /// Linear work takes four times the instructions on four times the line,
 /// quadratic sixteen, so past five is [`Growth::Faster`].
 fn growth(scan: fn(&str), rows: &[(String, String, String)]) -> Growth {
-    let counted = || -> Result<Option<String>, String> {
+    let counted = || -> Result<Growth, String> {
+        let mut last = String::new();
         for (empty, once, four) in rows {
             // The first call builds the lazy statics, which no count should hold.
             scan(empty);
@@ -2219,18 +2221,15 @@ fn growth(scan: fn(&str), rows: &[(String, String, String)]) -> Growth {
             let four_net = instructions(scan, four)?.saturating_sub(base);
             if four_net > 5 * once_net + 10_000 {
                 let head = &once[..once.len().min(20)];
-                return Ok(Some(format!(
+                return Ok(Growth::Faster(format!(
                     "{head}: {once_net} instructions, 4x {four_net}"
                 )));
             }
+            last = format!("1x={once_net} 4x={four_net}");
         }
-        Ok(None)
+        Ok(Growth::Linear(last))
     };
-    match counted() {
-        Ok(None) => Growth::Linear,
-        Ok(Some(row)) => Growth::Faster(row),
-        Err(why) => Growth::Uncounted(why),
-    }
+    counted().unwrap_or_else(Growth::Uncounted)
 }
 
 /// Reads the rest of the line from every 64th byte: quadratic work.
@@ -2264,14 +2263,19 @@ fn a_long_line_is_masked_in_linear_time() {
     // A quadratic scan still passes the time ceiling below on these lengths,
     // so an uncounted run skips only the linearity check.
     let checked = match growth(rescans, &rows[..1]) {
-        Growth::Linear => panic!("the quadratic control read as linear"),
+        // A counter that can't see known quadratic work can't vouch for the scans.
+        Growth::Linear(counts) => Err(format!(
+            "counter self-check failed: rescans {counts} (expected over 5x+10000), \
+             linearity not checked this run"
+        )),
         Growth::Uncounted(why) => Err(why),
-        Growth::Faster(_) => {
+        Growth::Faster(control) => {
+            eprintln!("quadratic check: {control}");
             scans
                 .iter()
                 .enumerate()
                 .try_for_each(|(i, &scan)| match growth(scan, &rows) {
-                    Growth::Linear => Ok(()),
+                    Growth::Linear(_) => Ok(()),
                     Growth::Faster(row) => panic!("scan {i} isn't linear on {row}"),
                     Growth::Uncounted(why) => Err(why),
                 })

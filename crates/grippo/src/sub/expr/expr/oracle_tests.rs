@@ -3886,8 +3886,7 @@ mod fallback_props {
     /// field and one that's empty.
     fn read(text: &str) -> (Vec<String>, Outcome, Outcome) {
         let fields = super::super::names(text)
-            .map(|n| n.fields.iter().map(ToString::to_string).collect())
-            .unwrap_or_default();
+            .map_or_default(|n| n.fields.iter().map(ToString::to_string).collect());
         let program = Program::compile_with(text, &options());
         let on = |json: &[u8]| {
             program
