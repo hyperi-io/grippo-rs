@@ -18,12 +18,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 
-use super::input::Input;
+use super::input::{Input, sniff};
 use super::paths::utf8_label;
 use super::tape::{Meta, Tape, string};
 use super::{
@@ -145,8 +146,73 @@ struct Current {
 
 /// A document fed in chunks, its records taken out as JSON.
 #[derive(Debug)]
-pub struct XmlRecords {
-    cfg: Arc<XmlConfig>,
+pub struct XmlRecords(Records<'static>);
+
+impl XmlRecords {
+    /// Records as `cfg.record` says.
+    #[must_use]
+    pub fn new(cfg: Arc<XmlConfig>) -> Self {
+        Self(Records::new(Cfg::Shared(cfg)))
+    }
+
+    /// The whole document as one record.
+    #[cfg(test)]
+    pub(super) fn whole(cfg: Arc<XmlConfig>) -> Self {
+        Self(Records::with_target(Cfg::Shared(cfg), Some(Target::Root)))
+    }
+
+    /// Read `chunk`, appending each record it completes to `out`.
+    ///
+    /// # Errors
+    ///
+    /// [`XmlError`] when the document is malformed or breaks a cap. The
+    /// stream is unusable after an error.
+    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        self.0.feed(chunk, out)
+    }
+
+    /// The document has ended: read what is left.
+    ///
+    /// # Errors
+    ///
+    /// [`XmlError`] as for [`XmlRecords::feed`], and when the document ends
+    /// inside an element or holds none.
+    pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        self.0.finish(out)
+    }
+
+    #[cfg(test)]
+    pub(super) fn detection_work(&self) -> u64 {
+        self.0.detection_work()
+    }
+}
+
+/// The config a reader holds: shared by a stream, borrowed for one document,
+/// or owned once its `single` paths are rewritten.
+#[derive(Debug)]
+enum Cfg<'c> {
+    Shared(Arc<XmlConfig>),
+    Borrowed(&'c XmlConfig),
+    Owned(Box<XmlConfig>),
+}
+
+impl Deref for Cfg<'_> {
+    type Target = XmlConfig;
+
+    fn deref(&self) -> &XmlConfig {
+        match self {
+            Self::Shared(cfg) => cfg,
+            Self::Borrowed(cfg) => cfg,
+            Self::Owned(cfg) => cfg,
+        }
+    }
+}
+
+/// The reader behind [`XmlRecords`], and behind one whole document read with
+/// a borrowed config.
+#[derive(Debug)]
+pub(super) struct Records<'c> {
+    cfg: Cfg<'c>,
     target: Option<Target>,
     /// Bytes not yet read, `base` being the document offset of the first.
     buf: Vec<u8>,
@@ -197,10 +263,8 @@ enum SoapPart {
     Fault,
 }
 
-impl XmlRecords {
-    /// Records as `cfg.record` says.
-    #[must_use]
-    pub fn new(cfg: Arc<XmlConfig>) -> Self {
+impl<'c> Records<'c> {
+    fn new(cfg: Cfg<'c>) -> Self {
         let target = match &cfg.record {
             RecordSpec::Auto => None,
             RecordSpec::Path(p) => Some(Target::Path(p.clone())),
@@ -208,20 +272,30 @@ impl XmlRecords {
         Self::with_target(cfg, target)
     }
 
-    /// The whole document as one record.
-    pub(super) fn whole(cfg: Arc<XmlConfig>) -> Self {
-        Self::with_target(cfg, Some(Target::Root))
+    /// Records of one document, as `cfg.record` says.
+    pub(super) fn borrowed(cfg: &'c XmlConfig) -> Self {
+        Self::new(Cfg::Borrowed(cfg))
     }
 
-    fn with_target(mut cfg: Arc<XmlConfig>, target: Option<Target>) -> Self {
-        if cfg.single.iter().any(|s| !s.starts_with('/')) {
+    /// One document as one record.
+    pub(super) fn whole(cfg: &'c XmlConfig) -> Self {
+        Self::with_target(Cfg::Borrowed(cfg), Some(Target::Root))
+    }
+
+    fn with_target(cfg: Cfg<'c>, target: Option<Target>) -> Self {
+        let cfg = if cfg.single.iter().any(|s| !s.starts_with('/')) {
             let single = cfg
                 .single
                 .iter()
                 .map(|s| super::slash_path(s).into_owned())
                 .collect();
-            Arc::make_mut(&mut cfg).single = single;
-        }
+            Cfg::Owned(Box::new(XmlConfig {
+                single,
+                ..XmlConfig::clone(&cfg)
+            }))
+        } else {
+            cfg
+        };
         let carry: Vec<Carry> = cfg.carry.iter().map(|(k, p)| Carry::new(k, p)).collect();
         let carried = carry.iter().map(|_| None).collect();
         Self {
@@ -257,29 +331,33 @@ impl XmlRecords {
         }
     }
 
-    /// Read `chunk`, appending each record it completes to `out`.
-    ///
-    /// # Errors
-    ///
-    /// [`XmlError`] when the document is malformed or breaks a cap. The
-    /// stream is unusable after an error.
-    pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+    fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
         self.input.push(chunk, false, &mut self.buf, max)?;
         self.pump(false, out)
     }
 
-    /// The document has ended: read what is left.
-    ///
-    /// # Errors
-    ///
-    /// [`XmlError`] as for [`XmlRecords::feed`], and when the document ends
-    /// inside an element or holds none.
-    pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+    fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
         self.input.push(&[], true, &mut self.buf, max)?;
         self.pump(true, out)?;
-        let end = self.base + self.buf.len() as u64;
+        self.ended(self.base + self.buf.len() as u64)
+    }
+
+    /// Read all of `doc`, appending its records to `out`. A UTF-8 document is
+    /// read where it lies, with no copy.
+    pub(super) fn read_all(&mut self, doc: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+        if !matches!(sniff(doc, true)?, Some(Input::Utf8)) {
+            self.feed(doc, out)?;
+            return self.finish(out);
+        }
+        self.input = Input::Utf8;
+        self.take(doc, true, out)?;
+        self.ended(doc.len() as u64)
+    }
+
+    /// The checks once the document has ended at offset `end`.
+    fn ended(&self, end: u64) -> Result<(), XmlError> {
         if let Some(open) = self.stack.last() {
             return Err(malformed(
                 end,
@@ -296,23 +374,29 @@ impl XmlRecords {
     }
 
     fn pump(&mut self, last: bool, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
-        if let Some(spine) = &mut self.spine {
-            let budget = self.buf.len() >= self.cfg.limits.detect_bytes;
-            match spine.find(&self.buf, last || budget, &self.cfg)? {
-                Some(t) => {
-                    self.target = Some(t);
-                    self.spine = None;
-                }
-                None => return Ok(()),
-            }
-        }
         let buf = std::mem::take(&mut self.buf);
-        let read = self.read(&buf, last, out);
+        let read = self.take(&buf, last, out);
         self.buf = buf;
         let consumed = read?;
         self.buf.drain(..consumed);
         self.base += consumed as u64;
         Ok(())
+    }
+
+    /// Find the record element if it isn't known, then read `buf`, returning
+    /// how many bytes were consumed whole.
+    fn take(&mut self, buf: &[u8], last: bool, out: &mut Vec<Vec<u8>>) -> Result<usize, XmlError> {
+        if let Some(spine) = &mut self.spine {
+            let budget = buf.len() >= self.cfg.limits.detect_bytes;
+            match spine.find(buf, last || budget, &self.cfg)? {
+                Some(t) => {
+                    self.target = Some(t);
+                    self.spine = None;
+                }
+                None => return Ok(0),
+            }
+        }
+        self.read(buf, last, out)
     }
 
     /// Read events from `buf`, returning how many bytes were consumed whole.

@@ -30,7 +30,6 @@ mod stream;
 mod tape;
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -675,10 +674,8 @@ pub enum Envelopes {
 ///
 /// [`XmlError`] when the document isn't well-formed or breaks a cap.
 pub fn to_records(doc: &[u8], cfg: &XmlConfig) -> Result<Vec<Vec<u8>>, XmlError> {
-    let mut records = XmlRecords::new(Arc::new(cfg.clone()));
     let mut out = Vec::new();
-    records.feed(doc, &mut out)?;
-    records.finish(&mut out)?;
+    stream::Records::borrowed(cfg).read_all(doc, &mut out)?;
     Ok(out)
 }
 
@@ -689,10 +686,8 @@ pub fn to_records(doc: &[u8], cfg: &XmlConfig) -> Result<Vec<Vec<u8>>, XmlError>
 /// [`XmlError`] when the fragment isn't one well-formed element or breaks a
 /// cap.
 pub fn to_json(fragment: &[u8], cfg: &XmlConfig) -> Result<Vec<u8>, XmlError> {
-    let mut records = XmlRecords::whole(Arc::new(cfg.clone()));
     let mut out = Vec::new();
-    records.feed(fragment, &mut out)?;
-    records.finish(&mut out)?;
+    stream::Records::whole(cfg).read_all(fragment, &mut out)?;
     out.pop().ok_or_else(|| XmlError::Malformed {
         offset: 0,
         reason: "no element".to_owned(),
