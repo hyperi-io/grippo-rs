@@ -20,6 +20,7 @@
 )]
 
 use crate::sub::core::Value;
+use crate::sub::core::number::{Number as CoreNumber, NumberText};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
@@ -375,17 +376,21 @@ pub fn parse_value(
         (_, Value::Str(text)) => return parse(format, text.as_bytes(), defaults),
         _ => {}
     }
-    let mut digits = [0_u8; 32];
-    let mut cursor = std::io::Cursor::new(&mut digits[..]);
-    let printed = match value {
-        Value::Int(n) => write!(cursor, "{n}"),
-        Value::UInt(n) => write!(cursor, "{n}"),
-        Value::Float(n) => write!(cursor, "{n}"),
+    let mut whole = NumberText::new();
+    let mut float = [0_u8; 32];
+    let digits: &[u8] = match value {
+        Value::Int(n) => whole.write(CoreNumber::Int(*n)),
+        Value::UInt(n) => whole.write(CoreNumber::UInt(*n)),
+        Value::Float(n) => {
+            let mut cursor = std::io::Cursor::new(&mut float[..]);
+            let printed = write!(cursor, "{n}");
+            let end = usize::try_from(cursor.position()).unwrap_or(0);
+            printed.map_err(|_| TimeError::Shape("a number that prints in 32 bytes"))?;
+            &float[..end]
+        }
         _ => return Err(TimeError::Shape("a string or a number")),
     };
-    let end = usize::try_from(cursor.position()).unwrap_or(0);
-    printed.map_err(|_| TimeError::Shape("a number that prints in 32 bytes"))?;
-    parse(format, &digits[..end], defaults)
+    parse(format, digits, defaults)
 }
 
 /// Convert `input` with the first of `formats` that reads it, as a list of
