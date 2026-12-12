@@ -470,6 +470,70 @@ fn a_walk_over_many_fields_is_linear() {
     );
 }
 
+/// A raw control byte in a JSON string, in a key or a value and with or
+/// without an escape beside it, is `Malformed` to the whole-record check, to
+/// the walk and to the reads of the string, `plain_str` and `text`. No row
+/// panics or holds more than its bound.
+#[cfg(feature = "record")]
+#[test]
+fn a_raw_control_byte_in_a_json_string_is_an_error() {
+    use std::borrow::Cow;
+
+    use grippo::record::{Json, Miss, Record, Walk};
+
+    let long = format!(
+        "{{\"a\":\"{}\\u00e9\x1f{}\"}}",
+        "w".repeat(40),
+        "z".repeat(40)
+    );
+    // Each row: its name, its record, and whether `{"a":` and `}` wrap one string.
+    let rows: Vec<(&str, Vec<u8>, bool)> = vec![
+        ("a value with 0x01", b"{\"a\":\"x\x01y\"}".to_vec(), true),
+        ("a value with a tab", b"{\"a\":\"x\ty\"}".to_vec(), true),
+        ("a value with a NUL", b"{\"a\":\"x\0y\"}".to_vec(), true),
+        (
+            "a value with a control byte after an escape",
+            b"{\"a\":\"\\nx\x1fy\"}".to_vec(),
+            true,
+        ),
+        (
+            "a value with a control byte before an escape",
+            b"{\"a\":\"\x01\\n\"}".to_vec(),
+            true,
+        ),
+        ("a value of 80 bytes", long.into_bytes(), true),
+        ("a key with 0x01", b"{\"x\x01\":1,\"a\":2}".to_vec(), false),
+        (
+            "a key with a control byte after an escape",
+            b"{\"\\u0078\x1f\":1,\"a\":2}".to_vec(),
+            false,
+        ),
+    ];
+    for (name, bytes, is_value) in rows {
+        let got = Row::new(name, bytes, 64).run(|input| {
+            let json = Json::new(input);
+            let found = json.find(&["a"]).and_then(|at| json.text(at));
+            let string = input
+                .strip_prefix(b"{\"a\":")
+                .and_then(|rest| rest.strip_suffix(b"}"))
+                .and_then(|raw| std::str::from_utf8(raw).ok());
+            let direct = string.map(|at| {
+                let plain = json.plain_str(at).map(str::to_owned);
+                (plain, json.text(at).map(Cow::into_owned))
+            });
+            (
+                Json::is_valid(input),
+                json.walk(|_| {}),
+                found.map(Cow::into_owned),
+                direct,
+            )
+        });
+        let direct = is_value.then_some((None, Err(Miss::Malformed)));
+        let want = (false, Err(Miss::Malformed), Err(Miss::Malformed), direct);
+        assert_eq!(got, want, "{name}");
+    }
+}
+
 /// The records a push scanner reads from `stream`, handed it one more byte
 /// at a time, then told the input has ended.
 #[cfg(feature = "framing")]
