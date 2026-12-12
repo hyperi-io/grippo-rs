@@ -24,6 +24,7 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 use super::Match;
 use super::cached::{CachedRegex, Lease};
 use super::dialect::Terminators;
+use super::endrun::EndRun;
 use super::scan::{LiteralScan, ScanIter};
 use crate::sub::kernel::kernel::ByteClass;
 
@@ -104,7 +105,7 @@ impl SmallByteSet {
 /// pre-computed search tables that can be hundreds of bytes. The other
 /// variants are small. Boxing keeps `ShapeOp` itself one cache line so
 /// dispatch doesn't pay for cold variant data.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) enum ShapeOp {
     /// `/x/` -- single byte, anywhere.
     ContainsByte(u8),
@@ -118,6 +119,8 @@ pub(super) enum ShapeOp {
     StartClasses(Box<[ByteClass]>),
     /// `/foo$/` -- anchored at end.
     EndsWith(Box<[u8]>),
+    /// `/[^ ]+$/`, `/\w+=\S+$/` -- a chain of ASCII class runs that ends the haystack.
+    EndRun(Box<EndRun>),
     /// `/^foo$/` -- must cover the whole haystack.
     ExactMatch(Box<[u8]>),
 }
@@ -349,6 +352,7 @@ impl Plan {
                 | ShapeOp::StartClasses(_)
                 | ShapeOp::ExactMatch(_)
                 | ShapeOp::EndsWith(_) => match_shape_find(op, hay).filter(|m| m.start >= from),
+                ShapeOp::EndRun(run) => run.find_from(hay, from),
                 ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::Contains(_) => {
                     match_shape_find(op, &hay[from..]).map(|m| Match {
                         start: m.start + from,
@@ -443,7 +447,7 @@ impl Plan {
             Self::Shape(op @ ShapeOp::ExactMatch(_)) => (from == 0 && to == hay.len())
                 .then(|| match_shape_find(op, hay))
                 .flatten(),
-            Self::Shape(ShapeOp::EndsWith(_)) => (to == hay.len())
+            Self::Shape(ShapeOp::EndsWith(_) | ShapeOp::EndRun(_)) => (to == hay.len())
                 .then(|| self.find_from(hay, from).ok().flatten())
                 .flatten(),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -1489,6 +1493,7 @@ fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
         ShapeOp::StartsWith(lit) => hay.starts_with(lit),
         ShapeOp::StartClasses(run) => starts_in(run, hay),
         ShapeOp::EndsWith(lit) => hay.ends_with(lit),
+        ShapeOp::EndRun(run) => run.find_from(hay, 0).is_some(),
         ShapeOp::ExactMatch(lit) => hay == lit.as_ref(),
     }
 }
@@ -1528,6 +1533,7 @@ fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
             start: hay.len() - lit.len(),
             end: hay.len(),
         }),
+        ShapeOp::EndRun(run) => run.find_from(hay, 0),
         ShapeOp::ExactMatch(lit) => (hay == lit.as_ref()).then_some(Match {
             start: 0,
             end: hay.len(),
@@ -1588,6 +1594,7 @@ fn each_shape(op: &ShapeOp, hay: &[u8], f: &mut impl FnMut(Match) -> bool) {
         ShapeOp::StartsWith(_)
         | ShapeOp::StartClasses(_)
         | ShapeOp::EndsWith(_)
+        | ShapeOp::EndRun(_)
         | ShapeOp::ExactMatch(_) => {
             if let Some(m) = match_shape_find(op, hay) {
                 f(m);
