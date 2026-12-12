@@ -41,12 +41,13 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use crate::sub::core::lease::{Lease, Scratch};
+use crate::sub::kernel::kernel::quoted::{self, Escapes};
 use memchr::memchr;
 
 use super::{BLOCK, Classes, ODD_BITS, prefix_xor};
 pub use crate::sub::core::Kind;
 pub(super) use crate::sub::json::path::{Malformed, string_end, unescape};
-use crate::sub::json::path::{Path, Step};
+use crate::sub::json::path::{Path, Step, escapes_ok, same_bytes};
 
 /// The type of value a step reads into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,6 +261,9 @@ struct Node {
     items_count: usize,
     /// A reading ends here, so the value's end is wanted.
     wanted: bool,
+    /// Its keys are few and spelt in a record with no escape, so a member is matched by
+    /// comparing its quoted bytes with each, and no other member key needs a search.
+    linear: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -480,12 +484,14 @@ impl Tree {
             self.children.into_iter().zip(self.items).zip(self.wanted)
         {
             items.sort_unstable();
+            let direct = |key: &str| !key.bytes().any(|b| b < 0x20 || matches!(b, b'"' | b'\\'));
             nodes.push(Node {
                 first: edges.len(),
                 count: children.len(),
                 items_first: all_items.len(),
                 items_count: items.len(),
                 wanted,
+                linear: children.len() <= LINEAR && children.iter().all(|(key, _)| direct(key)),
             });
             all_items.extend(items);
             for (key, node) in children {
@@ -571,7 +577,18 @@ struct Visit {
     kind: Option<Kind>,
     /// The walk reached the object's closing brace.
     closed: bool,
+    /// The value is a string the walk scanned in full: it holds no control byte.
+    whole: bool,
+    /// Where a scanned string's first backslash sits from its opening quote, where its escapes
+    /// still need a check, else [`PLAIN_ESCAPES`] or [`NO_ESCAPE`].
+    escape: u32,
 }
+
+/// A scanned string with no backslash.
+const NO_ESCAPE: u32 = u32::MAX;
+
+/// A scanned string whose escapes the scan checked.
+const PLAIN_ESCAPES: u32 = u32::MAX - 1;
 
 /// One record's slots, from [`Paths::read_with`].
 #[derive(Debug, Clone, Copy)]
@@ -592,6 +609,7 @@ impl<'a> Values<'_, 'a> {
     /// any key that has one. A value it passes over, and the inside of a found
     /// object or array, is read by its brackets and quotes only.
     #[must_use]
+    #[inline]
     pub fn get(&self, i: usize) -> Option<Slot<'a>> {
         self.paths.slots.get(i).map(|plan| self.slot(plan))
     }
@@ -625,6 +643,10 @@ impl<'a> Values<'_, 'a> {
     }
 
     fn slot(&self, plan: &Plan) -> Slot<'a> {
+        // One reading's miss is the slot's.
+        if let [chain] = &*plan.readings {
+            return self.reading(chain);
+        }
         let mut miss = Slot::Malformed;
         for (i, chain) in plan.readings.iter().enumerate() {
             match self.reading(chain) {
@@ -668,10 +690,15 @@ impl<'a> Values<'_, 'a> {
                 if visit.end == 0 {
                     return Slot::Malformed;
                 }
-                return checked(kind, &json[visit.start..visit.end])
-                    .map_or(Slot::Malformed, |text| {
-                        Slot::Found(Raw::new(text, kind, visit.start))
-                    });
+                let bytes = &json[visit.start..visit.end];
+                let text = if visit.whole {
+                    scanned(bytes, visit.escape)
+                } else {
+                    checked(kind, bytes)
+                };
+                return text.map_or(Slot::Malformed, |text| {
+                    Slot::Found(Raw::new(text, kind, visit.start))
+                });
             }
             parent = visit;
         }
@@ -686,16 +713,63 @@ pub(super) fn checked(kind: Kind, text: &[u8]) -> Option<&str> {
         Kind::Str => text
             .strip_prefix(b"\"")
             .and_then(|t| t.strip_suffix(b"\""))
-            .is_some_and(|inner| unescape(inner, |_| {}).is_ok()),
+            .is_some_and(string_ok),
         Kind::Number => number(text),
         Kind::Bool => text == b"true" || text == b"false",
         Kind::Null => text == b"null",
     };
-    if well_formed {
-        std::str::from_utf8(text).ok()
-    } else {
-        None
+    if !well_formed {
+        return None;
     }
+    quoted::text(text)
+}
+
+/// Whether a string's contents hold no control byte and only escapes JSON has.
+fn string_ok(mut inner: &[u8]) -> bool {
+    loop {
+        match quoted::stop_or_control(inner) {
+            None => return true,
+            Some(i) => match inner[i] {
+                b'\\' => {
+                    let rest = &inner[i..];
+                    return escapes_ok(rest) && rest.iter().all(|&b| b >= b' ');
+                }
+                b'"' => inner = &inner[i + 1..],
+                _ => return false,
+            },
+        }
+    }
+}
+
+/// The text of a string the walk scanned, once its escapes are checked from the first backslash
+/// where the scan left them unchecked.
+fn scanned(bytes: &[u8], escape: u32) -> Option<&str> {
+    if escape < PLAIN_ESCAPES {
+        let from = usize::try_from(escape).ok()?;
+        if !escapes_ok(bytes.get(from..bytes.len().checked_sub(1)?)?) {
+            return None;
+        }
+    }
+    quoted::text(bytes)
+}
+
+/// The offset just past the string opening at `at` and what its escapes need, where the string
+/// holds no control byte.
+#[allow(
+    clippy::inline_always,
+    reason = "the walk has one call site, so inlining drops a call frame per string"
+)]
+#[inline(always)]
+fn scan_string(json: &[u8], at: usize) -> Option<(usize, u32)> {
+    let (quote, escapes) = quoted::string_end(json.get(at + 1..)?)?;
+    let escape = match escapes {
+        Escapes::None => NO_ESCAPE,
+        Escapes::Plain => PLAIN_ESCAPES,
+        Escapes::From(first) => u32::try_from(first + 1)
+            .ok()
+            .filter(|&from| from < PLAIN_ESCAPES)?,
+    };
+    Some((at + quote + 2, escape))
 }
 
 /// Checks that `json[from..to]` is one JSON value read in full: each string's
@@ -863,6 +937,9 @@ struct Walk<'p, 'a, 'v, const MASKED: bool> {
 /// The deepest container a walk enters, as deep as [`valid`] reads.
 const WALK_DEPTH: usize = 128;
 
+/// The most keys below a node that a member is matched against one by one.
+const LINEAR: usize = 8;
+
 impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
     fn record(&mut self) {
         self.space();
@@ -962,7 +1039,12 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
     /// once past the closing brace, `false` when it stopped short of it because
     /// nothing later in the record is wanted.
     fn object(&mut self, node: usize, to_end: bool) -> Result<bool, Malformed> {
-        let Node { first, count, .. } = self.paths.nodes[node];
+        let Node {
+            first,
+            count,
+            linear,
+            ..
+        } = self.paths.nodes[node];
         let mut left = self.live_edges(node);
         self.space();
         if self.peek() == Some(b'}') {
@@ -974,11 +1056,15 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             if self.byte()? != b'"' {
                 return Err(Malformed);
             }
-            let child = self.key(first, count)?;
-            self.space();
-            if self.byte()? != b':' {
-                return Err(Malformed);
+            let child = self.key(first, count, linear)?;
+            // A colon straight after the key is the usual spelling.
+            if self.peek() != Some(b':') {
+                self.space();
+                if self.peek() != Some(b':') {
+                    return Err(Malformed);
+                }
             }
+            self.at += 1;
             self.space();
             if let Some(child) = child {
                 // The child's end is needed for its own text, a later sibling, or this object's end.
@@ -1009,13 +1095,33 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
     /// Reads a key from just past its opening quote to just past its closing
     /// one, and gives the child among `edges[first..first + count]` it names,
     /// unless that child was seen before: the first of two equal keys wins.
-    fn key(&mut self, first: usize, count: usize) -> Result<Option<usize>, Malformed> {
+    fn key(
+        &mut self,
+        first: usize,
+        count: usize,
+        linear: bool,
+    ) -> Result<Option<usize>, Malformed> {
         let json = self.json;
         let paths = self.paths;
         let start = self.at;
+        let edges = &paths.edges[first..first + count];
+        if linear {
+            for edge in edges {
+                let len = edge.key.len();
+                // The closing quote sits where the key would end, which a key of another length
+                // rarely has there.
+                if let Some((&b'"', head)) =
+                    json.get(start..=start + len).and_then(<[u8]>::split_last)
+                    && same_bytes(head, edge.key.as_bytes())
+                {
+                    self.at = start + len + 1;
+                    return Ok(Some(edge.node)
+                        .filter(|&node| self.visits[node].kind.is_none() && self.live(node)));
+                }
+            }
+        }
         let (end, escaped) = string_end(json, start)?;
         self.at = end + 1;
-        let edges = &paths.edges[first..first + count];
         let edge = if escaped {
             let limit = paths.longest;
             let decoded = &mut *self.key;
@@ -1033,6 +1139,9 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             } else {
                 find(edges, decoded.as_slice())
             }
+        } else if linear {
+            // Every key below the node is spelt one way, and none matched it.
+            None
         } else {
             match find(edges, &json[start..end]) {
                 Some(edge) if edge.control && self.live(edge.node) => return Err(Malformed),
@@ -1056,6 +1165,7 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             Kind::List => items_count > 0,
             _ => false,
         };
+        let mut scan = None;
         if walk {
             if self.depth == WALK_DEPTH {
                 return Err(Malformed);
@@ -1073,6 +1183,12 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             if !passed {
                 return Ok(false);
             }
+        } else if kind == Kind::Str
+            && self.ends_at(node)
+            && let Some((end, escape)) = scan_string(self.json, start)
+        {
+            self.at = end;
+            scan = Some(escape);
         } else {
             self.pass(kind)?;
         }
@@ -1080,6 +1196,8 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         visit.start = start;
         visit.end = self.at;
         visit.kind = Some(kind);
+        visit.whole = scan.is_some();
+        visit.escape = scan.unwrap_or(NO_ESCAPE);
         Ok(true)
     }
 
@@ -1093,18 +1211,9 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             items_count,
             ..
         } = paths.nodes[node];
-        let all_items = &paths.items[items_first..items_first + items_count];
-        let live;
-        let items = if MASKED {
-            live = all_items
-                .iter()
-                .copied()
-                .filter(|&(_, child)| self.live(child))
-                .collect::<Vec<_>>();
-            live.as_slice()
-        } else {
-            all_items
-        };
+        let items = &paths.items[items_first..items_first + items_count];
+        // The last child that is read: past its index, the array's elements are passed over.
+        let last = items.iter().rposition(|&(_, child)| self.live(child));
         self.space();
         if self.peek() == Some(b']') {
             self.at += 1;
@@ -1118,23 +1227,26 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             while items.get(next).is_some_and(|&(index, _)| index == i) {
                 next += 1;
             }
-            if from == next {
+            let start = self.at;
+            let mut read = false;
+            let mut ended = true;
+            for (k, &(_, child)) in items.iter().enumerate().take(next).skip(from) {
+                if !self.live(child) {
+                    continue;
+                }
+                read = true;
+                self.at = start;
+                // As in an object: the end is needed for its text, a later child, or this array's end.
+                let need = to_end || last.is_some_and(|last| k < last) || self.ends_at(child);
+                ended = self.value(child, need)?;
+            }
+            if !read {
                 self.skip()?;
-            } else {
-                let start = self.at;
-                let mut ended = true;
-                for (k, &(_, child)) in items.iter().enumerate().take(next).skip(from) {
-                    self.at = start;
-                    // As in an object: the end is needed for its text, a later child, or this array's end.
-                    let need = to_end || k + 1 < items.len() || self.ends_at(child);
-                    ended = self.value(child, need)?;
+            } else if last.is_none_or(|last| next > last) || !ended {
+                if to_end {
+                    self.at = close(self.json, self.at)?;
                 }
-                if next == items.len() || !ended {
-                    if to_end {
-                        self.at = close(self.json, self.at)?;
-                    }
-                    return Ok(to_end);
-                }
+                return Ok(to_end);
             }
             self.space();
             match self.byte()? {
@@ -1163,6 +1275,10 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
 
     #[inline]
     fn space(&mut self) {
+        // Most structural bytes have no white space before them.
+        if self.json.get(self.at).is_some_and(|&b| b > b' ') {
+            return;
+        }
         while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.json.get(self.at) {
             self.at += 1;
         }
@@ -1192,15 +1308,38 @@ pub(super) fn value_end(json: &[u8], at: usize, kind: Kind) -> Result<usize, Mal
             let rest = json.get(at..).ok_or(Malformed)?;
             let len = rest
                 .iter()
-                .position(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')))
+                .position(|&b| SCALAR[usize::from(b)] != IN_SCALAR)
                 .ok_or(Malformed)?;
-            if !matches!(rest[len], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r') {
+            if SCALAR[usize::from(rest[len])] != ENDS_SCALAR {
                 return Err(Malformed);
             }
             Ok(at + len)
         }
     }
 }
+
+/// A byte of a number or literal.
+const IN_SCALAR: u8 = 0;
+/// A byte that can end a number or literal: a comma, a closing bracket or white space.
+const ENDS_SCALAR: u8 = 1;
+
+/// What each byte is to the end of a number or literal.
+static SCALAR: [u8; 256] = {
+    let mut table = [2; 256];
+    let mut byte = 0_u8;
+    loop {
+        let at = byte as usize;
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.') {
+            table[at] = IN_SCALAR;
+        } else if matches!(byte, b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r') {
+            table[at] = ENDS_SCALAR;
+        }
+        if byte == u8::MAX {
+            break table;
+        }
+        byte += 1;
+    }
+};
 
 /// As [`value_end`], for a record that is the one value: a number or literal
 /// may run to the end of the input.

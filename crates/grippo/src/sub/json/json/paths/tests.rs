@@ -219,6 +219,82 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
     (r#"{"\ud800":1}"#, P::Text("a"), BAD),
     (r#"{"\ud800\u0041":1}"#, P::Text("a"), BAD),
     (r#"{"\udc00":1}"#, P::Text("a"), BAD),
+    // A found string is read once, whatever it holds: escapes, text past ASCII, a key that
+    // matches only after it is decoded.
+    (
+        r#"{"a":"a\nb\\c\/d\"e"}"#,
+        P::Text("a"),
+        found(r#""a\nb\\c\/d\"e""#, S),
+    ),
+    (
+        r#"{"a":"caf\u00e9"}"#,
+        P::Text("a"),
+        found(r#""caf\u00e9""#, S),
+    ),
+    (
+        "{\"a\":\"caf\u{e9}\u{1F600}\"}",
+        P::Text("a"),
+        found("\"caf\u{e9}\u{1F600}\"", S),
+    ),
+    (
+        r#"{"a":"\ud83d\ude00\ud83d\ude00"}"#,
+        P::Text("a"),
+        found(r#""\ud83d\ude00\ud83d\ude00""#, S),
+    ),
+    (r#"{"a":"x\\"}"#, P::Text("a"), found(r#""x\\""#, S)),
+    (r#"{"a":"\""}"#, P::Text("a"), found(r#""\"""#, S)),
+    (
+        r#"{"\u0061":"v\n","b":"w"}"#,
+        P::Text("a"),
+        found(r#""v\n""#, S),
+    ),
+    (
+        r#"{"a":"v","\u0062":"w\u00e9"}"#,
+        P::Text("b"),
+        found(r#""w\u00e9""#, S),
+    ),
+    (r#"{"a":"x","a":"\q"}"#, P::Text("a"), found(r#""x""#, S)),
+    (
+        r#"{"a":{"b":"c\u0041"},"d":"e"}"#,
+        P::Text("a.b"),
+        found(r#""c\u0041""#, S),
+    ),
+    (
+        r#"{"a":["p","q\n"]}"#,
+        P::Text("a[1]"),
+        found(r#""q\n""#, S),
+    ),
+    // A string that breaks where it is read is malformed, wherever in it the break is.
+    (r#"{"a":"\ud800\u0041"}"#, P::Text("a"), BAD),
+    (r#"{"a":"\udc00"}"#, P::Text("a"), BAD),
+    (r#"{"a":"\ud83d\ud83d"}"#, P::Text("a"), BAD),
+    (r#"{"a":"ab\u00e"}"#, P::Text("a"), BAD),
+    (r#"{"a":"ab\u00e""#, P::Text("a"), BAD),
+    (r#"{"a":"x\"#, P::Text("a"), BAD),
+    (r#"{"a":"x\""#, P::Text("a"), BAD),
+    (r#"{"a":"\"}"#, P::Text("a"), BAD),
+    ("{\"a\":\"x\u{1}y\"}", P::Text("a"), BAD),
+    ("{\"a\":\"x\u{1f}\"}", P::Text("a"), BAD),
+    ("{\"a\":\"x\u{7f}\"}", P::Text("a"), found("\"x\u{7f}\"", S)),
+    ("{\"a\":\"\u{e9}\\q\"}", P::Text("a"), BAD),
+    // The same strings in a value no path wants are passed by their quotes.
+    (r#"{"x":"\ud800","a":1}"#, P::Text("a"), found("1", N)),
+    ("{\"x\":\"\u{1}\",\"a\":1}", P::Text("a"), found("1", N)),
+    // A node with few keys matches a member by its quoted bytes, so a key that is another's
+    // prefix, extension or escaped spelling must still match only its own.
+    (r#"{"ab":1,"a":2}"#, P::Text("a"), found("2", N)),
+    (r#"{"a":1,"ab":2}"#, P::Text("ab"), found("2", N)),
+    (r#"{"abc":1}"#, P::Text("ab"), KEY),
+    (r#"{"a":1}"#, P::Text("ab"), KEY),
+    (r#"{"ab\u0063":1}"#, P::Text("abc"), found("1", N)),
+    (r#"{"a\u0062c":1,"abc":2}"#, P::Text("abc"), found("1", N)),
+    (r#"{"abc":1,"a\u0062c":2}"#, P::Text("abc"), found("1", N)),
+    (r#"{"":1}"#, P::Keys(&[""]), found("1", N)),
+    (r#"{"x":1,"":2}"#, P::Keys(&[""]), found("2", N)),
+    ("{\"\u{e9}\":3}", P::Keys(&["\u{e9}"]), found("3", N)),
+    ("{\"\u{e9}x\":3}", P::Keys(&["\u{e9}"]), KEY),
+    (r#"{"a":{"ab":1,"b":2}}"#, P::Text("a.b"), found("2", N)),
+    (r#"{"a":{"ab":1}}"#, P::Text("a.b"), KEY),
     // Whitespace anywhere JSON allows it.
     ("{ \"a\" :\t{\n\"b\" : 1 } }", P::Text("a.b"), found("1", N)),
     (
@@ -350,6 +426,180 @@ fn table_cases_read_together_per_record() {
     }
 }
 
+/// Records that aren't text, path, the slot it reads. A found value holds UTF-8 or it is malformed,
+/// and a value or key nothing wants isn't looked at.
+const BYTE_CASES: &[(&[u8], P, Slot<'static>)] = &[
+    (
+        b"{\"a\":\"caf\xc3\xa9\"}",
+        P::Text("a"),
+        found("\"caf\u{e9}\"", S),
+    ),
+    (
+        b"{\"a\":\"\xf0\x9f\x98\x80\"}",
+        P::Text("a"),
+        found("\"\u{1F600}\"", S),
+    ),
+    (
+        b"{\"a\":\"\\u00e9\xc3\xa9\"}",
+        P::Text("a"),
+        found("\"\\u00e9\u{e9}\"", S),
+    ),
+    (b"{\"a\":\"\xff\"}", P::Text("a"), BAD),
+    (b"{\"a\":\"\x80\"}", P::Text("a"), BAD),
+    (b"{\"a\":\"caf\xc3\"}", P::Text("a"), BAD),
+    (b"{\"a\":\"\xc0\x80\"}", P::Text("a"), BAD),
+    (b"{\"a\":\"\xed\xa0\x80\"}", P::Text("a"), BAD),
+    (b"{\"a\":\"\xf0\x9f\x98\"}", P::Text("a"), BAD),
+    (b"{\"a\":\"\\u00e9\xff\"}", P::Text("a"), BAD),
+    (b"{\"a\":[\"\xff\"]}", P::Text("a"), BAD),
+    (b"{\"x\":\"\xff\",\"a\":1}", P::Text("a"), found("1", N)),
+    (b"{\"a\":1,\"x\":\"\xff\"}", P::Text("a"), found("1", N)),
+    (b"{\"\xff\":1,\"a\":2}", P::Text("a"), found("2", N)),
+    (
+        b"{\"a\":\"k\xc3\xa9\",\"b\":\"\xff\"}",
+        P::Text("a"),
+        found("\"k\u{e9}\"", S),
+    ),
+    (b"{\"a\":\"k\",\"b\":\"\xff\"}", P::Text("b"), BAD),
+];
+
+/// `json` after `pad` spaces, so the strings in it start at each place of a vector step.
+fn padded(pad: usize, json: &[u8]) -> Vec<u8> {
+    [&vec![b' '; pad][..], json].concat()
+}
+
+#[test]
+fn a_found_value_that_isnt_utf8_is_malformed_at_any_alignment() {
+    let mut slots = Slots::new();
+    for &(json, path, want) in BYTE_CASES {
+        for pad in [0, 1, 7, 15, 16, 17, 31, 32, 33] {
+            let json = padded(pad, json);
+            let paths = Paths::new([path.path()]);
+            let got = bare(paths.read_with(&json, &mut slots).get(0).unwrap());
+            assert_eq!(got, want, "{path:?} in {}", String::from_utf8_lossy(&json));
+        }
+    }
+}
+
+/// A break put at each place of strings from a few bytes to past two vector blocks: a control
+/// byte, a bad escape, a lone surrogate and a byte that isn't UTF-8 make the string malformed. An
+/// escape, a delete, a letter past ASCII and a quote that is escaped leave it as it was.
+#[test]
+fn a_string_breaks_wherever_the_break_is_and_nowhere_else() {
+    let breaks: &[(&[u8], bool)] = &[
+        (b"\x01", false),
+        (b"\x1f", false),
+        (b"\\q", false),
+        (b"\\u12", false),
+        (b"\\ud800", false),
+        (b"\\ud800\\u0041", false),
+        (b"\\udc00", false),
+        (b"\xff", false),
+        (b"\xc3", false),
+        (b"\\n", true),
+        (b"\\\"", true),
+        (b"\\\\", true),
+        (b"\\u00e9", true),
+        (b"\\ud83d\\ude00", true),
+        (b"\x7f", true),
+        (b"\xc3\xa9", true),
+    ];
+    let paths = Paths::new([Path::parse("a").unwrap()]);
+    let mut slots = Slots::new();
+    for len in [
+        0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 160, 300,
+    ] {
+        for at in 0..=len {
+            for &(bytes, fine) in breaks {
+                for pad in [0, 3, 16] {
+                    let mut json = padded(pad, b"{\"a\":\"");
+                    json.extend(std::iter::repeat_n(b'x', at));
+                    json.extend_from_slice(bytes);
+                    json.extend(std::iter::repeat_n(b'x', len - at));
+                    json.extend_from_slice(b"\",\"b\":1}");
+                    let got = paths.read_with(&json, &mut slots).get(0).unwrap();
+                    let from = pad + 5;
+                    let to = json.len() - 7;
+                    match got {
+                        Slot::Found(raw) if fine => {
+                            assert_eq!(raw.text().as_bytes(), &json[from..to]);
+                            assert_eq!(raw.span(), from..to);
+                        }
+                        Slot::Malformed if !fine => {}
+                        other => panic!(
+                            "{bytes:?} at {at} of {len}, pad {pad}: {other:?} in {}",
+                            String::from_utf8_lossy(&json)
+                        ),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A record cut at every byte keeps a found string whole or says malformed, never a shorter one.
+#[test]
+fn a_string_cut_at_any_byte_is_whole_or_malformed() {
+    let json =
+        "{\"x\":\"p\\u00e9\",\"a\":\"caf\u{e9}\\n\\ud83d\\ude00\\\\\\\"z\",\"b\":\"q\"}".as_bytes();
+    let paths = Paths::new([Path::parse("a").unwrap(), Path::parse("b").unwrap()]);
+    let (mut whole, mut part) = (Slots::new(), Slots::new());
+    let full: Vec<Slot<'_>> = paths.read_with(json, &mut whole).iter().collect();
+    assert!(full.iter().all(|slot| slot.found().is_some()), "{full:?}");
+    for cut in 0..=json.len() {
+        let bytes = &json[..cut];
+        for (i, got) in paths.read_with(bytes, &mut part).iter().enumerate() {
+            assert!(
+                got == full[i] || got == BAD,
+                "{got:?} cut at {cut}, whole {:?}",
+                full[i]
+            );
+        }
+    }
+}
+
+/// A node with up to 8 keys matches a member by its quoted bytes and one with more searches, and
+/// both read the same, in a record that holds the keys in reverse beside near misses.
+#[test]
+fn keys_below_one_node_read_alike_by_comparison_and_by_search() {
+    let mut slots = Slots::new();
+    for n in [1, 2, 7, 8, 9, 10, 20] {
+        let keys: Vec<String> = (0..n).map(|i| format!("k{i}")).collect();
+        let paths = Paths::new(keys.iter().map(|k| Path::from_keys([k.as_str()]).unwrap()));
+        let mut json = String::from(r#"{"zz":0,"k":0,"k99":0"#);
+        for i in (0..n).rev() {
+            write!(json, r#","k{i}":{i}"#).unwrap();
+        }
+        json.push_str(r#","k1x":0,"k1":9}"#);
+        let values = paths.read_with(json.as_bytes(), &mut slots);
+        for (i, got) in values.iter().enumerate() {
+            let text = got.found().map(|raw| raw.text().to_owned());
+            assert_eq!(text, Some(i.to_string()), "k{i} of {n} in {json}");
+        }
+    }
+}
+
+/// A key a record can only spell with an escape is searched for, beside keys it spells plain.
+#[test]
+fn a_key_that_needs_an_escape_is_found_beside_plain_ones() {
+    let paths = Paths::new(
+        [&["a"][..], &["a\"b"], &["c\u{1}"], &["d"]]
+            .map(|keys| Path::from_keys(keys.iter().copied()).unwrap()),
+    );
+    let mut slots = Slots::new();
+    let json = r#"{"a\"b":1,"c":2,"a":3,"c\u0001":4,"d":5}"#;
+    let got: Vec<Option<&str>> = paths
+        .read_with(json.as_bytes(), &mut slots)
+        .iter()
+        .map(|slot| slot.found().map(Raw::text))
+        .collect();
+    assert_eq!(got, [Some("3"), Some("1"), Some("4"), Some("5")]);
+    let raw = "{\"a\":3,\"c\u{1}\":4,\"d\":5}";
+    let got: Vec<Slot<'_>> = paths.read_with(raw.as_bytes(), &mut slots).iter().collect();
+    assert_eq!(got[0].found().map(Raw::text), Some("3"));
+    assert_eq!(got[2], BAD);
+}
+
 /// A read of some slots of a set gives each of them what a set of those paths
 /// alone gives, whatever the record holds and whichever slots are wanted.
 #[test]
@@ -377,6 +627,46 @@ fn a_read_of_some_slots_is_a_read_of_a_set_of_those_paths() {
                     some.get(i).map(bare),
                     want.get(at).map(bare),
                     "slots {chosen:?} of {cases:?} in {json}"
+                );
+            }
+        }
+    }
+}
+
+/// A read of some slots through an array gives each of them what a set of those paths alone gives.
+/// A child nobody wants sits between wanted ones, two children share an index, and the record is
+/// cut, empty or faulty in an element nobody reads.
+#[test]
+fn a_masked_array_walk_skips_a_dead_child_between_live_ones() {
+    let texts = ["l[0]", "l[1].k", "l[2]", "l.2.q", "l[4].z", "m[0]"];
+    let all = Paths::new(texts.map(|t| Path::parse(t).unwrap()));
+    let records = [
+        r#"{"l":[10,{"k":1},"x",[7],{"z":3}],"m":[0]}"#,
+        r#"{"l":[10,{"k":1},{"q":2},[7],{"z":3}],"m":[]}"#,
+        r#"{"l":[],"m":[1]}"#,
+        r#"{"l":[10,{"k":1},"x""#,
+        r#"{"l":[10,tru,"x"],"m":[0]}"#,
+        r#"{"l":[10,1,2,3,4,5],"m":[ 1 ]}"#,
+        r#"{"l":{"2":{"q":2}},"m":[0]}"#,
+        r#"{"l":[1,2,3,4,5,6,7],"m":[0"#,
+    ];
+    let mut scratch = Slots::new();
+    let mut other = Slots::new();
+    for json in records {
+        for mask in 1_u32..1 << texts.len() {
+            let chosen: Vec<usize> = (0..texts.len()).filter(|i| mask >> i & 1 == 1).collect();
+            let mut wanted = Wanted::default();
+            for &i in &chosen {
+                wanted.insert(i);
+            }
+            let some = all.read_some_with(json.as_bytes(), &mut scratch, &wanted);
+            let alone = Paths::new(chosen.iter().map(|&i| Path::parse(texts[i]).unwrap()));
+            let want = alone.read_with(json.as_bytes(), &mut other);
+            for (at, &i) in chosen.iter().enumerate() {
+                assert_eq!(
+                    some.get(i).map(bare),
+                    want.get(at).map(bare),
+                    "slots {chosen:?} of {texts:?} in {json}"
                 );
             }
         }
@@ -1270,6 +1560,128 @@ proptest! {
         let mut json = prefix.clone();
         json.extend_from_slice(&body);
         closes_agree(&json, prefix.len());
+    }
+}
+
+/// Pieces of a string's contents JSON's grammar and UTF-8 each have an opinion on.
+const STRING_PIECES: &[&[u8]] = &[
+    b"a",
+    b"xyz",
+    b"\"",
+    b"\\",
+    b"\\\"",
+    b"\\\\",
+    b"\\/",
+    b"\\b",
+    b"\\n",
+    b"\\t",
+    b"\\q",
+    b"\\u",
+    b"\\u00e9",
+    b"\\u12",
+    b"\\ud83d\\ude00",
+    b"\\ud83d",
+    b"\\ud800\\u0041",
+    b"\\ude00",
+    b"\x00",
+    b"\x01",
+    b"\x1f",
+    b"\x7f",
+    b"\xc3\xa9",
+    b"\xe2\x82\xac",
+    b"\xf0\x9f\x98\x80",
+    b"\xc3",
+    b"\xff",
+    b"\x80",
+    b"\xed\xa0\x80",
+    b"\xc0\x80",
+];
+
+/// What surrounds the string a property reads: the bytes before it, the path to it, and the bytes after.
+const STRING_SHAPES: [(&[u8], &str, &[u8]); 3] = [
+    (br#"{"a":"#, "a", b"}"),
+    (br#"{"x":1,"a":"#, "a", br#","z":2}"#),
+    (br#"{"o":{"x":[],"a":"#, "o.a", br#"},"z":2}"#),
+];
+
+/// A string's contents: a run of letters of a length that puts the pieces at any place of a
+/// vector step, the pieces, and another run.
+fn string_body() -> impl Strategy<Value = Vec<u8>> {
+    (
+        0_usize..150,
+        prop::collection::vec(prop::sample::select(STRING_PIECES), 0..16),
+        0_usize..150,
+    )
+        .prop_map(|(before, pieces, after)| {
+            [vec![b'x'; before], pieces.concat(), vec![b'y'; after]].concat()
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// A string found in a record is the string `serde_json` reads from the same bytes, with the
+    /// text it ends at, or it is malformed where `serde_json` refuses it.
+    #[test]
+    fn a_found_string_is_the_string_serde_json_reads(
+        body in string_body(),
+        shape in 0_usize..3,
+    ) {
+        let (open, path, close) = STRING_SHAPES[shape];
+        let mut json = open.to_vec();
+        json.push(b'"');
+        json.extend_from_slice(&body);
+        json.push(b'"');
+        json.extend_from_slice(close);
+        let value = &json[open.len()..];
+        let mut stream = serde_json::Deserializer::from_slice(value).into_iter::<String>();
+        let want = stream.next().and_then(Result::ok).map(|s| (s, stream.byte_offset()));
+        let paths = Paths::new([Path::parse(path).unwrap()]);
+        let got = paths.read_with(&json, &mut Slots::new()).get(0).unwrap();
+        match (got, want) {
+            (Slot::Found(raw), Some((s, end))) => {
+                prop_assert_eq!(raw.text().as_bytes(), &value[..end]);
+                prop_assert_eq!(raw.span().start, open.len());
+                let decoded = raw.to_str();
+                prop_assert_eq!(decoded.as_deref(), Some(s.as_str()));
+            }
+            (Slot::Malformed, None) => {}
+            (got, want) => prop_assert!(
+                false,
+                "{:?} where serde_json gives {:?}, in {}",
+                got,
+                want,
+                String::from_utf8_lossy(&json)
+            ),
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4096))]
+
+    /// A string checked on its own, as the walk hands it over with its own quotes, is accepted
+    /// where `serde_json` reads it and refused where it doesn't, with a control byte after an
+    /// escape included. The body stops where a quote would close the string.
+    #[test]
+    fn a_string_checked_alone_is_the_string_serde_json_reads(body in string_body()) {
+        let mut rest = body.iter();
+        let mut end = body.len();
+        while let Some(&b) = rest.next() {
+            match b {
+                b'\\' => _ = rest.next(),
+                b'"' => {
+                    end = body.len() - rest.len() - 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let body = &body[..end];
+        let json = [b"\"".as_slice(), body, b"\""].concat();
+        let want = serde_json::from_slice::<String>(&json).is_ok();
+        let got = checked(Kind::Str, &json).is_some();
+        prop_assert_eq!(got, want, "{}", String::from_utf8_lossy(&json));
     }
 }
 
