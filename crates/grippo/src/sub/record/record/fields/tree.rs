@@ -162,9 +162,8 @@ impl<'f> NameTree<'f> {
     /// The tree of `names`: each a field's position and its name below the
     /// root, or `None` for a field at the root. `fields` is how many fields the
     /// record holds, and `nodes` how many nodes to make room for. `repeat(k)`
-    /// is the `k`th repeat: it starts another element of its name at the first
-    /// field under the name from the field it names, unless the next repeat
-    /// comes first.
+    /// is the `k`th repeat: it starts another element of its name before the
+    /// field it names, where that field is under the name.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
@@ -187,14 +186,11 @@ impl<'f> NameTree<'f> {
             while let Some((at, repeated)) = next
                 && at <= i
             {
-                let under = name.is_some_and(|name| within(name, repeated));
-                // A field renamed out of the element passes its start on to the next one in it.
-                if !under && repeat(k + 1).is_none_or(|(after, _)| after > i) {
-                    break;
-                }
                 k += 1;
                 next = repeat(k);
-                if under && build.again(repeated, id(i)?)? {
+                if name.is_some_and(|name| within(name, repeated))
+                    && build.again(repeated, id(i)?)?
+                {
                     open.clear();
                 }
             }

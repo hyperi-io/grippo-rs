@@ -330,10 +330,13 @@ impl<'a> Fields<'a> {
         self.b.repeats.as_ref().map_or(0, |r| r.marks.len())
     }
 
-    /// Repeat `k`, in write order: the field it comes before and the name it
-    /// repeats.
+    /// Repeat `k`, in write order: the field its element starts at and the
+    /// name it repeats. That is the first field under the name from the mark,
+    /// as [`Fields::retain`] keeps it, or the mark's own field where none is.
     pub(crate) fn repeat_at(&self, k: usize) -> Option<(usize, &str)> {
-        self.mark_of(self.b.repeats.as_deref()?, k)
+        let repeats = self.b.repeats.as_deref()?;
+        let mark = self.mark_of(repeats, k)?;
+        Some(self.first_kept(repeats, k, |_| true).unwrap_or(mark))
     }
 
     /// Mark `k` of `repeats`, its name read from field `at` unless copied.
@@ -465,15 +468,17 @@ impl<'a> Fields<'a> {
     /// so it goes through `field_copy` too, whatever [`Fields::lent_at`] says.
     /// Each [`FieldSink::repeat`] goes before the first field of its element.
     pub fn write_to<S: FieldSink<'a> + ?Sized>(&self, out: &mut S) {
-        let mut repeat = 0;
+        let mut k = 0;
+        let mut next = self.repeat_at(0);
         for i in 0..self.len() {
             let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
                 continue;
             };
-            while let Some((at, repeated)) = self.repeat_at(repeat)
+            while let Some((at, repeated)) = next
                 && at <= i
             {
-                repeat += 1;
+                k += 1;
+                next = self.repeat_at(k);
                 if within(name, repeated) {
                     out.push_prefix(repeated);
                     out.repeat_filled();
@@ -633,7 +638,7 @@ impl<'a> Fields<'a> {
             .collect();
         let mut new = Repeats::default();
         for k in 0..old.marks.len() {
-            let Some((i, name)) = self.first_kept(&old, k, kept) else {
+            let Some((i, name)) = self.first_kept(&old, k, |i| kept.get(i) == Some(&true)) else {
                 continue;
             };
             // Field `i` is in the element, so its name still holds the element's.
@@ -654,11 +659,11 @@ impl<'a> Fields<'a> {
         &'s self,
         old: &'s Repeats,
         k: usize,
-        kept: &[bool],
+        kept: impl Fn(usize) -> bool,
     ) -> Option<(usize, &'s str)> {
         let (at, name) = self.mark_of(old, k)?;
         let mut next = k + 1;
-        for (i, &keep) in kept.iter().enumerate().skip(at) {
+        for i in at..self.len() {
             while let Some((from, other)) = self.mark_of(old, next)
                 && from <= i
             {
@@ -667,7 +672,7 @@ impl<'a> Fields<'a> {
                 }
                 next += 1;
             }
-            if keep && self.name_at(i).is_some_and(|field| within(field, name)) {
+            if kept(i) && self.name_at(i).is_some_and(|field| within(field, name)) {
                 return Some((i, name));
             }
         }

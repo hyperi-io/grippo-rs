@@ -443,8 +443,8 @@ fn a_repeat_goes_through_an_edit_sink() {
 }
 
 /// A repeat from the parser reads its name from its element's first field. It
-/// keeps that name when the field is renamed, and moves with the element
-/// through a retain.
+/// keeps that name when the field is renamed, moving to the element's next
+/// field, and moves with the element through a retain.
 #[cfg(feature = "record")]
 #[test]
 fn a_repeat_read_from_its_field_survives_rename_and_retain() {
@@ -459,7 +459,7 @@ fn a_repeat_read_from_its_field_survives_rename_and_retain() {
     let mut renamed = parsed();
     assert_eq!(renamed.repeat_at(0), Some((2, "r.a")));
     renamed.rename(2, "q.z.@j");
-    assert_eq!(renamed.repeat_at(0), Some((2, "r.a")));
+    assert_eq!(renamed.repeat_at(0), Some((3, "r.a")));
     let rows: [(&[&str], &str); 2] = [
         (
             &["r.a.@j"],
@@ -476,37 +476,102 @@ fn a_repeat_read_from_its_field_survives_rename_and_retain() {
     }
 }
 
-/// A repeat whose first field is renamed out of the element still starts it,
-/// with or without a filter after the rename.
+/// A repeat whose first fields are renamed out of the element still starts it
+/// at its next field, written directly, after a filter, or after a copy
+/// through `write_to`. A child's repeat renamed out with them doesn't end it.
 #[test]
 #[cfg(feature = "record")]
-fn a_repeat_survives_its_first_field_renamed_out() {
+fn a_repeat_survives_its_first_fields_renamed_out() {
     use crate::number::NumberReading;
-    let doc = r#"<r><a x="1" y="2"/><a x="3" y="4"/></r>"#;
-    for filter in [false, true] {
-        let mut fields = Fields::new();
-        let read = Xml::new().parse(doc.as_bytes(), &mut fields);
-        assert!(matches!(read, Ok(Parsed::Done)));
-        let second_x = fields
-            .iter()
-            .enumerate()
-            .filter(|(_, (name, _))| *name == "r.a.@x")
-            .nth(1)
-            .map(|(i, _)| i)
-            .unwrap();
-        fields.rename(second_x, "q.x");
-        if filter {
-            fields.retain(|name, _| name != "r.a");
+    type Rename = (&'static str, usize, &'static str);
+    /// Drops the empty `#text` an element writes unless a filter removed it.
+    fn drop_empty_text(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.retain(|k, v| !(k == "#text" && v == ""));
+                map.values_mut().for_each(drop_empty_text);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(drop_empty_text),
+            _ => {}
         }
-        let mut json = String::new();
-        fields.write_json(NumberReading::Exact, &mut json).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        let a = &value["r"]["a"];
-        assert_eq!(a[0]["@x"], "1", "{json}");
-        assert_eq!(a[0]["@y"], "2", "{json}");
-        assert_eq!(a[1]["@y"], "4", "{json}");
-        assert_eq!(value["q"]["x"], "3", "{json}");
     }
+    let rows: [(&str, &[Rename], serde_json::Value); 3] = [
+        (
+            r#"<r><a x="1" y="2"/><a x="3" y="4"/></r>"#,
+            &[("r.a.@x", 1, "q.x")],
+            serde_json::json!({"r": {"a": [{"@x": "1", "@y": "2"}, {"@y": "4"}]}, "q": {"x": "3"}}),
+        ),
+        (
+            r#"<r><a x="1"><b>1</b><b>2</b><c>3</c></a><a x="2"><b>4</b><b>5</b><c>6</c></a></r>"#,
+            &[
+                ("r.a.@x", 1, "q.x"),
+                ("r.a.b", 2, "q.b1"),
+                ("r.a.b", 3, "q.b2"),
+            ],
+            serde_json::json!({
+                "r": {"a": [{"@x": "1", "b": ["1", "2"], "c": "3"}, {"c": "6"}]},
+                "q": {"x": "2", "b1": "4", "b2": "5"},
+            }),
+        ),
+        (
+            r#"<r><a x="1"><b>1</b><b>2</b></a><a x="2"><b>4</b><b>5</b><b>6</b><c>7</c></a></r>"#,
+            &[
+                ("r.a.@x", 1, "q.x"),
+                ("r.a.b", 2, "q.b1"),
+                ("r.a.b", 3, "q.b2"),
+            ],
+            serde_json::json!({
+                "r": {"a": [{"@x": "1", "b": ["1", "2"]}, {"b": "6", "c": "7"}]},
+                "q": {"x": "2", "b1": "4", "b2": "5"},
+            }),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (doc, renames, want) in rows {
+        for how in ["direct", "retain", "write_to"] {
+            let mut fields = Fields::new();
+            let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+            assert!(matches!(read, Ok(Parsed::Done)));
+            let at: Vec<usize> = renames
+                .iter()
+                .map(|&(name, nth, _)| {
+                    fields
+                        .names()
+                        .enumerate()
+                        .filter(|&(_, n)| n == name)
+                        .nth(nth)
+                        .unwrap()
+                        .0
+                })
+                .collect();
+            for (&i, &(_, _, to)) in at.iter().zip(renames) {
+                fields.rename(i, to);
+            }
+            let mut copy = Fields::new();
+            let fields = match how {
+                "retain" => {
+                    fields.retain(|name, _| name != "r.a");
+                    &fields
+                }
+                "write_to" => {
+                    fields.write_to(&mut copy);
+                    &copy
+                }
+                _ => &fields,
+            };
+            let mut json = String::new();
+            let wrote = fields.write_json(NumberReading::Exact, &mut json);
+            let mut value: serde_json::Value = match wrote {
+                Ok(()) => serde_json::from_str(&json).unwrap(),
+                Err(e) => serde_json::json!(format!("{e:?}")),
+            };
+            drop_empty_text(&mut value);
+            if value != want {
+                wrong.push(format!("{how} {doc}: {value}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Thousands of sibling names of one length and the same end bytes, each
