@@ -1155,7 +1155,11 @@ impl Fields<'_> {
     ///
     /// Where a name holds a value and names sit below it, as XML's `x` and
     /// `x.@attr` do, the value is written in the object of the names below
-    /// under `#text`, as xmltodict writes it.
+    /// under `#text`, as xmltodict writes it. Where a parser marked a repeat
+    /// with [`FieldSink::repeat`](crate::parse::FieldSink::repeat), as the XML
+    /// parser does, the name is a list with one value for each element. With
+    /// no mark, a name written more than once with names below it is a
+    /// [`FieldsJsonError::Clash`].
     ///
     /// A number is written under `reading`. `NumberReading::Exact` writes a
     /// `Float` field as spelled where the text is a JSON number, so a long
@@ -1199,7 +1203,9 @@ impl Fields<'_> {
         let start = out.len();
         let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
         let n = self.len();
-        let written = NameTree::new(n, n + n / 2, all)
+        let starts = self.repeat_starts();
+        let repeat = |k: usize| starts.get(k).map(|&(at, name, _)| (at, name));
+        let written = NameTree::new(n, n + n / 2, all, repeat)
             .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
         if written.is_err() {
             out.truncate(start);
@@ -1231,14 +1237,15 @@ fn write_place(
                 .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
                 .map(|(i, _)| (i, None));
-            NameTree::new(fields.len(), 0, same)?.write_list(fields, 0, 0, form, out)
+            NameTree::new(fields.len(), 0, same, |_| None)?.write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
             let below = names(fields)
                 .enumerate()
                 .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
-            NameTree::new(fields.len(), 0, below)?.write_object(fields, 0, 0, form, None, out)
+            NameTree::new(fields.len(), 0, below, |_| None)?
+                .write_object(fields, 0, 0, form, None, out)
         }
     }
 }

@@ -30,6 +30,8 @@ mod paths;
 pub use crate::sub::json::path::{MAX_DOTTED_PARTS, Path, PathError};
 pub use closer::{Closed, Closer};
 pub use keys::{Edit, KeyError, KeyIndex, Member, Members, Park, Spliced, Text, read_keys};
+#[cfg(feature = "compare-number")]
+pub use literals::number_form;
 pub use literals::{Compare, LiteralIndex, Scalar};
 #[doc(hidden)]
 pub use paths::in_range;

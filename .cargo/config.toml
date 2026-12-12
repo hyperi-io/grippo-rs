@@ -6,8 +6,8 @@
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-[target.'cfg(all())']
-rustflags = ["-D", "warnings"]
+[build]
+warnings = "deny"
 
 # sonic-rs takes its SIMD path only with avx2 and pclmulqdq on at compile
 # time, and x86-64-v3 leaves pclmulqdq out. docs/build-optimisation.md.

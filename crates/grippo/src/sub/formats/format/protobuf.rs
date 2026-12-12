@@ -182,16 +182,12 @@ impl Protobuf {
     }
 }
 
-const fn owned(text: String, hint: Hint) -> FieldValue<'static> {
-    FieldValue::owned(text.into_bytes(), hint)
-}
-
 /// A float as a number, or an infinity or NaN as text.
 fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
     if f.is_finite() {
         tree.number(name, Number::Float(f))
     } else {
-        tree.scalar(name, owned(f.to_string(), Hint::Text))
+        tree.copy(name, f.to_string().as_bytes(), Hint::Text)
     }
 }
 
@@ -206,21 +202,23 @@ fn map_key(key: &MapKey) -> Cow<'_, str> {
     }
 }
 
-/// `bytes` as lower-case hex.
-fn hex(bytes: &[u8]) -> Vec<u8> {
+/// Append `bytes` to `out` as lower-case hex.
+fn hex(bytes: &[u8], out: &mut Vec<u8>) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]])
-        .collect()
+    out.extend(
+        bytes
+            .iter()
+            .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]]),
+    );
 }
 
-/// `bytes` as standard base64, padded: how OTLP/JSON writes a bytes value.
-fn base64_text(bytes: &[u8]) -> Vec<u8> {
-    use ::base64::Engine as _;
-    ::base64::engine::general_purpose::STANDARD
-        .encode(bytes)
-        .into_bytes()
+/// Append `bytes` to `out` as standard base64, padded: how OTLP/JSON writes a
+/// bytes value.
+fn base64_text(bytes: &[u8], out: &mut Vec<u8>) {
+    use ::base64::display::Base64Display;
+    use ::base64::engine::general_purpose::STANDARD;
+    use std::io::Write as _;
+    let _ = write!(out, "{}", Base64Display::new(bytes, &STANDARD));
 }
 
 /// Whether OTLP/JSON writes the bytes field `name` as hex: the ids of a
@@ -252,7 +250,7 @@ fn walk(
                 kind => kind,
             };
             match kind.as_enum().and_then(|e| e.get_value(*n)) {
-                Some(v) => tree.scalar(name, owned(v.name().to_owned(), Hint::Text))?,
+                Some(v) => tree.copy(name, v.name().as_bytes(), Hint::Text)?,
                 None => tree.number(name, Number::Int(i64::from(*n)))?,
             }
         }
@@ -264,10 +262,12 @@ fn walk(
         Value::F64(f) => float(tree, name, *f)?,
         Value::String(s) => tree.copy(name, s.as_bytes(), Hint::Text)?,
         Value::Bytes(b) if naming == Naming::OtlpJson && id => {
-            tree.scalar(name, FieldValue::owned(hex(b), Hint::Text))?;
+            tree.with(name, Hint::Text, b.len() * 2, &mut |out| hex(b, out))?;
         }
         Value::Bytes(b) if naming == Naming::OtlpJson => {
-            tree.scalar(name, FieldValue::owned(base64_text(b), Hint::Text))?;
+            tree.with(name, Hint::Text, b.len().div_ceil(3) * 4, &mut |out| {
+                base64_text(b, out);
+            })?;
         }
         Value::Bytes(b) => tree.copy(name, b, Hint::Text)?,
         Value::Message(m) => tree.map(name, |tree| message(tree, m, naming))?,

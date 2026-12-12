@@ -18,7 +18,9 @@ use super::{
     Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, number,
     text_zone, tree,
 };
-use crate::sub::field::time::{Stamp, TimeDefaults, TimeError, num, place, run};
+use crate::sub::field::time::{
+    Stamp, TimeDefaults, TimeError, TimeFormat, num, parse as read_as, place, run,
+};
 
 /// One way through the pattern's optional sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,7 +515,7 @@ proptest! {
             now: Some(Timestamp::from_second(1_764_460_800).unwrap()),
             ..TimeDefaults::default()
         };
-        let got = walk.parse(text.as_bytes(), &d).ok();
+        let got = read_as(&TimeFormat::Java(walk), text.as_bytes(), &d).ok();
         let want = parse(&readings, text.as_bytes(), &d).ok();
         proptest::prop_assert_eq!(got, want, "{} {:?}", pattern, text);
     }
@@ -525,7 +527,7 @@ proptest! {
         hours in -12_i8..=14,
     ) {
         let (pattern, hit) = ROWS[row];
-        let walk = JavaPattern::build(pattern, false).unwrap();
+        let walk = TimeFormat::Java(JavaPattern::build(pattern, false).unwrap());
         let readings = build(pattern).unwrap();
         let mut picks = picks.into_iter();
         let mut text = hit.to_owned();
@@ -539,9 +541,41 @@ proptest! {
             ..TimeDefaults::default()
         };
         for input in [hit, text.as_str()] {
-            let got = walk.parse(input.as_bytes(), &d).ok();
+            let got = read_as(&walk, input.as_bytes(), &d).ok();
             let want = parse(&readings, input.as_bytes(), &d).ok();
             proptest::prop_assert_eq!(got, want, "{} {:?}", pattern, input);
         }
+    }
+}
+
+/// Inputs where the two readers disagreed: pattern, text, the default year and whether
+/// the defaults hold a clock.
+const FOUND: &[(&str, &str, Option<i16>, bool)] = &[
+    // A region id that names no zone, read by the zone section, leaves the rest to `X/`.
+    ("[[ZZZZ]][X/][dd]", "Z/30", Some(1990), true),
+    // With no year to default to, the month and day section gives way to the year one.
+    ("[MMdd][yyyy]", "1112", None, false),
+    ("[MMdd][yyyy][ a] hh", "1112 04", None, false),
+];
+
+#[test]
+fn one_pass_reads_the_found_inputs_as_trying_every_reading_does() {
+    for &(pattern, text, year, clock) in FOUND {
+        let walk = JavaPattern::build(pattern, false).unwrap();
+        let readings = build(pattern).unwrap();
+        let d = TimeDefaults {
+            zone: TimeZone::UTC,
+            year,
+            now: clock.then(|| Timestamp::from_second(1_764_460_800).unwrap()),
+            ..TimeDefaults::default()
+        };
+        let want = parse(&readings, text.as_bytes(), &d).ok();
+        assert!(want.is_some(), "{pattern} {text:?}");
+        let walk = crate::sub::field::time::TimeFormat::Java(walk);
+        assert_eq!(
+            crate::sub::field::time::parse(&walk, text.as_bytes(), &d).ok(),
+            want,
+            "{pattern} {text:?}"
+        );
     }
 }

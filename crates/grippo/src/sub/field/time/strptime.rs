@@ -16,10 +16,14 @@ use jiff::civil::Weekday;
 use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::Offset;
 
-use super::{TimeError, nanos};
+use super::{
+    Stamp, StrptimeFormat, TimeDefaults, TimeError, ZoneError, ZoneRead, in_zone, nanos, place,
+    scope, year_for,
+};
 use crate::sub::field::steps::{
     Field, Hand, HandKind, Names, Number, NumberError, Step, read_number, word,
 };
+use crate::sub::tzdb::{self, Spelling};
 
 fn syntax(why: &'static str) -> TimeError {
     TimeError::Syntax(Box::new(jiff::Error::from_args(format_args!("{why}"))))
@@ -48,6 +52,67 @@ fn literal(c: char, rest: &[u8]) -> Option<&[u8]> {
             .map(|(_, tail)| tail);
     }
     rest.strip_prefix(c.encode_utf8(&mut [0; 4]).as_bytes())
+}
+
+/// The compiled steps, or jiff's strptime for a format they don't cover, then the year, the zone
+/// and the instant.
+#[inline(never)]
+pub(super) fn general(
+    fmt: &StrptimeFormat,
+    input: &[u8],
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    let compiled = fmt.steps();
+    let fmt = fmt.as_str();
+    let mut tm = match compiled {
+        Some(steps) => read(steps, input)?,
+        None => jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?,
+    };
+    if tm.year().is_none() && tm.month().is_some() {
+        let month = tm.month().unwrap_or(1);
+        let day = tm.day().unwrap_or(1);
+        let zone = tm
+            .offset()
+            .map(ZoneRead::Fixed)
+            .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
+        let year = year_for(defaults, zone, month, day)?;
+        tm.set_year(Some(year)).map_err(TimeError::read)?;
+    } else if tm.hour().is_some()
+        && tm.year().is_none()
+        && tm.day().is_none()
+        && tm.day_of_year().is_none()
+        && let Some(date) = scope().date
+    {
+        tm.set_year(Some(date.year())).map_err(TimeError::read)?;
+        tm.set_month(Some(date.month())).map_err(TimeError::read)?;
+        tm.set_day(Some(date.day())).map_err(TimeError::read)?;
+    }
+    if let Some(ts) = tm.timestamp() {
+        // jiff drops a fraction parsed beside `%s`, as in `%s.%6f`. The
+        // fraction takes the seconds' sign, and `-0` has none to read,
+        // so it is the text's leading `-` when `%s` opens the format.
+        let ns = i64::from(tm.subsec_nanosecond().unwrap_or(0));
+        let minus_zero =
+            ts.as_second() == 0 && fmt.starts_with("%s") && input.first() == Some(&b'-');
+        let ns = if ts.as_second() < 0 || minus_zero {
+            -ns
+        } else {
+            ns
+        };
+        let ts = ts
+            .checked_add(jiff::SignedDuration::from_nanos(ns))
+            .map_err(TimeError::read)?;
+        Ok(Stamp::counted(ts))
+    } else {
+        // An unknown zone name outranks a bad date, as jiff ranks them.
+        if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
+            let tz = tzdb::named_zone(name, Spelling::AnyCase)
+                .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
+            return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
+        }
+        let zone = tm.offset().map(ZoneRead::Fixed);
+        place(tm.to_datetime().map_err(TimeError::read)?, zone, defaults)
+    }
 }
 
 /// `text` read by `steps`, all of it.

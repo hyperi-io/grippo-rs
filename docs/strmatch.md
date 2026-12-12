@@ -36,7 +36,7 @@ strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/t
 | --- | --- | --- | --- |
 | `Byte` | `memchr`, `memchr2`, `memchr3`, a one-byte `starts_with`, `ends_with` or `==` | 30 | `x`, `[xy]`, `[xyz]`, `^/`, one byte before `$` |
 | `Literal` | `memmem::Finder`, a multi-byte `starts_with`, `ends_with` or `==` | 200 | `AKIA`, `^https:`, `error$`, `^GET /` |
-| `LiteralSet` | Two or more literals in one linear scan. Up to 64 exact literals of 2 bytes or more, or up to 8 folded literals of 3 bytes or more, search on Teddy, as the regex crate does. One folded literal with a rare byte searches for that byte's two cases. Larger sets search on aho-corasick. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
+| `LiteralSet` | Two or more literals in one linear scan. Up to 64 exact literals of 2 bytes or more, or up to 8 folded literals of 3 bytes or more, search on Teddy, as the regex crate does. Iterating a set whose Teddy holds more than 16 patterns, a folded literal counting once for each case of its first 3 or 4 bytes, over dense matches switches to a walk of aho-corasick's DFA and back ([performance.md](performance.md#a-dense-literal-set)). One folded literal with a rare byte searches for that byte's two cases. Larger sets search on aho-corasick. A set anchored at the end runs on the `Regex` engine, which beat a reverse scan there | 500 | `AKIA\|ghp_\|sk_live_`, anchored alternation, literal sets the extractor finds |
 | `Regex` | `regex_automata::meta::Regex`, with its prefilters | none | word boundaries, multi-line anchors, variable-length quantifiers, large classes |
 | `Backtracking` | fancy-regex, opt-in | none | lookaround and backreferences, which the other engines reject |
 
@@ -45,6 +45,8 @@ The budgets are indicative ns a call on a haystack of about 200 bytes, from `cra
 A pattern with lookaround or a backreference, such as `(?<!\d)\d{4}(?!\d)`, fails by default with `BuildError::Syntax` and a hint that names the feature. With the `backtracking` feature and `backtracking(true)` on the builder, it runs on fancy-regex at `Tier::Backtracking`, below `Regex` for a `min_tier` gate. Only a pattern regex-syntax rejects goes there. It logs and counts like a regex fall-through.
 
 A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. The `try_` calls, `try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn`, `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimit)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
+
+The limit counts backtracks, not steps, and each backtrack into a backreference compares it again. `^(a+)+\1$` on a line of `a`s ending in `b` takes 1.9M instructions at 4,096 bytes and 31M at 32,768, about the square of the length, well inside the limit.
 
 ### Classification
 

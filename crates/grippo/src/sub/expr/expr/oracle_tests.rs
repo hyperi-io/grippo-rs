@@ -807,24 +807,42 @@ fn computed_columns_agree_with_cel() {
     }
 }
 
-/// A set's matches are exactly the filters that are true alone.
+/// A set's matches are exactly the filters that are true alone, and its
+/// outcomes are what each filter gives alone.
 fn agree_set(texts: &[String], record: &Json) -> Result<(), TestCaseError> {
     let options = Options::default().allow_regex(true);
     let set =
         ProgramSet::compile(texts, &options).map_err(|r| TestCaseError::fail(r.to_string()))?;
     prop_assert!(set.refused().is_empty(), "{:?}", set.refused());
     let bytes = serde_json::to_vec(record).map_err(|e| TestCaseError::fail(e.to_string()))?;
-    let alone: Vec<usize> = texts
+    let each: Vec<Option<Outcome>> = texts
         .iter()
-        .enumerate()
-        .filter(|(_, t)| {
-            Program::compile_with(t, &options).is_ok_and(|p| p.eval(&bytes) == Outcome::True)
+        .map(|t| {
+            Program::compile_with(t, &options)
+                .ok()
+                .map(|p| p.eval(&bytes))
         })
-        .map(|(i, _)| i)
+        .collect();
+    let alone: Vec<usize> = (0..texts.len())
+        .filter(|&i| each[i] == Some(Outcome::True))
         .collect();
     let (mut got, mut lazy) = (Vec::new(), Vec::new());
     set.matching(&bytes, &mut got);
     set.matching_record(Lazy(crate::sub::expr::record::Json::new(&bytes)), &mut lazy);
+    let (mut outcomes, mut lazy_outcomes) = (Vec::new(), Vec::new());
+    set.outcomes(&bytes, &mut outcomes);
+    set.outcomes_record(
+        Lazy(crate::sub::expr::record::Json::new(&bytes)),
+        &mut lazy_outcomes,
+    );
+    prop_assert_eq!(&outcomes, &each, "outcomes of {:?} on {}", texts, record);
+    prop_assert_eq!(
+        &lazy_outcomes,
+        &each,
+        "outcomes of {:?} read by sonic-rs lookups on {}",
+        texts,
+        record
+    );
     prop_assert_eq!(
         &got,
         &lazy,
@@ -1235,11 +1253,12 @@ fn long_chains_compile_on_a_small_stack() {
 
     let limit = Some(ErrorClass::Limit);
     let malformed = Some(ErrorClass::Malformed);
+    // Each chain stays under the 100,000 code points a text may hold.
     let shapes = [
-        (vec!["a"; 100_000].join("+"), limit, limit),
-        (format!("{}a", "!".repeat(100_000)), None, malformed),
-        (format!("{}a", "-".repeat(100_000)), None, malformed),
-        (format!("a{}", ".b".repeat(100_000)), limit, limit),
+        (vec!["a"; 45_000].join("+"), limit, limit),
+        (format!("{}a", "!".repeat(90_000)), None, malformed),
+        (format!("{}a", "-".repeat(90_000)), None, malformed),
+        (format!("a{}", ".b".repeat(45_000)), limit, limit),
         (format!("{}b", "a ? b : ".repeat(10_000)), limit, limit),
     ];
     let mut wrong = Vec::new();
@@ -3021,6 +3040,8 @@ fn routing_rows(records: &[Vec<u8>]) -> Vec<String> {
 /// the corpus and on each one cut at every byte. The sets are a routing
 /// catalogue that misses, rows on each file's own values so most records hit at
 /// a row that varies, and those rows among other filters and rows cel runs.
+/// Its `outcomes` are true where `matching` lists a filter, and in the last
+/// set each filter's outcome alone.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_sets_first_is_the_first_it_matches_on_the_corpus() {
@@ -3034,8 +3055,8 @@ fn a_sets_first_is_the_first_it_matches_on_the_corpus() {
         .chain((0..137).map(|i| format!(r#"_source == "source_{i}""#)))
         .collect();
     let refused = [r#"tags.exists(t, t == "q")"#, "a < b"];
-    let (mut checked, mut hit) = (0, 0);
-    let mut out = Vec::new();
+    let (mut checked, mut hit, mut alone_errors) = (0, 0, 0);
+    let (mut out, mut outcomes) = (Vec::new(), Vec::new());
     for (file, records) in corpus_json(20) {
         let routing = routing_rows(&records);
         // The other filters and the cel rows a third and two thirds in.
@@ -3045,9 +3066,21 @@ fn a_sets_first_is_the_first_it_matches_on_the_corpus() {
             let others = others.chain(refused.iter().map(|r| (*r).to_owned()));
             mixed.splice(at..at, others);
         }
-        for (texts, cut_first) in [(&catalogue, true), (&routing, true), (&mixed, false)] {
+        for (texts, cut_first, exact) in [
+            (&catalogue, true, false),
+            (&routing, true, false),
+            (&mixed, false, true),
+        ] {
             let Ok(set) = ProgramSet::compile(texts, &options) else {
                 continue;
+            };
+            let alone: Vec<Option<Program>> = if exact {
+                texts
+                    .iter()
+                    .map(|t| Program::compile_with(t, &options).ok())
+                    .collect()
+            } else {
+                Vec::new()
             };
             for (n, json) in records.iter().enumerate() {
                 // A file's first record cut at 256 places spread over it, the
@@ -3063,6 +3096,22 @@ fn a_sets_first_is_the_first_it_matches_on_the_corpus() {
                     let want = out.first().copied();
                     let on = String::from_utf8_lossy(bytes);
                     assert_eq!(set.first(bytes), want, "{file}: {on}");
+                    set.outcomes(bytes, &mut outcomes);
+                    let trues: Vec<usize> = (0..outcomes.len())
+                        .filter(|&i| outcomes[i] == Some(Outcome::True))
+                        .collect();
+                    assert_eq!(trues, out, "{file} outcomes: {on}");
+                    if exact {
+                        let each: Vec<Option<Outcome>> = alone
+                            .iter()
+                            .map(|p| p.as_ref().map(|p| p.eval(bytes)))
+                            .collect();
+                        assert_eq!(outcomes, each, "{file} alone: {on}");
+                        alone_errors += outcomes
+                            .iter()
+                            .filter(|o| matches!(o, Some(Outcome::Error(_))))
+                            .count();
+                    }
                     // Lookups alone don't see a record cut short, so they
                     // answer against their own `matching`.
                     let lazy = Lazy(crate::sub::expr::record::Json::new(bytes));
@@ -3077,6 +3126,7 @@ fn a_sets_first_is_the_first_it_matches_on_the_corpus() {
     }
     assert!(checked > 10_000, "{checked} records read");
     assert!(hit > 1_000, "{hit} of {checked} hit");
+    assert!(alone_errors > 1_000, "{alone_errors} errors alone");
 }
 
 /// A set's first match is the first `matching` lists where raw JSON reads the
@@ -3195,7 +3245,8 @@ mod first_props {
     use proptest::prelude::*;
 
     use super::{
-        ProgramSet, corpus_pool, dotted_record, equals, every_option, firsts, presence_expr,
+        Outcome, Program, ProgramSet, corpus_pool, dotted_record, equals, every_option, firsts,
+        presence_expr,
     };
 
     proptest! {
@@ -3240,6 +3291,22 @@ mod first_props {
             }
             for (want, got) in firsts(&set, &all, &options, &json) {
                 prop_assert_eq!(got, want, "{:?} on {}", all, String::from_utf8_lossy(&json));
+            }
+            let alone: Vec<Option<Outcome>> = all
+                .iter()
+                .map(|t| Program::compile_with(t, &options).ok().map(|p| p.eval(&json)))
+                .collect();
+            let mut outcomes = Vec::new();
+            set.outcomes(&json, &mut outcomes);
+            prop_assert_eq!(&outcomes, &alone, "{:?} on {}", all, String::from_utf8_lossy(&json));
+            // Where the shared read holds, so does its list of what is true.
+            if serde_json::from_slice::<serde_json::Value>(&json).is_ok() {
+                let mut matching = Vec::new();
+                set.matching(&json, &mut matching);
+                let trues: Vec<usize> = (0..outcomes.len())
+                    .filter(|&i| outcomes[i] == Some(Outcome::True))
+                    .collect();
+                prop_assert_eq!(trues, matching, "{:?} on {}", all, String::from_utf8_lossy(&json));
             }
         }
     }

@@ -689,8 +689,18 @@ impl Program {
     /// limit, cel can't compile it either, it calls `matches()` without
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
     pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
+        Self::compile_capped(text, options, MAX_FIELDS)
+    }
+
+    /// [`Program::compile_with`] with room for `max_fields` slots, which a set
+    /// gives each text it took in alongside the others.
+    pub(super) fn compile_capped(
+        text: &str,
+        options: &Options,
+        max_fields: usize,
+    ) -> Result<Self, Refusal> {
         let lexed = lex::lex(text);
-        match (options.fallback, Self::lower(&lexed, options)) {
+        match (options.fallback, Self::lower(&lexed, options, max_fields)) {
             (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
                 Self::cel(&lexed, options, lowered)
             }
@@ -708,9 +718,9 @@ impl Program {
         Err(no_cel(lexed.text, lowered))
     }
 
-    fn lower(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+    fn lower(lexed: &Lexed<'_>, options: &Options, max_fields: usize) -> Result<Self, Refusal> {
         let ast = parse::parse(lexed)?;
-        let mut lower = Lower::new(options, lexed.text.len(), MAX_FIELDS);
+        let mut lower = Lower::new(options, lexed.text.len(), max_fields);
         let root = lower.node(ast)?;
         let mut program = Self::from_lower(lower);
         // One read in the plan is the leaf's slot, with no dotted root key
@@ -840,6 +850,14 @@ impl Program {
             && plan.places.len() > 1
             && self.slots.iter().all(|s| s.joined.is_none() && !s.shared))
         .then_some(&*plan.places)
+    }
+
+    /// Whether a root key holding a dot has no probe left, so every path is
+    /// read alone, as its own lookup, and not in one pass.
+    pub(super) fn reads_each_path_alone(&self) -> bool {
+        self.slots
+            .iter()
+            .any(|s| s.joined.as_ref().is_some_and(|j| j.probe.is_none()))
     }
 
     /// Every path the plan reads, in one pass, each with its place in the plan.

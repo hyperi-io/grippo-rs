@@ -270,10 +270,11 @@ impl<T> Pool<T> {
                 owner: &self.owner,
                 id: caller,
             };
+            let owned = &self.owned;
             // SAFETY: this caller moved `owner` from its id to `IN_USE`, and
             // an owner's id is stored only once `owned` holds a value, so only
             // this caller reaches the value until `_back` drops.
-            let value = unsafe { (*self.owned.get()).as_deref_mut().unwrap_unchecked() };
+            let value = unsafe { owned.as_mut_unchecked().as_deref_mut().unwrap_unchecked() };
             return f(value);
         }
         self.with_slow(caller, make, f)
@@ -294,8 +295,9 @@ impl<T> Pool<T> {
                 owner: &self.owner,
                 id: caller,
             };
+            let owned = &self.owned;
             // SAFETY: as in `with`.
-            let value = unsafe { (*self.owned.get()).as_deref_mut().unwrap_unchecked() };
+            let value = unsafe { owned.as_mut_unchecked().as_deref_mut().unwrap_unchecked() };
             return f(value);
         }
         let owner = self.owner.load(Ordering::Acquire);
@@ -360,7 +362,7 @@ impl<T> Pool<T> {
         // SAFETY: an owner's id is stored only by a guard that has given the
         // value back, and this exchange moved `owner` off it to `IN_USE`, so
         // no other caller reaches `owned`.
-        let kept = unsafe { &mut *self.owned.get() };
+        let kept = unsafe { self.owned.as_mut_unchecked() };
         if kept.is_none() {
             self.owner.store(UNOWNED, Ordering::Release);
             return None;
@@ -481,10 +483,11 @@ impl<T> Deref for Guard<'_, T> {
             Ok(value) => value,
             Err(id) => {
                 debug_assert_ne!(*id, DROPPED);
+                let owned = &self.pool.owned;
                 // SAFETY: this guard's caller set `owner` to `IN_USE` after
                 // `owned` held a value, so only it reaches the value until the
                 // guard drops.
-                unsafe { (*self.pool.owned.get()).as_deref().unwrap_unchecked() }
+                unsafe { owned.as_ref_unchecked().as_deref().unwrap_unchecked() }
             }
         }
     }
@@ -498,8 +501,9 @@ impl<T> DerefMut for Guard<'_, T> {
             Ok(value) => value,
             Err(id) => {
                 debug_assert_ne!(*id, DROPPED);
+                let owned = &self.pool.owned;
                 // SAFETY: as for `deref`.
-                unsafe { (*self.pool.owned.get()).as_deref_mut().unwrap_unchecked() }
+                unsafe { owned.as_mut_unchecked().as_deref_mut().unwrap_unchecked() }
             }
         }
     }

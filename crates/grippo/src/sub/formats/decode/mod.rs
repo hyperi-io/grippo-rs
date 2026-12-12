@@ -506,6 +506,11 @@ impl Decoder {
                 if len > cap {
                     return Err(limit());
                 }
+                // A snappy element writes at most 64 bytes for 3, so a length past
+                // 22 times the block is a header no block of this size can fill.
+                if len > input.len().saturating_mul(22) {
+                    return Err(malformed(self.codec));
+                }
                 let start = out.len();
                 out.resize(start + len, 0);
                 let wrote = snap::raw::Decoder::new().decompress(input, &mut out[start..]);

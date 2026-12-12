@@ -38,6 +38,7 @@ The module functions need no `Scrubber`:
 - The text layer and `mask_text` mask a header value an HTTP client's error quotes as refused, whole and past `\` escapes: `Illegal header value b'Basic dXNlcg=='` keeps its head and quotes and loses the value. One that never closes is masked to the end of its line.
 - `mask_url_userinfo(text, mask=MASK_VALUE, *, keep_user=True)` masks every URL password, and the user too with `keep_user=False`. `MASK_VALUE` is `***REDACTED***`.
 - `url_passwords(text)` lists every URL password in a text, as written.
+- `url_userinfos(text)` lists every URL userinfo in a text, as written: `user:password`, or `user` alone for `ssh://git@host`. The authority ends at the first `/`, `?` or `#`, so `https://h/a@b` has none, and not at white space, so a guard on one value refuses it when the list isn't empty. An empty userinfo is listed as `""`. `url_passwords` reads further so a password holding `/`, `?` or `#` is masked whole.
 - `rule_token(rule)` gives the stem of the token a rule writes: `rule_token("credit-card")` is `CREDIT_CARD`, written as `[CREDIT_CARD_REDACTED]`.
 
 ## Keys and hash keys
@@ -68,6 +69,12 @@ The module functions need no `Scrubber`:
 - `fullmatch(text)` says whether the field, read from the start, takes all of the text. `scan(text, at=0)` gives where it ends from an index, and `find_all(text)` the `(start, end)` of each match. Indices are `str` indices.
 - `Field("IPV6", validate=True)` takes an address whole with no `:` or `.` beside it that would extend it, and `Field("PORT", validate=True)` holds a port to 16 bits. `IPV4` holds each octet to 255 or less with or without it.
 - `LiteralSet(literals, *, boundary=False)` finds every literal in one pass. `find_all(text)` gives `(start, end, index)`: leftmost first, the longest at one start, none overlapping. With `boundary`, a match has no ASCII letter or digit beside it, and a literal that fails that gives way to a shorter one at the same start, as `(?<![A-Za-z0-9])(?:...)(?![A-Za-z0-9])` does with its alternatives longest first.
+
+## Field paths
+
+- `read_path(record, segments)` gives what a JSON record, `str` or `bytes`, holds at a path of keys, one key a step, into objects only and never an array. A string is its decoded text, a bool `true` or `false`, and a number a `NumberText`, a `str` printed as `serde_json` prints it: `1.50` reads `1.5`, `1e2` reads `100.0` and `-0` reads `-0.0`.
+- A field with no text is a marker: `MISSING` for an absent key or a step into a value that isn't an object, `NULL`, and `COMPOSITE` for an object or an array. A record nested past 64 levels, malformed where the path reads, or holding a key on the path twice in one object, is a `ValueError`, because `json.loads` keeps the last of two keys and grippo's lookups the first.
+- `parse_path("a.b")` gives `("a", "b")`, and `None` for empty text or an empty key. `present_text(found)` is the text when it is non-empty, else `None`. `normalised_number(text)` prints JSON number text as `read_path` does, and leaves text that is no JSON number as it is.
 
 ## Patterns and CEL filters
 

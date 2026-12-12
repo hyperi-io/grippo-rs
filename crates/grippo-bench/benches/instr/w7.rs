@@ -569,9 +569,9 @@ fn compile_arm() -> Arm {
     .prepare()
 }
 
-/// The filter families on each record kind, then the size arms and the set compile.
+/// The filter families on each record kind, then the size arms.
 #[must_use]
-pub fn arms() -> Vec<Arm> {
+pub fn filters() -> Vec<Arm> {
     let mut arms: Vec<Arm> = Vec::new();
     for family in [
         "firstset",
@@ -589,6 +589,11 @@ pub fn arms() -> Vec<Arm> {
         arms.extend([Kindof::Json, Kindof::Fields].map(|kind| rows_first_arm(family, kind)));
     }
     arms.extend(["big-syslog", "gzip-ndjson30", "short-count", "short-fields"].map(size_arm));
-    arms.push(compile_arm());
     arms
+}
+
+/// The routing set's compile, its own bench function because it counts 5 iterations, not 200,000.
+#[must_use]
+pub fn compile() -> Vec<Arm> {
+    vec![compile_arm()]
 }

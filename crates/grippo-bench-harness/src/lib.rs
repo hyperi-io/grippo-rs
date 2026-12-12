@@ -11,7 +11,9 @@
 //! only the bench call, and [`run`] hands the case back inside [`Done`], so
 //! neither building nor freeing the setup reaches the count. [`teardown`] runs
 //! after counting stops: it checks the completion count, the result digest and
-//! the thread set, then prints one `BENCH_ROW ` JSON line.
+//! the thread set, then appends one `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets
+//! one. Stdout carries no row. The row has the `/proc/stat` ticks of the pinned CPU and its SMT
+//! sibling between setup and teardown, the counted run's noise.
 
 #![allow(
     clippy::panic,
@@ -21,8 +23,11 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::hint::black_box;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use gungraun::LibraryBenchmarkConfig;
 use serde_json::{Value, json};
@@ -34,11 +39,19 @@ pub use gungraun;
 pub const TCACHE: &str = "glibc.malloc.tcache_count=4096";
 
 /// Where [`corpus_root`] reads, passed through Gungraun's cleared environment.
-pub const CORPUS_VAR: &str = "BENCH_CORPUS";
+pub const CORPUS_VAR: &str = "BENCH_FIXTURES";
+
+/// The file a run collects each arm's observed row in, because Gungraun captures a perf run's stdout.
+const ROWS_VAR: &str = "BENCH_ROWS_FILE";
+
+/// Says once a process that a plain `cargo bench` (no rows file, or an empty one) records no rows.
+static ROWS_UNSET: Once = Once::new();
+
+/// Says once a process that a run with no rows file counts unpinned, with no noise fields.
+static UNPINNED: Once = Once::new();
 
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
-const INVENTORY: &str = "instr-inventory";
 
 /// One record or prepare iteration: the work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -92,6 +105,10 @@ enum Body {
     Record(Iteration),
     Batch(BatchIteration),
 }
+
+/// One bench function's workload: the label its rows carry (`W1`), the name of the function that
+/// runs its arms, and the arms. A label may take several functions, and the first holds its control.
+pub type Workload<'a> = (&'a str, &'a str, Vec<Arm>);
 
 /// An arm's declaration, and its setup, which reads the fixture and builds the plans.
 pub struct Arm {
@@ -192,6 +209,119 @@ pub struct Case {
     class: String,
     fingerprint: u64,
     tasks: BTreeMap<u32, String>,
+    noise: Option<Ticks>,
+}
+
+/// The CPU a pinned run counts on, its SMT sibling, and their `/proc/stat` ticks at one moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ticks {
+    cpu: usize,
+    sibling: Option<usize>,
+    /// The CPU's busy and idle ticks, guest time left out because user time holds it.
+    total: u64,
+    /// The sibling's ticks outside idle and iowait, 0 without a sibling.
+    sibling_busy: u64,
+}
+
+/// A kernel CPU list such as `3`, `3,11` or `3-4`, as `Cpus_allowed_list` and
+/// `thread_siblings_list` write it.
+fn cpu_list(text: &str) -> Option<Vec<usize>> {
+    let mut cpus = Vec::new();
+    for item in text.trim().split(',') {
+        let (from, to) = item.split_once('-').unwrap_or((item, item));
+        let (from, to): (usize, usize) = (from.parse().ok()?, to.parse().ok()?);
+        cpus.extend(from..=to);
+    }
+    Some(cpus).filter(|cpus| !cpus.is_empty())
+}
+
+fn read_cpu_list(path: &Path) -> Option<Vec<usize>> {
+    cpu_list(&std::fs::read_to_string(path).ok()?)
+}
+
+/// The one CPU this process may run on, or `None` when it may run on more.
+fn pinned_cpu() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let list = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
+    match cpu_list(list)?.as_slice() {
+        &[cpu] => Some(cpu),
+        _ => None,
+    }
+}
+
+/// `cpu`'s SMT sibling, `None` without SMT.
+fn sibling_of(cpu: usize) -> Option<usize> {
+    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
+    read_cpu_list(Path::new(&path))?
+        .into_iter()
+        .find(|&other| other != cpu)
+}
+
+/// `cpu`'s total and busy ticks in a `/proc/stat` text: user, nice, system, idle, iowait, irq,
+/// softirq and steal, busy being all but idle and iowait.
+fn stat_ticks(stat: &str, cpu: usize) -> Option<(u64, u64)> {
+    let name = format!("cpu{cpu}");
+    let line = stat
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(name.as_str()))?;
+    let ticks: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let [user, nice, system, idle, iowait, irq, softirq, steal] = ticks[..] else {
+        return None;
+    };
+    let busy = user + nice + system + irq + softirq + steal;
+    Some((busy + idle + iowait, busy))
+}
+
+/// The ticks of `cpu` and `sibling` now, `None` when `/proc/stat` can't be read.
+fn sample(cpu: usize, sibling: Option<usize>) -> Option<Ticks> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let (total, _) = stat_ticks(&stat, cpu)?;
+    let sibling_busy = match sibling {
+        Some(other) => stat_ticks(&stat, other)?.1,
+        None => 0,
+    };
+    Some(Ticks {
+        cpu,
+        sibling,
+        total,
+        sibling_busy,
+    })
+}
+
+/// The ticks at the end of setup. A run that records rows must be pinned to one CPU and read
+/// `/proc/stat`, and any other run goes ahead with no noise fields and says so once.
+fn noise_start(records_rows: bool) -> Option<Ticks> {
+    let start = pinned_cpu().and_then(|cpu| sample(cpu, sibling_of(cpu)));
+    if start.is_none() {
+        assert!(
+            !records_rows,
+            "{ROWS_VAR} is set, so the run must be pinned to one CPU and read /proc/stat"
+        );
+        UNPINNED.call_once(|| eprintln!("unpinned: rows carry no noise fields"));
+    }
+    start
+}
+
+/// The row's `cpus` field from the setup and teardown samples, one entry for the pinned CPU, and
+/// no field where a sample is missing, which only a run that records no rows has.
+fn noise_fields(start: Option<Ticks>, end: Option<Ticks>) -> Value {
+    let Some((s, e)) = start.zip(end) else {
+        return json!({});
+    };
+    json!({"cpus": [{
+        "cpu": s.cpu,
+        "sibling_cpu": s.sibling,
+        "interval_ticks": e.total.saturating_sub(s.total),
+        "sibling_busy_ticks": s.sibling.map(|_| e.sibling_busy.saturating_sub(s.sibling_busy)),
+    }]})
 }
 
 /// What the counted call returns: Gungraun drops it after counting stops, in [`teardown`].
@@ -225,20 +355,32 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 
 /// The config every group's `main!` takes.
 ///
-/// It runs in the parent process only, so it also writes `instr-inventory-<executable>.jsonl`, one
-/// `BENCH_ROW ` line an arm of `workloads` (a label such as `W1`, and its arms), into the run's output
-/// directory. That is Gungraun's home, which a saved executable run outside cargo must be given with
-/// `--home`. Each bench executable has its own file, written whole by a rename, so executables
-/// sharing a home never read or clobber each other's inventory.
+/// It runs in the parent process only, so it also writes `<target>-inventory.jsonl`, one `BENCH_ROW `
+/// line an arm of `workloads`, into the run's output directory. That is Gungraun's home, which a
+/// saved executable run outside cargo must be given with `--home`. The file is written whole by a
+/// rename, so a reader never sees half of it.
+///
+/// `module` is the bench target and its group as Gungraun prints them (`instr::app`). Each line's
+/// `bench_key` is `<module>::<function>::<id>`, the key of that arm's Gungraun result, so a count
+/// finds the row it belongs to.
+///
+/// It resolves the fixtures once and hands the counted process that path as `BENCH_FIXTURES`. That's
+/// `BENCH_FIXTURES` if set, else the `corpus` bundle beside the executable, else `checkout` (the
+/// bench crate's corpus, from `env!("CARGO_MANIFEST_DIR")`) when cargo started the bench.
 ///
 /// # Panics
 ///
-/// When a workload doesn't have exactly one control arm, two of its arms share a row id, no home or
-/// executable name can be found, or the output directory or the inventory can't be written, so no
+/// When a workload doesn't have exactly one control arm, two arms share a row id or a bench key, no
+/// fixtures or home can be found, or the output directory or the inventory can't be written, so no
 /// run starts without a complete inventory.
 #[must_use]
-pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBenchmarkConfig {
-    if let Err(why) = declared(workloads) {
+pub fn config(
+    allocator: Allocator,
+    module: &str,
+    workloads: &[Workload<'_>],
+    checkout: &Path,
+) -> LibraryBenchmarkConfig {
+    if let Err(why) = declared(module, workloads) {
         panic!("{why}");
     }
     let class = std::env::var(CLASS_VAR).unwrap_or_else(|_| "bench".into());
@@ -248,47 +390,66 @@ pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBe
     if allocator == Allocator::Glibc {
         config.env("GLIBC_TUNABLES", TCACHE);
     }
-    config.pass_through_env(CORPUS_VAR);
+    config.env(
+        CORPUS_VAR,
+        fixtures(checkout).unwrap_or_else(|why| panic!("{why}")),
+    );
+    if let Some(rows) = std::env::var_os(ROWS_VAR).filter(|rows| !rows.is_empty()) {
+        let rows = std::path::absolute(&rows).unwrap_or_else(|e| panic!("{ROWS_VAR}: {e}"));
+        config.env(ROWS_VAR, rows);
+    }
     let args: Vec<String> = std::env::args().collect();
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("the bench executable: {e}"));
-    let stem = exe
-        .file_stem()
-        .expect("an executable name")
-        .to_string_lossy();
     let dir = home(&args);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let path = dir.join(format!("{INVENTORY}-{stem}.jsonl"));
-    let part = path.with_extension("jsonl.part");
-    std::fs::write(&part, inventory(&class, workloads))
+    let path = dir.join(inventory_name(module));
+    let part = path.with_extension(format!("jsonl.{}.part", std::process::id()));
+    std::fs::write(&part, inventory(&class, module, workloads))
         .and_then(|()| std::fs::rename(&part, &path))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     config
 }
 
 /// Each workload carries one control arm, the drift check every comparison is read against, and no
-/// two arms with the same row id.
-fn declared(workloads: &[(&str, Vec<Arm>)]) -> Result<(), String> {
-    for (label, arms) in workloads {
-        let n = arms.iter().filter(|arm| arm.meta.control).count();
-        if n != 1 {
-            return Err(format!("workload {label} has {n} control arms, needs one"));
-        }
-        let mut ids = BTreeMap::new();
+/// two arms share a row id or a bench key.
+fn declared(module: &str, workloads: &[Workload<'_>]) -> Result<(), String> {
+    let mut controls: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut ids: BTreeMap<String, &str> = BTreeMap::new();
+    let mut keys: BTreeMap<String, String> = BTreeMap::new();
+    for (label, function, arms) in workloads {
+        *controls.entry(label).or_default() += arms.iter().filter(|arm| arm.meta.control).count();
         for arm in arms {
-            if let Some(other) = ids.insert(row_id(label, &arm.meta.name), &arm.meta.name) {
+            let id = row_id(label, &arm.meta.name);
+            if let Some(other) = ids.insert(id.clone(), &arm.meta.name) {
                 return Err(format!(
                     "workload {label}: arms {other} and {} share a row id",
                     arm.meta.name
                 ));
             }
+            let key = bench_key(module, function, &arm.meta.name);
+            if let Some(other) = keys.insert(key.clone(), id.clone()) {
+                return Err(format!("{other} and {id} share the bench key {key}"));
+            }
         }
     }
-    Ok(())
+    match controls.into_iter().find(|&(_, n)| n != 1) {
+        Some((label, n)) => Err(format!("workload {label} has {n} control arms, needs one")),
+        None => Ok(()),
+    }
+}
+
+/// The name Gungraun gives an arm's bench id: the arm's name as a Rust identifier.
+fn bench_id(arm: &str) -> String {
+    arm.replace('-', "_")
 }
 
 /// The id a row of `arm` in `workload` is keyed by.
 fn row_id(workload: &str, arm: &str) -> String {
-    format!("{workload}/{}", arm.replace('-', "_"))
+    format!("{workload}/{}", bench_id(arm))
+}
+
+/// The key of an arm's Gungraun result: its module path, then its bench id.
+fn bench_key(module: &str, function: &str, arm: &str) -> String {
+    format!("{module}::{function}::{}", bench_id(arm))
 }
 
 /// One `BENCH_ROW ` line in hyperi-ci's shape, `record` naming its kind and `extra` its own fields.
@@ -305,12 +466,22 @@ fn line(m: &Meta, workload: &str, class: &str, record: &str, extra: Value) -> St
     format!("BENCH_ROW {row}")
 }
 
-fn inventory(class: &str, workloads: &[(&str, Vec<Arm>)]) -> String {
-    let arms = workloads
-        .iter()
-        .flat_map(|(label, arms)| arms.iter().map(move |arm| (label, &arm.meta)));
-    arms.map(|(label, m)| {
-        let extra = json!({"required": m.required, "control": m.control, "threads": m.threads});
+/// `<target>-inventory.jsonl`, the bench target being the first segment of `module`, so two targets
+/// sharing a home keep separate inventories.
+fn inventory_name(module: &str) -> String {
+    let target = module.split("::").next().unwrap_or(module);
+    format!("{target}-inventory.jsonl")
+}
+
+fn inventory(class: &str, module: &str, workloads: &[Workload<'_>]) -> String {
+    let arms = workloads.iter().flat_map(|(label, function, arms)| {
+        arms.iter().map(move |arm| (label, function, &arm.meta))
+    });
+    arms.map(|(label, function, m)| {
+        let key = bench_key(module, function, &m.name);
+        let extra = json!({
+            "required": m.required, "control": m.control, "threads": m.threads, "bench_key": key,
+        });
         line(m, label, class, "inventory", extra) + "\n"
     })
     .collect()
@@ -336,31 +507,83 @@ fn home(args: &[String]) -> PathBuf {
 }
 
 /// The `corpus` directory beside the executable, where a saved executable carries its fixtures.
-#[must_use]
-pub fn bundle() -> Option<PathBuf> {
+fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join("corpus")).filter(|dir| dir.is_dir())
 }
 
-/// Where the fixtures are: `BENCH_CORPUS`, else the [`bundle`].
+/// A set, non-empty `BENCH_FIXTURES`.
+fn fixtures_var() -> Option<PathBuf> {
+    std::env::var_os(CORPUS_VAR)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The fixtures a run reads: `BENCH_FIXTURES`, else the [`bundle`], else `checkout` when cargo
+/// started this process.
 ///
-/// Never `CARGO_MANIFEST_DIR` and never the working directory, because a saved executable runs away
-/// from its checkout and may start in a directory that holds some other corpus.
+/// Never `CARGO_MANIFEST_DIR` or the working directory at run time, because cargo's variables reach a
+/// saved executable that anything cargo started launches, and a saved executable may start in a
+/// directory that holds some other corpus.
+fn fixtures(checkout: &Path) -> Result<PathBuf, String> {
+    let var = fixtures_var().map(|dir| corpus_dir(&dir)).transpose()?;
+    let checkout = started_by_cargo()
+        .then(|| std::fs::canonicalize(checkout).ok())
+        .flatten();
+    fixtures_from(var, bundle(), checkout)
+}
+
+/// `dir` made absolute, because the counted process may start in another directory, and checked to
+/// be a directory, so a mistyped `BENCH_FIXTURES` stops the run before any arm starts.
+fn corpus_dir(dir: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(dir)
+        .ok()
+        .filter(|dir| dir.is_dir())
+        .ok_or_else(|| format!("{CORPUS_VAR}={}: not a directory", dir.display()))
+}
+
+fn fixtures_from(
+    var: Option<PathBuf>,
+    bundle: Option<PathBuf>,
+    checkout: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    var.or(bundle).or(checkout).ok_or_else(|| {
+        format!(
+            "no fixtures: set {CORPUS_VAR} to a corpus directory, or put a `corpus` directory beside the executable"
+        )
+    })
+}
+
+/// Whether cargo is this process's parent, as it is for a bench `cargo bench` runs.
+fn started_by_cargo() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = format!("/proc/{}/comm", std::os::unix::process::parent_id());
+        std::fs::read_to_string(parent).is_ok_and(|comm| is_cargo(&comm))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn is_cargo(comm: &str) -> bool {
+    comm.trim_end() == "cargo"
+}
+
+/// The fixtures [`config`] resolved, read in the counted process from `BENCH_FIXTURES` alone.
 ///
 /// # Panics
 ///
-/// When neither is set, so no run counts on inputs it wasn't given.
+/// When `BENCH_FIXTURES` is unset or empty, because only a run [`config`] set up may count.
 #[must_use]
 pub fn corpus_root() -> PathBuf {
-    let var = std::env::var_os(CORPUS_VAR).map(PathBuf::from);
-    root_from(var, bundle()).unwrap_or_else(|why| panic!("{why}"))
+    root_from(fixtures_var()).unwrap_or_else(|why| panic!("{why}"))
 }
 
-fn root_from(var: Option<PathBuf>, bundle: Option<PathBuf>) -> Result<PathBuf, String> {
-    var.or(bundle).ok_or_else(|| {
-        format!(
-            "no corpus: set {CORPUS_VAR} to a corpus directory, or put a `corpus` directory beside the executable"
-        )
+fn root_from(var: Option<PathBuf>) -> Result<PathBuf, String> {
+    var.ok_or_else(|| {
+        format!("{CORPUS_VAR} unset: the bench's config() sets it for the counted process")
     })
 }
 
@@ -400,18 +623,21 @@ fn tasks() -> BTreeMap<u32, String> {
 ///
 /// When `arms` has no arm `name`, its setup [`select`]s no record, the run's config didn't set the
 /// allocator, or under glibc malloc the run's `GLIBC_TUNABLES` lacks [`TCACHE`], so no count is
-/// taken without them.
+/// taken without them. With `BENCH_ROWS_FILE` set, also when the process isn't pinned to one CPU
+/// or `/proc/stat` can't be read.
 #[must_use]
 #[track_caller]
 pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
     let var = |name| std::env::var(name).unwrap_or_default();
     let (allocator, class) = (var(ALLOCATOR_VAR), var(CLASS_VAR));
-    build_case(
+    let mut case = build_case(
         workload,
         arms,
         name,
         [&allocator, &class, &var("GLIBC_TUNABLES")],
-    )
+    );
+    case.noise = noise_start(std::env::var_os(ROWS_VAR).is_some_and(|rows| !rows.is_empty()));
+    case
 }
 
 #[track_caller]
@@ -441,6 +667,7 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 3]) -> Case 
         class: class.to_owned(),
         fingerprint,
         tasks: tasks(),
+        noise: None,
     }
 }
 
@@ -476,7 +703,7 @@ pub fn run(mut case: Case) -> Done {
     }
 }
 
-fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
+fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Result<String, String> {
     let Done {
         case,
         sum,
@@ -510,30 +737,55 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
             m.name
         ));
     }
-    let extra = json!({
+    if case.noise.is_some() && end.is_none() {
+        return Err(format!("{}: /proc/stat unreadable at teardown", m.name));
+    }
+    let mut extra = json!({
         "fingerprint": case.fingerprint, "count": completed, "digest": sum,
         "digest_checked": m.expect.is_some(), "allocator": case.allocator, "threads": threads,
+        "view_id": "none",
     });
+    if let (Some(extra), Value::Object(noise)) =
+        (extra.as_object_mut(), noise_fields(case.noise, end))
+    {
+        extra.extend(noise);
+    }
     Ok(line(m, &case.workload, &case.class, "observed", extra))
 }
 
 /// A bench's `teardown`, run after counting stops.
 ///
-/// It checks the completion count against N x B, the digest against the fixture's, and the thread set
-/// against setup's and the arm's declared names, then prints the arm's observed `BENCH_ROW ` line.
+/// It reads `/proc/stat` first, then checks the completion count against N x B, the digest against
+/// the fixture's, and the thread set against setup's and the arm's declared names, then appends the arm's observed `BENCH_ROW ` line
+/// to `BENCH_ROWS_FILE`, because Gungraun captures a perf run's stdout. Stdout carries no row, so
+/// a run with that variable unset or empty records none and says so once in each process.
 ///
 /// # Panics
 ///
-/// When a check fails, which fails the run.
+/// When a check fails, or the rows file can't be appended to, which fails the run.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "Gungraun passes the bench's result by value"
 )]
 pub fn teardown(done: Done) {
-    match verify(&done, &tasks()) {
-        Ok(row) => println!("{row}"),
+    let end = done.case.noise.and_then(|s| sample(s.cpu, s.sibling));
+    match verify(&done, &tasks(), end) {
+        Ok(row) => match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
+            Some(path) => OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| append_row(&mut file, &row))
+                .unwrap_or_else(|e| panic!("{}: {e}", Path::new(&path).display())),
+            None => ROWS_UNSET.call_once(|| eprintln!("{ROWS_VAR} unset: rows not recorded")),
+        },
         Err(why) => panic!("{why}"),
     }
+}
+
+/// `row` and its newline in one write, so rows from two processes never share a line.
+fn append_row(out: &mut impl Write, row: &str) -> std::io::Result<()> {
+    out.write_all(format!("{row}\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -585,7 +837,7 @@ mod tests {
 
     fn observed(name: &str, pool: &[&str]) -> Result<Value, String> {
         let done = run(built(name, pool));
-        let row = verify(&done, &done.case.tasks)?;
+        let row = verify(&done, &done.case.tasks, None)?;
         Ok(
             serde_json::from_str(row.strip_prefix("BENCH_ROW ").expect("the prefix"))
                 .expect("JSON"),
@@ -640,10 +892,82 @@ mod tests {
             (std::process::id(), "main".to_owned()),
             (1, "late".to_owned()),
         ]);
-        assert!(verify(&done, &now).is_err_and(|e| e.contains("at teardown")));
+        assert!(verify(&done, &now, None).is_err_and(|e| e.contains("at teardown")));
         let mut done = run(built("short", &[]));
         done.completed -= 1;
-        assert!(verify(&done, &done.case.tasks).is_err_and(|e| e.contains("expected N x B = 3")));
+        assert!(
+            verify(&done, &done.case.tasks, None).is_err_and(|e| e.contains("expected N x B = 3"))
+        );
+        let mut rows_file: Vec<u8> = Vec::new();
+        for name in ["tens", "pairs"] {
+            let done = run(built(name, &[]));
+            let row = verify(&done, &done.case.tasks, None).expect("a clean arm");
+            append_row(&mut rows_file, &row).expect("an in-memory write");
+        }
+        let text = String::from_utf8(rows_file).expect("UTF-8 rows");
+        let ids: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let row: Value =
+                    serde_json::from_str(l.strip_prefix("BENCH_ROW ").expect("the prefix"))
+                        .expect("JSON");
+                row["id"].as_str().expect("an id").to_owned()
+            })
+            .collect();
+        assert!(
+            text.ends_with('\n') && ids == ["W1/tens", "W1/pairs"],
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_cpu_list_reads_each_kernel_form() {
+        for (text, want) in [
+            ("3", Some(vec![3])),
+            ("3,11\n", Some(vec![3, 11])),
+            ("3-4", Some(vec![3, 4])),
+            ("0-1,8-9", Some(vec![0, 1, 8, 9])),
+            ("", None),
+            ("3-x", None),
+        ] {
+            assert_eq!(cpu_list(text), want, "{text:?}");
+        }
+        let unreadable = std::env::temp_dir().join("grippo-no-such-cpu-list");
+        assert_eq!(read_cpu_list(&unreadable), None);
+    }
+
+    #[test]
+    fn the_noise_fields_are_the_tick_deltas_and_absent_without_a_sample() {
+        let stat = "cpu  9 9 9 9 9 9 9 9 0 0\ncpu3 100 5 50 1000 20 3 2 1 7 0\ncpu11 10 0 5 400 4 1 0 0 0 0\n";
+        assert_eq!(stat_ticks(stat, 3), Some((1181, 161)));
+        assert_eq!(stat_ticks(stat, 11), Some((420, 16)));
+        assert_eq!(stat_ticks(stat, 4), None);
+        assert_eq!(stat_ticks("cpu3 1 2\n", 3), None);
+        let at = |total, sibling_busy, sibling| Ticks {
+            cpu: 3,
+            sibling,
+            total,
+            sibling_busy,
+        };
+        let fields = noise_fields(Some(at(1000, 50, Some(11))), Some(at(1400, 80, Some(11))));
+        assert_eq!(
+            fields,
+            json!({"cpus": [{"cpu": 3, "sibling_cpu": 11, "interval_ticks": 400, "sibling_busy_ticks": 30}]})
+        );
+        let alone = noise_fields(Some(at(1000, 0, None)), Some(at(1200, 0, None)));
+        assert_eq!(
+            alone,
+            json!({"cpus": [{"cpu": 3, "sibling_cpu": null, "interval_ticks": 200, "sibling_busy_ticks": null}]})
+        );
+        assert_eq!(noise_fields(None, None), json!({}));
+        assert_eq!(noise_fields(Some(at(1000, 0, None)), None), json!({}));
+        let row = observed("tens", &[]).expect("a clean arm");
+        assert!(row.get("cpus").is_none(), "{row}");
+        let mut case = built("tens", &[]);
+        case.noise = Some(at(1000, 0, None));
+        let done = run(case);
+        let why = verify(&done, &done.case.tasks, None).expect_err("no teardown sample");
+        assert!(why.contains("/proc/stat"), "{why}");
     }
 
     #[test]
@@ -661,7 +985,7 @@ mod tests {
 
     #[test]
     fn the_inventory_has_a_line_an_arm_with_its_declaration() {
-        let text = inventory("bench", &[("W1", arms())]);
+        let text = inventory("bench", "m::g", &[("W1", "f", arms())]);
         let rows: Vec<Value> = text
             .lines()
             .map(|l| {
@@ -689,21 +1013,48 @@ mod tests {
             (get(4, "id"), get(4, "threads")),
             (json!("W1/pooled"), json!(["w-a", "w-b"]))
         );
+        assert_eq!(
+            (get(0, "bench_key"), get(2, "bench_key")),
+            (json!("m::g::f::tens"), json!("m::g::f::pairs"))
+        );
     }
 
     #[test]
-    fn a_workload_needs_one_control_and_distinct_row_ids() {
+    fn a_workload_needs_one_control_and_distinct_row_ids_and_bench_keys() {
         let arm = |name: &'static str| Arm::new(name, 1, || Box::new(|_| 0));
-        assert!(declared(&[("W1", arms())]).is_ok());
+        assert!(declared("m", &[("W1", "f", arms())]).is_ok());
+        // One label over two functions takes its control on one of them.
+        let split = vec![
+            ("W7", "filters", vec![arm("a").control()]),
+            ("W7", "compile", vec![arm("b")]),
+        ];
+        assert!(declared("m", &split).is_ok());
         for (have, why) in [
-            (vec![arm("plain")], "needs one"),
-            (vec![arm("a").control(), arm("b").control()], "needs one"),
+            (vec![("W2", "f", vec![arm("plain")])], "needs one"),
             (
-                vec![arm("foo-bar").control(), arm("foo_bar")],
+                vec![("W2", "f", vec![arm("a").control(), arm("b").control()])],
+                "needs one",
+            ),
+            (
+                vec![
+                    ("W2", "f", vec![arm("a").control()]),
+                    ("W2", "g", vec![arm("b").control()]),
+                ],
+                "needs one",
+            ),
+            (
+                vec![("W2", "f", vec![arm("foo-bar").control(), arm("foo_bar")])],
                 "share a row id",
             ),
+            (
+                vec![
+                    ("W2", "f", vec![arm("a").control()]),
+                    ("W3", "f", vec![arm("a").control()]),
+                ],
+                "share the bench key m::f::a",
+            ),
         ] {
-            let got = declared(&[("W2", have)]).expect_err("an undeclarable workload");
+            let got = declared("m", &have).expect_err("an undeclarable workload");
             assert!(got.contains("W2") && got.contains(why), "{got}");
         }
     }
@@ -725,6 +1076,7 @@ mod tests {
         let tens = observed("tens", &[]).expect("a clean arm");
         let pairs = observed("pairs", &[]).expect("a clean batch");
         assert!(tens["fingerprint"].is_u64() && tens["fingerprint"] != pairs["fingerprint"]);
+        assert_eq!(tens["view_id"], "none");
         let stopped = std::panic::catch_unwind(|| {
             build_case("W1", &arms(), "blind", ["glibc", "bench", TCACHE])
         });
@@ -745,15 +1097,80 @@ mod tests {
     }
 
     #[test]
-    fn the_corpus_is_the_variable_then_the_bundle_and_never_the_working_directory() {
-        let (var, bundle) = (Some(PathBuf::from("/v")), Some(PathBuf::from("/b")));
-        assert_eq!(root_from(var.clone(), bundle.clone()), Ok("/v".into()));
-        assert_eq!(root_from(None, bundle), Ok("/b".into()));
-        assert_eq!(root_from(var, None), Ok("/v".into()));
-        let why = root_from(None, None).expect_err("no corpus");
+    fn the_fixtures_are_the_variable_then_the_bundle_then_the_checkout_under_cargo() {
+        let path = |p: &str| Some(PathBuf::from(p));
+        let cases = [
+            (path("/v"), path("/b"), path("/c"), "/v"),
+            (path("/v"), None, None, "/v"),
+            (None, path("/b"), path("/c"), "/b"),
+            (None, None, path("/c"), "/c"),
+        ];
+        for (var, bundle, checkout, want) in cases {
+            assert_eq!(fixtures_from(var, bundle, checkout), Ok(want.into()));
+        }
+        let why = fixtures_from(None, None, None).expect_err("no fixtures");
         assert!(
             why.contains(CORPUS_VAR) && why.contains("beside the executable"),
             "{why}"
         );
+        let here = std::env::current_dir().expect("a working directory");
+        assert_eq!(
+            corpus_dir(Path::new(".")),
+            std::fs::canonicalize(&here).map_err(|e| e.to_string())
+        );
+        for bad in ["/no/such/corpus", file!()] {
+            let why = corpus_dir(Path::new(bad)).expect_err(bad);
+            assert!(why.contains(CORPUS_VAR) && why.contains(bad), "{why}");
+        }
+        assert!(is_cargo("cargo\n") && is_cargo("cargo"));
+        assert_eq!(inventory_name("instr::app"), "instr-inventory.jsonl");
+        assert_eq!(inventory_name("proof::proof"), "proof-inventory.jsonl");
+        for comm in ["cargo-nextest\n", "gungraun-runner\n", "bash\n", ""] {
+            assert!(!is_cargo(comm), "{comm:?}");
+        }
+    }
+
+    /// Set in a copy of this test executable that [`a_saved_executable_reads_its_bundle_or_stops`]
+    /// runs, so [`saved_executable_child`] reports what it resolves.
+    const CHILD_VAR: &str = "GRIPPO_HARNESS_SAVED_CHILD";
+
+    #[test]
+    fn saved_executable_child() {
+        if std::env::var_os(CHILD_VAR).is_some() {
+            let checkout = std::env::current_dir().expect("a working directory");
+            println!("RESOLVED {:?}", fixtures(&checkout));
+        }
+    }
+
+    #[test]
+    fn a_saved_executable_reads_its_bundle_or_stops() {
+        let dir = std::env::temp_dir().join(format!("grippo-harness-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let exe = dir.join("saved");
+        std::fs::copy(std::env::current_exe().expect("this executable"), &exe).expect("a copy");
+        let resolve = || {
+            let out = std::process::Command::new(&exe)
+                .args(["tests::saved_executable_child", "--exact", "--nocapture"])
+                .env(CHILD_VAR, "1")
+                .env_remove(CORPUS_VAR)
+                .current_dir(&dir)
+                .output()
+                .expect("the copy runs");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let nothing = resolve();
+        assert!(nothing.contains("RESOLVED Err(\"no fixtures"), "{nothing}");
+        std::fs::create_dir(dir.join("corpus")).expect("a bundle");
+        let bundled = resolve();
+        let want = format!("RESOLVED Ok({:?})", dir.join("corpus"));
+        assert!(bundled.contains(&want), "{bundled}");
+        std::fs::remove_dir_all(&dir).expect("the temp dir goes");
+    }
+
+    #[test]
+    fn the_counted_process_reads_only_the_variable() {
+        assert_eq!(root_from(Some("/v".into())), Ok("/v".into()));
+        let why = root_from(None).expect_err("unset");
+        assert!(why.contains(CORPUS_VAR), "{why}");
     }
 }

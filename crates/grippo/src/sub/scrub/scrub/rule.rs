@@ -110,64 +110,6 @@ pub(super) fn fold_keyword(keyword: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Words found in any ASCII case in short text, such as a key, by walking
-/// their automaton a byte at a time, where a search's set-up costs more than
-/// the text. It keeps its own DFA rather than a `LiteralScan`, because it
-/// visits every byte whichever scan is picked.
-#[derive(Debug)]
-pub(super) struct ShortWords(aho_corasick::dfa::DFA);
-
-impl ShortWords {
-    /// `None` when the words can't be built.
-    pub(super) fn new<P: AsRef<[u8]>>(words: impl IntoIterator<Item = P>) -> Option<Self> {
-        use aho_corasick::automaton::Automaton;
-        let dfa = aho_corasick::dfa::Builder::new()
-            .ascii_case_insensitive(true)
-            .prefilter(false)
-            .build(words)
-            .ok()?;
-        dfa.start_state(aho_corasick::Anchored::No).ok()?;
-        Some(Self(dfa))
-    }
-
-    /// Calls `on` with each word in `text`, overlapping ones included, as
-    /// its index and span, by end, until `on` returns `false`.
-    pub(super) fn each(&self, text: &[u8], mut on: impl FnMut(usize, Range<usize>) -> bool) {
-        use aho_corasick::automaton::Automaton;
-        let dfa = &self.0;
-        // `new` saw this start.
-        let Ok(mut sid) = dfa.start_state(aho_corasick::Anchored::No) else {
-            return;
-        };
-        let mut end = 0;
-        loop {
-            if dfa.is_special(sid) && dfa.is_match(sid) {
-                for i in 0..dfa.match_len(sid) {
-                    let word = dfa.match_pattern(sid, i);
-                    if !on(word.as_usize(), end - dfa.pattern_len(word)..end) {
-                        return;
-                    }
-                }
-            }
-            let Some(&b) = text.get(end) else {
-                return;
-            };
-            sid = dfa.next_state(aho_corasick::Anchored::No, sid, b);
-            end += 1;
-        }
-    }
-
-    /// Whether `text` holds a word.
-    pub(super) fn any_in(&self, text: &[u8]) -> bool {
-        let mut found = false;
-        self.each(text, |_, _| {
-            found = true;
-            false
-        });
-        found
-    }
-}
-
 /// The allowlists beside a rule's own: the config's global ones, the
 /// policy's global ones, and the policy's for this rule.
 #[derive(Clone, Copy)]
@@ -550,16 +492,12 @@ impl KeywordStarts {
         })
     }
 
-    /// Where each keyword starts in `text`, in order.
-    pub(super) fn hits(&self, text: &[u8]) -> Vec<usize> {
-        let mut hits: Vec<usize> = self
-            .keywords
-            .find_overlapping_iter(text)
-            .map(|m| m.start())
-            .collect();
+    /// Where each keyword starts in `text`, in order, into `hits`.
+    pub(super) fn hits(&self, text: &[u8], hits: &mut Vec<usize>) {
+        hits.clear();
+        hits.extend(self.keywords.find_overlapping_iter(text).map(|m| m.start()));
         hits.sort_unstable();
         hits.dedup();
-        hits
     }
 
     /// The first match `regex` finds in `text` from `floor`, as a search from
@@ -658,6 +596,7 @@ impl Rule {
         extra: Allows<'_>,
         honour_marker: bool,
         caps: &mut Captures,
+        keyword_hits: &mut Vec<usize>,
         mut on: impl FnMut(Outcome) -> bool,
     ) {
         // The lines the last match spanned, and whether they hold the marker.
@@ -666,12 +605,15 @@ impl Rule {
         // Each allowlist's line-regex answer for `lines`, cleared when it moves.
         let mut line_hits: Vec<Option<bool>> = Vec::new();
         let mut reusable = false;
-        let hits = self.starts.as_ref().map(|starts| starts.hits(text));
+        let hits = self.starts.as_ref().map(|starts| {
+            starts.hits(text, keyword_hits);
+            &keyword_hits[..]
+        });
         let mut room = 4 * text.len() + 1024;
         let mut at = 0;
         // The secret of the last match left, and the keyword start it came from.
         let (mut left_secret, mut past): (Option<Range<usize>>, Option<usize>) = (None, None);
-        while let Some((matched, hit)) = self.next_match(text, at, past, hits.as_deref()) {
+        while let Some((matched, hit)) = self.next_match(text, at, past, hits) {
             let inside = next_char(text, matched.start);
             let cost = matched.end.saturating_sub(inside);
             (at, past) = (matched.end.max(matched.start + 1), None);

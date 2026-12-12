@@ -583,6 +583,10 @@ pub struct ScrubScratch {
     run: Vec<usize>,
     /// The rules a value's name is read before it for, in rule order.
     named: Vec<usize>,
+    /// A nested value's key path joined with `_`, lent out while its name is read.
+    joined: String,
+    /// Where a rule's keywords start in the text it runs over.
+    keyword_hits: Vec<usize>,
     caps: Vec<Captures>,
     found: Vec<Hit>,
     number: String,
@@ -624,6 +628,15 @@ impl std::fmt::Debug for ScrubScratch {
 }
 
 impl ScrubScratch {
+    /// Keep a name [`Scrubber::secret_name`] joined, so the next join reuses its buffer.
+    fn give_back(&mut self, name: Cow<'_, str>) {
+        if let Cow::Owned(name) = name
+            && name.capacity() > self.joined.capacity()
+        {
+            self.joined = name;
+        }
+    }
+
     fn new(c: &Compiled) -> Self {
         Self {
             owner: c.id,
@@ -632,6 +645,8 @@ impl ScrubScratch {
             hits: c.keywords.scratch(),
             run: Vec::with_capacity(c.rules.len()),
             named: Vec::new(),
+            joined: String::new(),
+            keyword_hits: Vec::new(),
             caps: c.rules.iter().map(|r| r.regex.create_captures()).collect(),
             found: Vec::new(),
             number: String::new(),
@@ -864,6 +879,7 @@ impl<'k, 'm> KeyContext<'k, 'm> {
         }
         let (path, gate) = (self.path, &self.c.pii_gate);
         let mut may = pii::KeyMay::default();
+        let mut words = std::mem::take(&mut self.memo.words);
         for (i, key) in path.iter().enumerate() {
             if key.is_empty() {
                 continue;
@@ -872,7 +888,10 @@ impl<'k, 'm> KeyContext<'k, 'm> {
             let bits = KeyMemo::MAY | if last { KeyMemo::COUNTED } else { 0 };
             let m = self.memo.answer(self.c.id, key.as_bytes(), bits, || {
                 let m = gate.key_may(key);
-                let counted = last && m.count && logfp::counts(&field::joined_words(key));
+                let counted = last && m.count && {
+                    field::joined_words_into(key, &mut words);
+                    logfp::counts(&words)
+                };
                 (u8::from(m.anchor) * KeyMemo::ANCHOR)
                     | (u8::from(m.count) * KeyMemo::COUNT)
                     | (u8::from(counted) * KeyMemo::COUNTED)
@@ -883,6 +902,7 @@ impl<'k, 'm> KeyContext<'k, 'm> {
                 self.counted = m & KeyMemo::COUNTED != 0;
             }
         }
+        self.memo.words = words;
         self.may = Some(may);
         may
     }
@@ -900,12 +920,22 @@ impl<'k, 'm> KeyContext<'k, 'm> {
                     .filter(|&k| checks[k].keyed_by(words))
                     .fold(0, |bits, k| bits | 1 << k)
             };
-            match self.path {
-                [one] => self
-                    .memo
-                    .keyed(self.c.id, one.as_bytes(), || by(&field::joined_words(one))),
-                path => by(&field::joined_words(&path.join("_"))),
-            }
+            let mut words = std::mem::take(&mut self.memo.words);
+            let keyed = match self.path {
+                [one] => self.memo.keyed(self.c.id, one.as_bytes(), || {
+                    field::joined_words_into(one, &mut words);
+                    by(&words)
+                }),
+                path => {
+                    let mut joined = std::mem::take(&mut self.memo.joined);
+                    join_keys(path, &mut joined);
+                    field::joined_words_into(&joined, &mut words);
+                    self.memo.joined = joined;
+                    by(&words)
+                }
+            };
+            self.memo.words = words;
+            keyed
         } else {
             0
         };
@@ -941,6 +971,21 @@ struct KeyMemo {
     slots: Option<Box<[KeyFacts; Self::SLOTS]>>,
     /// Where the last name's path sits against the scope.
     levels: ScopeLevels,
+    /// A key's joined words, reused for a key too long for a slot.
+    words: String,
+    /// A nested path's keys joined by `_`, reused for its words.
+    joined: String,
+}
+
+/// `path`'s keys joined by `_`, into `out`.
+fn join_keys(path: &[&str], out: &mut String) {
+    out.clear();
+    for (i, key) in path.iter().enumerate() {
+        if i > 0 {
+            out.push('_');
+        }
+        out.push_str(key);
+    }
 }
 
 /// `key`, of up to [`MEMO_KEY`] bytes, as three words that with its length
@@ -1395,10 +1440,10 @@ impl Scrubber {
             self.count_excepted(value, keys, scratch, report);
             return None;
         }
-        let (name, cut) = self.secret_name(read, scratch);
+        let (read_name, cut) = self.secret_name(read, scratch);
         let rules = std::mem::take(&mut scratch.named);
         let name = SecretName {
-            read: &name,
+            read: &read_name,
             cut,
             rules: &rules,
         };
@@ -1406,6 +1451,7 @@ impl Scrubber {
             self.scrub_text_read(value, Secrets::Read(name), keys, unit, scratch, report)
         });
         scratch.named = rules;
+        scratch.give_back(read_name);
         out
     }
 
@@ -1493,17 +1539,22 @@ impl Scrubber {
             {
                 return none;
             }
-            _ => Cow::Owned(path.join("_")),
+            _ => {
+                let mut joined = std::mem::take(&mut scratch.joined);
+                join_keys(path, &mut joined);
+                Cow::Owned(joined)
+            }
         };
         if path.len() > 1 && ruled_out(&name, &mut scratch.keys) {
+            scratch.give_back(name);
             return none;
         }
         let Some(at) = self.keyword_at(&name, scratch) else {
-            return if scratch.named.is_empty() {
-                none
-            } else {
-                (name, false)
-            };
+            if scratch.named.is_empty() {
+                scratch.give_back(name);
+                return none;
+            }
+            return (name, false);
         };
         if !name.is_ascii() || name.len() - at <= 24 {
             return (name, at > 40);
@@ -1517,7 +1568,15 @@ impl Scrubber {
             .iter()
             .position(|b| !word(b))
             .map_or(name.len(), |i| at + i);
-        (Cow::Owned(name[start..end].to_owned()), true)
+        let held = match name {
+            Cow::Borrowed(name) => Cow::Borrowed(&name[start..end]),
+            Cow::Owned(mut name) => {
+                name.truncate(end);
+                name.drain(..start);
+                Cow::Owned(name)
+            }
+        };
+        (held, true)
     }
 
     /// Where the keyword of a rule whose match can run past a name sits in
@@ -2934,6 +2993,7 @@ impl Scrubber {
                 },
                 self.allow_marker == AllowMarker::Honour,
                 &mut scratch.caps[i],
+                &mut scratch.keyword_hits,
                 |o| on(i, o),
             );
         }

@@ -70,11 +70,13 @@ Counting a map collects its keys, so it allocates.
 
 `first(json)` gives the position of the first filter true on the record, which is what `matching` lists first, for a table where the first match wins. It asks each field's lookup and each other filter in order of the lowest position it can give, and stops once nothing left can give a lower one. Stopping early saves filter work, not field reads: raw JSON has every field the set reads filled in the one pass `matching` makes, before the first filter runs, since reading each field alone searches the whole record for every field that's missing. A record read a field at a time, such as a parser's fields, reads only the fields up to the match. `first_record` takes any `record::Record`.
 
+`outcomes(json, &mut out)` gives each filter's `Outcome` by position, the one `Program::eval` gives for that text alone, for a caller that acts on `Outcome::Error`. A refused filter is `None`, for the caller to run itself. `outcomes_record` takes any `record::Record`.
+
 A text that doesn't lower is left out of the set and listed by `refused()`, with its position, so the caller runs its interpreter for that one. A set reads at most `MAX_SET_FIELDS` (64) paths. The text that needs one more fails the build with a `SetError` naming its `index`, unless it's refused for something else on its own, and then it's listed as it would be in an empty set. Any other refusal is listed.
 
 ## Input
 
-`eval`, `matches`, `ProgramSet::matching` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record` and `ValueProgram::eval_record` take any `record::Record`, and give the same answer on raw JSON:
+`eval`, `matches`, `ProgramSet::matching`, `ProgramSet::outcomes` and `ValueProgram::eval` take raw JSON bytes. `eval_record`, `matches_record`, `matching_record`, `outcomes_record` and `ValueProgram::eval_record` take any `record::Record`, and give the same answer on raw JSON:
 
 ```rust
 use grippo::expr::Program;

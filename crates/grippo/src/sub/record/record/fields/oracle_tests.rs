@@ -88,6 +88,12 @@ impl<'a> FieldSink<'a> for Tee<'a, '_> {
         self.old.pop_prefix();
     }
 
+    fn repeat(&mut self) {
+        for new in &mut self.new {
+            new.repeat();
+        }
+    }
+
     fn mark(&self) -> SinkMark {
         let mark = self.old.mark();
         assert!(self.new.iter().all(|new| new.mark() == mark), "marks agree");

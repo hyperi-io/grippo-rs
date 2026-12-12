@@ -7,9 +7,9 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! `cargo bench -p grippo-bench-harness --bench proof -- --default-tool=perf --nocapture`.
-//! `plain::sum` and `busy::sum` are one arm, and `busy`'s teardown also burns a known number of
-//! instructions, so equal counts show teardown is outside the count. `plain::threads` starts two named
-//! threads in setup, the set `strace -f -e trace=clone,clone3` must show.
+//! `plain::sum` and `busy::sum` are one arm under two workloads, and `busy`'s teardown also burns a
+//! known number of instructions, so equal counts show teardown is outside the count. `plain::threads`
+//! starts two named threads in setup, the set `strace -f -e trace=clone,clone3` must show.
 
 #![allow(missing_docs, reason = "the bench macros generate the items")]
 #![allow(
@@ -51,16 +51,21 @@ fn parked_threads() -> Vec<mpsc::Sender<()>> {
     senders
 }
 
+/// Iteration i makes 3 * i, so the digest is 3 * (0 + 1 + ... + N - 1).
+const DIGEST: u64 = 3 * (N as u64) * (N as u64 - 1) / 2;
+
+fn sum_arm() -> Arm {
+    Arm::new("sum", N, || {
+        select(b"proof");
+        Box::new(|i| 3 * i as u64)
+    })
+    .expect(DIGEST)
+    .control()
+}
+
 fn arms() -> Vec<Arm> {
-    // Iteration i makes 3 * i, so the digest is 3 * (0 + 1 + ... + N - 1).
-    let digest = 3 * (N as u64) * (N as u64 - 1) / 2;
     vec![
-        Arm::new("sum", N, || {
-            select(b"proof");
-            Box::new(|i| 3 * i as u64)
-        })
-        .expect(digest)
-        .control(),
+        sum_arm(),
         Arm::new("threads", N, || {
             select(b"proof");
             let held = parked_threads();
@@ -70,12 +75,16 @@ fn arms() -> Vec<Arm> {
             })
         })
         .threads(["proof-a", "proof-b"])
-        .expect(digest),
+        .expect(DIGEST),
     ]
 }
 
 fn prepare(name: &str) -> Case {
     case("P1", &arms(), name)
+}
+
+fn prepare_busy(name: &str) -> Case {
+    case("P2", &[sum_arm()], name)
 }
 
 fn busy_teardown(done: Done) {
@@ -91,7 +100,7 @@ fn plain(case: Case) -> Done {
     black_box(run(case))
 }
 
-#[library_benchmark(setup = prepare, teardown = busy_teardown)]
+#[library_benchmark(setup = prepare_busy, teardown = busy_teardown)]
 #[bench::sum("sum")]
 fn busy(case: Case) -> Done {
     black_box(run(case))
@@ -99,6 +108,11 @@ fn busy(case: Case) -> Done {
 
 library_benchmark_group!(name = proof, benchmarks = [plain, busy]);
 main!(
-    config = config(Allocator::Glibc, &[("P1", arms())]),
+    config = config(
+        Allocator::Glibc,
+        "proof::proof",
+        &[("P1", "plain", arms()), ("P2", "busy", vec![sum_arm()])],
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"))
+    ),
     library_benchmark_groups = proof
 );

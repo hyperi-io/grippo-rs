@@ -194,10 +194,7 @@ impl Native {
     ) {
         let captures = &self.captures[pid];
         for (i, span) in steps {
-            let c = &captures[*i];
-            if let Some(v) = c.value(&input[span.clone()]) {
-                out.field(&c.field, v);
-            }
+            captures[*i].write(&input[span.clone()], out);
         }
     }
 }
@@ -978,6 +975,10 @@ impl<'a> FieldSink<'a> for NonEmpty<'_, 'a> {
         self.0.pop_prefix();
     }
 
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
     fn mark(&self) -> SinkMark {
         self.0.mark()
     }
@@ -1671,10 +1672,8 @@ impl Grok {
             }
             Some(Answer::Slots { pid, shape, slots }) => {
                 for (i, capture) in self.groups[pid.as_usize()].iter().enumerate() {
-                    if let (Some(c), Some(span)) = (capture, group_span(Some(shape), &slots, i))
-                        && let Some(v) = c.value(&input[span])
-                    {
-                        out.field(&c.field, v);
+                    if let (Some(c), Some(span)) = (capture, group_span(Some(shape), &slots, i)) {
+                        c.write(&input[span], out);
                     }
                 }
                 Ok(Some(self.checks[pid.as_usize()].index))

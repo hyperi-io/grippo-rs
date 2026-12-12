@@ -1082,19 +1082,14 @@ impl Kv {
                 let inner = &input[open + 1..i];
                 i += 1;
                 if escaped {
-                    let mut owned = Vec::with_capacity(inner.len());
-                    let mut k = 0;
-                    while k < inner.len() {
-                        if inner[k] == b'\\' && k + 1 < inner.len() {
-                            k += 1;
-                        }
-                        owned.push(inner[k]);
-                        k += 1;
+                    if let Some(name) = keys.key(key).filter(|name| !name.is_empty()) {
+                        let name = key_part(Cow::Borrowed(name));
+                        Raw { inner, escaped }.write_undone(&name, out, undo_backslashes);
+                        any = true;
                     }
-                    FieldValue::owned(owned, Hint::Text)
-                } else {
-                    FieldValue::borrowed(inner, Hint::Text)
+                    continue;
                 }
+                FieldValue::borrowed(inner, Hint::Text)
             } else {
                 let v0 = i;
                 while i < input.len() && !d.value_ends(input, i) {
@@ -1173,14 +1168,14 @@ impl Kv {
                 value
             } else {
                 let end = search.pair(i, len)?.map_or(len, |m| m.start);
-                let value = FieldValue::borrowed(&input[i..end], Hint::Text);
+                let value = Raw::plain(&input[i..end]);
                 i = end;
                 value
             };
             if let Some(name) = keys.key(key)
                 && !name.is_empty()
             {
-                out.field(&key_part(Cow::Borrowed(name)), value);
+                value.write(&key_part(Cow::Borrowed(name)), out, undo_backslashes);
                 any = true;
             }
         }
@@ -1198,15 +1193,20 @@ impl Kv {
         let mark = out.mark();
         let read = if let Ok(text) = std::str::from_utf8(input) {
             self.read_line(line, text, &mut |name, value| {
-                out.field(&key_part(Cow::Borrowed(name)), field_value(value));
+                let name = key_part(Cow::Borrowed(name));
+                match value {
+                    Some(raw) => raw.write(&name, out, undo_line_escapes),
+                    None => out.field(&name, FieldValue::borrowed(b"true", Hint::Bool)),
+                }
             })
         } else {
             let text = String::from_utf8_lossy(input);
             self.read_line(line, &text, &mut |name, value| {
-                out.field(
-                    &key_part(Cow::Borrowed(name)),
-                    field_value(value).into_owned(),
-                );
+                let name = key_part(Cow::Borrowed(name));
+                match value {
+                    Some(raw) => raw.write_copy(&name, out, undo_line_escapes),
+                    None => out.field(&name, FieldValue::borrowed(b"true", Hint::Bool)),
+                }
             })
         };
         read.map(|()| Parsed::Done).map_err(|(offset, reason)| {
@@ -1224,7 +1224,7 @@ impl Kv {
         &self,
         line: &Line,
         text: &'s str,
-        emit: &mut impl FnMut(&str, Option<Cow<'s, str>>),
+        emit: &mut impl FnMut(&str, Option<Raw<'s>>),
     ) -> Result<(), (usize, &'static str)> {
         let mut bare: Vec<Cow<'s, str>> = Vec::new();
         let mut valued = false;
@@ -1261,7 +1261,7 @@ impl Kv {
         &self,
         line: &Line,
         text: &'s str,
-        mut each: impl FnMut(Cow<'s, str>, Option<Cow<'s, str>>),
+        mut each: impl FnMut(Cow<'s, str>, Option<Raw<'s>>),
     ) -> Result<(), (usize, &'static str)> {
         let mut cursor = Cursor {
             text,
@@ -1295,18 +1295,8 @@ impl Kv {
     }
 }
 
-/// A key or value as a field: borrowed unless unescaped, `true` for a key
-/// with no value.
-fn field_value(value: Option<Cow<'_, str>>) -> FieldValue<'_> {
-    match value {
-        None => FieldValue::borrowed(b"true", Hint::Bool),
-        Some(Cow::Borrowed(text)) => FieldValue::borrowed(text.as_bytes(), Hint::Text),
-        Some(Cow::Owned(text)) => FieldValue::owned(text.into_bytes(), Hint::Text),
-    }
-}
-
 /// A key, its value or `None` for a bare key, and where the pair ends.
-type Pair<'s> = (Cow<'s, str>, Option<Cow<'s, str>>, usize);
+type Pair<'s> = (Cow<'s, str>, Option<Raw<'s>>, usize);
 
 /// A first match at or after `.0`, `None` when there's none, kept because
 /// a key can read to a separator far down the line on every pair.
@@ -1348,7 +1338,10 @@ impl<'s> Cursor<'s, '_> {
         let (key, end) = if self.kv.standalone {
             self.quoted(i, &[separator, line.pair.needle()])
                 .or_else(|| self.key_to_separator(i))
-                .unwrap_or_else(|| self.plain_to_pair(i))
+                .unwrap_or_else(|| {
+                    let (text, end) = self.plain_to_pair(i);
+                    (Cow::Borrowed(text), end)
+                })
         } else {
             self.quoted(i, &[separator])
                 .unwrap_or_else(|| self.plain_to_separator(i))
@@ -1400,16 +1393,25 @@ impl<'s> Cursor<'s, '_> {
     }
 
     /// A value at `i`: quoted, else plain to the pair delimiter.
-    fn value(&mut self, i: usize) -> (Cow<'s, str>, usize) {
+    fn value(&mut self, i: usize) -> (Raw<'s>, usize) {
         let line = self.line;
-        self.quoted(i, &[line.pair.needle()])
-            .unwrap_or_else(|| self.plain_to_pair(i))
+        if let Some((inner, escaped, next)) = self.quoted_text(i, &[line.pair.needle()]) {
+            return (
+                Raw {
+                    inner: inner.as_bytes(),
+                    escaped,
+                },
+                next,
+            );
+        }
+        let (text, end) = self.plain_to_pair(i);
+        (Raw::plain(text.as_bytes()), end)
     }
 
     /// Plain text from `i` to the pair delimiter or the end, trimmed.
-    fn plain_to_pair(&mut self, i: usize) -> (Cow<'s, str>, usize) {
+    fn plain_to_pair(&mut self, i: usize) -> (&'s str, usize) {
         let end = self.find_pair(i).unwrap_or(self.text.len());
-        (Cow::Borrowed(self.text[i..end].trim()), end)
+        (self.text[i..end].trim(), end)
     }
 
     /// Plain text from `i` to the separator or the end, trimmed.
@@ -1418,9 +1420,23 @@ impl<'s> Cursor<'s, '_> {
         (Cow::Borrowed(self.text[i..end].trim()), end)
     }
 
-    /// A quoted key or value at `i`, when its closing quote is followed by
-    /// one of `terms` or by spaces and tabs to the end.
+    /// A quoted key at `i`, escapes undone, when its closing quote is
+    /// followed by one of `terms` or by spaces and tabs to the end.
     fn quoted(&self, i: usize, terms: &[&[u8]]) -> Option<(Cow<'s, str>, usize)> {
+        let (inner, escaped, next) = self.quoted_text(i, terms)?;
+        let key = if escaped {
+            unescape(inner)
+        } else {
+            Cow::Borrowed(inner)
+        };
+        Some((key, next))
+    }
+
+    /// The text of a quoted key or value at `i` between its quotes, whether a
+    /// backslash is in it, and where its closing quote ends. `None` unless
+    /// that quote is followed by one of `terms` or by spaces and tabs to the
+    /// end.
+    fn quoted_text(&self, i: usize, terms: &[&[u8]]) -> Option<(&'s str, bool, usize)> {
         let h = self.text.as_bytes();
         let quote = *h.get(i).filter(|&&b| self.kv.is_quote(b))?;
         let (close, escaped) = quote_end(h, i + 1, quote);
@@ -1433,15 +1449,7 @@ impl<'s> Cursor<'s, '_> {
         if !ends {
             return None;
         }
-        let inner = &self.text[i + 1..close];
-        Some((
-            if escaped {
-                unescape(inner)
-            } else {
-                Cow::Borrowed(inner)
-            },
-            next,
-        ))
+        Some((&self.text[i + 1..close], escaped, next))
     }
 
     fn find_pair(&mut self, i: usize) -> Option<usize> {
@@ -1496,30 +1504,12 @@ fn delimiter_at(h: &[u8], term: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-/// `inner` with `\n`, `\\` and `\"` undone. Any other backslash stays, and
-/// the character after it reads as any other.
+/// A quoted key with its escapes undone by [`undo_line_escapes`], which only
+/// swaps ASCII bytes, so the text stays UTF-8.
 fn unescape(inner: &str) -> Cow<'_, str> {
-    let mut out = String::with_capacity(inner.len());
-    let mut rest = inner;
-    while let Some(k) = rest.find('\\') {
-        out.push_str(&rest[..k]);
-        let after = &rest[k + 1..];
-        let undone = match after.as_bytes().first() {
-            Some(b'n') => Some('\n'),
-            Some(b'\\') => Some('\\'),
-            Some(b'"') => Some('"'),
-            _ => None,
-        };
-        if let Some(c) = undone {
-            out.push(c);
-            rest = &after[1..];
-        } else {
-            out.push('\\');
-            rest = after;
-        }
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
+    let mut out = Vec::with_capacity(inner.len());
+    undo_line_escapes(inner.as_bytes(), &mut out);
+    Cow::Owned(String::from_utf8_lossy_owned(out))
 }
 
 /// Where a pair and a key end.
@@ -1704,14 +1694,89 @@ impl Parser for Kv {
     }
 }
 
-/// The quoted value whose `quote` opens at `open`, a backslash in it taking
-/// the byte after it as text, and where its closing quote ends.
+/// Appends a value's bytes to a buffer with its escapes undone.
+type Undo = fn(&[u8], &mut Vec<u8>);
+
+/// A value's bytes between its quotes, or as they stand, and whether a
+/// backslash in them means an escape for an [`Undo`] to read.
+#[derive(Clone, Copy)]
+struct Raw<'a> {
+    inner: &'a [u8],
+    escaped: bool,
+}
+
+impl<'a> Raw<'a> {
+    const fn plain(inner: &'a [u8]) -> Self {
+        Self {
+            inner,
+            escaped: false,
+        }
+    }
+
+    /// Write the value under `name`, the escapes undone by `undo` in the
+    /// sink's own buffer.
+    fn write(self, name: &str, out: &mut dyn FieldSink<'a>, undo: Undo) {
+        if self.escaped {
+            self.write_undone(name, out, undo);
+        } else {
+            out.field(name, FieldValue::borrowed(self.inner, Hint::Text));
+        }
+    }
+
+    /// [`Self::write`] for a sink that must not hold the value's lifetime.
+    fn write_copy(self, name: &str, out: &mut dyn FieldSink<'_>, undo: Undo) {
+        if self.escaped {
+            self.write_undone(name, out, undo);
+        } else {
+            out.field_copy(name, self.inner, Hint::Text);
+        }
+    }
+
+    fn write_undone(self, name: &str, out: &mut dyn FieldSink<'_>, undo: Undo) {
+        let inner = self.inner;
+        out.field_with(name, Hint::Text, inner.len(), &mut |buf| undo(inner, buf));
+    }
+}
+
+/// `inner` with a backslash taking the byte after it as text, and one that
+/// ends it kept.
+fn undo_backslashes(inner: &[u8], buf: &mut Vec<u8>) {
+    let mut rest = inner;
+    while let Some(at) = memchr::memchr(b'\\', rest)
+        && at + 1 < rest.len()
+    {
+        buf.extend_from_slice(&rest[..at]);
+        buf.push(rest[at + 1]);
+        rest = &rest[at + 2..];
+    }
+    buf.extend_from_slice(rest);
+}
+
+/// `inner` with `\n`, `\\` and `\"` undone. Any other backslash stays, and
+/// the byte after it reads as any other.
+fn undo_line_escapes(inner: &[u8], buf: &mut Vec<u8>) {
+    let mut rest = inner;
+    while let Some(k) = memchr::memchr(b'\\', rest) {
+        buf.extend_from_slice(&rest[..k]);
+        let after = &rest[k + 1..];
+        match after.first() {
+            Some(b'n') => buf.push(b'\n'),
+            Some(&c @ (b'\\' | b'"')) => buf.push(c),
+            _ => {
+                buf.push(b'\\');
+                rest = after;
+                continue;
+            }
+        }
+        rest = &after[1..];
+    }
+    buf.extend_from_slice(rest);
+}
+
+/// The quoted value whose `quote` opens at `open`, and where its closing
+/// quote ends.
 #[cfg(feature = "format-kv-patterns")]
-fn quoted_value(
-    input: &[u8],
-    open: usize,
-    quote: u8,
-) -> Result<(FieldValue<'_>, usize), ParseError> {
+fn quoted_value(input: &[u8], open: usize, quote: u8) -> Result<(Raw<'_>, usize), ParseError> {
     let (close, escaped) = quote_end(input, open + 1, quote);
     if close >= input.len() {
         return Err(ParseError::Malformed {
@@ -1720,21 +1785,7 @@ fn quoted_value(
         });
     }
     let inner = &input[open + 1..close];
-    let value = if escaped {
-        let mut owned = Vec::with_capacity(inner.len());
-        let mut k = 0;
-        while k < inner.len() {
-            if inner[k] == b'\\' && k + 1 < inner.len() {
-                k += 1;
-            }
-            owned.push(inner[k]);
-            k += 1;
-        }
-        FieldValue::owned(owned, Hint::Text)
-    } else {
-        FieldValue::borrowed(inner, Hint::Text)
-    };
-    Ok((value, close + 1))
+    Ok((Raw { inner, escaped }, close + 1))
 }
 
 /// Where the quoted value that opened before `i` closes, or the input's end

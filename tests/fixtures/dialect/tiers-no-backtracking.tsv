@@ -528,7 +528,7 @@ js.jsonl	g	"/\\[object (.*)]/g"	Regex unbounded-quantifier	0000011
 js.jsonl		"/(\\D|[é-ÿ](?<g>ſ{1,2}?[\\w-][]a]))? *?/"	Regex unbounded-quantifier	0000011
 js.jsonl		"/(\\.x+|(\\v*\\B^[^a-z]*?))*/"	refused	0000000
 js.jsonl	s	"/(?<g>\\B|[é-ÿ])*./s"	refused	0000000
-pcre2.jsonl		"#.+$"	Regex unbounded-quantifier	0000011
+pcre2.jsonl		"#.+$"	Byte shape:end-run	0111111
 pcre2.jsonl		"^([^,\\s]++) ++as ++([^,\\s]++)$"	refused	0000000
 pcre2.jsonl		"^([^,\\s+]++)\\+[^\\s]++$"	refused	0000000
 pcre2.jsonl	i	"(.*?)[.-]?dev$"	Regex unbounded-quantifier	0000011
@@ -804,7 +804,7 @@ pcre2.jsonl		"\\d{4}_\\d{2}_\\d{2}_\\d{6}_create_personal_access_tokens_table.ph
 pcre2.jsonl	m	"^import .+;$"	Regex multiline-anchor	0000011
 pcre2.jsonl		"(.*)\\.(.*)$"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"\\r\\n|\\r|\\n"	LiteralSet literal-only:alternation	0001111
-pcre2.jsonl		"@.+$"	Regex unbounded-quantifier	0000011
+pcre2.jsonl		"@.+$"	Byte shape:end-run	0111111
 pcre2.jsonl		"[^A-Za-z0-9_\\/\\\\]"	Regex unicode-class	0000011
 pcre2.jsonl		"({[^}]+})"	Regex unbounded-quantifier	0000011
 pcre2.jsonl		"(\\[.*\\]):?([0-9]+)?"	Regex unbounded-quantifier	0000011
@@ -1027,10 +1027,10 @@ pcre2_possess.jsonl		"\\R{2,}."	refused	0000000
 pcre2_possess.jsonl		"(?s).+\\R"	refused	0000000
 pcre2_possess.jsonl		".+\\R"	refused	0000000
 pcre2_possess.jsonl		"\\N+\\R"	refused	0000000
-pcre2_possess.jsonl		"\\S+$"	Regex unbounded-quantifier	0000011
+pcre2_possess.jsonl		"\\S+$"	Byte shape:end-run	0111111
 pcre2_possess.jsonl		"(?m)\\S+$"	Regex unbounded-quantifier	0000011
-pcre2_possess.jsonl		"\\S+\\Z"	Regex unbounded-quantifier	0000011
-pcre2_possess.jsonl		".+\\z"	Regex unbounded-quantifier	0000011
+pcre2_possess.jsonl		"\\S+\\Z"	Byte shape:end-run	0111111
+pcre2_possess.jsonl		".+\\z"	Byte shape:end-run	0111111
 pcre2_possess.jsonl		"(?i)\\h+K"	Regex unbounded-quantifier	0000011
 pcre2_possess.jsonl		"\\h+k"	Regex unbounded-quantifier	0000011
 pcre2_possess.jsonl		"\\S+[ \\t]x"	Regex unbounded-quantifier	0000011
@@ -1571,7 +1571,7 @@ python.jsonl		"^([\\w.]*?)(\\(.*?\\))?$"	refused	0000000
 python.jsonl		"(\\\\*)(\\[[a-z#/@][^[]*?])"	Regex unbounded-quantifier	0000011
 python.jsonl	m	"^( *)(.*)$"	Regex multiline-anchor	0000011
 python.jsonl		"^( *)(.*)$"	Regex unbounded-quantifier	0000011
-python.jsonl		"\\s+$"	Regex unbounded-quantifier	0000011
+python.jsonl		"\\s+$"	Byte shape:end-run	0111111
 python.jsonl	x	"\n0\n(?:\n    x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*   # hex\n    |\n    b[01](?:_?[01])*                 # bin\n    |\n    o[0-7](?:_?[0-7])*               # oct\n)\n|\n[+-]?(?:0|[1-9](?:_?[0-9])*)         # dec, integer part\n(?P<floatpart>\n    (?:\\.[0-9](?:_?[0-9])*)?         # optional fractional part\n    (?:[eE][+-]?[0-9](?:_?[0-9])*)?  # optional exponent part\n)\n"	Regex unicode-class	0000011
 python.jsonl		"^[0-9a-fA-F]{8}\\.[0-9]$"	Regex unicode-class	0000011
 python.jsonl		"[^-!#$%&'*+.^_`|~0-9a-zA-Z]"	Regex unicode-class	0000011
@@ -1713,7 +1713,7 @@ python.jsonl		"Optional\\[(.*?)\\]"	Regex unbounded-quantifier	0000011
 python.jsonl		".+\\.py:\\d+: note: +(?:Possible overload|def ).*"	Regex unbounded-quantifier	0000011
 python.jsonl	i	".+\\.py:\\d+: note: .*(?:perhaps|suggestion)"	Regex unbounded-quantifier	0000011
 python.jsonl		"[\\[\\]\\(\\)\\s`'\\\"]*"	Regex unbounded-quantifier	0000011
-python.jsonl		"_+$"	Regex unbounded-quantifier	0000011
+python.jsonl		"_+$"	Byte shape:end-run	0111111
 python.jsonl		", *"	Regex unbounded-quantifier	0000011
 python.jsonl		"^\\d+\\.\\d+t?$"	Regex unbounded-quantifier	0000011
 python.jsonl		"['\\\" ]"	Byte shape:byte-set	0111111
@@ -1759,7 +1759,7 @@ python.jsonl		"(?<!\\\\),"	refused	0000000
 python.jsonl		"(?m)^\\s+libavformat\\s+(?:[0-9. ]+)\\s+/\\s+(?P<runtime>[0-9. ]+)"	Regex multiline-anchor	0000011
 python.jsonl		"Stream\\s*#\\d+:\\d+(?:\\[0x[0-9a-f]+\\])?(?:\\([a-z]{3}\\))?:\\s*Audio:\\s*([0-9a-z]+)"	Regex unbounded-quantifier	0000011
 python.jsonl		"(?s)(?P<in>.*?)(?<!\\\\):(?P<out>.+)$"	refused	0000000
-python.jsonl		"[a-zA-Z_]+$"	Regex unbounded-quantifier	0000011
+python.jsonl		"[a-zA-Z_]+$"	Byte shape:end-run	0111111
 python.jsonl		"%\\(\\w+\\)s"	Regex unbounded-quantifier	0000011
 python.jsonl		"(\\d+\\.)*\\d+"	Regex unbounded-quantifier	0000011
 python.jsonl		"(?x)\n            ^.{8,}?                                              # At least 8 characters before the timezone\n            (?P<tz>\n                (?:(?<=.\\b\\d{4}|\\b\\d{2}:\\d\\d)|                   # preceded by 4 digits or hh:mm or\n                   (?<!.\\b[a-zA-Z]{3}|[a-zA-Z]{4}|..\\b\\d\\d))     # not preceded by 3 alpha word or >= 4 alpha or 2 digits\n                   [ ]?                                          # optional space\n                (?P<sign>[+-])                                   # +/-\n                (?P<hours>[0-9]{2}):?(?P<minutes>[0-9]{2})       # hh[:]mm\n            )$\n        "	refused	0000000
@@ -1838,6 +1838,6 @@ python_multiline.jsonl	m	"\\s*$"	Regex unbounded-quantifier	0000011
 python_multiline.jsonl	m	"(\\S+)$\\n?"	Regex unbounded-quantifier	0000011
 python_multiline.jsonl	m	".$"	Regex unicode-class	0000011
 python_multiline.jsonl	m	"\"$"	Regex multiline-anchor	0000011
-python_multiline.jsonl		"\\d+$"	Regex unbounded-quantifier	0000011
+python_multiline.jsonl		"\\d+$"	Byte shape:end-run	0111111
 python_multiline.jsonl		".$"	Regex unicode-class	0000011
 python_multiline.jsonl		"\\s*$"	Regex unbounded-quantifier	0000011

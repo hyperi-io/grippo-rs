@@ -20,7 +20,7 @@ from collections.abc import Callable
 
 import pytest
 from _corpus import FIXTURES, CorpusFile, committed_files
-from grippo import Field, Program, Refusal, Scrubber, StrMatcher
+from grippo import Field, Program, Refusal, Scrubber, StrMatcher, url_userinfos
 
 GOLDEN = json.loads((FIXTURES / "py_parity.json").read_text(encoding="utf-8"))
 DIGESTS = GOLDEN["digests"]
@@ -100,11 +100,22 @@ def expr_digest(texts: list[str]) -> str:
     return feed.hexdigest()
 
 
+def userinfo_digest(texts: list[str]) -> str:
+    feed = Feed()
+    for text in texts:
+        found = url_userinfos(text)
+        feed.number(len(found))
+        for userinfo in found:
+            feed.bytes(userinfo.encode("utf-8"))
+    return feed.hexdigest()
+
+
 PRIMITIVES: dict[str, tuple[list[str], Callable[[list[str]], str]]] = {
     "scrub": (GOLDEN["text_tags"], scrub_digest),
     "strmatch": (GOLDEN["text_tags"], strmatch_digest),
     "field": (GOLDEN["text_tags"], field_digest),
     "expr": (GOLDEN["json_tags"], expr_digest),
+    "userinfo": (GOLDEN["userinfo_tags"], userinfo_digest),
 }
 
 CASES = [

@@ -404,6 +404,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "grippo",
+ "memchr",
  "pyo3",
  "regex-automata",
  "serde",

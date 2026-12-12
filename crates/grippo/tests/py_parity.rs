@@ -25,6 +25,7 @@ use fancy_regex::Regex;
 use grippo::expr::{EvalError, Outcome, Program};
 use grippo::field::field;
 use grippo::scrub::Scrubber;
+use grippo::scrub::field::url_userinfos;
 use grippo::strmatch::StrMatcher;
 use grippo_testkit::corpus::{self, Mode, Unit};
 use serde_json::{Value, json};
@@ -33,6 +34,8 @@ use sha2::{Digest, Sha256};
 /// Corpus files read as text, and as JSON records.
 const TEXT_TAGS: [&str; 7] = ["text", "syslog", "kv", "access", "cef", "w3c", "csv"];
 const JSON_TAGS: [&str; 1] = ["json"];
+/// Corpus files read for URL userinfo: the text files, and the URL parser's cases.
+const USERINFO_TAGS: [&str; 8] = ["text", "syslog", "kv", "access", "cef", "w3c", "csv", "uri"];
 
 const PATTERNS: [&str; 8] = [
     r"^\d{4}-\d{2}-\d{2}",
@@ -234,6 +237,23 @@ fn expr_digests() -> Value {
     entry(all.len(), rows)
 }
 
+fn userinfo_digests() -> Value {
+    let all = records(&USERINFO_TAGS);
+    let mut rows = BTreeMap::new();
+    for (key, texts) in &all {
+        let mut feed = Feed(Sha256::new());
+        for text in texts {
+            let found = url_userinfos(text);
+            feed.number(found.len());
+            for userinfo in found {
+                feed.bytes(userinfo.as_bytes());
+            }
+        }
+        rows.insert(key.clone(), (texts.len(), hex(feed)));
+    }
+    entry(all.len(), rows)
+}
+
 fn golden() -> Value {
     json!({
         "patterns": PATTERNS,
@@ -241,11 +261,13 @@ fn golden() -> Value {
         "filters": FILTERS,
         "text_tags": TEXT_TAGS,
         "json_tags": JSON_TAGS,
+        "userinfo_tags": USERINFO_TAGS,
         "digests": {
             "scrub": scrub_digests(),
             "strmatch": strmatch_digests(),
             "field": field_digests(),
             "expr": expr_digests(),
+            "userinfo": userinfo_digests(),
         },
     })
 }
