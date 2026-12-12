@@ -66,8 +66,9 @@ pub trait FieldSink<'a> {
     /// The current position, for [`Self::rollback`].
     fn mark(&self) -> SinkMark;
 
-    /// Drop every field written since `mark`. The driver calls this when a
-    /// parser fails partway.
+    /// Drop every field written since `mark`. A parser calls this when it
+    /// fails partway, and on a record it reads whole to take back the
+    /// elements of an array it then writes as one JSON field.
     fn rollback(&mut self, mark: SinkMark);
 }
 

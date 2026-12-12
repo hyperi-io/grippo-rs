@@ -18,6 +18,18 @@
 use std::hint::black_box;
 use std::process::ExitCode;
 
+/// How many values `value` holds that aren't `null`, through every object and
+/// array. Workloads pick corpus records by this rather than by a parse, so
+/// every build of the parser benches the same records.
+pub fn leaves(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 0,
+        serde_json::Value::Array(items) => items.iter().map(leaves).sum(),
+        serde_json::Value::Object(members) => members.values().map(leaves).sum(),
+        _ => 1,
+    }
+}
+
 /// One iteration: a record through the arm's work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
 

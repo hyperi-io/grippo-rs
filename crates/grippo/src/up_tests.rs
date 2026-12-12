@@ -50,6 +50,14 @@ mod record_nested;
     any(feature = "expr", feature = "scrub")
 ))]
 mod record_xml;
+#[cfg(all(
+    feature = "record",
+    feature = "format-ndjson",
+    feature = "format-yaml",
+    feature = "format-msgpack",
+    feature = "format-toml"
+))]
+mod shapes;
 #[cfg(all(feature = "windows", any(feature = "scrub", feature = "expr")))]
 mod windows;
 #[cfg(feature = "scrub")]

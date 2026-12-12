@@ -8,8 +8,8 @@
 
 //! One TOML document an input, its fields named as `ndjson` names them.
 //!
-//! A table's keys join it with `.`, and an array writes each element under its
-//! key, so `[[server]]` tables write `server.<key>` once each.
+//! A table's keys join it with `.`, and an array is written as `ndjson` writes
+//! one, so `[[server]]` tables are one JSON field, `server`.
 //!
 //! TOML is config, read once, so it goes through the `toml` crate rather than
 //! one of grippo's own scanners: it doesn't need the speed. A table's keys
@@ -104,12 +104,12 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: DeValue<'a>) -> Result<(), ParseErro
             for item in items {
                 walk(tree, item.into_inner())?;
             }
-            tree.close();
+            tree.close()?;
         }
         DeValue::Table(table) => {
             tree.open_map()?;
             entries(tree, table)?;
-            tree.close();
+            tree.close()?;
         }
     }
     Ok(())
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn documents_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text, Timestamp};
+        use Hint::{Bool, Float, Int, Json, Text, Timestamp};
         type Want = Result<&'static [(&'static str, &'static str, Hint)], &'static str>;
         let cases: &[(&str, Want)] = &[
             (
@@ -222,14 +222,11 @@ mod tests {
             ),
             (
                 "[[srv]]\nn = 1\n[[srv]]\nn = 2\nt = { a = [[1], {b = 'x'}] }\nf = inf\nbig = 0xFFFFFFFFFFFFFFFF\n",
-                Ok(&[
-                    ("outer.srv.n", "1", Int),
-                    ("outer.srv.big", "0xFFFFFFFFFFFFFFFF", Text),
-                    ("outer.srv.f", "inf", Text),
-                    ("outer.srv.n", "2", Int),
-                    ("outer.srv.t.a", "1", Int),
-                    ("outer.srv.t.a.b", "x", Text),
-                ]),
+                Ok(&[(
+                    "outer.srv",
+                    r#"[{"n":1},{"big":"0xFFFFFFFFFFFFFFFF","f":"inf","n":2,"t":{"a":[[1],{"b":"x"}]}}]"#,
+                    Json,
+                )]),
             ),
             ("", Ok(&[])),
             ("# just a comment\n", Ok(&[])),

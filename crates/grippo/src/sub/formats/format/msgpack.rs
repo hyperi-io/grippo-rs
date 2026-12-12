@@ -7,8 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! One `MessagePack` map an input, its fields named as `ndjson` names a JSON
-//! record's: a nested key joins its parents with `.`, an array writes each
-//! element under its key, and `nil` writes nothing.
+//! record's: a nested key joins its parents with `.`, an array is written as
+//! `ndjson` writes one, and a `nil` value writes nothing.
 //!
 //! `MessagePack` is binary, so it goes through rmpv rather than a walker of
 //! grippo's own. A string or binary value is borrowed from the input, and a string that
@@ -122,7 +122,7 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: ValueRef<'a>) -> Result<(), ParseErr
             for item in items {
                 walk(tree, item)?;
             }
-            tree.close();
+            tree.close()?;
         }
         ValueRef::Map(entries) => {
             tree.open_map()?;
@@ -130,7 +130,7 @@ fn walk<'a>(tree: &mut Tree<'_, 'a>, value: ValueRef<'a>) -> Result<(), ParseErr
                 tree.key(key(&k)?);
                 walk(tree, v)?;
             }
-            tree.close();
+            tree.close()?;
         }
     }
     Ok(())
@@ -252,16 +252,13 @@ mod tests {
 
     #[test]
     fn maps_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text};
+        use Hint::{Bool, Float, Int, Json, Text};
         let nested = map(vec![
             (
                 "host",
                 map(vec![
                     ("name", "web01".into()),
-                    (
-                        "ip",
-                        Value::Array(vec!["10.0.0.1".into(), Value::Nil, 7.into()]),
-                    ),
+                    ("ip", Value::Array(vec!["10.0.0.1".into(), 7.into()])),
                 ]),
             ),
             ("n", Value::F64(1.5)),
@@ -270,6 +267,7 @@ mod tests {
             ("neg", Value::from(-3)),
             ("ok", true.into()),
             ("gone", Value::Nil),
+            ("gaps", Value::Array(vec![Value::Nil, 1.into()])),
             ("a.b", Value::Binary(vec![0, 1])),
             ("x", Value::Ext(5, b"ext".to_vec())),
             (
@@ -296,10 +294,10 @@ mod tests {
                     ("big", b"18446744073709551615", Int),
                     ("neg", b"-3", Int),
                     ("ok", b"true", Bool),
+                    ("gaps", b"[null,1]", Json),
                     ("[\"a.b\"]", &[0, 1], Text),
                     ("x", b"ext", Text),
-                    ("l.k", b"v", Text),
-                    ("l", b"1", Int),
+                    ("l", br#"[{"k":"v"},[1]]"#, Json),
                 ]),
             ),
             (
