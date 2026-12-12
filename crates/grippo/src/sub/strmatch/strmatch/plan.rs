@@ -336,9 +336,9 @@ impl Plan {
         }
         let found = match self {
             Self::LiteralOnly { scan, start, .. } => match start {
-                SetStart::Anywhere => scan.find_in(hay, from, hay.len()).map(|m| Match {
-                    start: m.start(),
-                    end: m.end(),
+                SetStart::Anywhere => scan.find_span_in(hay, from, hay.len()).map(|m| Match {
+                    start: m.start,
+                    end: m.end,
                 }),
                 SetStart::AtStart => (from == 0).then(|| match_set_start(scan, hay)).flatten(),
             },
@@ -418,9 +418,9 @@ impl Plan {
                 scan,
                 start: SetStart::Anywhere,
                 ..
-            } => scan.find_in(hay, from, to).map(|m| Match {
-                start: m.start(),
-                end: m.end(),
+            } => scan.find_span_in(hay, from, to).map(|m| Match {
+                start: m.start,
+                end: m.end,
             }),
             Self::Meta(r) => r.search(&Input::new(hay).span(from..to)).map(|m| Match {
                 start: m.start(),
@@ -491,7 +491,7 @@ impl Plan {
         match self {
             Self::LiteralOnly { scan, start, .. } => match start {
                 SetStart::Anywhere => {
-                    each_set(scan.find_iter(hay), &mut f);
+                    each_set(scan.spans(hay), &mut f);
                 }
                 SetStart::AtStart => {
                     if let Some(m) = match_set_start(scan, hay) {
@@ -646,7 +646,7 @@ impl Plan {
                 ..
             } => match &**scan {
                 LiteralScan::Automaton(ac) => Kind::Set(ac.find_iter(hay)),
-                scan => Kind::Scan(scan.find_iter(hay)),
+                scan => Kind::Scan(scan.spans(hay)),
             },
             Self::LiteralOnly { .. } => Kind::Once(self.find(hay)),
             Self::Shape(ShapeOp::ContainsByte(b)) => Kind::Byte(memchr::memchr_iter(*b, hay)),
@@ -821,7 +821,7 @@ enum Kind<'m, 'h> {
     Done,
     /// A literal set on a packed or rare-byte scan, appended after `Done` so
     /// the arms `next` runs inline keep their layout.
-    Scan(ScanIter<'m, 'h>),
+    Scan(ScanIter<'m, 'h, false>),
 }
 
 /// The next match from `input`'s start on `lease`'s cache, by the regex
@@ -1017,8 +1017,8 @@ impl<'m, 'h> Matches<'m, 'h> {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Kind::Eager(found) => found.next(),
             Kind::Scan(hits) => hits.next().map(|m| Match {
-                start: m.start(),
-                end: m.end(),
+                start: m.start,
+                end: m.end,
             }),
             Kind::Byte(_)
             | Kind::Byte2(_)
@@ -1145,8 +1145,8 @@ impl Iterator for Matches<'_, '_> {
                 acc = f(
                     acc,
                     Match {
-                        start: m.start(),
-                        end: m.end(),
+                        start: m.start,
+                        end: m.end,
                     },
                 );
             }
@@ -1456,9 +1456,9 @@ fn match_set_is(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> bool {
 #[inline(never)]
 fn match_set_find(scan: &LiteralScan, start: SetStart, hay: &[u8]) -> Option<Match> {
     match start {
-        SetStart::Anywhere => scan.find_in(hay, 0, hay.len()).map(|m| Match {
-            start: m.start(),
-            end: m.end(),
+        SetStart::Anywhere => scan.find_span_in(hay, 0, hay.len()).map(|m| Match {
+            start: m.start,
+            end: m.end,
         }),
         SetStart::AtStart => match_set_start(scan, hay),
     }
@@ -1546,11 +1546,11 @@ fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
 // ---------------------------------------------------------------------------
 
 /// Every non-overlapping leftmost-first hit of an unanchored set.
-fn each_set(hits: ScanIter<'_, '_>, f: &mut impl FnMut(Match) -> bool) {
+fn each_set(hits: ScanIter<'_, '_, false>, f: &mut impl FnMut(Match) -> bool) {
     for m in hits {
         if !f(Match {
-            start: m.start(),
-            end: m.end(),
+            start: m.start,
+            end: m.end,
         }) {
             break;
         }
