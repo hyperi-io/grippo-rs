@@ -22,7 +22,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt::Write as _;
+use std::fmt::NumBuffer;
 use std::ops::Range;
 
 use thiserror::Error;
@@ -41,6 +41,9 @@ use tree::NameTree;
 /// How deep an object built from dotted names may nest before it's refused
 /// as malformed, so the build's recursion stays bounded.
 const MAX_NESTING: usize = 64;
+
+/// How many fields a walk marks seen on the stack, past which it uses the heap.
+const SEEN_ON_STACK: usize = 64;
 
 /// Where a value sits in [`Fields`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,12 +181,19 @@ impl<'a, 'v: 'a> Walk<'a> for &'a Fields<'v> {
         if names(self).any(|name| keys(name).nth(MAX_NESTING + 1).is_some()) {
             return Err(Miss::Malformed);
         }
-        let mut seen = vec![false; self.len()];
-        members(self, Within::All, None, 0, &mut seen, &mut visit)?;
+        let mut stack = [false; SEEN_ON_STACK];
+        let mut heap;
+        let seen: &mut [bool] = if self.len() <= SEEN_ON_STACK {
+            &mut stack[..self.len()]
+        } else {
+            heap = vec![false; self.len()];
+            &mut heap
+        };
+        members(self, Within::All, None, 0, seen, &mut visit)?;
         for i in 0..self.len() {
             if !seen[i] {
                 let key = Cow::Borrowed(name_at(self, i));
-                one(self, i, 0, Some(key), &mut seen, &mut visit)?;
+                one(self, i, 0, Some(key), seen, &mut visit)?;
             }
         }
         Ok(())
@@ -610,9 +620,15 @@ pub fn write_strings(fields: &mut Fields<'_>, mut edits: Vec<(Spot, Vec<u8>)>) -
         out.extend_from_slice(bytes.get(copied..).ok_or(Miss::Malformed)?);
         fields.set(field, &out, Hint::Json);
     }
-    let (landed, gone) = landings(fields, edits[k..].iter().map(|(spot, _)| spot))?;
+    // A spot that can't land fails before any is written.
+    let mut gone = Vec::new();
+    for (spot, _) in &edits[k..] {
+        landing(fields, spot, &mut gone)?;
+    }
     let mut names: Vec<Option<String>> = Vec::new();
-    for ((_, masked), (i, name)) in edits.drain(k..).zip(landed) {
+    for (spot, masked) in edits.drain(k..) {
+        let (i, name) = landing(fields, &spot, &mut gone)?;
+        let name = name.map(str::to_owned);
         if i >= fields.len() {
             return Err(Miss::Malformed);
         }
@@ -625,75 +641,101 @@ pub fn write_strings(fields: &mut Fields<'_>, mut edits: Vec<(Spot, Vec<u8>)>) -
     if !names.is_empty() {
         fields.rename_each(|i, _| names.get_mut(i).and_then(Option::take));
     }
-    let mut i = 0;
-    fields.retain(|_, _| {
-        i += 1;
-        !gone[i - 1]
-    });
+    if gone.contains(&true) {
+        let mut i = 0;
+        fields.retain(|_, _| {
+            i += 1;
+            !gone[i - 1]
+        });
+    }
     Ok(())
 }
 
 /// The names [`write_strings`] leaves once `edits` are written, in order: a
 /// list or object replaced whole once, under its name, and none below it.
 #[doc(hidden)]
+pub enum NamesAfter<'f> {
+    /// No list or object is replaced whole, so every name stands.
+    Written(&'f Fields<'f>),
+    /// The names left once a list or object is replaced whole.
+    Edited(Vec<Cow<'f, str>>),
+}
+
+impl NamesAfter<'_> {
+    /// The names, in order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        let len = match self {
+            Self::Written(fields) => fields.len(),
+            Self::Edited(names) => names.len(),
+        };
+        (0..len).map(|i| match self {
+            Self::Written(fields) => name_at(fields, i),
+            Self::Edited(names) => &*names[i],
+        })
+    }
+}
+
+/// See [`NamesAfter`].
+#[doc(hidden)]
 pub fn names_after<'f>(
     fields: &'f Fields<'_>,
     edits: &[(Spot, Vec<u8>)],
-) -> Result<Vec<Cow<'f, str>>, Miss> {
-    let whole = edits
-        .iter()
-        .map(|(spot, _)| spot)
-        .filter(|spot| !matches!(spot, Spot::Inside { .. }));
-    let (landed, gone) = landings(fields, whole)?;
-    let mut all: Vec<Cow<'f, str>> = names(fields).map(Cow::Borrowed).collect();
-    for (i, name) in landed {
-        if let Some(name) = name {
-            all[i] = Cow::Owned(name);
+) -> Result<NamesAfter<'f>, Miss> {
+    let (mut gone, mut named) = (Vec::new(), Vec::new());
+    for (spot, _) in edits {
+        if !matches!(spot, Spot::Inside { .. })
+            && let (i, Some(name)) = landing(fields, spot, &mut gone)?
+        {
+            named.push((i, name));
         }
     }
-    Ok(all
-        .into_iter()
-        .zip(gone)
-        .filter_map(|(name, gone)| (!gone).then_some(name))
-        .collect())
+    if gone.is_empty() {
+        return Ok(NamesAfter::Written(fields));
+    }
+    let mut all: Vec<Cow<'f, str>> = names(fields).map(Cow::Borrowed).collect();
+    for (i, name) in named {
+        all[i] = Cow::Borrowed(name);
+    }
+    Ok(NamesAfter::Edited(
+        all.into_iter()
+            .zip(gone)
+            .filter_map(|(name, gone)| (!gone).then_some(name))
+            .collect(),
+    ))
 }
 
-/// Where each spot outside a `Hint::Json` field lands: the field written,
-/// with the name it takes when an object is replaced whole, and whether
-/// each field goes, as one below a list or object replaced whole does.
-type Landings = (Vec<(usize, Option<String>)>, Vec<bool>);
-
-/// See [`Landings`].
-fn landings<'s>(
-    fields: &Fields<'_>,
-    spots: impl Iterator<Item = &'s Spot>,
-) -> Result<Landings, Miss> {
-    let mut gone = vec![false; fields.len()];
-    let mut landed = Vec::new();
-    for spot in spots {
-        landed.push(match *spot {
-            Spot::One(i) => (i, None),
-            Spot::Many(first) => {
-                let name = fields.name_at(first).ok_or(Miss::Malformed)?;
-                for (i, n) in names(fields).enumerate() {
-                    gone[i] |= i != first && same_name(n, name);
-                }
-                (first, None)
+/// Where a spot outside a `Hint::Json` field lands: the field written, with
+/// the name it takes when an object is replaced whole. A list or object
+/// replaced whole marks each field below it in `gone`, which stays empty
+/// until one is.
+fn landing<'f>(
+    fields: &'f Fields<'_>,
+    spot: &Spot,
+    gone: &mut Vec<bool>,
+) -> Result<(usize, Option<&'f str>), Miss> {
+    Ok(match *spot {
+        Spot::One(i) => (i, None),
+        Spot::Many(first) => {
+            let name = fields.name_at(first).ok_or(Miss::Malformed)?;
+            gone.resize(fields.len(), false);
+            for (i, n) in names(fields).enumerate() {
+                gone[i] |= i != first && same_name(n, name);
             }
-            Spot::Object { witness, len } => {
-                let prefix = prefix_of(fields, witness, len)?;
-                let mut members = (0..fields.len())
-                    .filter(|&i| under(name_at(fields, i), Some(prefix)).is_some());
-                let first = members.next().ok_or(Miss::Malformed)?;
-                for i in members {
-                    gone[i] = true;
-                }
-                (first, Some(prefix.to_owned()))
+            (first, None)
+        }
+        Spot::Object { witness, len } => {
+            let prefix = prefix_of(fields, witness, len)?;
+            let mut members =
+                (0..fields.len()).filter(|&i| under(name_at(fields, i), Some(prefix)).is_some());
+            let first = members.next().ok_or(Miss::Malformed)?;
+            gone.resize(fields.len(), false);
+            for i in members {
+                gone[i] = true;
             }
-            Spot::Inside { .. } => return Err(Miss::Malformed),
-        });
-    }
-    Ok((landed, gone))
+            (first, Some(prefix))
+        }
+        Spot::Inside { .. } => return Err(Miss::Malformed),
+    })
 }
 
 /// How a field's name stands to a path below the same prefix.
@@ -1260,11 +1302,11 @@ fn write_value(
         // A whole number of 64 bits is a JSON number a finite double reads, as it is.
         match value.number() {
             Some(Number::Int(n)) => {
-                write_decimal(n, out);
+                out.push_str(n.format_into(&mut NumBuffer::new()));
                 return Ok(());
             }
             Some(Number::UInt(n)) => {
-                write_decimal(n, out);
+                out.push_str(n.format_into(&mut NumBuffer::new()));
                 return Ok(());
             }
             _ => {}
@@ -1288,8 +1330,8 @@ fn write_value(
     }
     match scalar(value, reading.unwrap_or(NumberReading::Cel)).map_err(not_utf8)? {
         Some(Value::Str(s)) => write_string(&s, out),
-        Some(Value::Int(n)) => write_decimal(n, out),
-        Some(Value::UInt(n)) => write_decimal(n, out),
+        Some(Value::Int(n)) => out.push_str(n.format_into(&mut NumBuffer::new())),
+        Some(Value::UInt(n)) => out.push_str(n.format_into(&mut NumBuffer::new())),
         Some(Value::Float(n)) => write_float(n, out)?,
         Some(Value::Bool(b)) => out.push_str(if b { "true" } else { "false" }),
         Some(Value::Null) => out.push_str("null"),
@@ -1312,11 +1354,6 @@ fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
         out.push_str(r#""Infinity""#);
     }
     Ok(())
-}
-
-/// Appends `n` in decimal.
-fn write_decimal(n: impl std::fmt::Display, out: &mut String) {
-    let _ = write!(out, "{n}");
 }
 
 /// Appends `s` as a JSON string.
