@@ -90,6 +90,17 @@ pub(super) fn by_table(text: &[u8], dst: &mut [u8], base: usize) -> Result<(), F
 /// Decodes whole vector steps of `text` into `dst`, half its length. Returns
 /// the digits it took: it stops at a step with a byte that isn't a digit. 0 on
 /// a CPU with no tier.
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        all(
+            target_arch = "aarch64",
+            target_endian = "little",
+            target_feature = "neon"
+        )
+    )),
+    expect(clippy::missing_const_for_fn, reason = "the vector tiers aren't const")
+)]
 fn vector_steps(text: &[u8], dst: &mut [u8]) -> usize {
     #[cfg(target_arch = "x86_64")]
     {

@@ -104,6 +104,13 @@ pub fn text(h: &[u8]) -> Option<&str> {
 /// Whether every byte of `h` is ASCII: two overlapping loads under 16 bytes, then steps of 16, or of
 /// 32 from 32 bytes where AVX2 is compiled in, the last step read again for the tail.
 #[inline]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "the x86_64 build calls SIMD loads, which aren't const"
+    )
+)]
 fn ascii(h: &[u8]) -> bool {
     if h.len() >= 16 {
         return cfg_select! {
