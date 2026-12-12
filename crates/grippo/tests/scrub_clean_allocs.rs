@@ -106,8 +106,8 @@ fn clean_scrubs_allocate_nothing_once_warm() {
 
 /// Shipper log lines with nested objects: each line the scrub leaves as it is
 /// allocates nothing on its second pass, unless it holds an escaped string,
-/// which the reader decodes into a new String, at up to four allocator calls a
-/// decode, where it checks the string and again where it reads it.
+/// which the reader decodes into one new String, where it checks the string and
+/// again where it reads it.
 #[test]
 fn clean_shipper_lines_allocate_nothing_once_warm() {
     let s = Scrubber::bundled().unwrap();
@@ -130,7 +130,7 @@ fn clean_shipper_lines_allocate_nothing_once_warm() {
                 assert_eq!(n, 0, "{file} line {at}");
             } else {
                 assert!(
-                    n <= 8 * escapes,
+                    n <= 2 * escapes,
                     "{file} line {at}: {n} for {escapes} escapes"
                 );
             }
