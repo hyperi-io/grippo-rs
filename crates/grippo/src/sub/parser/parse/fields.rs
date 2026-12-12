@@ -13,6 +13,7 @@
 //! that opens and closes the same buffers allocates nothing once they've grown.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 use std::str::Utf8Error;
@@ -330,13 +331,13 @@ impl<'a> Fields<'a> {
         self.b.repeats.as_ref().map_or(0, |r| r.marks.len())
     }
 
-    /// Repeat `k`, in write order: the field its element starts at and the
-    /// name it repeats. That is the first field under the name from the mark,
-    /// as [`Fields::retain`] keeps it, or the mark's own field where none is.
-    pub(crate) fn repeat_at(&self, k: usize) -> Option<(usize, &str)> {
-        let repeats = self.b.repeats.as_deref()?;
-        let mark = self.mark_of(repeats, k)?;
-        Some(self.first_kept(repeats, k, |_| true).unwrap_or(mark))
+    /// Each repeat in write order: the field its element starts at, the name it
+    /// repeats, and whether the element holds a field. See [`Fields::starts`].
+    pub(crate) fn repeat_starts(&self) -> Vec<(usize, &str, bool)> {
+        self.b
+            .repeats
+            .as_deref()
+            .map_or_else(Vec::new, |repeats| self.starts(repeats, |_| true))
     }
 
     /// Mark `k` of `repeats`, its name read from field `at` unless copied.
@@ -468,17 +469,13 @@ impl<'a> Fields<'a> {
     /// so it goes through `field_copy` too, whatever [`Fields::lent_at`] says.
     /// Each [`FieldSink::repeat`] goes before the first field of its element.
     pub fn write_to<S: FieldSink<'a> + ?Sized>(&self, out: &mut S) {
-        let mut k = 0;
-        let mut next = self.repeat_at(0);
+        let starts = self.repeat_starts();
+        let mut next = starts.iter().peekable();
         for i in 0..self.len() {
             let (Some(name), Some(hint)) = (self.name_at(i), self.hint_at(i)) else {
                 continue;
             };
-            while let Some((at, repeated)) = next
-                && at <= i
-            {
-                k += 1;
-                next = self.repeat_at(k);
+            while let Some(&(_, repeated, _)) = next.next_if(|&&(at, ..)| at <= i) {
                 if within(name, repeated) {
                     out.push_prefix(repeated);
                     out.repeat_filled();
@@ -637,10 +634,11 @@ impl<'a> Fields<'a> {
             })
             .collect();
         let mut new = Repeats::default();
-        for k in 0..old.marks.len() {
-            let Some((i, name)) = self.first_kept(&old, k, |i| kept.get(i) == Some(&true)) else {
+        let starts = self.starts(&old, |i| kept.get(i) == Some(&true));
+        for (k, &(i, name, held)) in starts.iter().enumerate() {
+            if !held {
                 continue;
-            };
+            }
             // Field `i` is in the element, so its name still holds the element's.
             if old.marks[k].copy == IN_FIELD {
                 new.push_filled(before[i], name);
@@ -652,31 +650,71 @@ impl<'a> Fields<'a> {
         self.b.repeats = Some(old);
     }
 
-    /// The first field repeat `k`'s element keeps, and its name. The marks
-    /// are walked with the fields, so each is passed only by the elements
-    /// around it.
-    fn first_kept<'s>(
+    /// Each mark of `repeats` in write order, up to the first whose name can't
+    /// be read: the field its element starts at, its name, and whether the
+    /// element holds a field `kept` keeps. That is the first such field under
+    /// the name, from the mark to the next mark of the name or one above it,
+    /// and the mark's own field where none is.
+    ///
+    /// One walk over the fields and marks: a mark not settled at its own field
+    /// waits by name, and each later field settles the marks waiting on the
+    /// names it's under, so many elements renamed out cost linear time.
+    fn starts<'s>(
         &'s self,
-        old: &'s Repeats,
-        k: usize,
+        repeats: &'s Repeats,
         kept: impl Fn(usize) -> bool,
-    ) -> Option<(usize, &'s str)> {
-        let (at, name) = self.mark_of(old, k)?;
-        let mut next = k + 1;
-        for i in at..self.len() {
-            while let Some((from, other)) = self.mark_of(old, next)
-                && from <= i
-            {
-                if within(name, other) {
-                    return None;
+    ) -> Vec<(usize, &'s str, bool)> {
+        let mut starts = Vec::with_capacity(repeats.marks.len());
+        // The mark each name waits on, and each name's last mark since one began waiting.
+        let mut open: HashMap<&str, usize> = HashMap::new();
+        let mut last: HashMap<&str, usize> = HashMap::new();
+        for i in 0..self.len() {
+            while repeats.marks.get(starts.len()).is_some_and(|m| m.at <= i) {
+                let k = starts.len();
+                let Some((at, name)) = self.mark_of(repeats, k) else {
+                    return starts;
+                };
+                let alone = repeats.marks.get(k + 1).is_none_or(|m| m.at > i);
+                let held = open.is_empty()
+                    && alone
+                    && kept(i)
+                    && self.name_at(i).is_some_and(|field| within(field, name));
+                starts.push((at, name, held));
+                if !held {
+                    open.insert(name, k);
+                    last.insert(name, k);
                 }
-                next += 1;
             }
-            if kept(i) && self.name_at(i).is_some_and(|field| within(field, name)) {
-                return Some((i, name));
+            if open.is_empty() || !kept(i) {
+                continue;
+            }
+            let Some(field) = self.name_at(i) else {
+                continue;
+            };
+            let ends = memchr::memchr2_iter(b'.', b'[', field.as_bytes())
+                .filter(|&end| crate::sub::parser::path::below(&field[end..]).is_some())
+                .chain([field.len()]);
+            // The newest mark of a name above field `i`, which ends an older element below it.
+            let mut newest = 0;
+            for end in ends {
+                #[cfg(test)]
+                REPEAT_WORK.with(|work| work.set(work.get() + 1));
+                let name = &field[..end];
+                newest = newest.max(last.get(name).copied().unwrap_or(0));
+                if let Some(k) = open.remove(name)
+                    && newest <= k
+                {
+                    starts[k] = (i, starts[k].1, true);
+                }
+            }
+            if open.is_empty() {
+                last.clear();
             }
         }
-        None
+        while let Some((at, name)) = self.mark_of(repeats, starts.len()) {
+            starts.push((at, name, false));
+        }
+        starts
     }
 
     /// Compact once the dead bytes pass the live ones and the slack a record
@@ -967,6 +1005,9 @@ thread_local! {
     /// Name bytes a rename wrote or moved on this thread, so a test can bound
     /// how renaming many fields grows.
     static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Names looked up for waiting repeats on this thread, so a test can bound
+    /// how many elements renamed out grow the work.
+    pub(crate) static REPEAT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

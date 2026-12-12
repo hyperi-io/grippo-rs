@@ -1,0 +1,132 @@
+// Project:   grippo
+// File:      crates/grippo/examples/instr_xml_repeats.rs
+// Purpose:   Repeated XML elements written from Fields, with and without their repeats renamed out
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! `events-json` writes each Sysmon event of the corpus, parsed once, with
+//! `Fields::write_json`, and `events-write-to` copies it with `Fields::write_to`.
+//! `events-retain` parses an event, drops its `Keywords` and writes it.
+//! `renamed-json-N` and `renamed-write-to-N` do the same over `N` sibling
+//! elements each repeated once, with every repeat renamed out of its element.
+//! Their count at `8N` is about 8 times the count at `N` when the work is linear.
+//!
+//! Run `scripts/bench_optimised.py --instructions instr_xml_repeats --features format-xml,record`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a workload that fails to build is a bench bug"
+)]
+
+use grippo_testkit::corpus;
+#[path = "common/instr.rs"]
+mod instr;
+
+use std::fmt::Write as _;
+use std::process::ExitCode;
+
+use grippo::format::xml::Xml;
+use grippo::number::NumberReading::Exact;
+use grippo::parse::{Fields, Parser};
+use instr::{Arm, Iteration};
+
+/// The sizes the renamed arms run at, the second 8 times the first.
+const SIZES: [usize; 2] = [256, 2_048];
+
+/// Each Sysmon event of the corpus.
+fn events() -> &'static [Vec<u8>] {
+    let mut out = Vec::new();
+    corpus::for_each_record("xml-lines", |r| {
+        if r.bytes.starts_with(b"<Event") {
+            out.push(r.bytes.to_vec());
+        }
+    });
+    assert!(!out.is_empty(), "the corpus has no Sysmon event");
+    Vec::leak(out)
+}
+
+/// `doc` parsed into fields.
+fn parsed(doc: &'static [u8]) -> Fields<'static> {
+    let mut fields = Fields::new();
+    Xml::new().parse(doc, &mut fields).unwrap();
+    fields
+}
+
+/// Every Sysmon event of the corpus, parsed.
+fn all_events() -> Vec<Fields<'static>> {
+    events().iter().map(|doc| parsed(doc)).collect()
+}
+
+/// `n` sibling elements each repeated once, every repeat renamed out of its element.
+fn renamed(n: usize) -> Vec<Fields<'static>> {
+    let mut doc = String::from("<r>");
+    for i in (0..n).chain(0..n) {
+        write!(doc, "<n{i:05}>v</n{i:05}>").unwrap();
+    }
+    doc.push_str("</r>");
+    let mut fields = parsed(String::leak(doc).as_bytes());
+    let names: Vec<String> = fields
+        .names()
+        .skip(n)
+        .map(|name| format!("q{}", &name[1..]))
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        fields.rename(n + i, name);
+    }
+    vec![fields]
+}
+
+/// `write_json` over each record, the arm's own String kept between them.
+fn json(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
+    Arm::new(name, move || {
+        let records = records();
+        let mut out = String::new();
+        Box::new(move |i: usize| {
+            out.clear();
+            records[i % records.len()]
+                .write_json(Exact, &mut out)
+                .unwrap();
+            out.len() as u64
+        }) as Iteration
+    })
+}
+
+/// `write_to` over each record, into a new `Fields`.
+fn write_to(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
+    Arm::new(name, move || {
+        let records = records();
+        Box::new(move |i: usize| {
+            let mut copy = Fields::new();
+            records[i % records.len()].write_to(&mut copy);
+            copy.len() as u64
+        }) as Iteration
+    })
+}
+
+fn main() -> ExitCode {
+    let mut arms = vec![
+        json("events-json".into(), all_events),
+        write_to("events-write-to".into(), all_events),
+        Arm::new("events-retain", || {
+            let recs = events();
+            let mut out = String::new();
+            Box::new(move |i: usize| {
+                let mut fields = parsed(&recs[i % recs.len()]);
+                fields.retain(|name, _| !name.ends_with(".Keywords"));
+                out.clear();
+                fields.write_json(Exact, &mut out).unwrap();
+                out.len() as u64
+            }) as Iteration
+        }),
+    ];
+    for n in SIZES {
+        arms.push(json(format!("renamed-json-{n}"), move || renamed(n)));
+        arms.push(write_to(format!("renamed-write-to-{n}"), move || {
+            renamed(n)
+        }));
+    }
+    instr::run("instr_xml_repeats", &arms)
+}

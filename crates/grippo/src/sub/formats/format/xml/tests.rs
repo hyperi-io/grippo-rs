@@ -457,9 +457,9 @@ fn a_repeat_read_from_its_field_survives_rename_and_retain() {
         fields
     };
     let mut renamed = parsed();
-    assert_eq!(renamed.repeat_at(0), Some((2, "r.a")));
+    assert_eq!(renamed.repeat_starts().first(), Some(&(2, "r.a", true)));
     renamed.rename(2, "q.z.@j");
-    assert_eq!(renamed.repeat_at(0), Some((3, "r.a")));
+    assert_eq!(renamed.repeat_starts().first(), Some(&(3, "r.a", true)));
     let rows: [(&[&str], &str); 2] = [
         (
             &["r.a.@j"],
@@ -495,7 +495,7 @@ fn a_repeat_survives_its_first_fields_renamed_out() {
             _ => {}
         }
     }
-    let rows: [(&str, &[Rename], serde_json::Value); 3] = [
+    let rows: [(&str, &[Rename], serde_json::Value); 4] = [
         (
             r#"<r><a x="1" y="2"/><a x="3" y="4"/></r>"#,
             &[("r.a.@x", 1, "q.x")],
@@ -523,6 +523,14 @@ fn a_repeat_survives_its_first_fields_renamed_out() {
             serde_json::json!({
                 "r": {"a": [{"@x": "1", "b": ["1", "2"]}, {"b": "6", "c": "7"}]},
                 "q": {"x": "2", "b1": "4", "b2": "5"},
+            }),
+        ),
+        (
+            "<r><m>1</m><n>2</n><o>3</o><m>4</m><n>5</n><o>6</o><p>7</p></r>",
+            &[("r.m", 1, "q.m"), ("r.n", 1, "q.n"), ("r.o", 1, "q.o")],
+            serde_json::json!({
+                "r": {"m": "1", "n": "2", "o": "3", "p": "7"},
+                "q": {"m": "4", "n": "5", "o": "6"},
             }),
         ),
     ];
@@ -594,6 +602,47 @@ fn many_sibling_names_cost_linear_work() {
     assert_eq!(fields.repeat_count(), n);
     let compares = super::NAME_COMPARES.with(std::cell::Cell::get);
     assert!(compares < 2 * n, "{compares} comparisons for {n} names");
+}
+
+/// Thousands of sibling elements each repeated once, every repeat renamed out
+/// of its element, cost linear work to write as JSON and through `write_to`.
+#[test]
+#[cfg(feature = "record")]
+fn many_repeats_renamed_out_cost_linear_work() {
+    use std::fmt::Write as _;
+
+    use crate::number::NumberReading;
+    use crate::sub::parser::parse::fields::REPEAT_WORK;
+    let work = |n: usize| {
+        let mut doc = String::from("<r>");
+        for i in (0..n).chain(0..n) {
+            write!(doc, "<n{i:05}>v</n{i:05}>").unwrap();
+        }
+        doc.push_str("</r>");
+        let mut fields = Fields::new();
+        let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+        assert!(matches!(read, Ok(Parsed::Done)));
+        assert_eq!(fields.repeat_count(), n);
+        let renamed: Vec<String> = fields
+            .names()
+            .skip(n)
+            .map(|name| format!("q{}", &name[1..]))
+            .collect();
+        for (i, to) in renamed.iter().enumerate() {
+            fields.rename(n + i, to);
+        }
+        REPEAT_WORK.with(|work| work.set(0));
+        let mut json = String::new();
+        fields.write_json(NumberReading::Exact, &mut json).unwrap();
+        let mut copy = Fields::new();
+        fields.write_to(&mut copy);
+        REPEAT_WORK.with(std::cell::Cell::get)
+    };
+    let (small, large) = (work(500), work(4_000));
+    assert!(
+        large <= 10 * small,
+        "{small} lookups at 500 elements, {large} at 4000"
+    );
 }
 
 /// An element `depth` deep at most. `grouped` puts the repeats of a name

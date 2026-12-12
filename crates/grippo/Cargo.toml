@@ -336,6 +336,10 @@ name = "instr_xml_reads"
 required-features = ["xml", "record"]
 
 [[example]]
+name = "instr_xml_repeats"
+required-features = ["format-xml", "record"]
+
+[[example]]
 name = "instr_syslog"
 required-features = ["format-syslog", "parse"]
 

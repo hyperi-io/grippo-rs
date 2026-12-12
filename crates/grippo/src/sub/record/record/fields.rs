@@ -1161,7 +1161,9 @@ impl Fields<'_> {
         let start = out.len();
         let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
         let n = self.len();
-        let written = NameTree::new(n, n + n / 2, all, |k| self.repeat_at(k))
+        let starts = self.repeat_starts();
+        let repeat = |k: usize| starts.get(k).map(|&(at, name, _)| (at, name));
+        let written = NameTree::new(n, n + n / 2, all, repeat)
             .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
         if written.is_err() {
             out.truncate(start);
