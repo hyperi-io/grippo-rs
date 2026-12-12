@@ -11,7 +11,9 @@
 //! `events-retain` parses an event, drops its `Keywords` and writes it.
 //! `renamed-json-N` and `renamed-write-to-N` do the same over `N` sibling
 //! elements each repeated once, with every repeat renamed out of its element.
-//! Their count at `8N` is about 8 times the count at `N` when the work is linear.
+//! `deep-write-to-N` copies a record whose repeat waits, with a field named by
+//! `N` keys. Each count at `8N` is about 8 times the count at `N` when the
+//! work is linear.
 //!
 //! Run `scripts/bench_optimised.py --instructions instr_xml_repeats --features format-xml,record`.
 
@@ -79,6 +81,15 @@ fn renamed(n: usize) -> Vec<Fields<'static>> {
     vec![fields]
 }
 
+/// A repeat renamed out of its element, so it waits, then a field renamed to a
+/// name of `n` keys.
+fn deep(n: usize) -> Vec<Fields<'static>> {
+    let mut fields = parsed(b"<r><a>1</a><a>2</a><c>3</c></r>");
+    fields.rename(1, "q.a");
+    fields.rename(2, &format!("q{}", ".d".repeat(n)));
+    vec![fields]
+}
+
 /// `write_json` over each record, the arm's own String kept between them.
 fn json(name: String, records: impl Fn() -> Vec<Fields<'static>> + 'static) -> Arm {
     Arm::new(name, move || {
@@ -127,6 +138,7 @@ fn main() -> ExitCode {
         arms.push(write_to(format!("renamed-write-to-{n}"), move || {
             renamed(n)
         }));
+        arms.push(write_to(format!("deep-write-to-{n}"), move || deep(n)));
     }
     instr::run("instr_xml_repeats", &arms)
 }

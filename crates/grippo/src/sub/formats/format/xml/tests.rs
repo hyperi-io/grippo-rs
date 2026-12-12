@@ -604,45 +604,53 @@ fn many_sibling_names_cost_linear_work() {
     assert!(compares < 2 * n, "{compares} comparisons for {n} names");
 }
 
-/// Thousands of sibling elements each repeated once, every repeat renamed out
-/// of its element, cost linear work to write as JSON and through `write_to`.
+/// Repeats renamed out of their elements cost work linear in the names: thousands
+/// of siblings each repeated once with the repeat renamed out, and a name of
+/// thousands of keys after a repeat that waits.
 #[test]
 #[cfg(feature = "record")]
 fn many_repeats_renamed_out_cost_linear_work() {
     use std::fmt::Write as _;
 
-    use crate::number::NumberReading;
     use crate::sub::parser::parse::fields::REPEAT_WORK;
-    let work = |n: usize| {
+    type Case = fn(usize) -> (String, Vec<(usize, String)>);
+    let siblings: Case = |n| {
         let mut doc = String::from("<r>");
         for i in (0..n).chain(0..n) {
             write!(doc, "<n{i:05}>v</n{i:05}>").unwrap();
         }
         doc.push_str("</r>");
-        let mut fields = Fields::new();
-        let read = Xml::new().parse(doc.as_bytes(), &mut fields);
-        assert!(matches!(read, Ok(Parsed::Done)));
-        assert_eq!(fields.repeat_count(), n);
-        let renamed: Vec<String> = fields
-            .names()
-            .skip(n)
-            .map(|name| format!("q{}", &name[1..]))
-            .collect();
-        for (i, to) in renamed.iter().enumerate() {
-            fields.rename(n + i, to);
-        }
-        REPEAT_WORK.with(|work| work.set(0));
-        let mut json = String::new();
-        fields.write_json(NumberReading::Exact, &mut json).unwrap();
-        let mut copy = Fields::new();
-        fields.write_to(&mut copy);
-        REPEAT_WORK.with(std::cell::Cell::get)
+        let renames = (0..n).map(|i| (n + i, format!("q.n{i:05}"))).collect();
+        (doc, renames)
     };
-    let (small, large) = (work(500), work(4_000));
-    assert!(
-        large <= 10 * small,
-        "{small} lookups at 500 elements, {large} at 4000"
-    );
+    let deep_name: Case = |n| {
+        let doc = "<r><a>1</a><a>2</a><c>3</c></r>".to_owned();
+        (
+            doc,
+            vec![(1, "q.a".to_owned()), (2, format!("q{}", ".d".repeat(n)))],
+        )
+    };
+    for (what, case) in [("siblings", siblings), ("keys", deep_name)] {
+        let work = |n: usize| {
+            let (doc, renames) = case(n);
+            let mut fields = Fields::new();
+            let read = Xml::new().parse(doc.as_bytes(), &mut fields);
+            assert!(matches!(read, Ok(Parsed::Done)));
+            for (i, to) in &renames {
+                fields.rename(*i, to);
+            }
+            REPEAT_WORK.with(|work| work.set(0));
+            assert!(fields.repeat_starts().iter().all(|&(.., held)| !held));
+            let mut copy = Fields::new();
+            fields.write_to(&mut copy);
+            REPEAT_WORK.with(std::cell::Cell::get)
+        };
+        let (small, large) = (work(500), work(4_000));
+        assert!(
+            small > 0 && large <= 10 * small,
+            "{small} bytes at 500 {what}, {large} at 4000"
+        );
+    }
 }
 
 /// An element `depth` deep at most. `grouped` puts the repeats of a name

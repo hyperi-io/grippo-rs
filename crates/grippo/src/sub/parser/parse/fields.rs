@@ -15,6 +15,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::ops::Range;
 use std::str::Utf8Error;
 
@@ -139,6 +140,92 @@ pub(crate) fn within(field: &str, name: &str) -> bool {
     field
         .strip_prefix(name)
         .is_some_and(|rest| rest.is_empty() || crate::sub::parser::path::below(rest).is_some())
+}
+
+/// Where each name above `name` ends, then where `name` ends: each `.` and
+/// each quoted part a key starts at, as [`within`] reads them.
+fn ends(name: &str) -> impl Iterator<Item = usize> + '_ {
+    memchr::memchr2_iter(b'.', b'[', name.as_bytes())
+        .filter(|&end| {
+            let rest = &name[end..];
+            #[cfg(test)]
+            REPEAT_WORK.with(|work| {
+                let read = if rest.starts_with('.') {
+                    1
+                } else {
+                    rest.find("\"]").map_or(rest.len(), |j| j + 2)
+                };
+                work.set(work.get() + read);
+            });
+            crate::sub::parser::path::below(rest).is_some()
+        })
+        .chain([name.len()])
+}
+
+/// A name's key, which stands for the name: its hash under a seed drawn for
+/// each walk, and its length.
+type Key = (u64, usize);
+
+/// The repeat marks waiting for a field in their element. A name is known by
+/// its [`Key`], and a name's prefixes are hashed as one pass over its bytes
+/// reaches each, so finding every name above a field costs its length once.
+#[derive(Default)]
+struct Waiting {
+    seed: RandomState,
+    /// The mark each name waits on.
+    open: HashMap<Key, usize>,
+    /// The marks waiting below each name, each with its own name's key.
+    below: HashMap<Key, Vec<(usize, Key)>>,
+}
+
+impl Waiting {
+    fn is_empty(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// Calls `each` with the key of every prefix `ends` gives of `name`.
+    fn prefixes(seed: &RandomState, name: &str, mut each: impl FnMut(Key)) {
+        let mut hash = seed.build_hasher();
+        let mut from = 0;
+        for end in ends(name) {
+            hash.write(&name.as_bytes()[from..end]);
+            #[cfg(test)]
+            REPEAT_WORK.with(|work| work.set(work.get() + end - from));
+            from = end;
+            each((hash.finish(), end));
+        }
+    }
+
+    /// Mark `k` of `name` waits. It ends the element of each mark waiting on
+    /// `name` or a name below it.
+    fn wait(&mut self, name: &str, k: usize) {
+        let mut key = (0, 0);
+        Self::prefixes(&self.seed, name, |prefix| key = prefix);
+        self.open.insert(key, k);
+        for (j, of) in self.below.remove(&key).unwrap_or_default() {
+            if self.open.get(&of) == Some(&j) {
+                self.open.remove(&of);
+            }
+        }
+        Self::prefixes(&self.seed, name, |prefix| {
+            if prefix != key {
+                self.below.entry(prefix).or_default().push((k, key));
+            }
+        });
+    }
+
+    /// Calls `found` with each mark waiting on a name `field` is under, which
+    /// stops waiting.
+    fn settle(&mut self, field: &str, mut found: impl FnMut(usize)) {
+        Self::prefixes(&self.seed, field, |prefix| {
+            if let Some(k) = self.open.remove(&prefix) {
+                found(k);
+            }
+        });
+        if self.open.is_empty() {
+            self.below.clear();
+        }
+    }
 }
 
 /// The buffers of a [`Fields`], held between records.
@@ -656,18 +743,16 @@ impl<'a> Fields<'a> {
     /// the name, from the mark to the next mark of the name or one above it,
     /// and the mark's own field where none is.
     ///
-    /// One walk over the fields and marks: a mark not settled at its own field
-    /// waits by name, and each later field settles the marks waiting on the
-    /// names it's under, so many elements renamed out cost linear time.
+    /// One walk over the fields and marks. A mark not settled at its own field
+    /// waits in [`Waiting`], and each later field settles the marks waiting on
+    /// the names it's under, so the work is linear in the names' bytes.
     fn starts<'s>(
         &'s self,
         repeats: &'s Repeats,
         kept: impl Fn(usize) -> bool,
     ) -> Vec<(usize, &'s str, bool)> {
         let mut starts = Vec::with_capacity(repeats.marks.len());
-        // The mark each name waits on, and each name's last mark since one began waiting.
-        let mut open: HashMap<&str, usize> = HashMap::new();
-        let mut last: HashMap<&str, usize> = HashMap::new();
+        let mut waiting: Option<Waiting> = None;
         for i in 0..self.len() {
             while repeats.marks.get(starts.len()).is_some_and(|m| m.at <= i) {
                 let k = starts.len();
@@ -675,40 +760,20 @@ impl<'a> Fields<'a> {
                     return starts;
                 };
                 let alone = repeats.marks.get(k + 1).is_none_or(|m| m.at > i);
-                let held = open.is_empty()
+                let held = waiting.as_ref().is_none_or(Waiting::is_empty)
                     && alone
                     && kept(i)
                     && self.name_at(i).is_some_and(|field| within(field, name));
                 starts.push((at, name, held));
                 if !held {
-                    open.insert(name, k);
-                    last.insert(name, k);
+                    waiting.get_or_insert_with(Waiting::default).wait(name, k);
                 }
             }
-            if open.is_empty() || !kept(i) {
-                continue;
-            }
-            let Some(field) = self.name_at(i) else {
+            let Some(waits) = waiting.as_mut().filter(|w| !w.is_empty()) else {
                 continue;
             };
-            let ends = memchr::memchr2_iter(b'.', b'[', field.as_bytes())
-                .filter(|&end| crate::sub::parser::path::below(&field[end..]).is_some())
-                .chain([field.len()]);
-            // The newest mark of a name above field `i`, which ends an older element below it.
-            let mut newest = 0;
-            for end in ends {
-                #[cfg(test)]
-                REPEAT_WORK.with(|work| work.set(work.get() + 1));
-                let name = &field[..end];
-                newest = newest.max(last.get(name).copied().unwrap_or(0));
-                if let Some(k) = open.remove(name)
-                    && newest <= k
-                {
-                    starts[k] = (i, starts[k].1, true);
-                }
-            }
-            if open.is_empty() {
-                last.clear();
+            if let Some(field) = self.name_at(i).filter(|_| kept(i)) {
+                waits.settle(field, |k| starts[k] = (i, starts[k].1, true));
             }
         }
         while let Some((at, name)) = self.mark_of(repeats, starts.len()) {
@@ -1005,8 +1070,8 @@ thread_local! {
     /// Name bytes a rename wrote or moved on this thread, so a test can bound
     /// how renaming many fields grows.
     static NAME_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Names looked up for waiting repeats on this thread, so a test can bound
-    /// how many elements renamed out grow the work.
+    /// Name bytes hashed or read for a key's start while repeats wait, on this
+    /// thread, so a test can bound how the work grows.
     pub(crate) static REPEAT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
