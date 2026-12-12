@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo/src/sub/field/time/strptime_oracle.rs
+// File:      crates/grippo/src/sub/field/time/strptime_reference.rs
 // Purpose:   The strptime reader as it was before its formats compiled to steps, kept to hold the steps to it
 // Language:  Rust
 //
@@ -19,8 +19,8 @@ use jiff::tz::{Offset, TimeZone};
 use super::answers::kind;
 use super::kernel::probe;
 use super::{
-    Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, parse as parse_with,
-    year_for,
+    Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, ZoneError, ZoneRead,
+    parse as parse_with, year_for,
 };
 use crate::sub::field::steps;
 
@@ -81,12 +81,23 @@ pub(super) fn jiff_reads(spec: &str) -> bool {
 
 /// The strptime branch of `parse`, on a format in jiff's dialect.
 pub(super) fn parse(fmt: &str, input: &[u8], defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
-    let mut tm = jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?;
+    let mut tm = jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(|e| {
+        // jiff looks `%Q` names up while it parses: an unknown one is a zone error in grippo.
+        if e.to_string().contains("failed to find time zone") {
+            TimeError::Zone(ZoneError::Unknown)
+        } else {
+            TimeError::read(e)
+        }
+    })?;
     if tm.year().is_none() && tm.month().is_some() {
         let month = tm.month().unwrap_or(1);
         let day = tm.day().unwrap_or(1);
-        tm.set_year(Some(year_for(defaults, month, day)?))
-            .map_err(TimeError::read)?;
+        let zone = tm
+            .offset()
+            .map(ZoneRead::Fixed)
+            .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
+        let year = year_for(defaults, zone, month, day)?;
+        tm.set_year(Some(year)).map_err(TimeError::read)?;
     }
     if let Some(ts) = tm.timestamp() {
         let ns = i64::from(tm.subsec_nanosecond().unwrap_or(0));
@@ -100,10 +111,10 @@ pub(super) fn parse(fmt: &str, input: &[u8], defaults: &TimeDefaults) -> Result<
         let ts = ts
             .checked_add(jiff::SignedDuration::from_nanos(ns))
             .map_err(TimeError::read)?;
-        Ok(Stamp::zoned(ts, Offset::UTC))
+        Ok(Stamp::counted(ts))
     } else {
         if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
-            let tz = TimeZone::get(name).map_err(TimeError::read)?;
+            let tz = TimeZone::get(name).map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
             return super::in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
         }
         let zone = tm.offset().map(super::ZoneRead::Fixed);

@@ -39,6 +39,7 @@ use crate::sub::core::fold::{ends_with_fold, find_fold};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
+use crate::sub::kernel::kernel::digits;
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -205,19 +206,14 @@ fn headers<'a>(
                     .split(|&b| b == b',')
                     .any(|c| c.trim_ascii().eq_ignore_ascii_case(b"chunked"));
             }
-            "content-length" => {
-                let n = std::str::from_utf8(h.value.trim_ascii())
-                    .ok()
-                    .and_then(|v| v.parse::<usize>().ok());
-                match (n, length) {
-                    (Some(n), None) => length = Some(n),
-                    (Some(n), Some(seen)) if n == seen => {}
-                    _ => {
-                        out.pop_prefix();
-                        return Err(malformed("a Content-Length that isn't one number"));
-                    }
+            "content-length" => match (content_length(h.value), length) {
+                (Some(n), None) => length = Some(n),
+                (Some(n), Some(seen)) if n == seen => {}
+                _ => {
+                    out.pop_prefix();
+                    return Err(malformed("a Content-Length that isn't one number"));
                 }
-            }
+            },
             _ => {}
         }
         let value = FieldValue::borrowed(h.value, Hint::Text);
@@ -229,6 +225,20 @@ fn headers<'a>(
     }
     out.pop_prefix();
     Ok((hint, chunked, length))
+}
+
+/// A `Content-Length` value as `str::parse::<usize>` reads it: digits through
+/// [`digits::read`], anything else (a leading `+`, 20 digits) through `parse`.
+fn content_length(value: &[u8]) -> Option<usize> {
+    let value = value.trim_ascii();
+    digits::read(value).map_or_else(|| content_length_std(value), |n| usize::try_from(n).ok())
+}
+
+/// `str::parse::<usize>` for the text [`content_length`] leaves to it.
+#[cold]
+#[inline(never)]
+fn content_length_std(value: &[u8]) -> Option<usize> {
+    std::str::from_utf8(value).ok()?.parse().ok()
 }
 
 /// How the body after a head is bounded.
@@ -617,6 +627,44 @@ mod tests {
                     ],
                     Some(("short", None)),
                 )),
+            ),
+            // A length is read as `str::parse::<usize>` reads it: a sign, leading zeros past 19
+            // digits and a letter or an overflow included.
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: +5\r\n\r\nshort",
+                Ok((
+                    &[
+                        ("outer.method", "POST"),
+                        ("outer.path", "/"),
+                        ("outer.version", "1.1"),
+                        ("outer.headers.content-length", "+5"),
+                    ],
+                    Some(("short", None)),
+                )),
+            ),
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: 000000000000000000005\r\n\r\nshort",
+                Ok((
+                    &[
+                        ("outer.method", "POST"),
+                        ("outer.path", "/"),
+                        ("outer.version", "1.1"),
+                        ("outer.headers.content-length", "000000000000000000005"),
+                    ],
+                    Some(("short", None)),
+                )),
+            ),
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: 5x\r\n\r\nshort",
+                Err("malformed"),
+            ),
+            (
+                HttpKind::Message,
+                b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\nshort",
+                Err("malformed"),
             ),
             (
                 HttpKind::Headers,

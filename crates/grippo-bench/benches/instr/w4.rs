@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w4.rs
+// File:      crates/grippo-bench/benches/instr/w4.rs
 // Purpose:   W4, an agent: a Sysmon event, 12 `when` filters, a mask, scrub defaults
 // Language:  Rust
 //
@@ -21,7 +21,10 @@ use grippo::record::Xml;
 use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
 use grippo_testkit::corpus;
 
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select};
+
+/// Iterations each arm counts.
+const N: usize = 200_000;
 
 const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,
@@ -45,6 +48,7 @@ fn events() -> &'static [Vec<u8>] {
     let mut out = Vec::new();
     corpus::for_each_record("xml-lines", |r| {
         if r.bytes.starts_with(b"<Event") {
+            select(r.bytes);
             out.push(r.bytes.to_vec());
         }
     });
@@ -53,7 +57,7 @@ fn events() -> &'static [Vec<u8>] {
 }
 
 fn arm(name: &'static str) -> Arm {
-    Arm::new(name, move || {
+    Arm::new(name, N, move || {
         let recs = events();
         // Each step's machinery is built for the arms that run it only, since
         // compiling it varies by a few instructions in a million.

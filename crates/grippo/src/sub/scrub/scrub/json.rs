@@ -138,7 +138,7 @@ impl Scrubber {
         edits: &[(usize, Vec<u8>)],
         scratch: &mut ScrubScratch,
     ) -> (bool, bool) {
-        let left = surviving(events, edits.iter().map(|(at, _)| *at));
+        let left = surviving(events, edits.iter().map(|(at, _)| *at), Vec::new());
         let mut names = self.take_names(scratch);
         let mut may_mask = false;
         for i in self.names_left(events, left) {

@@ -25,54 +25,24 @@ use jiff::tz::{Offset, TimeZone};
 
 use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
+use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
-    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, year_for,
+    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, scope, today,
+    year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
 
 #[cfg(test)]
-pub(super) mod oracle;
+pub(super) mod reference;
 
 /// The most readings a pattern's optional sections may give it: a miss can
 /// try every one.
 const MAX_READINGS: usize = 1024;
 
-/// Zone abbreviations with one offset, in minutes east of UTC.
-const FIXED_ZONES: &[(&str, i32)] = &[
-    ("ACDT", 630),
-    ("ACST", 570),
-    ("AEDT", 660),
-    ("AEST", 600),
-    ("AKDT", -480),
-    ("AKST", -540),
-    ("AWST", 480),
-    ("BST", 60),
-    ("CDT", -300),
-    ("CEST", 120),
-    ("CET", 60),
-    ("EDT", -240),
-    ("EEST", 180),
-    ("EET", 120),
-    ("EST", -300),
-    ("HKT", 480),
-    ("HST", -600),
-    ("JST", 540),
-    ("KST", 540),
-    ("MDT", -360),
-    ("MSK", 180),
-    ("MST", -420),
-    ("NZDT", 780),
-    ("NZST", 720),
-    ("PDT", -420),
-    ("PST", -480),
-    ("SGT", 480),
-    ("WEST", 60),
-    ("WET", 0),
-];
-
-/// The rest of Java's short zone ids, `ZoneId.SHORT_IDS`, each naming a zone
-/// rather than an offset. They need the `time-tz` feature's database.
+/// Java's short zone ids, `ZoneId.SHORT_IDS`, that name a zone rather than an offset.
+/// They need the `time-tz` feature's database, and they read ahead of the
+/// abbreviation table, so `CST` is `America/Chicago` here.
 const SHARED_ZONES: &[(&str, &str)] = &[
     ("ACT", "Australia/Darwin"),
     ("AET", "Australia/Sydney"),
@@ -139,7 +109,7 @@ impl JavaPattern {
 
     #[cfg(test)]
     pub(super) fn readings_len(&self) -> usize {
-        oracle::build(&self.pattern).map_or(0, |readings| readings.len())
+        reference::build(&self.pattern).map_or(0, |readings| readings.len())
     }
 
     /// `exact` reads each `S` run as exactly that many digits.
@@ -248,8 +218,10 @@ impl JavaPattern {
         while let Some(op) = self.ops.get(i) {
             match op {
                 Op::Section { end, facts } => {
-                    if let Ok(ts) = self.walk(input, d, i + 1, path, seen.with(*facts)) {
-                        return Ok(ts);
+                    match self.walk(input, d, i + 1, path, seen.with(*facts)) {
+                        Ok(ts) => return Ok(ts),
+                        Err(e) if e.is_context() => return Err(e),
+                        Err(_) => {}
                     }
                     i = *end;
                 }
@@ -281,10 +253,12 @@ impl JavaPattern {
                     if inner.has(split.letter) {
                         taken[1] = None;
                     }
-                    if taken.iter().any(Option::is_some)
-                        && let Ok(ts) = self.walk_split(split, input, d, i + 1, taken, inner)
-                    {
-                        return Ok(ts);
+                    if taken.iter().any(Option::is_some) {
+                        match self.walk_split(split, input, d, i + 1, taken, inner) {
+                            Ok(ts) => return Ok(ts),
+                            Err(e) if e.is_context() => return Err(e),
+                            Err(_) => {}
+                        }
                     }
                     i = *end;
                 }
@@ -577,7 +551,7 @@ impl<'i> Path<'i> {
         let dt = civil(
             &mut tm,
             input,
-            d,
+            (d, self.zone),
             (seen.year(), self.fields.bc),
             seen.clock(),
         )?;
@@ -805,7 +779,7 @@ fn to_date(tm: &BrokenDownTime) -> Result<Date, TimeError> {
 fn civil(
     tm: &mut BrokenDownTime,
     input: &[u8],
-    d: &TimeDefaults,
+    (d, zone): (&TimeDefaults, Option<ZoneRead<'_>>),
     (year, bc): (Year, bool),
     clock: Clock,
 ) -> Result<DateTime, TimeError> {
@@ -843,10 +817,18 @@ fn civil(
         }
         Year::Absent => {
             if let Some(month) = tm.month() {
-                tm.set_year(Some(year_for(d, month, tm.day().unwrap_or(1))?))
+                tm.set_year(Some(year_for(d, zone, month, tm.day().unwrap_or(1))?))
                     .map_err(TimeError::read)?;
+            } else if let Some(date) = scope().date
+                && tm.day().is_none()
+                && tm.day_of_year().is_none()
+            {
+                tm.set_year(Some(date.year())).map_err(TimeError::read)?;
+                tm.set_month(Some(date.month())).map_err(TimeError::read)?;
+                tm.set_day(Some(date.day())).map_err(TimeError::read)?;
             } else {
-                tm.set_year(Some(this_year(d)?)).map_err(TimeError::read)?;
+                tm.set_year(Some(this_year(d, zone)?))
+                    .map_err(TimeError::read)?;
                 first_of_year(tm).map_err(TimeError::read)?;
             }
             to_date(tm)?
@@ -870,11 +852,12 @@ fn first_of_year(tm: &mut BrokenDownTime) -> Result<(), jiff::Error> {
     Ok(())
 }
 
-/// The year for a text with no date at all: Java's is 1 January this year.
-fn this_year(d: &TimeDefaults) -> Result<i16, TimeError> {
+/// The year for a text with no date at all: Java's is 1 January this year, in the zone that
+/// places the text.
+fn this_year(d: &TimeDefaults, zone: Option<ZoneRead<'_>>) -> Result<i16, TimeError> {
     match (d.year, d.now) {
         (Some(year), _) => Ok(year),
-        (None, Some(now)) => Ok(d.zone.to_datetime(now).year()),
+        (None, Some(now)) => Ok(today(d, zone, now)?.year()),
         (None, None) => Err(TimeError::NoYear),
     }
 }
@@ -907,14 +890,41 @@ fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(ZoneRead<'_>, usize)> {
         ZoneText::Offset(_) => return None,
         ZoneText::Name => {}
     }
-    let len = zone_id_len(b);
-    let name = trimmed.get(..len).filter(|n| !n.is_empty())?;
-    if matches!(name, "UTC" | "GMT" | "UT") && matches!(b.get(len), Some(b'+' | b'-')) {
-        let (off, used) = numeric_offset(&b[len..])?;
-        return Some((ZoneRead::Fixed(off), lead + len + used));
+    // As Java reads them: `UTC`, `GMT` or `UT` takes an offset or nothing, so
+    // `GMT0` reads `GMT` and leaves `0`.
+    if let Some(prefix) = ["UTC", "GMT", "UT"]
+        .into_iter()
+        .find(|p| trimmed.starts_with(p))
+    {
+        let len = prefix.len();
+        if matches!(b.get(len), Some(b'+' | b'-')) {
+            let (off, used) = numeric_offset(&b[len..])?;
+            return Some((ZoneRead::Fixed(off), lead + len + used));
+        }
+        return Some((ZoneRead::Fixed(Offset::UTC), lead + len));
     }
+    let letters = zone_id_len(b);
+    let whole = letters
+        + b[letters..]
+            .iter()
+            .take(MAX_ZONE_TEXT)
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .count();
+    // The longest id the zone tables or database hold, cut where letters
+    // meet digits: `EST5EDT1200` reads `EST5EDT` and leaves `1200`.
+    let boundary = |i: usize| i == whole || b[i - 1].is_ascii_digit() != b[i].is_ascii_digit();
+    let len = (letters + 1..=whole)
+        .rev()
+        .filter(|&i| letters > 0 && boundary(i))
+        .find(|&i| trimmed.get(..i).and_then(named_zone).is_some())
+        .unwrap_or(letters);
+    let name = trimmed.get(..len).filter(|n| !n.is_empty())?;
     Some((named_zone(name)?, lead + len))
 }
+
+/// The most bytes of zone text read past its letters, so a long run of
+/// letters and digits costs a bounded number of lookups.
+const MAX_ZONE_TEXT: usize = 64;
 
 /// The length of a zone name or IANA id at the front of `b`.
 fn zone_id_len(b: &[u8]) -> usize {
@@ -938,26 +948,24 @@ fn zone_id_len(b: &[u8]) -> usize {
 fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
     let neg = *b.first()? == b'-';
     let two = |at: usize| (run(b, at) >= 2).then(|| num(&b[at..at + 2]));
-    let mut secs = two(1)? * 3600;
+    let hours = two(1)?;
+    let mut rest = [0, 0];
     let mut end = 3;
-    for unit in [60, 1] {
+    for part in &mut rest {
         let at = if b.get(end) == Some(&b':') {
             end + 1
         } else {
             end
         };
         let Some(v) = two(at) else { break };
-        if v > 59 {
-            return None;
-        }
-        secs += v * unit;
+        *part = v;
         end = at + 2;
     }
-    if secs > 18 * 3600 {
-        return None;
-    }
-    let secs = i32::try_from(if neg { -secs } else { secs }).ok()?;
-    Some((Offset::from_seconds(secs).ok()?, end))
+    let [minutes, seconds] = rest;
+    Some((
+        checked_offset(neg, hours, minutes, seconds, JAVA_OFFSET_LIMIT)?,
+        end,
+    ))
 }
 
 /// The offset of the zone `name` names, where it is one offset the whole year.
@@ -969,16 +977,23 @@ pub(super) fn fixed_zone(name: &[u8]) -> Option<Offset> {
 }
 
 fn named_zone(name: &str) -> Option<ZoneRead<'_>> {
+    // No short id or abbreviation has a `/`, so a region id skips both tables.
+    if name.contains('/') {
+        return Some(ZoneRead::Named(name));
+    }
     if matches!(name, "UTC" | "GMT" | "UT" | "Z" | "Zulu") {
         return Some(ZoneRead::Fixed(Offset::UTC));
-    }
-    if let Some(&(_, minutes)) = FIXED_ZONES.iter().find(|(n, _)| *n == name) {
-        return Offset::from_seconds(minutes * 60).ok().map(ZoneRead::Fixed);
     }
     if let Some(&(_, zone)) = SHARED_ZONES.iter().find(|(n, _)| *n == name) {
         return Some(ZoneRead::Named(zone));
     }
-    name.contains('/').then_some(ZoneRead::Named(name))
+    if let Some(offset) = fixed_abbreviation(name) {
+        return Some(ZoneRead::Fixed(offset));
+    }
+    // Java reads zone ids case-sensitively, and the database ignores case.
+    crate::sub::tzdb::zone(name)
+        .is_ok_and(|tz| tz.iana_name() == Some(name))
+        .then_some(ZoneRead::Named(name))
 }
 
 /// An instant in a zone, as the printer reads its fields.

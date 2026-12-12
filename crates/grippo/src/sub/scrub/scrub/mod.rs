@@ -59,6 +59,8 @@ pub use rules::{ScrubRules, ScrubRulesBuilder};
 pub use target::{Scrub, TextBytes};
 
 use crate::sub::scrub::path::keys;
+#[cfg(feature = "parse")]
+use crate::sub::scrub::record::FieldsAt;
 use crate::sub::scrub::record::{KeyPath, Name, NameKeys};
 use crate::sub::scrub::strmatch::{SignatureError, SignatureScratch};
 use field::CredentialMatcher;
@@ -593,6 +595,11 @@ pub struct ScrubScratch {
     path: Vec<&'static str>,
     /// A raw JSON record's values, empty between calls.
     events: Vec<walk::Event<'static, &'static str>>,
+    /// A parser record's values, empty between calls.
+    #[cfg(feature = "parse")]
+    fields_events: Vec<walk::Event<'static, FieldsAt<'static>>>,
+    /// The events a record's edits leave, empty between calls.
+    left: Vec<usize>,
     json: crate::sub::scrub::record::WalkBufs,
     /// A record rewritten in place is spliced here, then copied back.
     spliced: Vec<u8>,
@@ -634,6 +641,9 @@ impl ScrubScratch {
             stack: Vec::new(),
             path: Vec::new(),
             events: Vec::new(),
+            #[cfg(feature = "parse")]
+            fields_events: Vec::new(),
+            left: Vec::new(),
             json: crate::sub::scrub::record::WalkBufs::default(),
             spliced: Vec::new(),
             names: Names::default(),
@@ -653,6 +663,9 @@ impl ScrubScratch {
         lease::trim(&mut self.stack);
         lease::trim(&mut self.path);
         lease::trim(&mut self.events);
+        #[cfg(feature = "parse")]
+        lease::trim(&mut self.fields_events);
+        lease::trim(&mut self.left);
         lease::trim(&mut self.json);
         lease::trim(&mut self.names.lines);
         lease::trim(&mut self.names.fixed);

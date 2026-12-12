@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w6.rs
+// File:      crates/grippo-bench/benches/instr/w6.rs
 // Purpose:   W6, a binary source: msgpack and OTLP protobuf records into typed rows and into Fields
 // Language:  Rust
 //
@@ -37,7 +37,10 @@ use prost::Message;
 use prost_reflect::DynamicMessage;
 
 use crate::sinks::{Kind, RowSink, Schema};
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select, select_all};
+
+/// Iterations each arm counts.
+const N: usize = 20_000;
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
@@ -80,6 +83,7 @@ fn msgpack_records() -> Vec<Vec<u8>> {
         let value: serde_json::Value = serde_json::from_slice(r.bytes).unwrap();
         let mut bytes = Vec::new();
         rmpv::encode::write_value(&mut bytes, &msgpack_of(&value)).unwrap();
+        select(&bytes);
         out.push(bytes);
     });
     assert!(!out.is_empty(), "the corpus has no flat JSON record");
@@ -127,6 +131,7 @@ fn otlp_records() -> Vec<Vec<u8>> {
         });
     }
     assert!(!out.is_empty(), "the corpus has no OTLP log record");
+    select_all(&out);
     out
 }
 
@@ -183,7 +188,7 @@ fn source(name: &str) -> (Vec<Vec<u8>>, Vec<Box<dyn Parser>>) {
 }
 
 fn arm(name: &'static str, sink: &'static str) -> Arm {
-    Arm::new(format!("{name}-{sink}"), move || {
+    Arm::new(format!("{name}-{sink}"), N, move || {
         let (records, parsers) = source(name);
         eprintln!("instr_w6 {name}: {} records", records.len());
         let parsed: Vec<Fields<'_>> = records

@@ -27,6 +27,13 @@ against REV: a build in another directory moves the counts with no code change.
         --features format-ndjson,json
     scripts/bench_optimised.py instr_scrub --instructions --base ga/beta \\
         --features scrub,record,parse
+
+The quiet bench host builds and counts in one job, pinned to a core. A build host has
+no ga/beta ref, so give --base a SHA from the branch's own history, such as
+`git merge-base HEAD ga/beta`, because the sync ships only that history:
+
+    hyperi-ai remote run --quiet -- scripts/bench_optimised.py instr_time \\
+        --instructions --features time-tz --base BASE_SHA --pin 0
 """
 
 import argparse
@@ -41,7 +48,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from pathlib import Path
 
 # BOLT reads a PLT as 16-byte slots and mold's header is 32, so a build for
@@ -180,7 +187,7 @@ def build_example(
 
 
 @contextlib.contextmanager
-def build_pair(name: str, features: str, rev: str) -> Iterator[tuple[Path, Path]]:
+def build_pair(name: str, features: str, rev: str) -> Generator[tuple[Path, Path]]:
     """Build the example `name` at `rev`, then at the working tree, in one place.
 
     The same code built in another directory counts differently, so both builds

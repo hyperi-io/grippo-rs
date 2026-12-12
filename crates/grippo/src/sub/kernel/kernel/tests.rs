@@ -645,3 +645,93 @@ mod word_steps {
         }
     }
 }
+
+mod digit_steps {
+    //! The digit kernel against `u64`'s parse, at every length to 21, every byte at
+    //! every place, and runs of random digits.
+
+    use proptest::prelude::*;
+
+    use crate::sub::kernel::kernel::digits::{self, MAX_DIGITS};
+
+    /// What `read` must answer: a number of 1 to 19 ASCII digits, else none.
+    fn want(text: &[u8]) -> Option<u64> {
+        if text.is_empty() || text.len() > MAX_DIGITS || !text.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(text).ok()?.parse().ok()
+    }
+
+    #[test]
+    fn every_byte_at_every_place_of_every_length() {
+        for len in 0..=21 {
+            let digits_only = vec![b'7'; len];
+            assert_eq!(
+                digits::read(&digits_only),
+                want(&digits_only),
+                "{len} sevens"
+            );
+            for at in 0..len {
+                for byte in 0..=u8::MAX {
+                    let mut text = digits_only.clone();
+                    text[at] = byte;
+                    assert_eq!(
+                        digits::read(&text),
+                        want(&text),
+                        "{byte:#x} at {at} of {len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_ends_of_the_range() {
+        for (text, number) in [
+            ("0", 0),
+            ("00000000", 0),
+            ("99999999", 99_999_999),
+            ("0000000000000000000", 0),
+            ("9999999999999999999", 9_999_999_999_999_999_999),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let read = digits::read(text.as_bytes());
+            let expect = (text.len() <= MAX_DIGITS).then_some(number);
+            assert_eq!(read, expect, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_word_of_digits_is_its_value_and_a_lane_past_nine_is_flagged() {
+        for number in [0_u64, 1, 9, 10, 99, 100, 12_345_678, 99_999_999] {
+            let text = format!("{number:08}");
+            let lanes = u64::from_le_bytes(text.as_bytes().try_into().unwrap()) ^ digits::ZEROS;
+            assert_eq!(digits::not_digits(lanes), 0, "{text}");
+            assert_eq!(digits::value(lanes), number, "{text}");
+        }
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                let mut text = *b"12345678";
+                text[lane] = byte;
+                let lanes = u64::from_le_bytes(text) ^ digits::ZEROS;
+                assert_eq!(
+                    digits::not_digits(lanes) == 0,
+                    byte.is_ascii_digit(),
+                    "{byte:#x} in lane {lane}"
+                );
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_run_of_digits_is_the_parse_of_it(text in "[0-9]{0,21}") {
+            prop_assert_eq!(digits::read(text.as_bytes()), want(text.as_bytes()));
+        }
+
+        #[test]
+        fn any_bytes_are_the_parse_of_them(text in proptest::collection::vec(any::<u8>(), 0..24)) {
+            prop_assert_eq!(digits::read(&text), want(&text));
+        }
+    }
+}

@@ -96,9 +96,11 @@ pub mod ip {
 #[cfg(feature = "time")]
 pub mod time {
     pub use crate::sub::field::time::{
-        ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
-        Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
-        TimeFormat, YearRule, parse, parse_any, parse_value, render, render_into,
+        BatchContext, BatchReader, ChronoFormat, DstRule, EpochUnit, FormatCache, Fraction,
+        IsoProfile, JavaPattern, ReadOptions, RecordContext, RenderFormat, Resolution, Stamp,
+        StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError, TimeFormat,
+        TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames, parse, parse_any,
+        parse_value, render, render_into,
     };
 }
 

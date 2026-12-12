@@ -8,11 +8,13 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::field::time::TimeError;
+use crate::sub::field::time::{TimeError, ZoneError};
 
 impl Classify for TimeError {
     /// [`ErrorClass::Missing`] for a year neither the text nor the defaults
-    /// give, and [`ErrorClass::Range`] for parts that make no instant.
+    /// give, [`ErrorClass::Range`] for parts that make no instant, and
+    /// [`ErrorClass::Refused`] for a local time the daylight saving rule won't place or
+    /// an ambiguous zone name. A zone name that names none is [`ErrorClass::Malformed`].
     fn class(&self) -> ErrorClass {
         match self {
             Self::Shape(_) | Self::Syntax(_) | Self::Directive(_) | Self::Pattern { .. } => {
@@ -20,6 +22,8 @@ impl Classify for TimeError {
             }
             Self::NoYear => ErrorClass::Missing,
             Self::Range(_) | Self::Never | Self::UnitNeeded => ErrorClass::Range,
+            Self::Dst(_) | Self::Zone(ZoneError::Ambiguous { .. }) => ErrorClass::Refused,
+            Self::Zone(_) => ErrorClass::Malformed,
         }
     }
 }
@@ -28,7 +32,7 @@ impl Classify for TimeError {
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
-    use crate::sub::field::time::TimeError;
+    use crate::sub::field::time::{TimeError, ZoneError};
 
     #[test]
     fn each_time_failure_has_its_class() {
@@ -51,6 +55,22 @@ mod tests {
             (TimeError::Range(Box::new(range)), ErrorClass::Range),
             (TimeError::Never, ErrorClass::Range),
             (TimeError::UnitNeeded, ErrorClass::Range),
+            (
+                TimeError::Dst(crate::sub::field::time::Resolution::Gap),
+                ErrorClass::Refused,
+            ),
+            (TimeError::Zone(ZoneError::Unknown), ErrorClass::Malformed),
+            (
+                TimeError::Zone(ZoneError::NoSystemZone),
+                ErrorClass::Malformed,
+            ),
+            (
+                TimeError::Zone(ZoneError::Ambiguous {
+                    name: "IST",
+                    meanings: &["Asia/Kolkata +05:30"],
+                }),
+                ErrorClass::Refused,
+            ),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");

@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w1.rs
+// File:      crates/grippo-bench/benches/instr/w1.rs
 // Purpose:   W1, the loader: JSON records flattened to typed rows, in instructions a record
 // Language:  Rust
 //
@@ -21,7 +21,10 @@ use grippo::parse::{Fields, Parser};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select};
+
+/// Iterations each arm counts.
+const N: usize = 200_000;
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]
@@ -60,6 +63,7 @@ fn records(shape: &Shape) -> Vec<Vec<u8>> {
         }
         let nested = fields.iter().any(|(name, _)| name.contains('.'));
         if nested == shape.nested && shape.fields.contains(&fields.len()) {
+            select(r.bytes);
             out.push(r.bytes.to_vec());
         }
     });
@@ -68,7 +72,7 @@ fn records(shape: &Shape) -> Vec<Vec<u8>> {
 }
 
 fn arm(shape: Shape, sink: &'static str) -> Arm {
-    Arm::new(format!("{}-{sink}", shape.name), move || {
+    Arm::new(format!("{}-{sink}", shape.name), N, move || {
         let recs = records(&shape);
         let ndjson = Ndjson::new();
         let n = recs.len();

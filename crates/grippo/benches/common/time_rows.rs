@@ -38,7 +38,8 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone as _};
 use chrono_tz::Tz;
 use grippo::Value;
 use grippo::time::{
-    EpochUnit, IsoProfile, StrptimeDialect, TimeDefaults, TimeFormat, parse, parse_any, parse_value,
+    BatchContext, EpochUnit, IsoProfile, ReadOptions, RecordContext, StrptimeDialect, TimeDefaults,
+    TimeFormat, TimeReader, parse, parse_any, parse_value,
 };
 use jiff::Timestamp;
 use jiff::fmt::rfc2822::DateTimeParser;
@@ -88,6 +89,7 @@ pub mod name {
     pub const ISO_GROK_TAIL: &str = "iso_grok_tail";
     pub const RFC2822_NAMED: &str = "rfc2822_named";
     pub const ZONE_NAMED_TEXT: &str = "zone_named_text";
+    pub const ZONE_ROTATING_WIDE: &str = "zone_rotating_wide";
     pub const SYSLOG_NEAREST: &str = "syslog_noyear_nearest";
     pub const INVALID_FORM_ISO: &str = "invalid_form_iso";
 }
@@ -310,6 +312,24 @@ fn grippo_zoned(name: &str, format: TimeFormat) -> ArmDef {
         Box::new(move |text, i| {
             defaults.zone = jiff_zone(ZONES[i % ZONES.len()])?;
             parse(&format, text.as_bytes(), &defaults)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        })
+    })
+}
+
+/// A batch reader that takes each record's zone, the last word of the text, as its zone field.
+fn grippo_record_zone() -> ArmDef {
+    ArmDef::new("grippo-reader".to_owned(), Prec::Nanos, || -> Call {
+        let reader = Box::leak(Box::new(
+            TimeReader::new([java("yyyy-MM-dd HH:mm:ss")], ReadOptions::default()).unwrap(),
+        ));
+        let batch = reader.batch(&BatchContext::default());
+        Box::new(move |text, _| {
+            let (local, zone) = text.rsplit_once(' ')?;
+            let record = RecordContext::default().with_zone(zone.as_bytes());
+            batch
+                .read(local.as_bytes(), &record)
                 .ok()
                 .map(|stamp| at(stamp.timestamp))
         })
@@ -1309,6 +1329,51 @@ impl Want<'_> {
 /// The zone names the `zone_named_text` stamps carry, in turn.
 const TEXT_ZONES: [&str; 3] = ["Australia/Sydney", "America/New_York", "Europe/Berlin"];
 
+/// The zone names the `zone_rotating_wide` stamps carry, in turn: more than a reader's recent
+/// zones hold.
+const WIDE_ZONES: [&str; 40] = [
+    "Africa/Cairo",
+    "Africa/Johannesburg",
+    "Africa/Lagos",
+    "Africa/Nairobi",
+    "America/Anchorage",
+    "America/Bogota",
+    "America/Caracas",
+    "America/Chicago",
+    "America/Denver",
+    "America/Halifax",
+    "America/Los_Angeles",
+    "America/Mexico_City",
+    "America/New_York",
+    "America/Phoenix",
+    "America/Santiago",
+    "America/Sao_Paulo",
+    "America/Toronto",
+    "Asia/Bangkok",
+    "Asia/Dubai",
+    "Asia/Hong_Kong",
+    "Asia/Jakarta",
+    "Asia/Karachi",
+    "Asia/Kolkata",
+    "Asia/Manila",
+    "Asia/Seoul",
+    "Asia/Shanghai",
+    "Asia/Singapore",
+    "Asia/Tehran",
+    "Asia/Tokyo",
+    "Atlantic/Reykjavik",
+    "Australia/Adelaide",
+    "Australia/Brisbane",
+    "Australia/Perth",
+    "Australia/Sydney",
+    "Europe/Berlin",
+    "Europe/Istanbul",
+    "Europe/London",
+    "Europe/Moscow",
+    "Europe/Paris",
+    "Pacific/Auckland",
+];
+
 /// The zones the `rfc2822_named` stamps carry in place of `GMT`: two obsolete names, `UT` and
 /// two military letters, which RFC 2822 reads as UTC.
 const RFC2822_ZONES: [&str; 5] = ["EST", "PDT", "UT", "Z", "A"];
@@ -1337,6 +1402,7 @@ fn ref_syslog_2026(text: &str, _: usize) -> Option<Timestamp> {
 fn path_rows(want: Want, rows: &mut Vec<Row>) {
     use name::{
         ANY_FIRST, INVALID_FORM_ISO, ISO_GROK_TAIL, RFC2822_NAMED, SYSLOG_NEAREST, ZONE_NAMED_TEXT,
+        ZONE_ROTATING_WIDE,
     };
     if want.has(ISO_GROK_TAIL) {
         // A comma fraction, an offset with no colon, and a stamp with no seconds, in turn.
@@ -1402,6 +1468,31 @@ fn path_rows(want: Want, rows: &mut Vec<Row>) {
                     java("yyyy-MM-dd HH:mm:ss VV"),
                     TimeDefaults::default(),
                 ),
+                ArmDef::new(named("jiff", "strtime"), Prec::Nanos, || {
+                    call(|text| {
+                        let tm = strtime::parse("%Y-%m-%d %H:%M:%S %Q", text).ok()?;
+                        tm.to_zoned_datetime().ok().map(|z| at(z.timestamp()))
+                    })
+                }),
+            ],
+        ));
+    }
+    if want.has(ZONE_ROTATING_WIDE) {
+        let zoned = derived(samples::YMD_HMS, |k, s| {
+            format!("{s} {}", WIDE_ZONES[k % WIDE_ZONES.len()])
+        });
+        rows.push(row(
+            ZONE_ROTATING_WIDE,
+            "Java pattern `yyyy-MM-dd HH:mm:ss VV` with 40 IANA zones in the text in turn, and a TimeReader batch reading the same zones as the record's zone",
+            zoned,
+            ref_zone_named,
+            vec![
+                grippo(
+                    "grippo-java",
+                    java("yyyy-MM-dd HH:mm:ss VV"),
+                    TimeDefaults::default(),
+                ),
+                grippo_record_zone(),
                 ArmDef::new(named("jiff", "strtime"), Prec::Nanos, || {
                     call(|text| {
                         let tm = strtime::parse("%Y-%m-%d %H:%M:%S %Q", text).ok()?;

@@ -71,3 +71,27 @@ fn an_over_deep_name_to_rename_allocates_in_proportion_to_it() {
         deep.len()
     );
 }
+
+/// A clean record's second scrub in one scratch builds no plan of its own:
+/// what it allocates is the grouping of its names the walk makes.
+#[test]
+fn a_clean_fields_scrub_keeps_its_plan_in_the_scratch() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut fields = Fields::new();
+    for (name, value) in [
+        ("ts", "2026-12-01T10:00:00.123Z"),
+        ("level", "INFO"),
+        ("target", "dfe_receiver::sink"),
+        ("rows", "4096"),
+        ("bytes", "1048576"),
+        ("msg", "flushed batch to the sink ok"),
+    ] {
+        fields.field(name, FieldValue::borrowed(value.as_bytes(), Hint::Text));
+    }
+    assert!(!s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
+    let before = ALLOCATED.with(Cell::get);
+    assert!(!s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
+    let used = ALLOCATED.with(Cell::get) - before;
+    assert!(used < 1000, "{used} bytes for six clean fields");
+}

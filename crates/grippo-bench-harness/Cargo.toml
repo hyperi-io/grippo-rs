@@ -1,0 +1,30 @@
+# Project:   grippo
+# File:      crates/grippo-bench-harness/Cargo.toml
+# Purpose:   Crate manifest for the Gungraun harness the instruction benches share
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[package]
+name = "grippo-bench-harness"
+description = "The Gungraun harness behind grippo's instruction benches and the suite's: arms, the counted loop, teardown checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+gungraun = "0.20.1"
+serde_json = { workspace = true }
+xxhash-rust = { workspace = true, features = ["xxh3"] }
+
+# A bench of the harness's own, run for the teardown, thread and inventory proofs.
+[[bench]]
+name = "proof"
+harness = false
+
+[lints]
+workspace = true

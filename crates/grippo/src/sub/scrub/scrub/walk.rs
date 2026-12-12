@@ -345,12 +345,16 @@ impl Scrubber {
         scratch.stack = stack;
         scratch.path = recycle(path);
         done?;
-        let left = surviving(events, edits.iter().map(|(j, ..)| *j));
+        let left = std::mem::take(&mut scratch.left);
+        let left = surviving(events, edits.iter().map(|(j, ..)| *j), left);
         let left = self.names_left(events, left);
         if self.keys_hold_secret(events, &left, scratch) {
+            scratch.left = left;
             return Err(Malformed);
         }
-        let keys = self.key_edits(events, &left, scratch, report)?;
+        let keys = self.key_edits(events, &left, scratch, report);
+        scratch.left = left;
+        let keys = keys?;
         if !held.is_empty() {
             self.settle_held((events, values), &mut edits, &keys, held, report)?;
         }
@@ -1487,16 +1491,19 @@ fn link<P>(events: &mut [Event<'_, P>], open: &mut Vec<usize>) {
     }
 }
 
-/// The index of each event the edits leave: a list or object `replaced` whole,
-/// by event in order, stays, its key with it, and its members go.
+/// The index of each event the edits leave, in `left`: a list or object
+/// `replaced` whole, by event in order, stays, its key with it, and its
+/// members go.
 pub(super) fn surviving<P>(
     events: &[Event<'_, P>],
     replaced: impl Iterator<Item = usize>,
+    mut left: Vec<usize>,
 ) -> Vec<usize> {
     let mut whole = replaced
         .filter(|&j| matches!(events[j].kind, ValueKind::List | ValueKind::Map))
         .peekable();
-    let mut left = Vec::with_capacity(events.len());
+    left.clear();
+    left.reserve(events.len());
     let mut i = 0;
     while let Some(e) = events.get(i) {
         left.push(i);

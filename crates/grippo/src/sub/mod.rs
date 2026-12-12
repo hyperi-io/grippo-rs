@@ -57,6 +57,8 @@ pub mod strmatch;
     feature = "windows"
 ))]
 pub mod text;
+#[cfg(any(feature = "time", feature = "expr-cel"))]
+pub(crate) mod tzdb;
 #[cfg(feature = "ua")]
 pub mod ua;
 #[cfg(feature = "xml")]
