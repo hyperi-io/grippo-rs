@@ -2980,8 +2980,8 @@ fn net_use_rule_regex() -> String {
         ]
         .concat()
     }
-    /// One character of a bare value that `x` ends. After one of `joins`,
-    /// escaped or not, or an escaped break, the value runs on.
+    /// One character of a bare value that `x` ends. After a run of `joins`,
+    /// escaped or not, and escaped breaks, the value runs on.
     fn bare(x: &str, quote: &str, joins: &str) -> String {
         [
             "(?:[^",
@@ -2990,7 +2990,7 @@ fn net_use_rule_regex() -> String {
             quote,
             r"nrt;&|]|(?:\\[nrt]|\\?",
             joins,
-            ")",
+            ")+",
             &not_net(x),
             ")",
         ]
@@ -2999,6 +2999,9 @@ fn net_use_rule_regex() -> String {
     /// One character inside a `quote`, which stops where another command starts,
     /// after a run of escaped breaks and `&`, `|` or `;`, escaped or not.
     fn inner(quote: &str) -> String {
+        if quote == Q {
+            return inner_single();
+        }
         [
             "(?:[^",
             quote,
@@ -3012,23 +3015,44 @@ fn net_use_rule_regex() -> String {
         ]
         .concat()
     }
+    /// `inner` for a `'`, where a bare `"` is a JSON string's close if `,`,
+    /// `}`, `]` or `:` follows.
+    fn inner_single() -> String {
+        let dq = [r#""(?:[^,}\]:"#, Q, r#""\r\n\\&|;]|$)|"""#].concat();
+        [
+            "(?:[^",
+            Q,
+            r#""\r\n\\&|;]|"#,
+            &dq,
+            r#"|"?\\[^"#,
+            Q,
+            r#"\r\nnrt&|;]|"?(?:(?:\\[nrt]|\\?[&|;])[ \t]*)+(?:\\[^nrt\s""#,
+            Q,
+            "]|",
+            &not_net(&[Q, r#""\s\\&|;"#].concat()),
+            "|",
+            &dq,
+            "))",
+        ]
+        .concat()
+    }
     const Q: &str = "'";
     // A value may end in a `\`, `;`, `&`, `|` or an escaped break: `end` or a
     // blank after it keeps it off the next `net`.
-    const B: &str = r"(?:\\[nrt]?|\\?[;&|])?";
+    const B: &str = r"(?:\\[nrt]|\\?[;&|])*\\?";
     // A password's own tail leaves out `&` and `|`, which start the next
     // command even where the masked match is re-run alone.
-    const BP: &str = r"(?:\\[nrt]?|\\?;)?";
+    const BP: &str = r"(?:\\[nrt]|\\?;)*\\?";
     // A break just before a closing quote, as in `"\\srv\a&"` or `"\\srv\a;net"`.
     const TQ: &str = r"(?:(?:\\[nrt]|\\?[;&|])[ \t]*(?:net)?)?";
     let x = r#"\s"&|<>;\\"#;
     let (not_net_x, c) = (not_net(x), bare(x, "\"", "[;&|]"));
     // A password ends at `&` or `|`, where cmd starts the next command.
     let p = bare(x, "\"", ";");
-    // A bare user name holds a `"` before another name character or at its
-    // end, so a JSON string's close before `,` ends it.
+    // A bare user name holds a run of `"` before another name character or
+    // escape, or at its end, so a JSON string's close before `,` ends it.
     let cu = [
-        r#"(?:"[^\s,}\]:"&|<>;\\]|"#,
+        r#"(?:"+(?:[^\s,}\]:"&|<>;\\]|\\[^\s,}\]:"nrt&|<>;])|"#,
         &bare(r#"\s"&|<>;\\"#, "", "[;&|]")[3..],
     ]
     .concat();
@@ -3095,8 +3119,12 @@ fn net_use_rule_regex() -> String {
         "|$)))",
     ]
     .concat();
+    // After a `\"`-opened password, a bare `"` before `,`, `}`, `]` or `:`
+    // is the JSON string's own close, so the password masks up to it.
     let pw = [
-        r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\?"|"[^"\r\n]+")|(\*"#,
+        r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\"|"[^"\r\n]+")"#,
+        r#"|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?")(?:[^,}\]:]|$)"#,
+        r#"|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+)"|(\*"#,
         &c1,
         &pb,
         r"|[0-9]+\*",
@@ -3160,7 +3188,7 @@ fn net_use_rule_regex() -> String {
     let user_s = [Q, "[^", Q, r"\s]*[ \t]+(", &inner_s, "+"].concat();
     let qud = [
         &user_d,
-        B,
+        BP,
         r#"(?:[ \t]*\\?"(?:"#,
         &word,
         "(?:",
@@ -3185,7 +3213,8 @@ fn net_use_rule_regex() -> String {
     .concat();
     let qus = [
         &user_s,
-        B,
+        "\"?",
+        BP,
         r"(?:[ \t]*",
         Q,
         "(?:",
@@ -3467,6 +3496,26 @@ fn masked_bytes(regex: &regex_automata::meta::Regex, text: &str) -> Vec<bool> {
     masked
 }
 
+/// `text` that parses as JSON still parses once the documented rule scrubs it.
+fn assert_scrubbed_json_parses(text: &str) {
+    thread_local! {
+        static NET_USE: Scrubber = Scrubber::new(
+            &RuleConfig::from_toml(&opt_in_snippet("windows-net-use-password")).unwrap(),
+        )
+        .unwrap();
+    }
+    if serde_json::from_str::<serde_json::Value>(text).is_err() {
+        return;
+    }
+    NET_USE.with(|s| {
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = out.unwrap_or_else(|| text.as_bytes().to_vec());
+        let shown = String::from_utf8_lossy(&out);
+        assert!(serde_json::from_slice::<serde_json::Value>(&out).is_ok(), "{text}: {shown}");
+    });
+}
+
 /// The password bytes in `text` 0.4.7's rule masks, those `new` masks, and
 /// whether `new` leaves one 0.4.7 masked.
 fn leaked(
@@ -3475,6 +3524,7 @@ fn leaked(
     text: &str,
     password: std::ops::Range<usize>,
 ) -> (usize, usize, bool) {
+    assert_scrubbed_json_parses(text);
     let (was, is) = (masked_bytes(old, text), masked_bytes(new, text));
     let old_hid = password.clone().filter(|&i| was[i]).count();
     let new_hid = password.clone().filter(|&i| is[i]).count();
@@ -3717,19 +3767,47 @@ fn the_documented_net_use_rule_masks_values_at_break_characters() {
         r"net use \\srv\share P@ss&w0rd&& dir",
         r"net use /user:'bob p;ss&;net use x: \\srv\share p4ss",
         r#"{"c":"net use x: \\\\srv\\share \"p4ss\\\"","k":"hello"}"#,
-        r#"{"c":"net use x: \\\\srv\\share \"p4ss\\"}"#,
-        r#"{"c":"net use x: \\\\srv\\share \"p4ss","k":"hello"}"#,
         // A second command's quoted user, reached from the first command.
         r#"\Rnet use "\\srv\my share" /savecred 'p4;; \Nnet use /user:"bob * "\\srv\a\n" 'pa'ss"#,
         r#"net use \\srv\a&b /user:bob"" /delete pass'&&x\tnet use /user:"bob * \\srv\share; \"\\">nul"#,
         r"net use \\srv\internet /user:bob p4ss",
         r"net use \\srv\s & xnet use /user:bob p4ss",
+        // Runs of breaks, and a user name opening on an escape or a `""`.
+        r"net use \\srv\a&&b p4ss",
+        r"net use \\srv\a;;b p4ss",
+        r"net use x: \\srv\share pa;;ss",
+        r"net use x: \\srv\share pa\n;ss",
+        r"net use x: \\srv\share pa;\nss",
+        r"net use x: \\srv\share pa\n\nss",
+        r#"net use \\srv\share /user:"\bob p4ss"#,
+        r#"net use \\srv\share /user:"bob""s p4ss"#,
+        // An unclosed `'` user, and a JSON string's close after it or a password.
+        r#"net use \\srv\share /user:'bob "pa ss";"#,
+        r#"net use * \\srv\share /user:'bob \"p4ss"\n; dir"#,
+        r#"{"c":"net use \\\\srv\\a&b p4ss\""}"#,
+        r#"{"c":"net use \\\\srv\\share /user:'bob p4ss","k":"hello"}"#,
+        r#"{"c":"net use \\\\srv\\share /user:'bob \"pa ss\";","k":"hello"}"#,
+        // The otrf-apt29 shape: a `\"` close before `,` is no JSON string's close.
+        r#"{"m":"value=\"00035net use y: https://d.docs.live.net/E260BEAE58AE0245 /user:bob@outlook.com \"p4ss!2020\", 0, 5\"\r\n","v":"1"}"#,
+        // The same text decoded, as a JSON field's value is scrubbed.
+        r#"value="00035net use y: https://d.docs.live.net/E260BEAE58AE0245 /user:bob@outlook.com "p4ss!2020", 0, 5""#,
+        r#"net use z: \\srv\c /user:bob "p4ss","k""#,
     ] {
         assert!(!leaked(&old, &new, text, 0..text.len()).2, "{text}");
     }
     // The escaped-quote password ends at its `\"`, so the string's close stays.
     let text = r#"{"c":"net use x: \\\\srv\\share \"p4ss\\\"","k":"hello"}"#;
     assert!(!masked_bytes(&new, text)[text.len() - 14], "{text}");
+    // A password `\"` opens and the string's own `"` closes masks up to that
+    // `"` and leaves it, where 0.4.7 masked it and broke the JSON.
+    for (text, close) in [
+        (r#"{"c":"net use x: \\\\srv\\share \"p4ss\\"}"#, 2),
+        (r#"{"c":"net use x: \\\\srv\\share \"p4ss","k":"hello"}"#, 14),
+    ] {
+        let at = text.find("p4ss").unwrap();
+        assert!(!leaked(&old, &new, text, at..at + 4).2, "{text}");
+        assert!(!masked_bytes(&new, text)[text.len() - close], "{text}");
+    }
 }
 
 /// Each `ParameterBinding(<cmdlet>): name=...; value=...` of `out`: the
