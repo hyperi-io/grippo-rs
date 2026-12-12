@@ -654,16 +654,47 @@ fn millis_of(seconds: f64) -> i64 {
     (seconds * 1000.0).round() as i64
 }
 
+/// A float count of `unit` as whole microseconds, as a developer reading a float to the
+/// microsecond writes it.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::inline_always,
+    reason = "a corpus epoch is far inside i64 microseconds, and a developer writes the match in the loop"
+)]
+#[inline(always)]
+fn micros_of(unit: EpochUnit, count: f64) -> i64 {
+    match unit {
+        EpochUnit::Millis => (count * 1e3).round() as i64,
+        EpochUnit::Micros => count.round() as i64,
+        EpochUnit::Nanos => (count / 1e3).round() as i64,
+        _ => (count * 1e6).round() as i64,
+    }
+}
+
 fn leak<T>(values: Vec<T>) -> &'static [T] {
     Box::leak(values.into_boxed_slice())
 }
 
+/// The epoch unit every typed arm reads in. Grippo's holds it in its `TimeFormat` and the others
+/// hold it as a value of their own, so no arm has the unit as a constant a compiler could fold.
+const fn epoch_unit() -> EpochUnit {
+    black_box(EpochUnit::Seconds)
+}
+
+/// An arm that reads a count by `read` in the unit [`epoch_unit`] names.
+fn by_count<T: Copy + 'static>(
+    counts: &'static [T],
+    prec: Prec,
+    name: String,
+    read: impl Fn(EpochUnit, T) -> Option<Out> + Copy + 'static,
+) -> ArmDef {
+    ArmDef::new(name, prec, move || -> Call {
+        let unit = epoch_unit();
+        Box::new(move |_, k| read(unit, counts[k]))
+    })
+}
+
 fn int_arms(nums: &'static [i64]) -> Vec<ArmDef> {
-    let by = |name: String, read: fn(i64) -> Option<Out>| {
-        ArmDef::new(name, Prec::Nanos, move || -> Call {
-            Box::new(move |_, k| read(nums[k]))
-        })
-    };
     let grippo = ArmDef::new("grippo-parse_value".to_owned(), Prec::Nanos, move || {
         let format = TimeFormat::Epoch(EpochUnit::Seconds);
         let defaults = TimeDefaults::default();
@@ -676,17 +707,55 @@ fn int_arms(nums: &'static [i64]) -> Vec<ArmDef> {
     });
     vec![
         grippo,
-        by(named("jiff", "epoch"), |n| {
-            Timestamp::from_second(n).ok().map(at)
+        by_count(nums, Prec::Nanos, named("jiff", "epoch"), |unit, n| {
+            match unit {
+                EpochUnit::Millis => Timestamp::from_millisecond(n),
+                EpochUnit::Micros => Timestamp::from_microsecond(n),
+                EpochUnit::Nanos => Timestamp::from_nanosecond(i128::from(n)),
+                _ => Timestamp::from_second(n),
+            }
+            .ok()
+            .map(at)
         }),
-        by(named("chrono", "from_timestamp"), |n| {
-            DateTime::from_timestamp(n, 0).map(chrono_at)
+        by_count(
+            nums,
+            Prec::Nanos,
+            named("chrono", "from_timestamp"),
+            |unit, n| {
+                match unit {
+                    EpochUnit::Millis => DateTime::from_timestamp_millis(n),
+                    EpochUnit::Micros => DateTime::from_timestamp_micros(n),
+                    EpochUnit::Nanos => Some(DateTime::from_timestamp_nanos(n)),
+                    _ => DateTime::from_timestamp(n, 0),
+                }
+                .map(chrono_at)
+            },
+        ),
+        by_count(nums, Prec::Nanos, named("time", "epoch"), |unit, n| {
+            match unit {
+                EpochUnit::Millis => {
+                    OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000)
+                }
+                EpochUnit::Micros => {
+                    OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000)
+                }
+                EpochUnit::Nanos => OffsetDateTime::from_unix_timestamp_nanos(i128::from(n)),
+                _ => OffsetDateTime::from_unix_timestamp(n),
+            }
+            .ok()
+            .map(time_at)
         }),
-        by(named("time", "epoch"), |n| {
-            OffsetDateTime::from_unix_timestamp(n).ok().map(time_at)
-        }),
-        by(named("speedate", ""), |n| {
-            SpeedDate::from_timestamp(n, 0)
+        by_count(nums, Prec::Nanos, named("speedate", ""), |unit, n| {
+            let (second, micros) = match unit {
+                EpochUnit::Millis => (n.div_euclid(1_000), n.rem_euclid(1_000) * 1_000),
+                EpochUnit::Micros => (n.div_euclid(1_000_000), n.rem_euclid(1_000_000)),
+                EpochUnit::Nanos => (
+                    n.div_euclid(1_000_000_000),
+                    n.rem_euclid(1_000_000_000) / 1_000,
+                ),
+                _ => (n, 0),
+            };
+            SpeedDate::from_timestamp(second, u32::try_from(micros).ok()?)
                 .ok()
                 .as_ref()
                 .map(speedate_at)
@@ -695,12 +764,7 @@ fn int_arms(nums: &'static [i64]) -> Vec<ArmDef> {
 }
 
 fn float_arms(floats: &'static [f64]) -> Vec<ArmDef> {
-    let by = |name: String, read: fn(f64) -> Option<Out>| {
-        ArmDef::new(name, Prec::Millis, move || -> Call {
-            Box::new(move |_, k| read(floats[k]))
-        })
-    };
-    let grippo = ArmDef::new("grippo-parse_value".to_owned(), Prec::Millis, move || {
+    let grippo = ArmDef::new("grippo-parse_value".to_owned(), Prec::Micros, move || {
         let format = TimeFormat::Epoch(EpochUnit::Seconds);
         let defaults = TimeDefaults::default();
         let call: Call = Box::new(move |_, k| {
@@ -712,25 +776,30 @@ fn float_arms(floats: &'static [f64]) -> Vec<ArmDef> {
     });
     vec![
         grippo,
-        by(named("jiff", "epoch"), |f| {
-            Timestamp::from_millisecond(millis_of(f)).ok().map(at)
+        by_count(floats, Prec::Micros, named("jiff", "epoch"), |unit, f| {
+            Timestamp::from_microsecond(micros_of(unit, f)).ok().map(at)
         }),
-        by(named("chrono", "from_timestamp"), |f| {
-            DateTime::from_timestamp_millis(millis_of(f)).map(chrono_at)
-        }),
-        by(named("time", "epoch"), |f| {
-            let nanos = i128::from(millis_of(f)) * 1_000_000;
+        by_count(
+            floats,
+            Prec::Micros,
+            named("chrono", "from_timestamp"),
+            |unit, f| DateTime::from_timestamp_micros(micros_of(unit, f)).map(chrono_at),
+        ),
+        by_count(floats, Prec::Micros, named("time", "epoch"), |unit, f| {
+            let nanos = i128::from(micros_of(unit, f)) * 1_000;
             OffsetDateTime::from_unix_timestamp_nanos(nanos)
                 .ok()
                 .map(time_at)
         }),
-        by(named("speedate", ""), |f| {
-            let ms = millis_of(f);
-            let micros = u32::try_from(ms.rem_euclid(1000) * 1000).ok()?;
-            SpeedDate::from_timestamp(ms.div_euclid(1000), micros)
-                .ok()
-                .as_ref()
-                .map(speedate_at)
+        by_count(floats, Prec::Micros, named("speedate", ""), |unit, f| {
+            let micros = micros_of(unit, f);
+            SpeedDate::from_timestamp(
+                micros.div_euclid(1_000_000),
+                u32::try_from(micros.rem_euclid(1_000_000)).ok()?,
+            )
+            .ok()
+            .as_ref()
+            .map(speedate_at)
         }),
     ]
 }

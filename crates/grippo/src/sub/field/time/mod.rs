@@ -526,8 +526,14 @@ pub fn parse_value(
     })
 }
 
-/// [`parse_value`], where `read` reads the text a value is read as.
-#[inline]
+/// [`parse_value`], where `read` reads the text a value is read as. A number under a unit of one
+/// size is read here, by a test and jiff's constructor for the unit, and every other number is a
+/// call to the reader of its own type.
+#[allow(
+    clippy::inline_always,
+    reason = "a count is a test and a constructor, and a call that stays costs more than both"
+)]
+#[inline(always)]
 fn read_value(
     format: &TimeFormat,
     value: &Value<'_>,
@@ -535,10 +541,25 @@ fn read_value(
     read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
 ) -> Result<Stamp, TimeError> {
     if let TimeFormat::Epoch(unit) = format {
-        match value {
-            Value::Int(n) => return epoch_int(*unit, *n, format, value, defaults),
-            Value::UInt(n) => return epoch_uint(*unit, *n, format, value, defaults),
-            Value::Float(f) => return epoch_float(*unit, *f, format, value, defaults),
+        match *value {
+            Value::Int(n) => {
+                if let Some(at) = kernel::whole_int(*unit, n) {
+                    return Ok(Stamp::counted(at));
+                }
+                return epoch_int(*unit, n, format, value, defaults);
+            }
+            Value::UInt(n) => {
+                if let Some(at) = kernel::whole_uint(*unit, n) {
+                    return Ok(Stamp::counted(at));
+                }
+                return epoch_uint(*unit, n, format, value, defaults);
+            }
+            Value::Float(f) => {
+                if let Some(at) = kernel::whole_float(*unit, f) {
+                    return Ok(Stamp::counted(at));
+                }
+                return epoch_float(*unit, f, format, value, defaults);
+            }
             _ => {}
         }
     }

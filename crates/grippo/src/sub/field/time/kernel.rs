@@ -26,8 +26,8 @@ use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
 use super::{
-    EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, TimeFormat, date_fits,
-    date_range, general, time_fits, time_range, year_for,
+    EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, TimeFormat, date_range,
+    general, time_range, year_for,
 };
 use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
@@ -424,32 +424,51 @@ pub(super) enum Zone<'d> {
     Default(&'d TimeDefaults),
 }
 
-/// The instant of `w` in `zone`, by integer arithmetic where the zone is fixed. `None` for a field
-/// out of range, an instant out of jiff's range, a named zone jiff can't place and a local time in a
-/// gap or fold, so the caller has the general reader give the error or apply its rule.
+/// Why [`instant`] placed no instant, known where the test failed so the caller returns the
+/// error as a tail call, with no second pass to work out the cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// A month the year lacks or a day the month lacks: [`date_range`].
+    Date,
+    /// An hour, minute or second a clock lacks: [`time_range`].
+    Time,
+    /// A year or an instant outside jiff's range, a named zone jiff can't place, or a local time
+    /// in a gap or fold: the general reader gives the error or applies its rule.
+    Other,
+}
+
+/// The instant of `w` in `zone`, by integer arithmetic where the zone is fixed, or why there is
+/// none. The date is tested first, then the clock, and the zone last, so each refusal is the
+/// error the general reader gives first.
 #[inline(always)]
-pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Placed> {
+pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Result<Placed, Refusal> {
+    let day = day_of(w.year, w.month, w.day)?;
     // A leap second reads as 59, as the general readers read it.
     let second = if w.second == 60 { 59 } else { w.second };
     if !((0..24).contains(&w.hour) & (0..60).contains(&w.minute) & (0..60).contains(&second)) {
-        return None;
+        return Err(Refusal::Time);
     }
-    let local =
-        epoch_day(w.year, w.month, w.day)? * 86_400 + w.hour * 3_600 + w.minute * 60 + second;
+    let local = day * 86_400 + w.hour * 3_600 + w.minute * 60 + second;
     let (off, text) = match zone {
         Zone::Text(off) => (off, true),
         Zone::Default(d) => (
             match fixed(&d.zone) {
                 Some(off) => off,
-                None => in_named(
+                None => match in_named(
                     &d.zone, w.year, w.month, w.day, w.hour, w.minute, second, w.nanos,
-                )?,
+                ) {
+                    Some(off) => off,
+                    None => return Err(Refusal::Other),
+                },
             },
             false,
         ),
     };
-    Some(Placed {
-        timestamp: at(local, w.nanos, off)?,
+    let Some(timestamp) = at(local, w.nanos, off) else {
+        return Err(Refusal::Other);
+    };
+    Ok(Placed {
+        timestamp,
         effective: off,
         text,
     })
@@ -458,35 +477,52 @@ pub(super) fn instant(w: Wall, zone: Zone<'_>) -> Option<Placed> {
 /// The instant `local` seconds and `nanos` are at offset `off`.
 #[inline(always)]
 fn at(local: i64, nanos: i32, off: Offset) -> Option<Timestamp> {
-    Timestamp::new(local - i64::from(off.seconds()), nanos).ok()
+    stamp_of(local - i64::from(off.seconds()), nanos)
 }
 
-/// Days from 1970-01-01 to a date, or none for a year outside jiff's -9999 to 9999, a month outside
-/// 1 to 12 or a day the month lacks.
+/// `second` and `nanos` (0 to 999,999,999) as a timestamp, or none outside jiff's range. The range is
+/// tested here, so the constructor's own test folds away and the path holds no call: the two-part
+/// constructors stay calls of 25 to 35 instructions where their caller is large.
+#[inline(always)]
+pub(super) fn stamp_of(second: i64, nanos: i32) -> Option<Timestamp> {
+    /// `Timestamp::MIN.as_second()`, which isn't a `const fn`.
+    const MIN: i64 = -377_705_023_201;
+    /// `Timestamp::MAX.as_second()`.
+    const MAX: i64 = 253_402_207_200;
+    if !(MIN..=MAX).contains(&second) || !(0..=999_999_999).contains(&nanos) {
+        return None;
+    }
+    Some(Timestamp::constant(second, nanos))
+}
+
+/// Days from 1970-01-01 to a date, or why there is none: [`Refusal::Date`] for a month outside 1
+/// to 12 or a day the month lacks, and [`Refusal::Other`] for a year outside jiff's -9999 to 9999.
 ///
 /// Howard Hinnant's `days_from_civil` (<https://howardhinnant.github.io/date_algorithms.html>): the
 /// year runs from 1 March so the leap day ends it, and a table gives each month's start. The year
 /// is moved up 10,000, whole 400-year eras, so the divisions are of an unsigned number and the
 /// era split folds into three divisions of the year.
 #[inline(always)]
-pub(super) fn epoch_day(year: i64, month: i64, day: i64) -> Option<i64> {
+pub(super) fn day_of(year: i64, month: i64, day: i64) -> Result<i64, Refusal> {
     /// Days from 1 March to the first of each month, January and February in the year before.
     const MONTH_START: [u32; 12] = [306, 337, 0, 31, 61, 92, 122, 153, 184, 214, 245, 275];
     /// Days from 0000-03-01 to 1970-01-01 and to the 10,000 years the year is moved up.
     const SHIFTED_EPOCH: u32 = 719_468 + 25 * 146_097;
-    let y = u32::try_from(year + 9_999).ok().filter(|&y| y <= 19_998)?;
-    let m = usize::try_from(month - 1).ok().filter(|&m| m < 12)?;
-    let d = u32::try_from(day - 1).ok().filter(|&d| d < 31)?;
-    if d >= 28 {
-        let last =
-            jiff_core::civil::days_in_month(i16::try_from(year).ok()?, i8::try_from(month).ok()?);
-        if day > i64::from(last) {
-            return None;
-        }
+    let Some(m) = usize::try_from(month - 1).ok().filter(|&m| m < 12) else {
+        return Err(Refusal::Date);
+    };
+    let Some(d) = u32::try_from(day - 1).ok().filter(|&d| d < 31) else {
+        return Err(Refusal::Date);
+    };
+    if d >= 28 && day > super::last_day(year, month) {
+        return Err(Refusal::Date);
     }
+    let Some(y) = u32::try_from(year + 9_999).ok().filter(|&y| y <= 19_998) else {
+        return Err(Refusal::Other);
+    };
     let y = y + 1 - u32::from(m < 2);
     let days = 365 * y + y / 4 - y / 100 + y / 400 + MONTH_START[m] + d;
-    Some(i64::from(days) - i64::from(SHIFTED_EPOCH))
+    Ok(i64::from(days) - i64::from(SHIFTED_EPOCH))
 }
 
 /// The offset of a zone that has one: UTC and a fixed offset.
@@ -535,36 +571,8 @@ fn in_named(
     }
 }
 
-/// What a kernel makes of fields `instant` refused: the range error the general reader's check
-/// gives for a field out of range, and anything else is left to the general reader. Each is a tail
-/// call, so the error is written straight into the caller's return slot.
-#[cold]
-#[inline(never)]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the fields as scalars keep the caller's Wall out of memory"
-)]
-fn refuse(
-    format: &TimeFormat,
-    input: &[u8],
-    d: &TimeDefaults,
-    year: i64,
-    month: i64,
-    day: i64,
-    hour: i64,
-    minute: i64,
-    second: i64,
-) -> Result<Stamp, TimeError> {
-    let second = if second == 60 { 59 } else { second };
-    if !date_fits(year, month, day) {
-        return date_range(month);
-    }
-    if !time_fits(hour, minute, second) {
-        return time_range(hour, minute);
-    }
-    general(format, input, d)
-}
-
+/// The stamp `instant` placed, or the error of the field it refused: each is a tail call, so the
+/// error is written straight into the caller's return slot.
 #[inline(always)]
 fn conclude(
     format: &TimeFormat,
@@ -573,12 +581,12 @@ fn conclude(
     w: Wall,
     zone: Zone<'_>,
 ) -> Result<Stamp, TimeError> {
-    let Some(placed) = instant(w, zone) else {
-        return refuse(
-            format, input, d, w.year, w.month, w.day, w.hour, w.minute, w.second,
-        );
-    };
-    Ok(placed.stamp())
+    match instant(w, zone) {
+        Ok(placed) => Ok(placed.stamp()),
+        Err(Refusal::Date) => date_range(w.month),
+        Err(Refusal::Time) => time_range(w.hour, w.minute),
+        Err(Refusal::Other) => general(format, input, d),
+    }
 }
 
 /// `YYYY-MM-DD`, `HH:MM` and `:SS`, with `date` and `split` between them, as fields.
@@ -749,50 +757,75 @@ fn at_scale(neg: bool, mag: u64, digits: usize, frac: u64) -> Option<Timestamp> 
     }
 }
 
-/// `mag` whole units of one size, built by the constructor `from` for that unit. `range` is the
+/// `n` whole units of one size, built by the constructor `from` for that unit. `range` is the
 /// constructor's own bounds and is tested first, so the call builds no error and a read that fails
 /// here keeps no registers live across one.
 #[inline(always)]
 fn whole(
-    mag: u64,
+    n: i64,
     range: (i64, i64),
     from: fn(i64) -> Result<Timestamp, jiff::Error>,
 ) -> Option<Timestamp> {
-    let n = i64::try_from(mag).ok()?;
     if n < range.0 || n > range.1 {
         return None;
     }
     from(n).ok()
 }
 
+/// `n` seconds, milliseconds or microseconds since 1970-01-01, by jiff's constructor for the unit.
+/// Each needs none of `Timestamp::new`'s balancing of the signs of its two parts.
+#[inline(always)]
+fn seconds(n: i64) -> Option<Timestamp> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+    whole(
+        n,
+        (min.as_second(), max.as_second()),
+        Timestamp::from_second,
+    )
+}
+
+#[inline(always)]
+fn millis(n: i64) -> Option<Timestamp> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+    whole(
+        n,
+        (min.as_millisecond(), max.as_millisecond()),
+        Timestamp::from_millisecond,
+    )
+}
+
+#[inline(always)]
+fn micros(n: i64) -> Option<Timestamp> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
+    whole(
+        n,
+        (min.as_microsecond(), max.as_microsecond()),
+        Timestamp::from_microsecond,
+    )
+}
+
 /// [`at_scale`] for a positive `mag` of units with no fraction, by jiff's constructor for the unit
-/// where it has one, which needs none of `Timestamp::new`'s balancing of the signs of its two
-/// parts.
+/// where it has one.
 #[inline(always)]
 fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
-    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
     match digits {
-        0 => whole(
-            mag,
-            (min.as_second(), max.as_second()),
-            Timestamp::from_second,
-        ),
-        3 => whole(
-            mag,
-            (min.as_millisecond(), max.as_millisecond()),
-            Timestamp::from_millisecond,
-        ),
-        6 => whole(
-            mag,
-            (min.as_microsecond(), max.as_microsecond()),
-            Timestamp::from_microsecond,
-        ),
+        0 => seconds(i64::try_from(mag).ok()?),
+        3 => millis(i64::try_from(mag).ok()?),
+        6 => micros(i64::try_from(mag).ok()?),
         _ => at_scale(false, mag, digits, 0),
     }
 }
 
 /// `a` as a whole part and the places of a fraction counted in `1 / pow`, where the decimal that
-/// many places long is what `{}` prints for `a`.
+/// many places long is what `{}` prints for `a`: [`band_count`] split by `pow`.
+#[inline(always)]
+fn band(a: f64, pow: u64) -> Option<(u64, u64)> {
+    let m = u64::try_from(band_count(a, pow)?).ok()?;
+    Some((m / pow, m % pow))
+}
+
+/// `a` as a count of `1 / pow`, where the decimal that many places long is what `{}` prints for
+/// `a`.
 ///
 /// `m` and `pow` are exact doubles below 2^53, so the division gives the double nearest the
 /// decimal `m / pow`, and it equals `a` only where that decimal reads back as `a`. Doubles in a
@@ -808,14 +841,13 @@ fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
     reason = "m and pow are below 2^53 so every cast is exact, the comparison is the test, and mul_add is a libm call on a build with no FMA"
 )]
 #[inline(always)]
-fn band(a: f64, pow: u64) -> Option<(u64, u64)> {
+fn band_count(a: f64, pow: u64) -> Option<i64> {
     let p = pow as f64;
     let m = (a * p + 0.5) as i64;
     if m as f64 / p != a {
         return None;
     }
-    let m = u64::try_from(m).ok()?;
-    Some((m / pow, m % pow))
+    Some(m)
 }
 
 /// `f` as sign, whole part, fraction and the places the fraction has, where the text `{}` prints
@@ -880,6 +912,74 @@ pub(super) fn count_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
         frac / POW10[places - kept]
     };
     at_scale(neg, whole, digits, frac)
+}
+
+/// [`count_int`] for seconds: the signed count goes straight to jiff's constructor. None for any
+/// other unit, which [`count_int`] reads, so a count in a finer unit pays one test for this.
+#[inline(always)]
+pub(super) fn whole_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
+    in_seconds(unit, || seconds(n))
+}
+
+/// [`whole_int`] for an unsigned integer.
+#[inline(always)]
+pub(super) fn whole_uint(unit: EpochUnit, n: u64) -> Option<Timestamp> {
+    in_seconds(unit, || seconds(i64::try_from(n).ok()?))
+}
+
+/// `count` where `unit` is seconds and none otherwise. The hint keeps the unit test a branch,
+/// where otherwise the range test in `count` runs for every unit and costs a Millis, Micros or
+/// Nanos count 9 instructions.
+#[inline(always)]
+fn in_seconds(unit: EpochUnit, count: impl FnOnce() -> Option<Timestamp>) -> Option<Timestamp> {
+    if on() && matches!(unit, EpochUnit::Seconds) {
+        std::hint::cold_path();
+        return count();
+    }
+    None
+}
+
+/// [`count_float`] for seconds: a short decimal is a count of microseconds, milliseconds or seconds
+/// by its band, and the constructor of that size builds it. None for any other unit, which
+/// [`count_float`] reads.
+#[inline(always)]
+pub(super) fn whole_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
+    if !on() || !matches!(unit, EpochUnit::Seconds) {
+        return None;
+    }
+    let a = f.abs();
+    // The sign rides on the half that rounds the count, so a negative float is read by the same
+    // test as a positive one and needs no negation after it.
+    let half = 0.5_f64.copysign(f);
+    if a < 8_589_934_592.0 {
+        micros(band_signed(f, half, 1_000_000)?)
+    } else if a < 8_796_093_022_208.0 {
+        millis(band_signed(f, half, 1_000)?)
+    } else if a < 9_007_199_254_740_992.0 {
+        seconds(band_signed(f, half, 1)?)
+    } else {
+        None
+    }
+}
+
+/// [`band_count`] for `f` of either sign: the count of `1 / pow` that rounds half away from zero,
+/// where `half` is 0.5 with `f`'s sign. The same count as [`band_count`] of `f`'s magnitude, negated.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp,
+    clippy::suboptimal_flops,
+    reason = "m and pow are below 2^53 so every cast is exact, and the comparison is the test"
+)]
+#[inline(always)]
+fn band_signed(f: f64, half: f64, pow: u64) -> Option<i64> {
+    let p = pow as f64;
+    let m = (f * p + half) as i64;
+    // The count reads back as `f` only where it is the decimal `{}` prints.
+    if m as f64 / p != f {
+        return None;
+    }
+    Some(m)
 }
 
 /// [`count_int`], [`count_uint`] and [`count_float`] for a value of any kind: none for anything
@@ -1202,10 +1302,11 @@ fn rfc2822_fixed(format: &TimeFormat, input: &[u8], d: &TimeDefaults) -> Result<
         second,
         nanos: 0,
     };
-    let Some(placed) = instant(w, Zone::Text(off)) else {
-        return refuse(
-            format, input, d, w.year, w.month, w.day, w.hour, w.minute, w.second,
-        );
+    let placed = match instant(w, Zone::Text(off)) {
+        Ok(placed) => placed,
+        Err(Refusal::Date) => return date_range(w.month),
+        Err(Refusal::Time) => return time_range(w.hour, w.minute),
+        Err(Refusal::Other) => return general(format, input, d),
     };
     // 1970-01-01 was a Thursday. A weekday the date doesn't have is left to the general reader.
     let local = placed.timestamp.as_second() + i64::from(off.seconds());
