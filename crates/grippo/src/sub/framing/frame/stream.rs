@@ -167,13 +167,20 @@ impl Default for StreamConfig {
 /// A source's stream between inputs: its scanner and the bytes of a frame
 /// cut across inputs.
 #[derive(Debug, Default, Clone)]
-pub(super) struct Joined(Option<Feed>);
+pub(super) struct Joined {
+    feed: Option<Feed>,
+    /// The settings `feed` was built with.
+    built: StreamConfig,
+    /// Whether `feed` was restarted by a finish and not used since, so the
+    /// next plan's settings are checked against `built`.
+    restarted: bool,
+}
 
 impl Joined {
     /// Bytes held of a frame cut across inputs.
     #[doc(hidden)]
     pub fn held(&self) -> usize {
-        self.0.as_ref().map_or(0, Feed::held)
+        self.feed.as_ref().map_or(0, Feed::held)
     }
 }
 
@@ -244,7 +251,16 @@ pub(super) fn frame<'a>(
     joined: &mut Joined,
     out: &mut Vec<Frame<'a>>,
 ) -> Result<(), FrameError> {
-    let feed = joined.0.get_or_insert_with(|| Feed::new(c));
+    if joined.restarted {
+        joined.restarted = false;
+        if joined.built != *c {
+            joined.feed = None;
+        }
+    }
+    let feed = joined.feed.get_or_insert_with(|| {
+        joined.built = c.clone();
+        Feed::new(c)
+    });
     let mut records = Records {
         base: feed.fed(),
         out,
@@ -260,14 +276,14 @@ pub(super) fn frame<'a>(
 /// One cut short, a counted frame or a JSON value, is dropped. The error is
 /// [`FrameError::Truncated`] when the stream ended inside a frame, over
 /// `max_bytes` or not, and otherwise the first the end of the stream raised,
-/// such as a last record over `max_bytes`. The feed goes with the stream, so
-/// the next input starts one.
+/// such as a last record over `max_bytes`. The feed then starts a new stream
+/// and keeps its buffers, and a plan with other settings builds a new one.
 pub(super) fn finish(
     c: &StreamConfig,
     joined: &mut Joined,
     out: &mut Vec<Frame<'static>>,
 ) -> Result<(), FrameError> {
-    let Some(mut feed) = joined.0.take() else {
+    let Some(feed) = &mut joined.feed else {
         return Ok(());
     };
     let mut records = Records {
@@ -278,6 +294,8 @@ pub(super) fn finish(
         max: c.max_bytes,
     };
     feed.push(&[], true, &mut records);
+    feed.restart(&joined.built);
+    joined.restarted = true;
     let truncated = records.truncated.map(|len| FrameError::Truncated { len });
     truncated.or(records.first).map_or(Ok(()), Err)
 }
