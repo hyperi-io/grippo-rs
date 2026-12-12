@@ -550,16 +550,12 @@ impl KeywordStarts {
         })
     }
 
-    /// Where each keyword starts in `text`, in order.
-    pub(super) fn hits(&self, text: &[u8]) -> Vec<usize> {
-        let mut hits: Vec<usize> = self
-            .keywords
-            .find_overlapping_iter(text)
-            .map(|m| m.start())
-            .collect();
+    /// Where each keyword starts in `text`, in order, into `hits`.
+    pub(super) fn hits(&self, text: &[u8], hits: &mut Vec<usize>) {
+        hits.clear();
+        hits.extend(self.keywords.find_overlapping_iter(text).map(|m| m.start()));
         hits.sort_unstable();
         hits.dedup();
-        hits
     }
 
     /// The first match `regex` finds in `text` from `floor`, as a search from
@@ -658,6 +654,7 @@ impl Rule {
         extra: Allows<'_>,
         honour_marker: bool,
         caps: &mut Captures,
+        keyword_hits: &mut Vec<usize>,
         mut on: impl FnMut(Outcome) -> bool,
     ) {
         // The lines the last match spanned, and whether they hold the marker.
@@ -666,12 +663,15 @@ impl Rule {
         // Each allowlist's line-regex answer for `lines`, cleared when it moves.
         let mut line_hits: Vec<Option<bool>> = Vec::new();
         let mut reusable = false;
-        let hits = self.starts.as_ref().map(|starts| starts.hits(text));
+        let hits = self.starts.as_ref().map(|starts| {
+            starts.hits(text, keyword_hits);
+            &keyword_hits[..]
+        });
         let mut room = 4 * text.len() + 1024;
         let mut at = 0;
         // The secret of the last match left, and the keyword start it came from.
         let (mut left_secret, mut past): (Option<Range<usize>>, Option<usize>) = (None, None);
-        while let Some((matched, hit)) = self.next_match(text, at, past, hits.as_deref()) {
+        while let Some((matched, hit)) = self.next_match(text, at, past, hits) {
             let inside = next_char(text, matched.start);
             let cost = matched.end.saturating_sub(inside);
             (at, past) = (matched.end.max(matched.start + 1), None);
