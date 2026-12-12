@@ -53,9 +53,7 @@ pub struct Diag {
 /// The count is of the text as the fallback parses it, backtick names and the
 /// two-variable comprehensions included, and under `Options::root_presence` a
 /// bare `has(name)` is one node. It reads cel's tree whichever engine runs the
-/// text, so it covers text the lowering takes too. Two literals are the
-/// exception: the lowering takes `0X1F` and `1e999`, which cel's grammar
-/// refuses, so `check` gives cel's error where `compile_with` is `Ok`.
+/// text, so it covers text the lowering takes too.
 ///
 /// # Errors
 ///

@@ -140,11 +140,26 @@ impl Rows {
     }
 }
 
-/// A number's text as `serde_json` prints it. An integer of 1 to 18 digits,
-/// other than `-0`, is already in that form, and text that isn't a JSON
-/// number stays as written.
+/// A number's text as `serde_json` prints it, the form a [`Compare::Number`]
+/// row compares in.
+///
+/// `1.50` is `1.5`, `1e2` is `100.0`, `-0` is `-0.0`, and a whole number that
+/// fits `i64` or `u64` is as written. A whole number past both prints as the
+/// nearest `f64`. Text that isn't a JSON number, or reads past `f64`, stays as
+/// written.
+///
+/// ```
+/// use grippo::json::number_form;
+///
+/// assert_eq!(number_form("1.50"), "1.5");
+/// assert_eq!(number_form("1e2"), "100.0");
+/// assert_eq!(number_form("-0"), "-0.0");
+/// assert_eq!(number_form("42"), "42");
+/// assert_eq!(number_form("1e400"), "1e400");
+/// ```
 #[cfg(feature = "compare-number")]
-fn number_form(text: &str) -> Cow<'_, str> {
+#[must_use]
+pub fn number_form(text: &str) -> Cow<'_, str> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let plain_integer = (1..=18).contains(&digits.len())
         && digits.bytes().all(|b| b.is_ascii_digit())
