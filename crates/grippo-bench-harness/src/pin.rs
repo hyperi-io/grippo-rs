@@ -385,6 +385,7 @@ mod tests {
     }
 
     /// The real calls, on the first CPU this process may use: pin, read back, and where it is running.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_thread_pins_to_a_cpu_and_reads_the_pin_back() {
         let first = sys::affinity(None).expect("an affinity mask")[0];
@@ -396,6 +397,7 @@ mod tests {
 
     /// A worker and a loop thread pin to the second CPU, the read-back passes, and a slot that saw
     /// another CPU fails the teardown check. Needs two CPUs in the mask.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_worker_hook_pins_registers_and_the_read_back_checks_it() {
         let allowed = sys::affinity(None).expect("an affinity mask");
@@ -435,6 +437,7 @@ mod tests {
 
     /// A thread started after the driver's pin inherits the driver's CPU alone, so its own mask looks
     /// right. Only the registration tells it from a worker pinned to the second CPU.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_thread_that_skipped_the_hooks_fails_the_read_back() {
         let allowed = sys::affinity(None).expect("an affinity mask");
@@ -468,6 +471,7 @@ mod tests {
         *RUN.lock().expect("the run's pin state") = None;
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_worker_with_one_cpu_to_run_on_fails_the_read_back() {
         let only = sys::affinity(None).expect("an affinity mask")[0];

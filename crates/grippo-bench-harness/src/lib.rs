@@ -82,6 +82,21 @@ fn n_override(raw: Option<&str>) -> Result<Option<usize>, String> {
         .ok_or_else(|| format!("{N_VAR}={text}: not a positive integer"))
 }
 
+/// `BENCH_N` as the process sees it, where bytes that aren't UTF-8 are as bad a value as any.
+fn n_from_env() -> Result<Option<usize>, String> {
+    n_of(std::env::var(N_VAR))
+}
+
+fn n_of(var: Result<String, std::env::VarError>) -> Result<Option<usize>, String> {
+    match var {
+        Ok(text) => n_override(Some(&text)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(raw)) => {
+            Err(format!("{N_VAR}={}: not a positive integer", raw.display()))
+        }
+    }
+}
+
 /// One record or prepare iteration: the work, and a sum of what it made. Every iteration returns the
 /// arm's committed digest, so the sum of N is that digest times N.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -622,11 +637,21 @@ pub fn declare_slices(bytes: u64) {
 ///
 /// # Panics
 ///
-/// When the run records rows and a counter can't be opened or read, or `warm` starts or ends a thread.
+/// When the run records rows and a counter can't be opened or read, `warm` starts or ends a thread,
+/// or setup already ran a throwaway warm.
 pub fn warm_throwaway(warm: impl FnOnce()) {
     let count = throwaway(warm, &tasks, rows_recorded())
         .unwrap_or_else(|why| panic!("the throwaway warm: {why}"));
+    record_throwaway(count);
+}
+
+/// Note that setup ran its throwaway warm, with the count the warm read.
+fn record_throwaway(count: Option<u64>) {
     DECLARED.with_borrow_mut(|declared| {
+        assert!(
+            !declared.throwaway,
+            "setup ran two throwaway warms, and the second would replace the first's count"
+        );
         declared.throwaway = true;
         declared.throwaway_count = count;
     });
@@ -774,7 +799,7 @@ pub fn config(
     let cap = slice_cap_now().unwrap_or_else(|why| panic!("{why}"));
     config.env(CAP_VAR, cap.bytes.to_string());
     config.env(CAP_SOURCE_VAR, cap.source);
-    let n = n_override(std::env::var(N_VAR).ok().as_deref()).unwrap_or_else(|why| panic!("{why}"));
+    let n = n_from_env().unwrap_or_else(|why| panic!("{why}"));
     if let Some(n) = n {
         config.env(N_VAR, n.to_string());
         eprintln!("{N_VAR}={n}: every arm counts {n} iterations, so this run is no gate result");
@@ -1094,9 +1119,7 @@ pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
         [&allocator, &class, &var("GLIBC_TUNABLES"), &cap, &source],
     );
     case.slot = slot;
-    if let Some(n) =
-        n_override(std::env::var(N_VAR).ok().as_deref()).unwrap_or_else(|why| panic!("{why}"))
-    {
+    if let Some(n) = n_from_env().unwrap_or_else(|why| panic!("{why}")) {
         case.meta.diagnosis(n);
     }
     let counted: Vec<u32> = case
@@ -1473,6 +1496,8 @@ fn append_row(out: &mut impl Write, row: &str) -> std::io::Result<()> {
     out.write_all(format!("{row}\n").as_bytes())
 }
 
+/// Run these under nextest: each test reads the process's thread set, which libtest's parallel
+/// threads change.
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -2651,6 +2676,15 @@ mod tests {
             assert_eq!(n_override(unset), Ok(None), "{unset:?}");
         }
         assert_eq!(n_override(Some("5000")), Ok(Some(5000)));
+        assert_eq!(n_of(Err(std::env::VarError::NotPresent)), Ok(None));
+        assert_eq!(n_of(Ok("12".to_owned())), Ok(Some(12)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let raw = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+            let why = n_of(Err(std::env::VarError::NotUnicode(raw))).expect_err("not UTF-8");
+            assert!(why.contains(N_VAR), "{why}");
+        }
         for bad in ["0", "-1", "x", "1e6", " 5"] {
             let why = n_override(Some(bad)).expect_err(bad);
             assert!(why.contains(N_VAR) && why.contains(bad), "{why}");
@@ -2706,6 +2740,21 @@ mod tests {
             let got = verify(&done, &done.case.tasks, None);
             assert_eq!(got.is_ok(), clean, "{name}: {got:?}");
         }
+    }
+
+    #[test]
+    fn a_second_throwaway_warm_in_one_setup_stops_it() {
+        DECLARED.with_borrow_mut(|declared| *declared = Declared::new());
+        record_throwaway(Some(5));
+        let stopped = std::panic::catch_unwind(|| record_throwaway(Some(7)));
+        assert!(
+            stopped.is_err(),
+            "the second warm replaced the first's count"
+        );
+        assert_eq!(
+            DECLARED.with_borrow(|declared| declared.throwaway_count),
+            Some(5)
+        );
     }
 
     #[test]

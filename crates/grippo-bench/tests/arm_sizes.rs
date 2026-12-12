@@ -54,6 +54,12 @@ fn every_arm_counts_its_entry_and_every_entry_names_an_arm() {
 }
 
 #[test]
+fn a_repeated_id_is_found() {
+    assert_eq!(table::repeated(&["W1/a", "W1/b", "W1/a"]), Some("W1/a"));
+    assert_eq!(table::repeated(&["W1/a", "W2/a"]), None);
+}
+
+#[test]
 fn a_missing_stale_or_different_count_stops_the_check() {
     let message = |edit: &dyn Fn(&mut Vec<(String, usize)>)| -> String {
         let mut arms = table::counts(&table::workloads());

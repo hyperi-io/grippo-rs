@@ -52,14 +52,31 @@ pub fn counts(table: &[Workload<'_>]) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// Every id on the pending list names an arm, and the size table matches the arms' counts both
-/// ways, so a renamed or dropped arm can't leave a stale entry and an arm can't skip its count.
+/// The first id that appears twice.
+#[must_use]
+pub fn repeated<'a>(ids: &[&'a str]) -> Option<&'a str> {
+    ids.iter()
+        .enumerate()
+        .find(|(at, id)| ids[..*at].contains(id))
+        .map(|(_, id)| *id)
+}
+
+/// No row id or pending entry repeats, every id on the pending list names an arm, and the size
+/// table matches the arms' counts both ways, so a renamed or dropped arm can't leave a stale entry
+/// and an arm can't skip its count.
 ///
 /// # Panics
 ///
-/// When an entry names no arm, or an arm's count differs from its entry.
+/// When an id repeats, an entry names no arm, or an arm's count differs from its entry.
 pub fn check(table: &[Workload<'_>]) {
     let arms = counts(table);
+    let arm_ids: Vec<&str> = arms.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(repeated(&arm_ids), None, "two arms share a row id");
+    assert_eq!(
+        repeated(&pending::PENDING_DIGEST),
+        None,
+        "the pending list names an arm twice"
+    );
     for id in pending::PENDING_DIGEST {
         assert!(
             arms.iter().any(|(have, _)| have == id),
