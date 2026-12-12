@@ -3401,8 +3401,9 @@ fn count_text_reads_as_general_does(unit: EpochUnit, text: &[u8]) -> bool {
     kernel::count_text(text, unit).is_some()
 }
 
-/// A count's text reads as the general reader reads it at every length from 1 to 20, behind a
-/// minus sign, with leading zeros, and with any byte value at any position of a count.
+/// A count's text reads as the general reader reads it at every length from 1 to 20, with leading
+/// zeros, behind a minus sign, which the kernel leaves to the general reader, and with any byte
+/// value at any position of a count.
 #[test]
 fn a_count_text_reads_as_general_does() {
     let mut taken = 0;
@@ -3413,7 +3414,7 @@ fn a_count_text_reads_as_general_does() {
             for text in [digits, zeros.as_slice()] {
                 taken += usize::from(count_text_reads_as_general_does(unit, text));
                 let minus = [b"-", text].concat();
-                taken += usize::from(count_text_reads_as_general_does(unit, &minus));
+                assert!(!count_text_reads_as_general_does(unit, &minus), "{minus:?}");
             }
         }
         // Every byte value at each position of the shortest, a usual and the longest count.
@@ -3440,7 +3441,7 @@ fn a_count_text_reads_as_general_does() {
             assert!(!count_text_reads_as_general_does(unit, text), "{text:?}");
         }
     }
-    assert!(taken > 100, "the kernel took {taken} counts");
+    assert!(taken > 40, "the kernel took {taken} counts");
 }
 
 /// A text with more than one field out of range reports the first, in the order month, day, hour,

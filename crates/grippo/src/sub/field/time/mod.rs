@@ -471,9 +471,22 @@ fn read_epoch(
     unit: EpochUnit,
     defaults: &TimeDefaults,
 ) -> Result<Stamp, TimeError> {
-    if let Some(at) = kernel::count_text(input, unit) {
-        return Ok(Stamp::counted(at));
-    }
+    let Some(at) = kernel::count_text(input, unit) else {
+        return epoch_general(format, input, unit, defaults);
+    };
+    Ok(Stamp::counted(at))
+}
+
+/// [`read_epoch`] for the text the count kernel leaves: a fraction, a `+`, an exponent, a count
+/// of other lengths and every error. It is a call of its own so the kernel's path keeps no
+/// registers for it.
+#[inline(never)]
+fn epoch_general(
+    format: &TimeFormat,
+    input: &[u8],
+    unit: EpochUnit,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
     match epoch(input, unit) {
         Ok(at) => Ok(Stamp::counted(at)),
         Err(err @ TimeError::Shape(_)) => epoch_text(format, input, defaults, err),

@@ -722,26 +722,45 @@ fn at_scale(neg: bool, mag: u64, digits: usize, frac: u64) -> Option<Timestamp> 
     }
 }
 
-/// `mag` whole units of one size, negated when `neg`, built by the constructor `from` for that unit.
+/// `mag` whole units of one size, built by the constructor `from` for that unit. `range` is the
+/// constructor's own bounds and is tested first, so the call builds no error and a read that fails
+/// here keeps no registers live across one.
 #[inline(always)]
 fn whole(
-    neg: bool,
     mag: u64,
+    range: (i64, i64),
     from: fn(i64) -> Result<Timestamp, jiff::Error>,
 ) -> Option<Timestamp> {
     let n = i64::try_from(mag).ok()?;
-    from(if neg { -n } else { n }).ok()
+    if n < range.0 || n > range.1 {
+        return None;
+    }
+    from(n).ok()
 }
 
-/// [`at_scale`] for `mag` units with no fraction, by jiff's constructor for the unit where it has
-/// one, which needs none of `Timestamp::new`'s balancing of the signs of its two parts.
+/// [`at_scale`] for a positive `mag` of units with no fraction, by jiff's constructor for the unit
+/// where it has one, which needs none of `Timestamp::new`'s balancing of the signs of its two
+/// parts.
 #[inline(always)]
-fn at_whole(neg: bool, mag: u64, digits: usize) -> Option<Timestamp> {
+fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
+    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
     match digits {
-        0 => whole(neg, mag, Timestamp::from_second),
-        3 => whole(neg, mag, Timestamp::from_millisecond),
-        6 => whole(neg, mag, Timestamp::from_microsecond),
-        _ => at_scale(neg, mag, digits, 0),
+        0 => whole(
+            mag,
+            (min.as_second(), max.as_second()),
+            Timestamp::from_second,
+        ),
+        3 => whole(
+            mag,
+            (min.as_millisecond(), max.as_millisecond()),
+            Timestamp::from_millisecond,
+        ),
+        6 => whole(
+            mag,
+            (min.as_microsecond(), max.as_microsecond()),
+            Timestamp::from_microsecond,
+        ),
+        _ => at_scale(false, mag, digits, 0),
     }
 }
 
@@ -827,29 +846,27 @@ pub(super) fn count_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestam
     }
 }
 
-/// The instant of the epoch count `h`, where it is an optional `-` and 8 to 16 digits to the end of
-/// the text: two eight-digit words, the first eight bytes and the last eight, which overlap
-/// where there are fewer than sixteen. None leaves any other text, a fraction included, to the
-/// general reader.
+/// The instant of the epoch count `h`, where it is 8 to 16 digits to the end of the text: two
+/// eight-digit words, the first eight bytes and the last eight, which overlap where there are
+/// fewer than sixteen. None leaves any other text to the general reader: a sign, a fraction or
+/// a count of another length.
 #[inline]
 pub(super) fn count_text(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
     if !on() {
         return None;
     }
-    let (neg, body) = match h.split_first() {
-        Some((b'-', rest)) => (true, rest),
-        _ => (false, h),
-    };
-    let len = body.len();
+    let len = h.len();
     if !(8..=16).contains(&len) {
         return None;
     }
-    let head = digit_lanes(body.first_chunk::<8>()?)?;
+    let head = digit_lanes(h.first_chunk::<8>()?)?;
     // The last word's first `16 - len` lanes are the head's last, so they are cleared.
-    let tail = digit_lanes(body.last_chunk::<8>()?)?
-        & u64::MAX.checked_shl(u32::try_from(8 * (16 - len)).ok()?).unwrap_or(0);
+    let tail = digit_lanes(h.last_chunk::<8>()?)?
+        & u64::MAX
+            .checked_shl(u32::try_from(8 * (16 - len)).ok()?)
+            .unwrap_or(0);
     let whole = digits::value(head) * POW10[len - 8] + digits::value(tail);
-    at_whole(neg, whole, second_digits(unit, neg, whole)?)
+    at_whole(whole, second_digits(unit, false, whole)?)
 }
 
 #[inline(never)]
