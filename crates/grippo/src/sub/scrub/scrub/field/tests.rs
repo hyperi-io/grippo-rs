@@ -1909,8 +1909,7 @@ fn url_passwords_lists_each_password_in_order() {
 }
 
 /// Each URL's userinfo as [`url_userinfos`] reads the grammar, a char at a time: after `://` the
-/// authority runs to the first `/`, `?`, `#` or white space, its userinfo to the last `@` in it,
-/// and a userinfo holding no credential, empty or a lone `:`, is left out.
+/// authority runs to the first `/`, `?` or `#`, and its userinfo to the last `@` in it.
 fn reference_userinfos(chars: &[char]) -> Vec<String> {
     let mut found = Vec::new();
     let mut i = 0;
@@ -1921,23 +1920,31 @@ fn reference_userinfos(chars: &[char]) -> Vec<String> {
         }
         let start = i + 3;
         let end = (start..chars.len())
-            .find(|&k| chars[k].is_whitespace() || "/?#".contains(chars[k]))
+            .find(|&k| "/?#".contains(chars[k]))
             .unwrap_or(chars.len());
-        match (start..end).rev().find(|&k| chars[k] == '@') {
-            Some(at) if at > start + 1 || (at == start + 1 && chars[start] != ':') => {
-                found.push(chars[start..at].iter().collect());
-                i = at;
-            }
-            _ => i += 1,
+        if let Some(at) = (start..end).rev().find(|&k| chars[k] == '@') {
+            found.push(chars[start..at].iter().collect());
         }
+        i = end;
     }
     found
 }
 
-/// The rows scalo-py's managed config decides on, then rows where a masker and a URL parser part.
+/// scalo-py's `_has_userinfo` (`src/scalo/config/managed.py`): the text after the first `://` has
+/// an `@` before its first `/`, `?` or `#`.
+fn has_userinfo(text: &str) -> bool {
+    let Some((_, rest)) = text.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority.contains('@')
+}
+
+/// The rows scalo-py's managed config decides on, then rows where a masker, a URL parser and the
+/// guard part.
 #[test]
 fn url_userinfos_lists_a_user_with_or_without_a_password() {
-    let rows: [(&str, &[&str]); 22] = [
+    let rows: [(&str, &[&str]); 23] = [
         ("https://u:p@h/x", &["u:p"]),
         ("https://u@h/x", &["u"]),
         ("postgres://svc@db:5432/app", &["svc"]),
@@ -1948,8 +1955,8 @@ fn url_userinfos_lists_a_user_with_or_without_a_password() {
         ("mailto:u@h", &[]),
         ("ssh://git@host", &["git"]),
         ("https://:p@h", &[":p"]),
-        ("https://@h", &[]),
-        ("https://:@h", &[]),
+        ("https://@h", &[""]),
+        ("https://:@h", &[":"]),
         ("https://host:8443/@scope/pkg", &[]),
         ("https://u:p@ss/w@h/x", &["u:p"]),
         (
@@ -1961,7 +1968,8 @@ fn url_userinfos_lists_a_user_with_or_without_a_password() {
         ("https://\u{fc}:p@h", &["\u{fc}:p"]),
         ("//u@h/", &[]),
         ("https://h?x=a@b", &[]),
-        ("https://u @h", &[]),
+        ("https://u @h", &["u "]),
+        ("https://user :password@host", &["user :password"]),
         ("", &[]),
     ];
     for (text, want) in rows {
@@ -2004,11 +2012,19 @@ proptest! {
     ) {
         let text = parts.concat();
         let chars: Vec<char> = text.chars().collect();
-        prop_assert_eq!(url_userinfos(&text), reference_userinfos(&chars));
+        let listed = url_userinfos(&text);
+        prop_assert_eq!(&listed, &reference_userinfos(&chars));
+        // scalo-py's guard reads the first `://` alone. The list refuses all it does, and the same
+        // text where there's one `://`.
+        prop_assert!(!has_userinfo(&text) || !listed.is_empty());
+        if text.matches("://").count() == 1 {
+            prop_assert_eq!(!listed.is_empty(), has_userinfo(&text));
+        }
     }
 }
 
-/// Every URL userinfo the real corpus holds, and the default masker's answers on the same lines.
+/// Every URL userinfo the real corpus holds, the guard's refusals and the default masker's answers
+/// on the same lines.
 #[test]
 fn url_userinfos_read_the_corpus_as_the_grammar_does() {
     use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
@@ -2031,6 +2047,7 @@ fn url_userinfos_read_the_corpus_as_the_grammar_does() {
         let chars: Vec<char> = text.chars().collect();
         let found = url_userinfos(&text);
         assert_eq!(found, reference_userinfos(&chars), "{}", r.at());
+        assert!(!has_userinfo(&text) || !found.is_empty(), "{}", r.at());
         assert_eq!(
             url_passwords(&text),
             reference_passwords(&text),
@@ -2041,54 +2058,54 @@ fn url_userinfos_read_the_corpus_as_the_grammar_does() {
             listed.push((r.at(), found.into_iter().map(str::to_owned).collect()));
         }
     });
-    println!("{records} records, {with_scheme} with a scheme, {urls} `://`, {listed:?}");
+    println!(
+        "{records} records, {with_scheme} with a scheme, {urls} `://`, {} listed",
+        listed.len()
+    );
     assert!(urls > 500, "{urls} `://` in {records} records");
-    // A committed user-agent string carries `mailto://webindexerv1@yahoo.com`. The local tier adds
+    // A committed user-agent string carries `mailto://webindexerv1@yahoo.com;`. Free text has no
+    // `/` to end the authority, so the span runs on over the space after it. The local tier adds
     // Akka addresses, `akka.tcp://sparkExecutorActorSystem@host`, and an account name as a user.
+    let spans: Vec<&String> = listed.iter().flat_map(|(_, found)| found).collect();
     assert!(
-        listed.iter().any(|(_, found)| *found == ["webindexerv1"]),
-        "{listed:?}"
+        spans
+            .iter()
+            .any(|u| u.starts_with("webindexerv1@yahoo.com")),
+        "{:?}",
+        &spans[..spans.len().min(3)]
     );
 }
 
-/// web-platform-tests' URL cases: an absolute URL has userinfo where the parser reads a user or a
-/// password from it.
+/// web-platform-tests' URL cases, read as scalo-py's guard reads them: the list refuses the same
+/// inputs `has_userinfo` does, and the credentials the URL parser reads that neither sees are the
+/// extra-slash form.
 #[test]
-fn url_userinfos_agree_with_the_url_parser_tests() {
+fn url_userinfos_guard_the_url_parser_tests_as_scalo_py_does() {
     let bytes =
         crate::shared_tests::corpus::file_bytes("wpt-url", "url/resources/urltestdata.json");
     let cases: Vec<Value> = serde_json::from_slice(&bytes).expect("parse urltestdata.json");
-    let (mut agreed, mut with_userinfo) = (0_usize, 0_usize);
-    let mut parted: Vec<String> = Vec::new();
+    let (mut inputs, mut refused) = (0_usize, 0_usize);
+    let mut escaped: Vec<String> = Vec::new();
     for case in cases.iter().filter(|c| c.is_object()) {
         let input = case["input"].as_str().expect("input");
-        if case["failure"].as_bool() == Some(true) || !input.contains("://") {
+        if !input.contains("://") {
             continue;
         }
+        let listed = !url_userinfos(input).is_empty();
+        assert_eq!(listed, has_userinfo(input), "{input}");
+        inputs += 1;
+        refused += usize::from(listed);
         let reads = |key: &str| !case[key].as_str().unwrap_or_default().is_empty();
-        let credential = reads("username") || reads("password");
-        let found = !url_userinfos(input).is_empty();
-        if found == credential {
-            agreed += 1;
-            with_userinfo += usize::from(found);
-        } else {
-            parted.push(input.to_owned());
+        let credential =
+            case["failure"].as_bool() != Some(true) && (reads("username") || reads("password"));
+        if credential && !listed {
+            escaped.push(input.to_owned());
         }
     }
-    println!("{agreed} agreed, {with_userinfo} of them with userinfo, parted on {parted:#?}");
-    assert_eq!((agreed, with_userinfo), (316, 27));
-    // The parser skips extra slashes and drops the white space in front of a character that
-    // can't be in a userinfo. A text scan stops at white space, so these have none for it.
-    assert_eq!(
-        parted,
-        [
-            "http:////////user:@google.com:99?foo",
-            r#"foo:// !"$%&'()*+,-.;<=>@[\]^_`{|}~@host/"#,
-            r#"wss:// !"$%&'()*+,-.;<=>@[]^_`{|}~@host/"#,
-            r#"foo://joe: !"$%&'()*+,-.:;<=>@[\]^_`{|}~@host/"#,
-            r#"wss://joe: !"$%&'()*+,-.:;<=>@[]^_`{|}~@host/"#,
-        ]
-    );
+    println!("{inputs} inputs, {refused} refused, credentials not listed: {escaped:#?}");
+    assert_eq!((inputs, refused), (568, 43));
+    // The parser skips extra slashes before an authority. Neither a text scan nor the guard does.
+    assert_eq!(escaped, ["http:////////user:@google.com:99?foo"]);
 }
 
 /// The end of the quoted value opening at `start`, past `\` escapes, or `None` when it never closes.

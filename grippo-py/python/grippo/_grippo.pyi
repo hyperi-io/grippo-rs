@@ -330,10 +330,13 @@ def url_userinfos(text: str) -> list[str]:
 
     Each is `user:password`, or `user` alone as in `scheme://user@host`. The
     userinfo is read from the URL's authority, the text after `://` up to the
-    first `/`, `?`, `#` or white space, to the last `@` in it. So
-    `https://h/a@b` and `https://host:8443/@scope/pkg` have none, and an empty
-    userinfo, as `https://@host`, is left out. `url_passwords` reads further,
-    past `/`, `?` and `#`, so that a password holding them is masked whole.
+    first `/`, `?` or `#`, to the last `@` in it. So `https://h/a@b` and
+    `https://host:8443/@scope/pkg` have none. White space doesn't end an
+    authority, so `https://user :password@host` lists `user :password`, and an
+    empty userinfo is listed, so `https://@host` gives `""`. A guard on one
+    value can refuse it when the list isn't empty. `url_passwords` reads
+    further, past `/`, `?` and `#`, so that a password holding them is masked
+    whole.
     """
 
 def _detached_calls() -> int:

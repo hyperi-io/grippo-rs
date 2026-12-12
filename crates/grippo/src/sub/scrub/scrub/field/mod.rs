@@ -1333,38 +1333,43 @@ pub fn url_passwords(text: &str) -> Vec<&str> {
 /// Every URL userinfo in `text`, in order, as written: `user:password`, or `user` alone as in
 /// `scheme://user@host`.
 ///
-/// A URL's userinfo sits in its authority, the text after `://` up to the first `/`, `?`, `#` or
-/// white space, and runs to the last `@` there. So `https://h/a@b`, `https://h/?to=a@b` and
-/// `https://h/#a@b` have none, and neither has text with no `://`, as `mailto:u@h` and `u:p@h`.
-/// An empty userinfo, as `https://@host` or `https://:@host`, holds no credential and isn't listed.
+/// A URL's userinfo sits in its authority, the text after `://` up to the first `/`, `?` or `#`,
+/// and runs to the last `@` there. So `https://h/a@b`, `https://h/?to=a@b` and `https://h/#a@b`
+/// have none, and neither has text with no `://`, as `mailto:u@h` and `u:p@h`.
 ///
-/// [`url_passwords`] reads further. Its password runs to the last `@` a host follows, past `/`,
-/// `?` and `#`, so a secret holding them is masked whole. This reads the authority as a URL parser
-/// does, so `https://host:8443/@scope/pkg` has no userinfo, where a masker has to read one.
+/// A guard on one value can rely on it. White space doesn't end an authority, so
+/// `https://user :password@host` lists `user :password`, and an empty userinfo is listed, so
+/// `https://@host` gives `""`. A non-empty result means some `://` is followed by an `@` before
+/// its first `/`, `?` or `#`. In free text the authority runs past a space into the next word,
+/// so an `@` in prose after a bare `://` is listed.
+///
+/// [`url_passwords`] also reads further the other way. Its password runs to the last `@` a host
+/// follows, past `/`, `?` and `#`, so a secret holding them is masked whole. This reads the
+/// authority as a URL parser does, so `https://host:8443/@scope/pkg` has no userinfo, where a
+/// masker has to read one.
 ///
 /// # Examples
 ///
 /// ```
 /// use grippo::scrub::field::url_userinfos;
 ///
-/// let line = "a://u:p@ss@h1/x b://git@h2:22/repo c://h3/a@b d://@h4 e://h5?to=u@h";
-/// assert_eq!(url_userinfos(line), ["u:p@ss", "git"]);
+/// let line = "a://u:p@ss@h1/x b://git@h2:22/repo c://h3/a@b d://@h4/ e://h5?to=u@h";
+/// assert_eq!(url_userinfos(line), ["u:p@ss", "git", ""]);
+/// assert_eq!(url_userinfos("https://user :password@host"), ["user :password"]);
 /// ```
 #[must_use]
 pub fn url_userinfos(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
     let mut found = Vec::new();
     let mut from = 0;
-    while let Some(head) = next_scheme_end(bytes, from) {
-        let start = head + 3;
-        let end = scan_until(text, start, |c| is_space(c) || matches!(c, '/' | '?' | '#'));
-        match text[start..end].rfind('@') {
-            Some(at) if !matches!(&text[start..start + at], "" | ":") => {
-                found.push(&text[start..start + at]);
-                from = start + at;
-            }
-            _ => from = head + 1,
+    while let Some(head) = text[from..].find("://") {
+        let start = from + head + 3;
+        let end = text[start..]
+            .find(['/', '?', '#'])
+            .map_or(text.len(), |n| start + n);
+        if let Some(at) = text[start..end].rfind('@') {
+            found.push(&text[start..start + at]);
         }
+        from = end;
     }
     found
 }
