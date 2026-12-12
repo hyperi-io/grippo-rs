@@ -23,11 +23,13 @@
 //! keys the record holds and the rest are keys no record holds. `build-{N}`
 //! builds a set of N distinct root keys.
 //!
-//! `cold-reads-{N}` registers N root paths, 8 of them keys of one 2 to 4 KiB corpus
-//! record, builds the set and reads those 8 through a stage that calls `fill` first,
-//! as a short-lived job does. `-sonic` reads the same 8 with a sonic-rs `get` each,
-//! which has nothing to build. `cold-*-first` is the first call of a fresh process, a
-//! static's one-time init included: read it at `N` of 1.
+//! `cold-reads-{N}` registers N root paths (8 or 250 or 1000), 8 of them keys of one 2 to
+//! 4 KiB corpus record, builds the set and reads those 8 through a stage that calls `fill`
+//! first, as a short-lived job does. `-sonic` reads the same 8 with a sonic-rs `get` each,
+//! which has nothing to build, `-sonic-each` asks it all N, and `-sonic-many` asks all N
+//! in one `get_many` pass. Setup holds each to the bytes of the 8 values grippo reads.
+//! `warm-reads-fill-{N}` is the fill alone on a set built in setup. `cold-*-first` is the
+//! first call of a fresh process, a static's one-time init included: read it at `N` of 1.
 
 #![allow(
     clippy::unwrap_used,
@@ -303,113 +305,131 @@ fn cold_record() -> (&'static [u8], Vec<&'static str>) {
     (Vec::leak(bytes), spread(roots, MOST))
 }
 
+/// The values a read found as one number, each digest in turn and 0 for a key it found none of.
+fn found_digest(values: impl Iterator<Item = Option<u64>>) -> u64 {
+    values.fold(0, |hash, value| {
+        hash.wrapping_mul(31).wrapping_add(value.unwrap_or(0))
+    })
+}
+
+/// The digest of a value's JSON text.
+fn value_digest(text: &str) -> u64 {
+    cold::digest(text.as_bytes())
+}
+
+/// The digest of the value sonic-rs finds at the root key `key`.
+fn sonic_digest(bytes: &[u8], key: &str) -> Option<u64> {
+    sonic_rs::get_from_slice(bytes, &[key])
+        .ok()
+        .map(|found| value_digest(found.as_raw_str()))
+}
+
+/// The absent root keys that pad a set of `n` paths past the 8 the job reads.
+fn absent_keys(n: usize) -> Vec<String> {
+    (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect()
+}
+
+/// A set of `n` root paths, 8 of them keys of the record, built from their text, then the
+/// record read through a stage that calls `fill`, as a digest of the 8 values found.
+fn grippo_reads(n: usize) -> cold::Call {
+    let (bytes, keys) = cold_record();
+    let absent = absent_keys(n);
+    Box::new(move || {
+        let mut builder = Reads::builder();
+        let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
+        for key in &absent {
+            builder.path(&[key.as_str()]);
+        }
+        let reads = builder.build();
+        let mut frame: Vec<Found<&str>> = vec![None; n];
+        let mut stage = reads.stage(Json::new(bytes), &mut frame);
+        stage.fill();
+        found_digest(slots.iter().map(|s| stage.at(*s).ok().map(value_digest)))
+    })
+}
+
 /// The `cold-reads-*` arms: a set of `n` root paths built and one record read through it,
-/// beside a sonic-rs `get` for each of the 8 keys it asks.
+/// beside sonic-rs on the same 8 keys. Setup holds each sonic-rs arm to the values grippo
+/// reads.
 fn cold_arms(arms: &mut Vec<Arm>) {
-    for n in [250, 1000] {
+    for n in [8, 250, 1000] {
         let name = format!("cold-reads-{n}");
-        cold::push_with(arms, &name, Some(MOST as u64), move || {
-            let (bytes, keys) = cold_record();
-            let absent: Vec<String> = (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect();
-            Box::new(move || {
-                let mut builder = Reads::builder();
-                let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
-                for key in &absent {
-                    builder.path(&[key.as_str()]);
-                }
-                let reads = builder.build();
-                let mut frame: Vec<Found<&str>> = vec![None; n];
-                let mut stage = reads.stage(Json::new(bytes), &mut frame);
-                stage.fill();
-                slots.iter().map(|s| u64::from(stage.at(*s).is_ok())).sum()
-            })
-        });
+        let want = cold::want(move || grippo_reads(n)());
+        cold::push_with(arms, &name, None, move || grippo_reads(n));
         cold::push_with(
             arms,
             &format!("{name}-sonic"),
-            Some(MOST as u64),
+            Some(want.clone()),
             move || {
                 let (bytes, keys) = cold_record();
-                Box::new(move || {
-                    keys.iter()
-                        .map(|k| u64::from(sonic_rs::get_from_slice(bytes, &[*k]).is_ok()))
-                        .sum()
-                })
+                Box::new(move || found_digest(keys.iter().map(|k| sonic_digest(bytes, k))))
             },
         );
-        // Every one of the N paths asked of sonic-rs, a `get` each.
-        cold::push_with(
-            arms,
-            &format!("{name}-sonic-each"),
-            Some(MOST as u64),
-            move || {
-                let (bytes, keys) = cold_record();
-                let absent: Vec<String> = (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect();
-                Box::new(move || {
-                    let hit: u64 = keys
-                        .iter()
-                        .map(|k| u64::from(sonic_rs::get_from_slice(bytes, &[*k]).is_ok()))
-                        .sum();
-                    let miss: u64 = absent
-                        .iter()
-                        .map(|k| u64::from(sonic_rs::get_from_slice(bytes, &[k.as_str()]).is_ok()))
-                        .sum();
-                    hit + miss
-                })
-            },
-        );
+        if n > MOST {
+            // Every one of the N paths asked of sonic-rs, a `get` each.
+            cold::push_with(
+                arms,
+                &format!("{name}-sonic-each"),
+                Some(want.clone()),
+                move || {
+                    let (bytes, keys) = cold_record();
+                    let absent = absent_keys(n);
+                    Box::new(move || {
+                        let hit = found_digest(keys.iter().map(|k| sonic_digest(bytes, k)));
+                        let miss: u64 = absent
+                            .iter()
+                            .map(|k| {
+                                u64::from(sonic_rs::get_from_slice(bytes, &[k.as_str()]).is_ok())
+                            })
+                            .sum();
+                        hit.wrapping_add(miss)
+                    })
+                },
+            );
+        }
         // Every one of the N paths in one sonic-rs `get_many` pass.
-        cold::push_with(
-            arms,
-            &format!("{name}-sonic-many"),
-            Some(MOST as u64),
-            move || {
-                let (bytes, keys) = cold_record();
-                let absent: Vec<String> = (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect();
-                Box::new(move || {
-                    let mut tree = sonic_rs::PointerTree::new();
-                    for key in &keys {
-                        tree.add_path([*key]);
-                    }
-                    for key in &absent {
-                        tree.add_path([key.as_str()]);
-                    }
-                    sonic_rs::get_many(bytes, &tree)
-                        .map_or(0, |got| got.iter().filter(|v| v.is_some()).count() as u64)
-                })
-            },
-        );
+        cold::push_with(arms, &format!("{name}-sonic-many"), Some(want), move || {
+            let (bytes, keys) = cold_record();
+            let absent = absent_keys(n);
+            Box::new(move || {
+                let mut tree = sonic_rs::PointerTree::new();
+                for key in &keys {
+                    tree.add_path([*key]);
+                }
+                for key in &absent {
+                    tree.add_path([key.as_str()]);
+                }
+                let got = sonic_rs::get_many(bytes, &tree).unwrap();
+                let hit = found_digest(
+                    got.iter()
+                        .take(MOST)
+                        .map(|v| v.as_ref().map(|v| value_digest(v.as_raw_str()))),
+                );
+                hit.wrapping_add(got.iter().skip(MOST).filter(|v| v.is_some()).count() as u64)
+            })
+        });
     }
-    // The set holds only the 8 paths the job reads.
-    cold::push_with(arms, "cold-reads-8", Some(MOST as u64), move || {
-        let (bytes, keys) = cold_record();
-        Box::new(move || {
-            let mut builder = Reads::builder();
-            let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
-            let reads = builder.build();
-            let mut frame: Vec<Found<&str>> = vec![None; MOST];
-            let mut stage = reads.stage(Json::new(bytes), &mut frame);
-            stage.fill();
-            slots.iter().map(|s| u64::from(stage.at(*s).is_ok())).sum()
-        })
-    });
-    // The fill alone, on a set built in setup.
+    // The fill alone, on a set built in setup. Its frame is allocated in the count, as the cold
+    // arms allocate theirs, so a cold arm less this one is the build.
     for n in [8, 250, 1000] {
-        cold::push_with(arms, &format!("warm-reads-fill-{n}"), None, move || {
+        let name = format!("warm-reads-fill-{n}");
+        arms.push(Arm::new(name.clone(), move || -> Iteration {
             let (bytes, keys) = cold_record();
             let mut builder = Reads::builder();
             let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
-            for i in 0..n - MOST {
-                builder.path(&[format!("zz_absent_{i}").as_str()]);
+            for key in absent_keys(n) {
+                builder.path(&[key.as_str()]);
             }
             let reads = builder.build();
-            Box::new(move || {
+            let call = move || {
                 let mut frame: Vec<Found<&str>> = vec![None; n];
                 let mut stage = reads.stage(Json::new(bytes), &mut frame);
                 stage.fill();
-                slots.iter().map(|s| u64::from(stage.at(*s).is_ok())).sum()
-            })
-        });
+                found_digest(slots.iter().map(|s| stage.at(*s).ok().map(value_digest)))
+            };
+            assert_eq!(call(), grippo_reads(n)(), "{name}");
+            Box::new(move |_| call())
+        }));
     }
 }
 

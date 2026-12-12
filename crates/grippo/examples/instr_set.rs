@@ -29,8 +29,10 @@
 //! And the cold arms, each a build from the catalogue's text and one lookup on the
 //! first record, as a short-lived job runs it: `cold-set-986` is `ProgramSet::compile`
 //! then `first`, and `cold-set-986-hand` the two std `HashMap`s built from the
-//! literals then the two reads and lookups of `hand`. `cold-*-first` is the first
-//! call of a fresh process: read it at `N` of 1.
+//! literals then the two reads and lookups of `hand`, and `cold-set-986-hand-text` the same
+//! maps built from the catalogue's text. Setup holds each to the rows of the first record, the
+//! last (a `_source` row) and a miss. `cold-*-first` is the first call of a fresh process:
+//! read it at `N` of 1.
 //!
 //! Run `scripts/bench_optimised.py --instructions instr_set --features expr`.
 
@@ -389,60 +391,92 @@ fn one_arms(arms: &mut Vec<Arm>) {
     }));
 }
 
-/// The `cold-set-*` arms: the catalogue built and asked about the first record once.
+/// The lower row of the hand-written lookups on `json`: its dataset in `dataset`, its
+/// `_source` in `source`.
+fn hand_find(dataset: &HashMap<&str, usize>, source: &HashMap<&str, usize>, json: &[u8]) -> u64 {
+    let json = black_box(json);
+    let a = read(json, &["data_stream", "dataset"])
+        .and_then(|v| v.as_str().and_then(|s| dataset.get(s).copied()));
+    let b = read(json, &["_source"]).and_then(|v| v.as_str().and_then(|s| source.get(s).copied()));
+    id(min_of(a, b))
+}
+
+/// The two maps of the hand-written lookups, each literal to its lowest row, from `rows` as
+/// (path, literal) pairs.
+fn hand_maps<'a>(
+    rows: impl Iterator<Item = (&'a str, &'a str)>,
+) -> (HashMap<&'a str, usize>, HashMap<&'a str, usize>) {
+    let mut dataset: HashMap<&str, usize> = HashMap::new();
+    let mut source: HashMap<&str, usize> = HashMap::new();
+    for (i, (path, want)) in rows.enumerate() {
+        let map = if path == "_source" {
+            &mut source
+        } else {
+            &mut dataset
+        };
+        map.entry(want).or_insert(i);
+    }
+    (dataset, source)
+}
+
+/// The records a cold lookup is held to in setup, with the row each must give: the first row,
+/// the last (a `_source`, the other map), and none.
+const CHECKS: [(usize, u64); 3] = [(0, 0), (1, 985), (2, u64::MAX)];
+
+/// The row the cold call gives, once setup has held the lookup `build` makes to [`CHECKS`].
+fn checked(build: impl Fn() -> Box<dyn Fn(&[u8]) -> u64> + 'static) -> cold::Want {
+    cold::want(move || {
+        let lookup = build();
+        for (at, row) in CHECKS {
+            assert_eq!(lookup(RECORDS[at].1), row, "{}", RECORDS[at].0);
+        }
+        lookup(RECORDS[0].1)
+    })
+}
+
+/// The `cold-set-*` arms: the catalogue built from its text and the first record asked once,
+/// by the set and by the hand-written maps. Setup holds each lookup to the rows of [`CHECKS`].
 fn cold_arms(arms: &mut Vec<Arm>) {
     let json = RECORDS[0].1;
-    cold::push_with(arms, "cold-set-986", Some(0), move || {
+    let want = checked(|| {
+        let set = ProgramSet::compile(&catalogue(), &Options::default()).expect("lowers");
+        Box::new(move |json: &[u8]| id(set.first(black_box(json))))
+    });
+    cold::push_with(arms, "cold-set-986", Some(want), move || {
         let rows = catalogue();
         Box::new(move || {
             let set = ProgramSet::compile(&rows, &Options::default()).expect("lowers");
             id(set.first(black_box(json)))
         })
     });
-    cold::push_with(arms, "cold-set-986-hand", Some(0), move || {
+    let want = checked(|| {
+        let rows: &'static [(&'static str, String)] = Vec::leak(literals());
+        let (dataset, source) = hand_maps(rows.iter().map(|(p, w)| (*p, w.as_str())));
+        Box::new(move |json: &[u8]| hand_find(&dataset, &source, json))
+    });
+    cold::push_with(arms, "cold-set-986-hand", Some(want), move || {
         let rows: &'static [(&'static str, String)] = Vec::leak(literals());
         Box::new(move || {
-            let mut dataset: HashMap<&str, usize> = HashMap::new();
-            let mut source: HashMap<&str, usize> = HashMap::new();
-            for (i, (path, want)) in rows.iter().enumerate() {
-                let map = if *path == "_source" {
-                    &mut source
-                } else {
-                    &mut dataset
-                };
-                map.entry(want.as_str()).or_insert(i);
-            }
-            let json = black_box(json);
-            let a = read(json, &["data_stream", "dataset"])
-                .and_then(|v| v.as_str().and_then(|s| dataset.get(s).copied()));
-            let b = read(json, &["_source"])
-                .and_then(|v| v.as_str().and_then(|s| source.get(s).copied()));
-            id(min_of(a, b))
+            let (dataset, source) = hand_maps(rows.iter().map(|(p, w)| (*p, w.as_str())));
+            hand_find(&dataset, &source, json)
         })
     });
     // The hand maps built from the catalogue's text, as the set is.
-    cold::push_with(arms, "cold-set-986-hand-text", Some(0), move || {
+    let from_text = |rows: &'static [String]| {
+        hand_maps(rows.iter().filter_map(|row| {
+            let (path, want) = row.split_once(" == ")?;
+            Some((path, want.trim_matches('"')))
+        }))
+    };
+    let want = checked(move || {
+        let (dataset, source) = from_text(Vec::leak(catalogue()));
+        Box::new(move |json: &[u8]| hand_find(&dataset, &source, json))
+    });
+    cold::push_with(arms, "cold-set-986-hand-text", Some(want), move || {
         let rows: &'static [String] = Vec::leak(catalogue());
         Box::new(move || {
-            let mut dataset: HashMap<&str, usize> = HashMap::new();
-            let mut source: HashMap<&str, usize> = HashMap::new();
-            for (i, row) in rows.iter().enumerate() {
-                let Some((path, want)) = row.split_once(" == ") else {
-                    continue;
-                };
-                let map = if path == "_source" {
-                    &mut source
-                } else {
-                    &mut dataset
-                };
-                map.entry(want.trim_matches('"')).or_insert(i);
-            }
-            let json = black_box(json);
-            let a = read(json, &["data_stream", "dataset"])
-                .and_then(|v| v.as_str().and_then(|s| dataset.get(s).copied()));
-            let b = read(json, &["_source"])
-                .and_then(|v| v.as_str().and_then(|s| source.get(s).copied()));
-            id(min_of(a, b))
+            let (dataset, source) = from_text(rows);
+            hand_find(&dataset, &source, json)
         })
     });
 }
