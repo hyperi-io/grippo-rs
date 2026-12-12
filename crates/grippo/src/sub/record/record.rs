@@ -59,7 +59,7 @@ pub use crate::sub::record::json::Wanted;
 pub use fields::{FieldsAt, FieldsJsonError};
 #[cfg(feature = "parse")]
 #[doc(hidden)]
-pub use fields::{Spot, names_after, spot, write_strings};
+pub use fields::{NamesAfter, Spot, names_after, spot, write_strings};
 pub use json::Json;
 #[doc(hidden)]
 pub use json::ReadPlan;
