@@ -3045,8 +3045,8 @@ fn net_use_rule_regex() -> String {
     const QT: &str = r#"[ \t]*\\?""#;
     const CH: &str = r#"(?:\\?"[^"\s,}\]:]*\\?")*"#;
     // A bare `"` then `,` or `:` and the next JSON value, or `}` or `]` and
-    // another, closes a JSON string, so no password opens there.
-    const JC: &str = r#"[,:][^"\[{0-9tfnTFN\-\r\n\\&|;]|[}\]][^,}\]"\r\n\\&|;]"#;
+    // another, blanks between allowed, closes a JSON string, so no password opens there.
+    const JC: &str = r#"[,:][ \t]*[^ \t"\[{0-9tfnTFN\-\r\n\\&|;]|[}\]][ \t]*[^ \t,}\]"\r\n\\&|;]"#;
     // The first character of a value after `*`, which is never a break.
     const C1: &str = r#"(?:[^\s"&|<>;\\]|\\[^\s"nrt;&|])"#;
 
@@ -3369,10 +3369,10 @@ fn net_use_rule_regex() -> String {
         .concat()
     };
     // A `\"`-opened password ends at a bare `"` before `,`, `}`, `]` or `:`,
-    // the JSON string's own close.
+    // the JSON string's own close, and a `"`-opened one never opens there.
     let pw = |nu: bool| -> String {
         [
-            r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\"|"(?:[^"\r\n,:}\]]|[,:][^"\[{0-9tfnTFN\-\r\n]|[}\]][^,}\]"\r\n])[^"\r\n]*")"#,
+            r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\"|"(?:[^"\r\n,:}\]]|[,:][ \t]*[^ \t"\[{0-9tfnTFN\-\r\n]|[}\]][ \t]*[^ \t,}\]"\r\n])[^"\r\n]*")"#,
             r#"|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?")(?:[^,}\]:]|$)|(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+)""#,
             "|",
             &pw_forms(nu),
@@ -3922,6 +3922,30 @@ fn assert_scrubbed_json_parses(text: &str) {
             "{text}: {shown}"
         );
     });
+}
+
+/// A share that ends a JSON string written with blanks after `,` and `:`
+/// leaves the next value alone.
+#[test]
+fn the_documented_net_use_rule_keeps_spaced_json_values() {
+    let s =
+        Scrubber::new(&RuleConfig::from_toml(&opt_in_snippet("windows-net-use-password")).unwrap())
+            .unwrap();
+    for text in [
+        r#"{"c": "net use \\\\srv\\share ", "k": "hello"}"#,
+        r#"{"c": "net use \\\\srv\\share ", "k": ["a", "b"]}"#,
+        r#"{"c": "net use x: \\\\srv\\share ",  "k": "v"}"#,
+        "{\"c\": \"net use \\\\\\\\srv\\\\share \",\t\"k\": \"v\"}",
+        r#"["net use \\\\srv\\share ", "k"]"#,
+        r#"[["net use \\\\srv\\share "], "k"]"#,
+        r#"{"a": {"c": "net use \\\\srv\\share "}, "k": "v"}"#,
+    ] {
+        assert_scrubbed_json_parses(text);
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let shown = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        assert!(shown.contains(r#""k""#), "{text}: {shown}");
+    }
 }
 
 /// The password bytes in `text` 0.4.7's rule masks, those `new` masks, and
