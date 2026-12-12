@@ -314,6 +314,10 @@ name = "instr_json_frame"
 required-features = ["framing", "format-ndjson"]
 
 [[example]]
+name = "instr_hostile"
+required-features = ["framing", "format-kv", "record"]
+
+[[example]]
 name = "instr_detect"
 required-features = [
     "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf", "format-xml",
