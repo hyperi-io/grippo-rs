@@ -9,6 +9,7 @@
 use proptest::prelude::*;
 
 use super::*;
+use crate::sub::parser::parse::fields::FieldByField;
 use crate::sub::parser::parse::{FieldBuffers, Fields};
 
 type Rows = Vec<(String, String)>;
@@ -732,6 +733,35 @@ proptest! {
         let mut json = String::new();
         fields.write_json(crate::number::NumberReading::Exact, &mut json).unwrap();
         prop_assert_eq!(super::agrees_with_to_json(doc.as_bytes(), &json), Ok(()), "{}", doc);
+    }
+
+    /// A record copied in one step is the record copied by field, with the
+    /// repeats of its first fields renamed out of their elements.
+    #[test]
+    fn a_copy_in_one_step_is_the_copy_by_field(
+        doc in element(3, false),
+        renames in prop::collection::vec(
+            (any::<prop::sample::Index>(), prop::sample::select(vec!["q", "q.a", "x.y"])),
+            0..5,
+        ),
+    ) {
+        let mut src = Fields::new();
+        prop_assert!(matches!(Xml::new().parse(doc.as_bytes(), &mut src), Ok(Parsed::Done)));
+        for (at, name) in &renames {
+            src.rename(at.index(src.len()), name);
+        }
+        let (mut whole, mut by_field) = (Fields::new(), FieldByField::default());
+        src.write_to(&mut whole);
+        src.write_to(&mut by_field);
+        prop_assert_eq!(rows(&whole), rows(&by_field.0), "{}", doc);
+        let held = |f: &Fields<'_>| -> Vec<(usize, String)> {
+            f.repeat_starts()
+                .into_iter()
+                .filter(|&(.., held)| held)
+                .map(|(at, name, _)| (at, name.to_owned()))
+                .collect()
+        };
+        prop_assert_eq!(held(&whole), held(&by_field.0), "{}", doc);
     }
 
     /// A document with one byte changed never panics, and one that is

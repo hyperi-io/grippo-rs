@@ -588,7 +588,13 @@ impl<'a> Fields<'a> {
     /// A lent value that [`Fields::into_owned`] copied is no longer a borrow,
     /// so it goes through `field_copy` too, whatever [`Fields::lent_at`] says.
     /// Each [`FieldSink::repeat`] goes before the first field of its element.
+    ///
+    /// A [`Fields`] that holds nothing takes the record in one step through
+    /// [`FieldSink::copy_record`], and any other sink gets it field by field.
     pub fn write_to<S: FieldSink<'a> + ?Sized>(&self, out: &mut S) {
+        if out.copy_record(self) {
+            return;
+        }
         match self.b.repeats.as_deref() {
             None => self.copy_into(out, std::iter::empty()),
             Some(repeats) if self.marks_start_at_their_fields(repeats) => {
@@ -912,12 +918,82 @@ impl<'a> Fields<'a> {
 
     /// Field `i`'s bytes when they're borrowed rather than in the arena.
     fn lent(&self, i: usize) -> Option<&'a [u8]> {
-        let v = self.b.values.get(i)?;
+        self.lent_slot(*self.b.values.get(i)?)
+    }
+
+    /// The bytes `v` borrows, `None` for one in the arena.
+    fn lent_slot(&self, v: Slot) -> Option<&'a [u8]> {
         match v.home & WHERE {
             IN_INPUT => self.input.get(v.start..v.start + v.len),
             IN_FAR => self.far.get(v.start).copied(),
             _ => None,
         }
+    }
+
+    /// Appends the names, values and repeats of `from` as
+    /// [`Fields::write_to`] writes them field by field: a borrowed value stays
+    /// a borrow, kept in the far list, and a value that lies in the arena stays
+    /// there. Returns `false`, with nothing written, where this record already
+    /// holds a field, a prefix, an input or a borrow, or `from` holds bytes no
+    /// field reads, which that path leaves out.
+    fn adopt(&mut self, from: &Self) -> bool {
+        let empty = self.input.is_empty()
+            && self.far.is_empty()
+            && self.b.names.is_empty()
+            && self.b.name_end.is_empty()
+            && self.b.values.is_empty()
+            && self.b.arena.is_empty()
+            && self.b.numbers.is_empty()
+            && self.b.dead == 0
+            && self.b.dead_far == 0
+            && self.b.prefixes.current().is_empty()
+            && self
+                .b
+                .repeats
+                .as_deref()
+                .is_none_or(|r| r.marks.is_empty() && r.names.is_empty());
+        if !empty || from.b.dead != 0 {
+            return false;
+        }
+        let borrows = from
+            .b
+            .values
+            .iter()
+            .filter(|v| v.home & WHERE != IN_ARENA)
+            .count();
+        self.far.reserve(borrows);
+        self.b.values.reserve(from.len());
+        for &v in &from.b.values {
+            let slot = if v.home & WHERE == IN_ARENA {
+                Slot {
+                    home: v.home & !LENT,
+                    ..v
+                }
+            } else if let Some(bytes) = from.lent_slot(v) {
+                self.far.push(bytes);
+                Slot {
+                    start: self.far.len() - 1,
+                    home: (v.home & !WHERE) | IN_FAR,
+                    ..v
+                }
+            } else {
+                self.clear();
+                return false;
+            };
+            self.b.values.push(slot);
+        }
+        let (b, src) = (&mut self.b, &from.b);
+        b.names.push_str(&src.names);
+        b.name_end.extend_from_slice(&src.name_end);
+        b.numbers.extend_from_slice(&src.numbers);
+        b.arena.extend_from_slice(&src.arena);
+        b.arena_floor = src.arena_floor;
+        if let Some(marks) = src.repeats.as_deref().filter(|r| !r.marks.is_empty()) {
+            let to = b.repeats.get_or_insert_with(Box::default);
+            to.marks.extend_from_slice(&marks.marks);
+            to.names.push_str(&marks.names);
+        }
+        true
     }
 
     /// Where field `i`'s name starts in the names.
@@ -1009,6 +1085,10 @@ impl<'a> FieldSink<'a> for Fields<'a> {
 
     fn pop_prefix(&mut self) {
         self.b.prefixes.pop();
+    }
+
+    fn copy_record(&mut self, from: &Self) -> bool {
+        self.adopt(from)
     }
 
     fn repeat(&mut self) {
@@ -1135,6 +1215,52 @@ thread_local! {
     /// Name bytes hashed or read for a key's start while repeats wait, on this
     /// thread, so a test can bound how the work grows.
     pub(crate) static REPEAT_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A sink on a [`Fields`] that takes each field one at a time, as a sink that
+/// rewrites what it receives does, so a test can set a record copied in one
+/// step beside the same record copied by field.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct FieldByField<'a>(pub(crate) Fields<'a>);
+
+#[cfg(test)]
+impl<'a> FieldSink<'a> for FieldByField<'a> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        self.0.field(name, value);
+    }
+
+    fn number(&mut self, name: &str, number: Number) {
+        self.0.number(name, number);
+    }
+
+    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
+        self.0.field_copy(name, bytes, hint);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.0.push_prefix(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.0.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.0.repeat_filled();
+    }
+
+    fn mark(&self) -> SinkMark {
+        self.0.mark()
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0.rollback(mark);
+    }
 }
 
 #[cfg(test)]
