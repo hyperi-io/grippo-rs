@@ -91,6 +91,197 @@ fn namespaces_strip_keep_and_expand() {
     );
 }
 
+/// The keys `json` repeats inside one object, at any depth. A JSON reader
+/// keeps one value of each, so every other one is lost.
+fn repeated_keys(json: &str) -> Vec<String> {
+    use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+    use std::cell::RefCell;
+
+    struct Keys<'a>(&'a RefCell<Vec<String>>);
+    impl<'de> DeserializeSeed<'de> for Keys<'_> {
+        type Value = ();
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+    impl<'de> Visitor<'de> for Keys<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("JSON")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element_seed(Keys(self.0))?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut seen: Vec<String> = Vec::new();
+            while let Some(key) = map.next_key::<String>()? {
+                map.next_value_seed(Keys(self.0))?;
+                if seen.contains(&key) {
+                    self.0.borrow_mut().push(key);
+                } else {
+                    seen.push(key);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let repeated = RefCell::new(Vec::new());
+    Keys(&repeated)
+        .deserialize(&mut serde_json::Deserializer::from_str(json))
+        .unwrap();
+    repeated.into_inner()
+}
+
+#[test]
+fn attributes_sharing_a_local_name_both_survive() {
+    let mode = |namespaces| XmlConfig {
+        namespaces,
+        ..XmlConfig::default()
+    };
+    let rows = [
+        (
+            r#"p:name="ns" name="""#,
+            Namespaces::Strip,
+            r#"{"@p:name":"ns","@name":"""#,
+        ),
+        (
+            r#"name="" p:name="ns""#,
+            Namespaces::Strip,
+            r#"{"@name":"","@p:name":"ns""#,
+        ),
+        (
+            r#"p:name="a" q:name="b""#,
+            Namespaces::Strip,
+            r#"{"@p:name":"a","@q:name":"b""#,
+        ),
+        (
+            r#"xml:lang="en" lang="fr""#,
+            Namespaces::Strip,
+            r#"{"@xml:lang":"en","@lang":"fr""#,
+        ),
+        // No collision: the prefix still goes.
+        (
+            r#"p:name="ns" id="7""#,
+            Namespaces::Strip,
+            r#"{"@name":"ns","@id":"7""#,
+        ),
+        // A qualified name that a third attribute's local name repeats.
+        (
+            r#"a:b:c="1" x:b:c="2" y:a:b:c="3""#,
+            Namespaces::Strip,
+            r#"{"@a:b:c":"1","@x:b:c":"2","@y:a:b:c":"3""#,
+        ),
+        // The same attributes reversed get the same keys.
+        (
+            r#"y:a:b:c="3" x:b:c="2" a:b:c="1""#,
+            Namespaces::Strip,
+            r#"{"@y:a:b:c":"3","@x:b:c":"2","@a:b:c":"1""#,
+        ),
+        (
+            r#"p:name="ns" name="""#,
+            Namespaces::Keep,
+            r#"{"@p:name":"ns","@name":"""#,
+        ),
+        (
+            r#"p:name="ns" name="""#,
+            Namespaces::Expand,
+            r#"{"@{urn:example:p}name":"ns","@name":"""#,
+        ),
+    ];
+    // Each row again with 17 more attributes, past the pairwise limit.
+    let mut padding = String::new();
+    for n in 0..17 {
+        std::fmt::Write::write_fmt(&mut padding, format_args!(r#" z{n}="""#)).unwrap();
+    }
+    for (attrs, namespaces, want) in rows {
+        for attrs in [attrs.to_owned(), format!("{attrs}{padding}")] {
+            let doc = format!(
+                r#"<log xmlns:p="urn:example:p" xmlns:q="urn:example:q"><e {attrs}/><e {attrs}/></log>"#
+            );
+            let got = records(&doc, &mode(namespaces));
+            assert!(
+                got[0].starts_with(want),
+                "{attrs} {namespaces:?}: {}",
+                got[0]
+            );
+            assert_eq!(repeated_keys(&got[0]), Vec::<String>::new(), "{attrs}");
+        }
+    }
+
+    // x, a:x, a:a:x and on: each qualified name repeats the next local name.
+    let chain: Vec<String> = (0..200).map(|n| format!("{}x", "a:".repeat(n))).collect();
+    let mut attrs = String::new();
+    for (n, name) in chain.iter().enumerate() {
+        std::fmt::Write::write_fmt(&mut attrs, format_args!(r#" {name}="{n}""#)).unwrap();
+    }
+    let got = records(
+        &format!("<log><e{attrs}/><e{attrs}/></log>"),
+        &mode(Namespaces::Strip),
+    );
+    assert_eq!(repeated_keys(&got[0]), Vec::<String>::new());
+    for (n, name) in chain.iter().enumerate() {
+        assert!(got[0].contains(&format!(r#""@{name}":"{n}""#)), "{name}");
+    }
+
+    // Past the pairwise limit with no repeat: every prefix still goes.
+    let mut attrs = String::new();
+    for n in 0..20 {
+        std::fmt::Write::write_fmt(&mut attrs, format_args!(r#" p:n{n}="{n}""#)).unwrap();
+    }
+    let got = records(
+        &format!(r#"<log xmlns:p="urn:example:p"><e{attrs}/><e{attrs}/></log>"#),
+        &mode(Namespaces::Strip),
+    );
+    for n in 0..20 {
+        assert!(
+            got[0].contains(&format!(r#""@n{n}":"{n}""#)),
+            "n{n}: {}",
+            got[0]
+        );
+    }
+
+    let sample = include_str!(
+        "../../../../../../tests/corpus/quick-xml-documents/tests/documents/sample_ns.xml"
+    );
+    for namespaces in [Namespaces::Strip, Namespaces::Keep, Namespaces::Expand] {
+        for record in records(sample, &mode(namespaces)) {
+            assert_eq!(
+                repeated_keys(&record),
+                Vec::<String>::new(),
+                "{namespaces:?}: {record}"
+            );
+        }
+    }
+    let stripped = records(sample, &mode(Namespaces::Strip)).concat();
+    for pair in [
+        r#""@p:name":"ns","@name":"""#,
+        r#""@p:name":"ns","@name":"dat1""#,
+        r#""@dash-dot.prefix:name":"ns","@name":"dat2""#,
+    ] {
+        assert!(stripped.contains(pair), "{pair} in {stripped}");
+    }
+}
+
 const PM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <measCollecFile xmlns="http://www.3gpp.org/ftp/specs/archive/32_series/32.435#measCollec">
   <fileHeader fileFormatVersion="32.435 V10.0" vendorName="Company NN">

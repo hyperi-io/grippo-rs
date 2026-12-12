@@ -419,12 +419,19 @@ impl XmlRecords {
         } else {
             Vec::new()
         };
+        let strip = self.cfg.namespaces == Namespaces::Strip;
+        let qualified = if strip {
+            qualified(&raw)
+        } else {
+            Kept::Bits(0)
+        };
         let attrs: Vec<(String, String)> = raw
             .into_iter()
-            .filter(|(k, _)| self.cfg.namespaces != Namespaces::Strip || !is_xmlns(k))
-            .map(|(k, v)| {
+            .enumerate()
+            .filter(|(_, (k, _))| !strip || !is_xmlns(k))
+            .map(|(i, (k, v))| {
                 let (p, l) = split(&k);
-                let shown = if is_xmlns(&k) {
+                let shown = if is_xmlns(&k) || qualified.has(i) {
                     k.clone()
                 } else {
                     self.display(&k, p, l, false)
@@ -794,6 +801,161 @@ fn split(qname: &str) -> (Option<&str>, &str) {
 
 fn is_xmlns(key: &str) -> bool {
     key == "xmlns" || key.starts_with("xmlns:")
+}
+
+/// Which attributes of `raw` `Strip` keys by their qualified names, so no
+/// key repeats. Every prefixed attribute holding a repeated key moves to its
+/// qualified name, which can repeat another key in turn, until no key repeats.
+/// Allocates only past [`PAIRWISE_MAX`] attributes when a key repeats.
+fn qualified(raw: &[(String, String)]) -> Kept {
+    if !raw.iter().any(|(key, _)| movable(key)) {
+        return Kept::Bits(0);
+    }
+    if raw.len() <= PAIRWISE_MAX {
+        return Kept::Bits(qualified_pairwise(raw));
+    }
+    if !repeats(raw) {
+        return Kept::Bits(0);
+    }
+    Kept::Flags(qualified_indexed(raw))
+}
+
+/// The attributes [`qualified`] keys by their qualified names.
+enum Kept {
+    /// A bit for each attribute of an element of at most [`PAIRWISE_MAX`].
+    Bits(u16),
+    /// A flag for each attribute of a larger element.
+    Flags(Vec<bool>),
+}
+
+impl Kept {
+    fn has(&self, i: usize) -> bool {
+        match self {
+            Self::Bits(bits) => i < PAIRWISE_MAX && bits & (1 << i) != 0,
+            Self::Flags(flags) => flags.get(i) == Some(&true),
+        }
+    }
+}
+
+/// Attributes an element can have for [`qualified`] to compare its keys pair
+/// by pair, and prefixed attributes for [`repeats`] to. A [`Kept::Bits`]
+/// holds this many.
+const PAIRWISE_MAX: usize = 16;
+
+/// [`qualified`] in rounds of pairwise compares, a bit for each attribute
+/// moved. Each round moves every prefixed attribute holding a repeated key,
+/// and a round that moves none ends it, so at most [`PAIRWISE_MAX`] + 1
+/// rounds run.
+fn qualified_pairwise(raw: &[(String, String)]) -> u16 {
+    let mut keep = 0_u16;
+    loop {
+        let mut moving = 0_u16;
+        for (i, (a, _)) in raw.iter().enumerate() {
+            if is_xmlns(a) {
+                continue;
+            }
+            let can_move = |x: usize| keep & (1 << x) == 0 && raw[x].0.contains(':');
+            for (j, (b, _)) in raw.iter().enumerate().skip(i + 1) {
+                if is_xmlns(b)
+                    || !(can_move(i) || can_move(j))
+                    || shown(raw, keep, i) != shown(raw, keep, j)
+                {
+                    continue;
+                }
+                for x in [i, j] {
+                    if can_move(x) {
+                        moving |= 1 << x;
+                    }
+                }
+            }
+        }
+        if moving == 0 {
+            return keep;
+        }
+        keep |= moving;
+    }
+}
+
+/// Whether `Strip` could key an attribute by its qualified name: it has a
+/// prefix and doesn't declare one.
+fn movable(key: &str) -> bool {
+    key.contains(':') && !is_xmlns(key)
+}
+
+/// The key `Strip` gives attribute `i`: its qualified name if bit `i` of
+/// `keep` moved it, else its local name.
+fn shown(raw: &[(String, String)], keep: u16, i: usize) -> &str {
+    if keep & (1 << i) != 0 {
+        &raw[i].0
+    } else {
+        split(&raw[i].0).1
+    }
+}
+
+/// [`qualified`] through an index of the attributes holding each key. Each
+/// attribute moves at most once, and qualified names are unique, so the work
+/// is linear in the attributes.
+fn qualified_indexed(raw: &[(String, String)]) -> Vec<bool> {
+    // SipHash, because an element's attribute names are untrusted input.
+    let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (k, _)) in raw.iter().enumerate() {
+        if !is_xmlns(k) {
+            holders.entry(split(k).1).or_default().push(i);
+        }
+    }
+    let mut repeated: Vec<&str> = holders
+        .iter()
+        .filter(|(_, held)| held.len() > 1)
+        .map(|(key, _)| *key)
+        .collect();
+    let mut keep = vec![false; raw.len()];
+    while let Some(key) = repeated.pop() {
+        let Some(held) = holders.get_mut(key) else {
+            continue;
+        };
+        let moving: Vec<usize> = held
+            .iter()
+            .copied()
+            .filter(|&i| !keep[i] && raw[i].0.contains(':'))
+            .collect();
+        held.retain(|&i| keep[i] || !raw[i].0.contains(':'));
+        for i in moving {
+            keep[i] = true;
+            let to = holders.entry(raw[i].0.as_str()).or_default();
+            to.push(i);
+            if to.len() == 2 {
+                repeated.push(raw[i].0.as_str());
+            }
+        }
+    }
+    keep
+}
+
+/// Whether a prefixed attribute's local name repeats another attribute's,
+/// compared pair by pair. True past [`PAIRWISE_MAX`] prefixed attributes
+/// without comparing further, so the work stays linear in the attributes.
+fn repeats(raw: &[(String, String)]) -> bool {
+    let mut prefixed = 0;
+    for (i, (key, _)) in raw.iter().enumerate() {
+        let (Some(_), local) = split(key) else {
+            continue;
+        };
+        if is_xmlns(key) {
+            continue;
+        }
+        prefixed += 1;
+        if prefixed > PAIRWISE_MAX {
+            return true;
+        }
+        let clash = raw
+            .iter()
+            .enumerate()
+            .any(|(j, (other, _))| j != i && !is_xmlns(other) && split(other).1 == local);
+        if clash {
+            return true;
+        }
+    }
+    false
 }
 
 fn join<'a>(parts: impl Iterator<Item = &'a str>) -> String {
