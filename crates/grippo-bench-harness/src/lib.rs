@@ -11,7 +11,8 @@
 //! only the bench call, and [`run`] hands the case back inside [`Done`], so
 //! neither building nor freeing the setup reaches the count. [`teardown`] runs
 //! after counting stops: it checks the completion count, the result digest and
-//! the thread set, then prints one `BENCH_ROW ` JSON line.
+//! the thread set, then appends one `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets
+//! one. Stdout carries no row.
 
 #![allow(
     clippy::panic,
@@ -21,8 +22,11 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
 use std::hint::black_box;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use gungraun::LibraryBenchmarkConfig;
 use serde_json::{Value, json};
@@ -34,11 +38,16 @@ pub use gungraun;
 pub const TCACHE: &str = "glibc.malloc.tcache_count=4096";
 
 /// Where [`corpus_root`] reads, passed through Gungraun's cleared environment.
-pub const CORPUS_VAR: &str = "BENCH_CORPUS";
+pub const CORPUS_VAR: &str = "BENCH_FIXTURES";
+
+/// The file a run collects each arm's observed row in, because Gungraun captures a perf run's stdout.
+const ROWS_VAR: &str = "BENCH_ROWS_FILE";
+
+/// Says once a process that a plain `cargo bench` (no rows file, or an empty one) records no rows.
+static ROWS_UNSET: Once = Once::new();
 
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
-const INVENTORY: &str = "instr-inventory";
 
 /// One record or prepare iteration: the work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -92,6 +101,10 @@ enum Body {
     Record(Iteration),
     Batch(BatchIteration),
 }
+
+/// One bench function's workload: the label its rows carry (`W1`), the name of the function that
+/// runs its arms, and the arms. A label may take several functions, and the first holds its control.
+pub type Workload<'a> = (&'a str, &'a str, Vec<Arm>);
 
 /// An arm's declaration, and its setup, which reads the fixture and builds the plans.
 pub struct Arm {
@@ -225,20 +238,32 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 
 /// The config every group's `main!` takes.
 ///
-/// It runs in the parent process only, so it also writes `instr-inventory-<executable>.jsonl`, one
-/// `BENCH_ROW ` line an arm of `workloads` (a label such as `W1`, and its arms), into the run's output
-/// directory. That is Gungraun's home, which a saved executable run outside cargo must be given with
-/// `--home`. Each bench executable has its own file, written whole by a rename, so executables
-/// sharing a home never read or clobber each other's inventory.
+/// It runs in the parent process only, so it also writes `<target>-inventory.jsonl`, one `BENCH_ROW `
+/// line an arm of `workloads`, into the run's output directory. That is Gungraun's home, which a
+/// saved executable run outside cargo must be given with `--home`. The file is written whole by a
+/// rename, so a reader never sees half of it.
+///
+/// `module` is the bench target and its group as Gungraun prints them (`instr::app`). Each line's
+/// `bench_key` is `<module>::<function>::<id>`, the key of that arm's Gungraun result, so a count
+/// finds the row it belongs to.
+///
+/// It resolves the fixtures once and hands the counted process that path as `BENCH_FIXTURES`. That's
+/// `BENCH_FIXTURES` if set, else the `corpus` bundle beside the executable, else `checkout` (the
+/// bench crate's corpus, from `env!("CARGO_MANIFEST_DIR")`) when cargo started the bench.
 ///
 /// # Panics
 ///
-/// When a workload doesn't have exactly one control arm, two of its arms share a row id, no home or
-/// executable name can be found, or the output directory or the inventory can't be written, so no
+/// When a workload doesn't have exactly one control arm, two arms share a row id or a bench key, no
+/// fixtures or home can be found, or the output directory or the inventory can't be written, so no
 /// run starts without a complete inventory.
 #[must_use]
-pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBenchmarkConfig {
-    if let Err(why) = declared(workloads) {
+pub fn config(
+    allocator: Allocator,
+    module: &str,
+    workloads: &[Workload<'_>],
+    checkout: &Path,
+) -> LibraryBenchmarkConfig {
+    if let Err(why) = declared(module, workloads) {
         panic!("{why}");
     }
     let class = std::env::var(CLASS_VAR).unwrap_or_else(|_| "bench".into());
@@ -248,47 +273,66 @@ pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBe
     if allocator == Allocator::Glibc {
         config.env("GLIBC_TUNABLES", TCACHE);
     }
-    config.pass_through_env(CORPUS_VAR);
+    config.env(
+        CORPUS_VAR,
+        fixtures(checkout).unwrap_or_else(|why| panic!("{why}")),
+    );
+    if let Some(rows) = std::env::var_os(ROWS_VAR).filter(|rows| !rows.is_empty()) {
+        let rows = std::path::absolute(&rows).unwrap_or_else(|e| panic!("{ROWS_VAR}: {e}"));
+        config.env(ROWS_VAR, rows);
+    }
     let args: Vec<String> = std::env::args().collect();
-    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("the bench executable: {e}"));
-    let stem = exe
-        .file_stem()
-        .expect("an executable name")
-        .to_string_lossy();
     let dir = home(&args);
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let path = dir.join(format!("{INVENTORY}-{stem}.jsonl"));
-    let part = path.with_extension("jsonl.part");
-    std::fs::write(&part, inventory(&class, workloads))
+    let path = dir.join(inventory_name(module));
+    let part = path.with_extension(format!("jsonl.{}.part", std::process::id()));
+    std::fs::write(&part, inventory(&class, module, workloads))
         .and_then(|()| std::fs::rename(&part, &path))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     config
 }
 
 /// Each workload carries one control arm, the drift check every comparison is read against, and no
-/// two arms with the same row id.
-fn declared(workloads: &[(&str, Vec<Arm>)]) -> Result<(), String> {
-    for (label, arms) in workloads {
-        let n = arms.iter().filter(|arm| arm.meta.control).count();
-        if n != 1 {
-            return Err(format!("workload {label} has {n} control arms, needs one"));
-        }
-        let mut ids = BTreeMap::new();
+/// two arms share a row id or a bench key.
+fn declared(module: &str, workloads: &[Workload<'_>]) -> Result<(), String> {
+    let mut controls: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut ids: BTreeMap<String, &str> = BTreeMap::new();
+    let mut keys: BTreeMap<String, String> = BTreeMap::new();
+    for (label, function, arms) in workloads {
+        *controls.entry(label).or_default() += arms.iter().filter(|arm| arm.meta.control).count();
         for arm in arms {
-            if let Some(other) = ids.insert(row_id(label, &arm.meta.name), &arm.meta.name) {
+            let id = row_id(label, &arm.meta.name);
+            if let Some(other) = ids.insert(id.clone(), &arm.meta.name) {
                 return Err(format!(
                     "workload {label}: arms {other} and {} share a row id",
                     arm.meta.name
                 ));
             }
+            let key = bench_key(module, function, &arm.meta.name);
+            if let Some(other) = keys.insert(key.clone(), id.clone()) {
+                return Err(format!("{other} and {id} share the bench key {key}"));
+            }
         }
     }
-    Ok(())
+    match controls.into_iter().find(|&(_, n)| n != 1) {
+        Some((label, n)) => Err(format!("workload {label} has {n} control arms, needs one")),
+        None => Ok(()),
+    }
+}
+
+/// The name Gungraun gives an arm's bench id: the arm's name as a Rust identifier.
+fn bench_id(arm: &str) -> String {
+    arm.replace('-', "_")
 }
 
 /// The id a row of `arm` in `workload` is keyed by.
 fn row_id(workload: &str, arm: &str) -> String {
-    format!("{workload}/{}", arm.replace('-', "_"))
+    format!("{workload}/{}", bench_id(arm))
+}
+
+/// The key of an arm's Gungraun result: its module path, then its bench id.
+fn bench_key(module: &str, function: &str, arm: &str) -> String {
+    format!("{module}::{function}::{}", bench_id(arm))
 }
 
 /// One `BENCH_ROW ` line in hyperi-ci's shape, `record` naming its kind and `extra` its own fields.
@@ -305,12 +349,22 @@ fn line(m: &Meta, workload: &str, class: &str, record: &str, extra: Value) -> St
     format!("BENCH_ROW {row}")
 }
 
-fn inventory(class: &str, workloads: &[(&str, Vec<Arm>)]) -> String {
-    let arms = workloads
-        .iter()
-        .flat_map(|(label, arms)| arms.iter().map(move |arm| (label, &arm.meta)));
-    arms.map(|(label, m)| {
-        let extra = json!({"required": m.required, "control": m.control, "threads": m.threads});
+/// `<target>-inventory.jsonl`, the bench target being the first segment of `module`, so two targets
+/// sharing a home keep separate inventories.
+fn inventory_name(module: &str) -> String {
+    let target = module.split("::").next().unwrap_or(module);
+    format!("{target}-inventory.jsonl")
+}
+
+fn inventory(class: &str, module: &str, workloads: &[Workload<'_>]) -> String {
+    let arms = workloads.iter().flat_map(|(label, function, arms)| {
+        arms.iter().map(move |arm| (label, function, &arm.meta))
+    });
+    arms.map(|(label, function, m)| {
+        let key = bench_key(module, function, &m.name);
+        let extra = json!({
+            "required": m.required, "control": m.control, "threads": m.threads, "bench_key": key,
+        });
         line(m, label, class, "inventory", extra) + "\n"
     })
     .collect()
@@ -336,31 +390,83 @@ fn home(args: &[String]) -> PathBuf {
 }
 
 /// The `corpus` directory beside the executable, where a saved executable carries its fixtures.
-#[must_use]
-pub fn bundle() -> Option<PathBuf> {
+fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.parent()?.join("corpus")).filter(|dir| dir.is_dir())
 }
 
-/// Where the fixtures are: `BENCH_CORPUS`, else the [`bundle`].
+/// A set, non-empty `BENCH_FIXTURES`.
+fn fixtures_var() -> Option<PathBuf> {
+    std::env::var_os(CORPUS_VAR)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The fixtures a run reads: `BENCH_FIXTURES`, else the [`bundle`], else `checkout` when cargo
+/// started this process.
 ///
-/// Never `CARGO_MANIFEST_DIR` and never the working directory, because a saved executable runs away
-/// from its checkout and may start in a directory that holds some other corpus.
+/// Never `CARGO_MANIFEST_DIR` or the working directory at run time, because cargo's variables reach a
+/// saved executable that anything cargo started launches, and a saved executable may start in a
+/// directory that holds some other corpus.
+fn fixtures(checkout: &Path) -> Result<PathBuf, String> {
+    let var = fixtures_var().map(|dir| corpus_dir(&dir)).transpose()?;
+    let checkout = started_by_cargo()
+        .then(|| std::fs::canonicalize(checkout).ok())
+        .flatten();
+    fixtures_from(var, bundle(), checkout)
+}
+
+/// `dir` made absolute, because the counted process may start in another directory, and checked to
+/// be a directory, so a mistyped `BENCH_FIXTURES` stops the run before any arm starts.
+fn corpus_dir(dir: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(dir)
+        .ok()
+        .filter(|dir| dir.is_dir())
+        .ok_or_else(|| format!("{CORPUS_VAR}={}: not a directory", dir.display()))
+}
+
+fn fixtures_from(
+    var: Option<PathBuf>,
+    bundle: Option<PathBuf>,
+    checkout: Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    var.or(bundle).or(checkout).ok_or_else(|| {
+        format!(
+            "no fixtures: set {CORPUS_VAR} to a corpus directory, or put a `corpus` directory beside the executable"
+        )
+    })
+}
+
+/// Whether cargo is this process's parent, as it is for a bench `cargo bench` runs.
+fn started_by_cargo() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = format!("/proc/{}/comm", std::os::unix::process::parent_id());
+        std::fs::read_to_string(parent).is_ok_and(|comm| is_cargo(&comm))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn is_cargo(comm: &str) -> bool {
+    comm.trim_end() == "cargo"
+}
+
+/// The fixtures [`config`] resolved, read in the counted process from `BENCH_FIXTURES` alone.
 ///
 /// # Panics
 ///
-/// When neither is set, so no run counts on inputs it wasn't given.
+/// When `BENCH_FIXTURES` is unset or empty, because only a run [`config`] set up may count.
 #[must_use]
 pub fn corpus_root() -> PathBuf {
-    let var = std::env::var_os(CORPUS_VAR).map(PathBuf::from);
-    root_from(var, bundle()).unwrap_or_else(|why| panic!("{why}"))
+    root_from(fixtures_var()).unwrap_or_else(|why| panic!("{why}"))
 }
 
-fn root_from(var: Option<PathBuf>, bundle: Option<PathBuf>) -> Result<PathBuf, String> {
-    var.or(bundle).ok_or_else(|| {
-        format!(
-            "no corpus: set {CORPUS_VAR} to a corpus directory, or put a `corpus` directory beside the executable"
-        )
+fn root_from(var: Option<PathBuf>) -> Result<PathBuf, String> {
+    var.ok_or_else(|| {
+        format!("{CORPUS_VAR} unset: the bench's config() sets it for the counted process")
     })
 }
 
@@ -513,6 +619,7 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
     let extra = json!({
         "fingerprint": case.fingerprint, "count": completed, "digest": sum,
         "digest_checked": m.expect.is_some(), "allocator": case.allocator, "threads": threads,
+        "view_id": "none",
     });
     Ok(line(m, &case.workload, &case.class, "observed", extra))
 }
@@ -520,20 +627,35 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
 /// A bench's `teardown`, run after counting stops.
 ///
 /// It checks the completion count against N x B, the digest against the fixture's, and the thread set
-/// against setup's and the arm's declared names, then prints the arm's observed `BENCH_ROW ` line.
+/// against setup's and the arm's declared names, then appends the arm's observed `BENCH_ROW ` line
+/// to `BENCH_ROWS_FILE`, because Gungraun captures a perf run's stdout. Stdout carries no row, so
+/// a run with that variable unset or empty records none and says so once in each process.
 ///
 /// # Panics
 ///
-/// When a check fails, which fails the run.
+/// When a check fails, or the rows file can't be appended to, which fails the run.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "Gungraun passes the bench's result by value"
 )]
 pub fn teardown(done: Done) {
     match verify(&done, &tasks()) {
-        Ok(row) => println!("{row}"),
+        Ok(row) => match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
+            Some(path) => OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .and_then(|mut file| append_row(&mut file, &row))
+                .unwrap_or_else(|e| panic!("{}: {e}", Path::new(&path).display())),
+            None => ROWS_UNSET.call_once(|| eprintln!("{ROWS_VAR} unset: rows not recorded")),
+        },
         Err(why) => panic!("{why}"),
     }
+}
+
+/// `row` and its newline in one write, so rows from two processes never share a line.
+fn append_row(out: &mut impl Write, row: &str) -> std::io::Result<()> {
+    out.write_all(format!("{row}\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -644,6 +766,26 @@ mod tests {
         let mut done = run(built("short", &[]));
         done.completed -= 1;
         assert!(verify(&done, &done.case.tasks).is_err_and(|e| e.contains("expected N x B = 3")));
+        let mut rows_file: Vec<u8> = Vec::new();
+        for name in ["tens", "pairs"] {
+            let done = run(built(name, &[]));
+            let row = verify(&done, &done.case.tasks).expect("a clean arm");
+            append_row(&mut rows_file, &row).expect("an in-memory write");
+        }
+        let text = String::from_utf8(rows_file).expect("UTF-8 rows");
+        let ids: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let row: Value =
+                    serde_json::from_str(l.strip_prefix("BENCH_ROW ").expect("the prefix"))
+                        .expect("JSON");
+                row["id"].as_str().expect("an id").to_owned()
+            })
+            .collect();
+        assert!(
+            text.ends_with('\n') && ids == ["W1/tens", "W1/pairs"],
+            "{text}"
+        );
     }
 
     #[test]
@@ -661,7 +803,7 @@ mod tests {
 
     #[test]
     fn the_inventory_has_a_line_an_arm_with_its_declaration() {
-        let text = inventory("bench", &[("W1", arms())]);
+        let text = inventory("bench", "m::g", &[("W1", "f", arms())]);
         let rows: Vec<Value> = text
             .lines()
             .map(|l| {
@@ -689,21 +831,48 @@ mod tests {
             (get(4, "id"), get(4, "threads")),
             (json!("W1/pooled"), json!(["w-a", "w-b"]))
         );
+        assert_eq!(
+            (get(0, "bench_key"), get(2, "bench_key")),
+            (json!("m::g::f::tens"), json!("m::g::f::pairs"))
+        );
     }
 
     #[test]
-    fn a_workload_needs_one_control_and_distinct_row_ids() {
+    fn a_workload_needs_one_control_and_distinct_row_ids_and_bench_keys() {
         let arm = |name: &'static str| Arm::new(name, 1, || Box::new(|_| 0));
-        assert!(declared(&[("W1", arms())]).is_ok());
+        assert!(declared("m", &[("W1", "f", arms())]).is_ok());
+        // One label over two functions takes its control on one of them.
+        let split = vec![
+            ("W7", "filters", vec![arm("a").control()]),
+            ("W7", "compile", vec![arm("b")]),
+        ];
+        assert!(declared("m", &split).is_ok());
         for (have, why) in [
-            (vec![arm("plain")], "needs one"),
-            (vec![arm("a").control(), arm("b").control()], "needs one"),
+            (vec![("W2", "f", vec![arm("plain")])], "needs one"),
             (
-                vec![arm("foo-bar").control(), arm("foo_bar")],
+                vec![("W2", "f", vec![arm("a").control(), arm("b").control()])],
+                "needs one",
+            ),
+            (
+                vec![
+                    ("W2", "f", vec![arm("a").control()]),
+                    ("W2", "g", vec![arm("b").control()]),
+                ],
+                "needs one",
+            ),
+            (
+                vec![("W2", "f", vec![arm("foo-bar").control(), arm("foo_bar")])],
                 "share a row id",
             ),
+            (
+                vec![
+                    ("W2", "f", vec![arm("a").control()]),
+                    ("W3", "f", vec![arm("a").control()]),
+                ],
+                "share the bench key m::f::a",
+            ),
         ] {
-            let got = declared(&[("W2", have)]).expect_err("an undeclarable workload");
+            let got = declared("m", &have).expect_err("an undeclarable workload");
             assert!(got.contains("W2") && got.contains(why), "{got}");
         }
     }
@@ -725,6 +894,7 @@ mod tests {
         let tens = observed("tens", &[]).expect("a clean arm");
         let pairs = observed("pairs", &[]).expect("a clean batch");
         assert!(tens["fingerprint"].is_u64() && tens["fingerprint"] != pairs["fingerprint"]);
+        assert_eq!(tens["view_id"], "none");
         let stopped = std::panic::catch_unwind(|| {
             build_case("W1", &arms(), "blind", ["glibc", "bench", TCACHE])
         });
@@ -745,15 +915,80 @@ mod tests {
     }
 
     #[test]
-    fn the_corpus_is_the_variable_then_the_bundle_and_never_the_working_directory() {
-        let (var, bundle) = (Some(PathBuf::from("/v")), Some(PathBuf::from("/b")));
-        assert_eq!(root_from(var.clone(), bundle.clone()), Ok("/v".into()));
-        assert_eq!(root_from(None, bundle), Ok("/b".into()));
-        assert_eq!(root_from(var, None), Ok("/v".into()));
-        let why = root_from(None, None).expect_err("no corpus");
+    fn the_fixtures_are_the_variable_then_the_bundle_then_the_checkout_under_cargo() {
+        let path = |p: &str| Some(PathBuf::from(p));
+        let cases = [
+            (path("/v"), path("/b"), path("/c"), "/v"),
+            (path("/v"), None, None, "/v"),
+            (None, path("/b"), path("/c"), "/b"),
+            (None, None, path("/c"), "/c"),
+        ];
+        for (var, bundle, checkout, want) in cases {
+            assert_eq!(fixtures_from(var, bundle, checkout), Ok(want.into()));
+        }
+        let why = fixtures_from(None, None, None).expect_err("no fixtures");
         assert!(
             why.contains(CORPUS_VAR) && why.contains("beside the executable"),
             "{why}"
         );
+        let here = std::env::current_dir().expect("a working directory");
+        assert_eq!(
+            corpus_dir(Path::new(".")),
+            std::fs::canonicalize(&here).map_err(|e| e.to_string())
+        );
+        for bad in ["/no/such/corpus", file!()] {
+            let why = corpus_dir(Path::new(bad)).expect_err(bad);
+            assert!(why.contains(CORPUS_VAR) && why.contains(bad), "{why}");
+        }
+        assert!(is_cargo("cargo\n") && is_cargo("cargo"));
+        assert_eq!(inventory_name("instr::app"), "instr-inventory.jsonl");
+        assert_eq!(inventory_name("proof::proof"), "proof-inventory.jsonl");
+        for comm in ["cargo-nextest\n", "gungraun-runner\n", "bash\n", ""] {
+            assert!(!is_cargo(comm), "{comm:?}");
+        }
+    }
+
+    /// Set in a copy of this test executable that [`a_saved_executable_reads_its_bundle_or_stops`]
+    /// runs, so [`saved_executable_child`] reports what it resolves.
+    const CHILD_VAR: &str = "GRIPPO_HARNESS_SAVED_CHILD";
+
+    #[test]
+    fn saved_executable_child() {
+        if std::env::var_os(CHILD_VAR).is_some() {
+            let checkout = std::env::current_dir().expect("a working directory");
+            println!("RESOLVED {:?}", fixtures(&checkout));
+        }
+    }
+
+    #[test]
+    fn a_saved_executable_reads_its_bundle_or_stops() {
+        let dir = std::env::temp_dir().join(format!("grippo-harness-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        let exe = dir.join("saved");
+        std::fs::copy(std::env::current_exe().expect("this executable"), &exe).expect("a copy");
+        let resolve = || {
+            let out = std::process::Command::new(&exe)
+                .args(["tests::saved_executable_child", "--exact", "--nocapture"])
+                .env(CHILD_VAR, "1")
+                .env_remove(CORPUS_VAR)
+                .current_dir(&dir)
+                .output()
+                .expect("the copy runs");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let nothing = resolve();
+        assert!(nothing.contains("RESOLVED Err(\"no fixtures"), "{nothing}");
+        std::fs::create_dir(dir.join("corpus")).expect("a bundle");
+        let bundled = resolve();
+        let want = format!("RESOLVED Ok({:?})", dir.join("corpus"));
+        assert!(bundled.contains(&want), "{bundled}");
+        std::fs::remove_dir_all(&dir).expect("the temp dir goes");
+    }
+
+    #[test]
+    fn the_counted_process_reads_only_the_variable() {
+        assert_eq!(root_from(Some("/v".into())), Ok("/v".into()));
+        let why = root_from(None).expect_err("unset");
+        assert!(why.contains(CORPUS_VAR), "{why}");
     }
 }
