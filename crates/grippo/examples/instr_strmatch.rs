@@ -720,13 +720,24 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             .build(kv)
             .unwrap();
         let hay = long_line_nl();
-        Box::new(move |_| m.captures_iter(hay).map(|c| c.get(0).map_or(0, |f| f.end as u64)).sum())
+        Box::new(move |_| {
+            m.captures_iter(hay)
+                .map(|c| c.get(0).map_or(0, |f| f.end as u64))
+                .sum()
+        })
     }));
-    arms.push(Arm::new("x-pcre-line-end-kv-caps-regex", move || -> Iteration {
-        let re = regex::bytes::Regex::new(kv).unwrap();
-        let hay = strip_terminator(long_line_nl());
-        Box::new(move |_| re.captures_iter(hay).map(|c| c.get(0).map_or(0, |f| f.end() as u64)).sum())
-    }));
+    arms.push(Arm::new(
+        "x-pcre-line-end-kv-caps-regex",
+        move || -> Iteration {
+            let re = regex::bytes::Regex::new(kv).unwrap();
+            let hay = strip_terminator(long_line_nl());
+            Box::new(move |_| {
+                re.captures_iter(hay)
+                    .map(|c| c.get(0).map_or(0, |f| f.end() as u64))
+                    .sum()
+            })
+        },
+    ));
     for (name, pattern) in [
         ("build-pcre-kv", kv),
         ("build-pcre-list", r"^[^,]+(?:,[^,]+)*$"),
@@ -759,26 +770,29 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             ("none-find", WhichCaptures::None, false),
             ("all-caps", WhichCaptures::All, true),
         ] {
-            arms.push(Arm::new(format!("probe-kv-meta-{tag}"), move || -> Iteration {
-                let re = regex_automata::meta::Regex::builder()
-                    .configure(regex_automata::meta::Config::new().which_captures(which))
-                    .build(r"([^=]+)=([^;]+)(;|$)")
-                    .unwrap();
-                let hay = strip_terminator(long_line_nl());
-                Box::new(move |_| {
-                    let mut sum = 0;
-                    if caps {
-                        for c in re.captures_iter(hay) {
-                            sum += c.get_match().unwrap().end() as u64;
+            arms.push(Arm::new(
+                format!("probe-kv-meta-{tag}"),
+                move || -> Iteration {
+                    let re = regex_automata::meta::Regex::builder()
+                        .configure(regex_automata::meta::Config::new().which_captures(which))
+                        .build(r"([^=]+)=([^;]+)(;|$)")
+                        .unwrap();
+                    let hay = strip_terminator(long_line_nl());
+                    Box::new(move |_| {
+                        let mut sum = 0;
+                        if caps {
+                            for c in re.captures_iter(hay) {
+                                sum += c.get_match().unwrap().end() as u64;
+                            }
+                        } else {
+                            for f in re.find_iter(hay) {
+                                sum += f.end() as u64;
+                            }
                         }
-                    } else {
-                        for f in re.find_iter(hay) {
-                            sum += f.end() as u64;
-                        }
-                    }
-                    sum
-                })
-            }));
+                        sum
+                    })
+                },
+            ));
         }
         for (name, pattern, config) in [
             (
