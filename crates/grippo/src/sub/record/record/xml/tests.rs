@@ -270,7 +270,7 @@ fn walked(xml: Xml<'_>) -> Result<Vec<(usize, String, Kind, String)>, Miss> {
     nodes
         .into_iter()
         .map(|n| {
-            let key = n.key.map(Cow::into_owned).unwrap_or_default();
+            let key = n.key.map_or_default(Cow::into_owned);
             Ok((n.depth, key, n.kind, xml.text(n.at)?.into_owned()))
         })
         .collect()
@@ -436,7 +436,7 @@ fn text_no_element_holds_is_written_back_in_place() {
                <!--q--><?p d?></r><!--e-->";
     let xml = Xml::new(doc.as_bytes());
     let mut nodes = Vec::new();
-    xml.walk(|n| nodes.push((n.key.map(Cow::into_owned).unwrap_or_default(), n.at)))
+    xml.walk(|n| nodes.push((n.key.map_or_default(Cow::into_owned), n.at)))
         .unwrap();
     let edits: Vec<(XmlAt, &[u8])> = nodes
         .iter()
