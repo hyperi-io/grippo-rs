@@ -2068,12 +2068,29 @@ mod planned_tests {
     }
 
     /// A planned read of `path` gives what `find` gives on `bytes`, on the
-    /// active backend and on each one.
+    /// active backend and on each one, and so does the lone read where it
+    /// settles the path.
     fn agrees_on_both_backends(bytes: &[u8], path: &[&str]) {
         let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
         let plan = ReadPlan::new(&[&keys]);
         let json = Json::new(bytes);
         let on = String::from_utf8_lossy(bytes);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(settled) = lone_of(&plan, 0, bytes) {
+            use super::{portable, simd};
+            assert_eq!(
+                settled,
+                json.find_filtered::<simd::Sonic, _>(&keys),
+                "lone {path:?} on {on}"
+            );
+            if settled != Err(Miss::Malformed) {
+                assert_eq!(
+                    settled,
+                    json.find_filtered::<portable::Serde, _>(&keys),
+                    "lone, portable {path:?} on {on}"
+                );
+            }
+        }
         assert_eq!(
             json.find_planned(&plan, 0),
             json.find(&keys),
@@ -2364,7 +2381,8 @@ mod planned_tests {
     /// The lone read gives what `find` gives with a fault before the value, in
     /// it, after it and after a miss, on a torn record, and with bytes after
     /// the root, each with the key and the fault near the front and past 4,096
-    /// bytes.
+    /// bytes. A byte where a key, a colon or a separator belongs fails closed
+    /// in a member it passes over, and is read on past after an opening brace.
     #[test]
     fn a_lone_read_fails_closed_as_find_does() {
         let faults: [&[u8]; 17] = [
@@ -2445,6 +2463,51 @@ mod planned_tests {
                 for path in paths {
                     agrees_on_both_backends(&bytes, path);
                 }
+            }
+        }
+        // A byte where a key belongs, in the root and in the wanted object, past a comma and
+        // past the opening brace, then a key with no colon and a value with no separator. The
+        // path is the one read on past the fault.
+        let junk: [&[u8]; 5] = [b"\x01", b",", b"}", b"x", b"1"];
+        let slots: [(&[u8], &[u8], &[&str], bool); 4] = [
+            (br#"{"p":1,"#, br#""a":{"b":1}}"#, &["a"], true),
+            (br#"{"a":{"p":1,"#, br#""b":1}}"#, &["a", "b"], true),
+            (b"{", br#""a":{"b":1}}"#, &["a"], false),
+            (br#"{"a":{"#, br#""b":1}}"#, &["a", "b"], false),
+        ];
+        let torn: [(&[u8], &[&str]); 5] = [
+            (br#"{"p" 1,"a":{"b":1}}"#, &["a"]),
+            (br#"{"a" {"b":1}}"#, &["a"]),
+            (br#"{"a":{"b" 1}}"#, &["a", "b"]),
+            (br#"{"p":1 "a":{"b":1}}"#, &["a"]),
+            (br#"{"a":{"p":1 "b":1}}"#, &["a", "b"]),
+        ];
+        let mut records: Vec<(Vec<u8>, &[&str], bool)> = Vec::new();
+        for (head, tail, path, fails) in slots {
+            records.extend(
+                junk.iter()
+                    .map(|bad| ([head, bad, tail].concat(), path, fails)),
+            );
+        }
+        records.extend(torn.iter().map(|&(text, path)| (text.to_vec(), path, true)));
+        for (record, read, fails) in &records {
+            // Past a comma the byte after the root's brace is one more to refuse.
+            let widened = [ahead.as_bytes(), &record[1..]].concat();
+            let mut texts = vec![record.as_slice()];
+            if record[1] == b'"' {
+                texts.push(&widened);
+            }
+            for bytes in texts {
+                for path in paths {
+                    agrees_on_both_backends(bytes, path);
+                }
+                let keys: Vec<String> = read.iter().map(|k| (*k).to_owned()).collect();
+                assert_eq!(
+                    lone_of(&ReadPlan::new(&[&keys]), 0, bytes),
+                    fails.then_some(Err(Miss::Malformed)),
+                    "{read:?} on {}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(60)])
+                );
             }
         }
     }
