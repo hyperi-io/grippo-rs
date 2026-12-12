@@ -587,6 +587,7 @@ fn clock(b: &[u8; 8]) -> Option<(i64, i64, i64)> {
     let word = u64::from_le_bytes(*b) ^ 0x3030_3A30_303A_3030;
     let bad = (word.wrapping_add(0x0606_0006_0600_0606) | word) & 0xF0F0_FFF0_F0FF_F0F0;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = word.wrapping_mul(PAIR);
@@ -608,6 +609,7 @@ fn head16(b: &[u8; 16], date: u8) -> Option<(i64, i64, i64, i64, i64)> {
     let bad = ((lo.wrapping_add(0x0006_0600_0606_0606) | lo) & 0xFFF0_F0FF_F0F0_F0F0)
         | ((hi.wrapping_add(0x0606_0006_0600_0606) | hi) & 0xF0F0_FFF0_F000_F0F0);
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     // The byte at 10 is left out of the product, or its value carries into the hour.
@@ -664,9 +666,13 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
 
 /// Eight ASCII digits as digit values, one to a byte, or none where a byte is not a digit.
 #[inline(always)]
-fn digit_lanes(b: &[u8; 8]) -> Option<u64> {
+const fn digit_lanes(b: &[u8; 8]) -> Option<u64> {
     let lanes = u64::from_le_bytes(*b) ^ digits::ZEROS;
-    (digits::not_digits(lanes) == 0).then_some(lanes)
+    if digits::not_digits(lanes) != 0 {
+        std::hint::cold_path();
+        return None;
+    }
+    Some(lanes)
 }
 
 /// The digits of a second a count of `mag` in `unit` has: 0 for seconds, 3, 6 or 9 for the finer
@@ -1016,6 +1022,7 @@ pub(super) fn offset_colon(sign: u8, h: &[u8]) -> Option<Offset> {
     let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3A30_3000_0000;
     let bad = (word.wrapping_add(0x0606_0006_0600_0000) | word) & 0xF0F0_FFF0_F000_0000;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = (word & 0xFFFF_FFFF_FF00_0000).wrapping_mul(PAIR);
@@ -1028,6 +1035,7 @@ fn offset_plain(sign: u8, h: &[u8]) -> Option<Offset> {
     let word = u64::from_le_bytes(*h.last_chunk::<8>()?) ^ 0x3030_3030_0000_0000;
     let bad = (word.wrapping_add(0x0606_0606_0000_0000) | word) & 0xF0F0_F0F0_0000_0000;
     if bad != 0 {
+        std::hint::cold_path();
         return None;
     }
     let pairs = (word & 0xFFFF_FFFF_0000_0000).wrapping_mul(PAIR);
