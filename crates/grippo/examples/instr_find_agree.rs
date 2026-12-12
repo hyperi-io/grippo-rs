@@ -30,6 +30,8 @@
 //! in one `get_many` pass. Setup holds each to the bytes of the 8 values grippo reads.
 //! `warm-reads-fill-{N}` is the fill alone on a set built in setup. `cold-*-first` is the
 //! first call of a fresh process, a static's one-time init included: read it at `N` of 1.
+//! The record is a named corpus file read with std alone, so that call is the first grippo
+//! code a `cold-*-first` process runs.
 
 #![allow(
     clippy::unwrap_used,
@@ -295,14 +297,51 @@ fn build(name: String, n: usize) -> Arm {
     })
 }
 
-/// The first corpus record of 2 to 4 KiB, leaked, and 8 of its root keys.
+/// The corpus file the `cold-reads-*` arms read: a JSON record of 3 KiB with 13 root keys, the
+/// one of 2 to 4 KiB with the most fields. It is named so that no grippo code runs to find it.
+const COLD_RECORD: (&str, &str) = (
+    "cloudevents-audit",
+    "examples/structured/audit/LogEntryData-bigqueryjobcompleted.json",
+);
+
+/// The keys of the root object of `json` in order, from a scan of its strings and nesting.
+fn root_keys(json: &[u8]) -> Vec<String> {
+    let (mut keys, mut depth, mut i) = (Vec::new(), 0_usize, 0);
+    while i < json.len() {
+        match json[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let start = i + 1;
+                i = start;
+                while i < json.len() && json[i] != b'"' {
+                    i += if json[i] == b'\\' { 2 } else { 1 };
+                }
+                let after = json.get(i + 1..).unwrap_or_default();
+                let key = after.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b':');
+                if depth == 1 && key {
+                    keys.push(
+                        String::from_utf8_lossy(&json[start..i.min(json.len())]).into_owned(),
+                    );
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
+}
+
+/// [`COLD_RECORD`], leaked, and 8 of its root keys. Std alone reads it, so a `-first` arm's
+/// call is the first grippo code its process runs.
 fn cold_record() -> (&'static [u8], Vec<&'static str>) {
-    let (bytes, .., roots) = sized(&(2048..4096))
-        .into_iter()
-        .next()
-        .expect("no corpus record of 2 to 4 KiB");
-    let roots: &'static [String] = Vec::leak(roots);
-    (Vec::leak(bytes), spread(roots, MOST))
+    let bytes: &'static [u8] = Vec::leak(corpus::file_bytes(COLD_RECORD.0, COLD_RECORD.1));
+    let roots: &'static [String] = Vec::leak(root_keys(bytes));
+    assert!(
+        roots.len() >= MOST,
+        "{COLD_RECORD:?} has fewer than {MOST} root keys"
+    );
+    (bytes, spread(roots, MOST))
 }
 
 /// The values a read found as one number, each digest in turn and 0 for a key it found none of.
