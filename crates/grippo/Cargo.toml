@@ -315,7 +315,7 @@ required-features = ["framing", "format-ndjson"]
 
 [[example]]
 name = "instr_hostile"
-required-features = ["framing", "format-kv", "record", "decode-snappy"]
+required-features = ["framing", "format-kv", "record", "decode-snappy", "format-yaml"]
 
 [[example]]
 name = "instr_detect"

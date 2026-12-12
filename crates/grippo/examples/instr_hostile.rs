@@ -13,6 +13,7 @@
 //! - `octet-digits-{n}`: `n` ASCII digits pushed one byte at a time through an octet-counted
 //!   scanner, the way a slow sender delivers a count that never ends.
 //! - `snappy-raw-{n}`: a raw snappy block of `n` bytes of JSON lines, decoded.
+//! - `yaml-anchors-{n}`: a YAML list of `n` services sharing anchored limits, parsed.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,11 +24,14 @@
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::fmt::Write;
 use std::process::ExitCode;
 
 use grippo::decode::{Codec, Decoder};
 use grippo::format::Formats;
+use grippo::format::yaml::Yaml;
 use grippo::framing::{ScanStep, Scanner, StreamConfig, StreamSplit};
+use grippo::parse::{Fields, Parser};
 use grippo::record::{LayerCache, LayerPlan, Walk};
 use instr::{Arm, Iteration};
 
@@ -86,6 +90,31 @@ fn snappy_raw(n: usize) -> Arm {
     })
 }
 
+/// `n` services, every fifth anchoring its limits and the next four aliasing them.
+fn yaml_anchors(n: usize) -> Arm {
+    Arm::new(format!("yaml-anchors-{n}"), move || -> Iteration {
+        let mut doc = String::from("services:\n");
+        for i in 0..n {
+            let limits = if i % 5 == 0 {
+                format!("&l{i} {{cpu: {i}m, memory: 256Mi, replicas: 3}}")
+            } else {
+                format!("*l{}", i - i % 5)
+            };
+            writeln!(
+                doc,
+                "  - {{name: svc{i}, image: web:1.4.{i}, limits: {limits}}}"
+            )
+            .unwrap();
+        }
+        let yaml = Yaml::new();
+        Box::new(move |_| {
+            let mut out = Fields::new();
+            yaml.parse(doc.as_bytes(), &mut out).unwrap();
+            u64::try_from(out.len()).unwrap()
+        })
+    })
+}
+
 fn main() -> ExitCode {
     let arms = vec![
         fields_walk(50_000),
@@ -94,6 +123,8 @@ fn main() -> ExitCode {
         octet_digits(131_072),
         snappy_raw(4_096),
         snappy_raw(65_536),
+        yaml_anchors(50),
+        yaml_anchors(400),
     ];
     instr::run("instr_hostile", &arms)
 }

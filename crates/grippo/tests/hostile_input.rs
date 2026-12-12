@@ -692,8 +692,7 @@ fn sized_data() -> [(&'static str, fn(usize) -> Vec<u8>); 10] {
 
 /// `row` as `chain` is allowed it, where the format's own crate needs more:
 /// the `toml` crate allocates about 73 bytes a byte before it refuses a deep
-/// or long document, noyalib sets up about 340 KiB for a deep one, and
-/// stops an alias expansion at its budget of 250,000 nodes.
+/// or long document, and noyalib sets up about 340 KiB for a deep one.
 #[cfg(feature = "parse")]
 fn allowance(chain: &str, row: &Row) -> Row {
     match (chain, row.name) {
@@ -701,7 +700,6 @@ fn allowance(chain: &str, row: &Row) -> Row {
             per_byte: 80,
             ..row.clone()
         },
-        ("yaml", "a YAML alias bomb") => row.clone().floor(32 << 20),
         ("yaml", _) => row.clone().floor(512 << 10),
         _ => row.clone(),
     }
@@ -811,4 +809,24 @@ fn every_format_returns_on_hostile_data() {
     }
     eprintln!("hostile formats needing settings: {skipped:?}");
     assert!(broke.is_empty(), "{broke:#?}");
+}
+
+/// An alias bomb is refused with a typed error inside the yaml allowance.
+#[cfg(feature = "format-yaml")]
+#[test]
+fn a_yaml_alias_bomb_is_refused() {
+    use grippo::format::yaml::Yaml;
+    use grippo::parse::{Fields, Parser};
+
+    let row = allowance(
+        "yaml",
+        &Row::new("a YAML alias bomb", yaml_alias_bomb(), 64),
+    );
+    let got = row.run(|input| {
+        Yaml::new()
+            .parse(input, &mut Fields::new())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    assert!(got.is_err(), "{got:?}");
 }
