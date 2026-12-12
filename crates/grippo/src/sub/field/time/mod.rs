@@ -416,11 +416,16 @@ pub fn parse(
             | EpochUnit::Micros
             | EpochUnit::Nanos
             | EpochUnit::Auto),
-        ) => match epoch(input, *unit) {
-            Ok(at) => Ok(Stamp::counted(at)),
-            Err(err @ TimeError::Shape(_)) => epoch_text(format, input, defaults, err),
-            Err(err) => Err(err),
-        },
+        ) => {
+            if let Some(at) = kernel::count_text(input, *unit) {
+                return Ok(Stamp::counted(at));
+            }
+            match epoch(input, *unit) {
+                Ok(at) => Ok(Stamp::counted(at)),
+                Err(err @ TimeError::Shape(_)) => epoch_text(format, input, defaults, err),
+                Err(err) => Err(err),
+            }
+        }
         TimeFormat::Epoch(unit) => Ok(Stamp::counted(epoch::linear(input, *unit)?)),
         TimeFormat::MsJsonDate => ms_json_date(input),
         TimeFormat::Tai64n => Ok(Stamp::counted(tai64n(input)?)),
@@ -503,6 +508,7 @@ pub fn parse(
 ///
 /// As [`parse`], and [`TimeError::Shape`] for a bool, a null, a list or a map,
 /// and for a float too long to print in 32 bytes.
+#[inline]
 pub fn parse_value(
     format: &TimeFormat,
     value: &Value<'_>,
@@ -514,7 +520,25 @@ pub fn parse_value(
 }
 
 /// [`parse_value`], where `read` reads the text a value is read as.
+#[inline]
 fn read_value(
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
+) -> Result<Stamp, TimeError> {
+    if let TimeFormat::Epoch(unit) = format
+        && let Some(at) = kernel::count_value(*unit, value)
+    {
+        return Ok(Stamp::counted(at));
+    }
+    value_general(format, value, defaults, read)
+}
+
+/// [`read_value`] where the count kernel leaves the value to this: any other format, a Windows
+/// unit, a float that isn't a short decimal, a string, and every error.
+#[inline(never)]
+fn value_general(
     format: &TimeFormat,
     value: &Value<'_>,
     defaults: &TimeDefaults,
@@ -1185,27 +1209,17 @@ const POW10: [u64; 10] = [
 /// The digits of a second a count of `mag` in `unit` is: 0 for seconds, 3,
 /// 6 or 9 for the finer units, with [`EpochUnit::Auto`] sized by `mag`.
 fn scale(unit: EpochUnit, neg: bool, mag: u64) -> Result<usize, TimeError> {
-    Ok(match unit {
-        EpochUnit::Seconds => 0,
-        EpochUnit::Millis => 3,
-        EpochUnit::Micros => 6,
-        EpochUnit::Auto if mag <= 1_000_000_000_000 => 0,
-        EpochUnit::Auto if mag <= 1_000_000_000_000_000 => 3,
-        EpochUnit::Auto if !neg && (EIGHTEEN_DIGITS..1_000_000_000_000_000_000).contains(&mag) => {
-            return Err(TimeError::UnitNeeded);
-        }
-        EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
-        EpochUnit::Nanos | EpochUnit::Auto => 9,
-        EpochUnit::FileTime
-        | EpochUnit::DotNetTicks
-        | EpochUnit::WebKit
-        | EpochUnit::Cocoa
-        | EpochUnit::HfsPlus
-        | EpochUnit::Excel1904
-        | EpochUnit::JulianDay
-        | EpochUnit::ModifiedJulianDay
-        | EpochUnit::OleDate => unreachable!("invariant: parse reads the other units apart"),
-    })
+    if !matches!(
+        unit,
+        EpochUnit::Seconds
+            | EpochUnit::Millis
+            | EpochUnit::Micros
+            | EpochUnit::Nanos
+            | EpochUnit::Auto
+    ) {
+        unreachable!("invariant: parse reads the other units apart");
+    }
+    kernel::second_digits(unit, neg, mag).ok_or(TimeError::UnitNeeded)
 }
 
 /// `mag` units of `scale` digits and `frac` nanoseconds, negated when `neg`.

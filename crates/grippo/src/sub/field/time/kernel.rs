@@ -25,7 +25,10 @@ use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
-use super::{Stamp, TimeDefaults, TimeError, check_fields, year_for};
+use super::{
+    EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, check_fields, year_for,
+};
+use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
 
 /// The instant a kernel placed, in 24 bytes where a [`Stamp`] takes 32. It becomes a stamp where
@@ -643,6 +646,169 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
         .filter(|_| extra > 0)
         .map_or(0, |&b| i32::from(b - b'0'));
     Some((value + ninth, 8 + extra))
+}
+
+/// Eight ASCII digits as digit values, one to a byte, or none where a byte is not a digit.
+#[inline(always)]
+fn digit_lanes(b: &[u8; 8]) -> Option<u64> {
+    let lanes = u64::from_le_bytes(*b) ^ digits::ZEROS;
+    (digits::not_digits(lanes) == 0).then_some(lanes)
+}
+
+/// The digits of a second a count of `mag` in `unit` has: 0 for seconds, 3, 6 or 9 for the finer
+/// units, with [`EpochUnit::Auto`] sized by `mag`. None for the Windows units and for the 18-digit
+/// count `Auto` leaves to be named.
+#[inline(always)]
+pub(super) fn second_digits(unit: EpochUnit, neg: bool, mag: u64) -> Option<usize> {
+    Some(match unit {
+        EpochUnit::Seconds => 0,
+        EpochUnit::Millis => 3,
+        EpochUnit::Micros => 6,
+        EpochUnit::Auto if mag <= 1_000_000_000_000 => 0,
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000 => 3,
+        EpochUnit::Auto
+            if !neg && (EIGHTEEN_DIGITS..1_000_000_000_000_000_000).contains(&mag) =>
+        {
+            return None;
+        }
+        EpochUnit::Auto if mag <= 1_000_000_000_000_000_000 => 6,
+        EpochUnit::Nanos | EpochUnit::Auto => 9,
+        EpochUnit::FileTime
+        | EpochUnit::DotNetTicks
+        | EpochUnit::WebKit
+        | EpochUnit::Cocoa
+        | EpochUnit::HfsPlus
+        | EpochUnit::Excel1904
+        | EpochUnit::JulianDay
+        | EpochUnit::ModifiedJulianDay
+        | EpochUnit::OleDate => return None,
+    })
+}
+
+/// `mag` units of `digits` second digits and `frac` nanoseconds past them, negated when `neg`, as
+/// the general reader places them. None where that has an error to give.
+#[inline(always)]
+fn at_scale(neg: bool, mag: u64, digits: usize, frac: u64) -> Option<Timestamp> {
+    let (second, sub) = match digits {
+        0 => (mag, 0),
+        3 => (mag / 1_000, mag % 1_000 * 1_000_000),
+        6 => (mag / 1_000_000, mag % 1_000_000 * 1_000),
+        _ => (mag / 1_000_000_000, mag % 1_000_000_000),
+    };
+    let second = i64::try_from(second).ok()?;
+    let nanos = i32::try_from(sub + frac).ok()?;
+    if neg {
+        Timestamp::new(-second, -nanos).ok()
+    } else {
+        Timestamp::new(second, nanos).ok()
+    }
+}
+
+/// `a` as a whole part and the places of a fraction counted in `1 / pow`, where the decimal that
+/// many places long is what `{}` prints for `a`.
+///
+/// `m` and `pow` are exact doubles below 2^53, so the division gives the double nearest the
+/// decimal `m / pow`, and it equals `a` only where that decimal reads back as `a`. Doubles in a
+/// band are closer together than `1 / pow`, so at most one multiple of `1 / pow` reads back as `a`,
+/// and `{}` prints the shortest decimal that does, which is that one. A wrong `m` from the
+/// rounding only fails the test, as an odd whole double from 2^52 up does, and the general reader
+/// takes it.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::float_cmp,
+    clippy::suboptimal_flops,
+    reason = "m and pow are below 2^53 so every cast is exact, the comparison is the test, and mul_add is a libm call on a build with no FMA"
+)]
+#[inline(always)]
+fn band(a: f64, pow: u64) -> Option<(u64, u64)> {
+    let p = pow as f64;
+    let m = (a * p + 0.5) as i64;
+    if m as f64 / p != a {
+        return None;
+    }
+    let m = u64::try_from(m).ok()?;
+    Some((m / pow, m % pow))
+}
+
+/// `f` as sign, whole part, fraction and the places the fraction has, where the text `{}` prints
+/// for it is that decimal. None for NaN, an infinity, a double with more places than its band
+/// keeps and a double from 2^53 up, which the general reader takes.
+///
+/// A band keeps 6 places below 2^33, 3 below 2^43 and none below 2^53. In each, doubles are
+/// closer together than the last place.
+#[inline(always)]
+fn decimal_of(f: f64) -> Option<(bool, u64, u64, usize)> {
+    let a = f.abs();
+    let (whole, frac, places) = if a < 8_589_934_592.0 {
+        let (whole, frac) = band(a, 1_000_000)?;
+        (whole, frac, 6)
+    } else if a < 8_796_093_022_208.0 {
+        let (whole, frac) = band(a, 1_000)?;
+        (whole, frac, 3)
+    } else if a < 9_007_199_254_740_992.0 {
+        let (whole, frac) = band(a, 1)?;
+        (whole, frac, 0)
+    } else {
+        return None;
+    };
+    Some((f.is_sign_negative(), whole, frac, places))
+}
+
+/// A number a record holds, as the instant [`parse_value`](super::parse_value) reads from its
+/// printed digits, where this settles it. None leaves the value to the general reader, errors
+/// included: a Windows unit, `Auto`'s 18-digit count, an instant out of jiff's range, a float that
+/// isn't a short decimal and anything that isn't a number.
+#[inline]
+pub(super) fn count_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    match *value {
+        Value::Int(n) => {
+            let (neg, mag) = (n < 0, n.unsigned_abs());
+            at_scale(neg, mag, second_digits(unit, neg, mag)?, 0)
+        }
+        Value::UInt(n) => at_scale(false, n, second_digits(unit, false, n)?, 0),
+        Value::Float(f) => {
+            let (neg, whole, frac, places) = decimal_of(f)?;
+            let digits = second_digits(unit, neg, whole)?;
+            // The unit keeps `9 - digits` places of the fraction, as the text reader does.
+            let kept = 9 - digits;
+            let frac = if kept >= places {
+                frac * POW10[kept - places]
+            } else {
+                frac / POW10[places - kept]
+            };
+            at_scale(neg, whole, digits, frac)
+        }
+        _ => None,
+    }
+}
+
+/// The instant of the epoch count `h`, where it is an optional `-` and 8 to 16 digits to the end of
+/// the text: two eight-digit words, the first eight bytes and the last eight, which overlap
+/// where there are fewer than sixteen. None leaves any other text, a fraction included, to the
+/// general reader.
+#[inline]
+pub(super) fn count_text(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let (neg, body) = match h.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, h),
+    };
+    let len = body.len();
+    if !(8..=16).contains(&len) {
+        return None;
+    }
+    let head = digit_lanes(body.first_chunk::<8>()?)?;
+    // The last word's first `16 - len` lanes are the head's last, so they are cleared.
+    let tail = digit_lanes(body.last_chunk::<8>()?)?
+        & u64::MAX.checked_shl(u32::try_from(8 * (16 - len)).ok()?).unwrap_or(0);
+    let whole = digits::value(head) * POW10[len - 8] + digits::value(tail);
+    at_scale(neg, whole, second_digits(unit, neg, whole)?, 0)
 }
 
 #[inline(never)]
