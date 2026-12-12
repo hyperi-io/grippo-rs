@@ -144,9 +144,13 @@ impl Repeats {
 
 /// Whether the field name `field` is `name` or a name below it.
 pub(crate) fn within(field: &str, name: &str) -> bool {
-    field
-        .strip_prefix(name)
-        .is_some_and(|rest| rest.is_empty() || crate::sub::parser::path::below(rest).is_some())
+    // A name sliced from the field's own start is its prefix without a compare.
+    let rest = if field.as_ptr() == name.as_ptr() {
+        field.get(name.len()..)
+    } else {
+        field.strip_prefix(name)
+    };
+    rest.is_some_and(|rest| rest.is_empty() || crate::sub::parser::path::below(rest).is_some())
 }
 
 /// Where each name above `name` ends, then where `name` ends: each `.` and
