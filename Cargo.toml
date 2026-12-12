@@ -133,6 +133,9 @@ missing_panics_doc = "warn"
 broken_intra_doc_links = "warn"
 private_intra_doc_links = "warn"
 
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+
 # Tests spend far longer running unoptimised than opt-level 1 adds to the build.
 [profile.test]
 opt-level = 1
