@@ -1235,11 +1235,12 @@ fn long_chains_compile_on_a_small_stack() {
 
     let limit = Some(ErrorClass::Limit);
     let malformed = Some(ErrorClass::Malformed);
+    // Each chain stays under the 100,000 code points a text may hold.
     let shapes = [
-        (vec!["a"; 100_000].join("+"), limit, limit),
-        (format!("{}a", "!".repeat(100_000)), None, malformed),
-        (format!("{}a", "-".repeat(100_000)), None, malformed),
-        (format!("a{}", ".b".repeat(100_000)), limit, limit),
+        (vec!["a"; 45_000].join("+"), limit, limit),
+        (format!("{}a", "!".repeat(90_000)), None, malformed),
+        (format!("{}a", "-".repeat(90_000)), None, malformed),
+        (format!("a{}", ".b".repeat(45_000)), limit, limit),
         (format!("{}b", "a ? b : ".repeat(10_000)), limit, limit),
     ];
     let mut wrong = Vec::new();
