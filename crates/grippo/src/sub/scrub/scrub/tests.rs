@@ -2693,6 +2693,15 @@ fn a_non_ascii_keyword_gates_the_text_it_names() {
 /// The bundled rules and the opt-in rule `id`, read from the toml block that
 /// holds it in docs/scrub.md.
 fn with_opt_in_rule(id: &str) -> Scrubber {
+    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    config
+        .rules
+        .extend(RuleConfig::from_toml(&opt_in_snippet(id)).unwrap().rules);
+    Scrubber::new(&config).unwrap()
+}
+
+/// The TOML block docs/scrub.md gives for the opt-in rule `id`.
+fn opt_in_snippet(id: &str) -> String {
     let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scrub.md"))
         .unwrap();
     let section = doc
@@ -2700,16 +2709,12 @@ fn with_opt_in_rule(id: &str) -> Scrubber {
         .nth(1)
         .and_then(|s| s.split("\n## ").next())
         .expect("an opt-in section");
-    let snippet = section
+    section
         .split("```toml\n")
         .filter_map(|s| s.split("```").next())
         .find(|block| block.contains(&format!("id = \"{id}\"")))
-        .unwrap_or_else(|| panic!("no toml block holds {id}"));
-    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
-    config
-        .rules
-        .extend(RuleConfig::from_toml(snippet).unwrap().rules);
-    Scrubber::new(&config).unwrap()
+        .unwrap_or_else(|| panic!("no toml block holds {id}"))
+        .to_owned()
 }
 
 /// The `net use` rule docs/scrub.md ships, read from the doc, masks the
@@ -2813,21 +2818,893 @@ fn the_documented_net_use_rule_masks_its_password() {
             None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
         }
     }
-    // A bare password ends at the next command or redirect.
-    for (text, kept) in [
+}
+
+/// The `net use` rule reads a share after `/user:`, a quoted user name or
+/// share, and a quoted password, as cmd and PowerShell write them.
+#[test]
+fn the_documented_net_use_rule_reads_quoted_users_shares_and_passwords() {
+    const ID: &str = "windows-net-use-password";
+    let s = with_opt_in_rule(ID);
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (text, masked) in [
+        (r"net use /user:corp\bob \\srv\share S3cret", Some("S3cret")),
+        (
+            r#"{"c":"net use /user:corp\\bob \\\\srv\\share S3cret"}"#,
+            Some("S3cret"),
+        ),
+        (
+            r#"net use \\srv\share /user:"corp\bob smith" S3cret"#,
+            Some("S3cret"),
+        ),
+        (
+            r#"{"c":"net use \\\\srv\\share /user:\"corp\\bob smith\" S3cret"}"#,
+            Some("S3cret"),
+        ),
+        (r"net use \\srv\share 'pa ss'", Some("ss'")),
+        (r"net use x: \\srv\share 'it''s ok'", Some("s ok")),
+        (r"net use x: \\srv\share *s3cret", Some("s3cret")),
+        (
+            r"net use \\srv\share /user:'corp\bob smith' S3cret",
+            Some("S3cret"),
+        ),
+        (r"net use x: '\\srv\my share' s3cret", Some("s3cret")),
+        (r"net use /user:bob x: \\srv\share S3cret", Some("S3cret")),
+        (
+            r"net use x: \\srv\share /user:CORP\tom S3cret",
+            Some("S3cret"),
+        ),
+        (r#"net use \\srv\share /user:"bob p4ss"#, Some("p4ss")),
+        // A bare password runs on through `\n` and `;`.
+        (
+            r"net use x: \\srv\share /user:bob abc\net123",
+            Some("net123"),
+        ),
+        (r"net use x: \\srv\share p;ss", Some(";ss")),
+        (r"net use x: \\srv\share 'pa';ss", Some(";ss")),
+        (r"net use x: \\srv\share 'pa'\ss", Some("ss")),
+        // A share after a leading `/user:` masks with the password, and a
+        // `\\` password after a share is no share.
+        (r"net use /user:bob \\sec\ret;echo hi", Some("ret")),
+        (
+            r#"{"c":"net use /user:bob \\newSecret\nnext echo"}"#,
+            Some("newSecret"),
+        ),
+        (
+            r"net use x: \\srv\share /user:bob \\pass\word # note",
+            Some("word"),
+        ),
+        (r#"{"c":"net use \\\\srv\\ipc$ \"\" /user:\"\""}"#, None),
+        // A password behind `\"`, a quote inside a single-quoted word, and a
+        // share holding `;` or ending in `\`.
+        (r#"net use x: \\srv\share \"p4ss""#, Some("p4ss")),
+        (
+            r#"{"c":"net use x: \\\\srv\\share \"p4ss\\"}"#,
+            Some("p4ss"),
+        ),
+        (r"net use x: \\srv\share 'pa'word", Some("word")),
+        (r"net use \\srv\a;b p4ss", Some("p4ss")),
+        ("net use \\\\srv\\share\\ p4ss", Some("p4ss")),
+        (r#"net use \\srv\share /user:bob"s p4ss"#, Some("p4ss")),
+        (r"net use /user:bob * \\srv\a;b S3cret", Some("S3cret")),
+        // A `*` prompt, and a single quote that never closes in its string.
+        (r#"{"c":"cmd /c \"net use x: \\\\srv\\share *\""}"#, None),
+        (r#"{"c":"net use x: \\\\srv\\share *\nnext"}"#, None),
+        (r"net use x: \\srv\share *;echo hello", None),
+        (
+            r#"{"c":"net use x: '\\\\srv\\s", "msg":"it's secret"}"#,
+            None,
+        ),
+    ] {
+        report.clear();
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        match masked {
+            Some(value) => assert!(
+                !out.contains(value) && report.count(ID, FindKind::Redacted) == 1,
+                "{text}: {out}"
+            ),
+            None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
+        }
+    }
+}
+
+/// The `net use` rule ends a password at the next command or redirect, and
+/// a number in a JSON string at an escaped line break or quote.
+#[test]
+fn the_documented_net_use_rule_ends_a_password_where_the_command_does() {
+    let s = with_opt_in_rule("windows-net-use-password");
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (text, secret, kept) in [
         (
             r"net use x: \\srv\share /user:bob p@ss&echo done",
+            "p@ss",
             "&echo done",
         ),
-        (r"net use x: \\srv\share p@ss>nul", ">nul"),
+        (r"net use x: \\srv\share p@ss>nul", "p@ss", ">nul"),
+        (r"net use x: \\srv\share 1234>out.txt", "1234", ">out.txt"),
+        // A single-quoted password doesn't run into the next JSON field.
+        (
+            r#"{"c":"net use \\\\srv\\s 'p@ss\nnext","msg":"don't"}"#,
+            "p@ss",
+            r#""msg":"don't"}"#,
+        ),
+        (
+            r#"{"c":"net use x: \\\\srv\\s 1234\nnext"}"#,
+            "1234",
+            r#"\nnext"}"#,
+        ),
+        (
+            r#"{"c":"cmd /c \"net use x: \\\\srv\\s 1234\""}"#,
+            "1234",
+            r#"\""}"#,
+        ),
     ] {
+        report.clear();
         let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
         let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
         assert!(
-            !out.contains("p@ss") && out.ends_with(kept),
+            !out.contains(secret)
+                && out.ends_with(kept)
+                && report.count("windows-net-use-password", FindKind::Redacted) == 1,
             "{text}: {out}"
         );
     }
+}
+
+/// `windows-net-use-password` as 0.4.7 shipped it, the floor the rule in
+/// docs/scrub.md must never fall below.
+const NET_USE_0_4_7: &str = r#"[[rules]]
+id = "net-use-0-4-7"
+description = "net use as 0.4.7 read it"
+regex = '''(?i)(?:\b|\d|\\[nrt])net(?:\.exe)?\\?"?[ \t]+use\b[^\r\n]*?[ \t](?:\\\\[^\s"]+|\\?"\\\\[^"\r\n]*"|/u(?:ser)?:\S+)[ \t]+(?:(\\?"[^"\r\n]+"|(?:\\[^\s"]|[0-9]*[^\s"/*\\&|<>0-9])[^\s"&|<>]*)|([0-9]+)(?:[\s"&|<]|$))'''
+keywords = ["net"]
+"#;
+
+/// The regex of `windows-net-use-password`, built from named pieces.
+/// docs/scrub.md carries it expanded, since regex has no subroutines.
+fn net_use_rule_regex() -> String {
+    /// After a `;` or an escaped `\n`, `\r` or `\t`, a value runs on unless
+    /// `net` and a delimiter follow, so it never takes the next command.
+    fn not_net(x: &str) -> String {
+        [
+            "(?:[^nN",
+            x,
+            "]|[nN](?:[^eE",
+            x,
+            "]|[eE](?:[^tT",
+            x,
+            "]|[tT][^.",
+            x,
+            "])))",
+        ]
+        .concat()
+    }
+    /// One character of a bare value that `x` ends. After one of `joins`,
+    /// escaped or not, or an escaped break, the value runs on.
+    fn bare(x: &str, quote: &str, joins: &str) -> String {
+        [
+            "(?:[^",
+            x,
+            r"]|\\[^\s",
+            quote,
+            r"nrt;&|]|(?:\\[nrt]|\\?",
+            joins,
+            ")",
+            &not_net(x),
+            ")",
+        ]
+        .concat()
+    }
+    /// One character inside a `quote`, which stops where another command starts,
+    /// after a run of escaped breaks and `&`, `|` or `;`, escaped or not.
+    fn inner(quote: &str) -> String {
+        [
+            "(?:[^",
+            quote,
+            r"\r\n\\&|;]|\\[^",
+            quote,
+            r#"\r\nnrt&|;]|(?:(?:\\[nrt]|\\?[&|;])[ \t]*)+(?:\\[^nrt\s""#,
+            quote,
+            "]|",
+            &not_net(&[quote, r"\s\\&|;"].concat()),
+            "))",
+        ]
+        .concat()
+    }
+    const Q: &str = "'";
+    // A value may end in a `\`, `;`, `&`, `|` or an escaped break: `end` or a
+    // blank after it keeps it off the next `net`.
+    const B: &str = r"(?:\\[nrt]?|\\?[;&|])?";
+    // A password's own tail leaves out `&` and `|`, which start the next
+    // command even where the masked match is re-run alone.
+    const BP: &str = r"(?:\\[nrt]?|\\?;)?";
+    // A break just before a closing quote, as in `"\\srv\a&"` or `"\\srv\a;net"`.
+    const TQ: &str = r"(?:(?:\\[nrt]|\\?[;&|])[ \t]*(?:net)?)?";
+    let x = r#"\s"&|<>;\\"#;
+    let (not_net_x, c) = (not_net(x), bare(x, "\"", "[;&|]"));
+    // A password ends at `&` or `|`, where cmd starts the next command.
+    let p = bare(x, "\"", ";");
+    // A bare user name holds a `"` before another name character or at its
+    // end, so a JSON string's close before `,` ends it.
+    let cu = [
+        r#"(?:"[^\s,}\]:"&|<>;\\]|"#,
+        &bare(r#"\s"&|<>;\\"#, "", "[;&|]")[3..],
+    ]
+    .concat();
+    let (inner_d, inner_s) = (inner("\""), inner(Q));
+    let (cb, pb) = ([&c, "*", B].concat(), [&p, "*", BP].concat());
+    // The first character of a value after `*`, which is never a break.
+    let c1 = ["(?:[^", x, r#"]|\\[^\s"nrt;&|])"#].concat();
+    // Quoted chunks joined on, as in "pa""ss".
+    let chunks = r#"(?:\\?"[^"\s,}\]:]*\\?")*"#;
+    let dq = [r#"\\?""#, &inner_d, r#"*\\?""#, chunks].concat();
+    let sq = [
+        Q,
+        "(?:[^",
+        Q,
+        r#""\r\n\\&|;]|"#,
+        Q,
+        Q,
+        r#"|\\[^nrt\r\n"&|;]|(?:\\[nrt]|\\?[&|;][ \t]*)+"#,
+        &not_net(&[Q, r#""\s\\&|;"#].concat()),
+        ")+",
+        Q,
+    ]
+    .concat();
+    let user = [
+        r#"/u(?:ser)?:(?:\\?""#,
+        &inner_d,
+        "*",
+        TQ,
+        r#"\\?"|"#,
+        Q,
+        &inner_s,
+        "*",
+        TQ,
+        Q,
+        "|",
+        &cu,
+        "+\"{0,2}",
+        B,
+        ")",
+    ]
+    .concat();
+    let dev = r"(?:[ \t]+(?:[a-z]:|\*))?";
+    let quoted_shares = [
+        r#"|\\?"\\\\"#,
+        &inner_d,
+        "*",
+        TQ,
+        r#"\\?"|"#,
+        Q,
+        r"\\\\",
+        &inner_s,
+        "*",
+        TQ,
+        Q,
+    ]
+    .concat();
+    let share = [r"\\\\", &c, "+", B, &quoted_shares].concat();
+    let sep = [r#"(?:\\\\|\\[^\s"nrt\\]|\\[nrt]"#, &not_net_x, ")"].concat();
+    let share2 = [r#"\\\\(?:\\\\)?[^\s"\\]+"#, &sep, &cb, &quoted_shares].concat();
+    let end = r#"(?:[\s"&|<>;]|\\|$)"#;
+    let head = [
+        r#"(?:\\[^\s"]|[0-9]*(?:[^\s"/*\\&|<>;0-9]|;(?:"#,
+        &not_net_x,
+        "|$)))",
+    ]
+    .concat();
+    let pw = [
+        r#"(?:(\\"(?:[^"\r\n\\]|\\[^"\r\n]|\\\\\\")+?\\?"|"[^"\r\n]+")|(\*"#,
+        &c1,
+        &pb,
+        r"|[0-9]+\*",
+        &pb,
+        ")",
+        end,
+        "|(",
+        &sq,
+        &pb,
+        ")",
+        end,
+        "|(",
+        &head,
+        &pb,
+        ")",
+        end,
+        // A one-digit number before `>` is a redirect such as `2>nul`.
+        r#"|([0-9]+(?:\\?;)?)(?:[\s"&|<;]|\\|$)|([0-9]{2,})>)"#,
+    ]
+    .concat();
+    let pwnc = [
+        "(?:",
+        &dq,
+        "|",
+        &sq,
+        &pb,
+        "|",
+        &not_net(&[x, "/"].concat()),
+        &pb,
+        "|;(?:",
+        &not_net_x,
+        "|$)",
+        &pb,
+        r#"|\\(?:[^\s"nrt]|[nrt]"#,
+        &not_net_x,
+        ")",
+        &pb,
+        ")",
+    ]
+    .concat();
+    // A quoted user name holding a blank masks from the blank on, with the
+    // argument after it.
+    let arg = [
+        r"(?:[ \t]+/[a-z]+(?::",
+        &p,
+        r"*)?)*[ \t]+(?:",
+        &dq,
+        "|",
+        &sq,
+        &pb,
+        "|",
+        &head,
+        &pb,
+        ")",
+    ]
+    .concat();
+    // A closing `"` joins only where a word or an argument follows, so a JSON
+    // string's own end stays.
+    let word = [r#"(?:[^\s"\\,}\]:&|<>;]|\\[^\s"nrt])"#, &p, r"*\\?"].concat();
+    let user_d = [r#"\\?"[^"\s\\]*[ \t]+("#, &inner_d, "+"].concat();
+    let user_s = [Q, "[^", Q, r"\s]*[ \t]+(", &inner_s, "+"].concat();
+    let qud = [
+        &user_d,
+        B,
+        r#"(?:[ \t]*\\?"(?:"#,
+        &word,
+        "(?:",
+        &arg,
+        ")?|",
+        &arg,
+        "))?)",
+        end,
+    ]
+    .concat();
+    let qud_chunk = [
+        &user_d,
+        B,
+        r#"\\?""#,
+        &inner_d,
+        r#"*\\?""#,
+        chunks,
+        "(?:",
+        &arg,
+        r#")?)(?:[\s"&|<>;\\]|$)"#,
+    ]
+    .concat();
+    let qus = [
+        &user_s,
+        B,
+        r"(?:[ \t]*",
+        Q,
+        "(?:",
+        &p,
+        r"*(?:\\?",
+        &arg,
+        "|",
+        BP,
+        ")|[^",
+        Q,
+        r"\r\n]*",
+        Q,
+        &arg,
+        "))?)",
+        end,
+    ]
+    .concat();
+    let share_pw = [dev, r"[ \t]+(?:", &share2, r")[ \t]+", &pwnc].concat();
+    let first = [
+        r"[ \t]+(?:(?:[a-z]:|\*)[ \t]+)?(?:/u(?:ser)?:(?:",
+        &user_d,
+        r#"\\?""#,
+        &share_pw,
+        ")|",
+        &user_s,
+        Q,
+        &share_pw,
+        "))|",
+        &user,
+        dev,
+        r"[ \t]+((?:",
+        &share2,
+        r")[ \t]+",
+        &pwnc,
+        "))",
+        end,
+    ]
+    .concat();
+    // Text before a later /user: or share, which never runs into the next
+    // `net use`. A word character other than n, r, t or a digit before `n`
+    // keeps it from starting one.
+    let w = r#"et(?:\.exe)?\\?"?"#;
+    let exit = [
+        r#"(?:[^en\r\n]|e[^tn\r\n]|et\.[^en\r\n]|et\.e[^xn\r\n]|et\.ex[^en\r\n]|et[^.\\" \tn\r\n]"#,
+        r#"|et\.exe[^\\" \tn\r\n]|et(?:\.exe)?\\[^" \tn\r\n]|et(?:\.exe)?\\?"[^ \tn\r\n]|"#,
+        w,
+        r"[ \t]+(?:[^u \tn\r\n]|u[^sn\r\n]|us[^en\r\n]|use[^\Wn]))",
+    ]
+    .concat();
+    let prefixes = [r"e?|et\.(?:ex?)?|", w, r"(?:[ \t]+(?:us?)?)?"].concat();
+    let ahead = ["(?:n(?:", &prefixes, "|", w, r"[ \t]+use))*n"].concat();
+    let later = [
+        r"(?:[^n\r\n]|[^\Wnrt\d]n|",
+        &ahead,
+        &exit,
+        ")*?(?:",
+        &ahead,
+        "(?:",
+        &prefixes,
+        "))?",
+        r"[ \t](?:/u(?:ser)?:(?:",
+        &qud_chunk,
+        "|",
+        &qud,
+        "|",
+        &qus,
+        ")|(?:",
+        &user,
+        "|",
+        &share,
+        r")[ \t]+",
+        &pw,
+        ")",
+    ]
+    .concat();
+    [
+        r#"(?i)(?:\b|\d|\\?[nrt])net(?:\.exe)?\\?"?[ \t]+use\b(?:"#,
+        &first,
+        "|",
+        &later,
+        ")",
+    ]
+    .concat()
+}
+
+/// docs/scrub.md ships the regex `net_use_rule_regex` builds.
+#[test]
+fn the_documented_net_use_rule_is_the_one_built_from_its_pieces() {
+    let config = RuleConfig::from_toml(&opt_in_snippet("windows-net-use-password")).unwrap();
+    assert_eq!(
+        config.rules[0].regex.as_deref(),
+        Some(net_use_rule_regex().as_str())
+    );
+}
+
+/// One generated `net use` command and where its password sits: a drive,
+/// share, user and switch around one password, in the orders `net use` takes
+/// them, with what may follow the password straight after it.
+fn net_use_command(next: &mut impl FnMut(usize) -> usize) -> (String, std::ops::Range<usize>) {
+    const DEVICES: [&str; 3] = ["x:", "*", "Z:"];
+    const SHARES: [&str; 12] = [
+        r"\\srv\share",
+        "\\\\srv\\share\\",
+        r"\\srv\a;b",
+        r#""\\srv\my share""#,
+        r"'\\srv\my share'",
+        r"\\srv\ipc$",
+        r"\\10.0.0.5\c$",
+        r"\\srv\a&b",
+        r"\\srv\share;",
+        r#""\\srv\a&""#,
+        r"\\srv\share\n",
+        r#""\\srv\a\n""#,
+    ];
+    // `/user:"bob` and `/user:'bob` never close their quote.
+    const USERS: [&str; 17] = [
+        "/user:bob",
+        r"/user:CORP\tom",
+        r#"/user:"corp\bob smith""#,
+        r"/user:'corp\bob smith'",
+        r#"/user:bob"s"#,
+        "/user:bob\\",
+        r#"/user:"bob\"s""#,
+        "/u:bob",
+        r"/USER:corp\nancy",
+        "/user:bob@corp.local",
+        r#"/user:"bob"#,
+        "/user:'bob",
+        "/user:bob&1",
+        "/user:bob;",
+        r"/user:bob\n",
+        r#"/user:"bob\n""#,
+        r#"/user:bob"""#,
+    ];
+    const PASSWORDS: [&str; 26] = [
+        "p4ss",
+        r#""pa ss""#,
+        "'pa ss'",
+        "'pa'ss",
+        r#"\"p4ss""#,
+        "p;ss",
+        r"abc\net123",
+        "1234",
+        "*s3cret",
+        "S3cret",
+        r"\newSecret",
+        r#"'pa "ss'"#,
+        "P@ss&w0rd",
+        "pa`ss",
+        "'it''s ok'",
+        r#""pa""ss""#,
+        "12ab",
+        "pass'",
+        "'pa';ss",
+        r"'pa'\ss",
+        r"\\sec\ret",
+        "x:",
+        r#"\"\\""#,
+        "pa'ss'",
+        "'p4",
+        r#"p4"ss"#,
+    ];
+    const RIGHT_AFTER: [&str; 11] = [
+        "", "", "", ">nul", ";x", "\"", "\nnext", "\\x", ";", r"\n", "&",
+    ];
+    // A literal `\N`, `\R` or `\t` a script left before `net`.
+    const BEFORE: [&str; 6] = ["", "", "", r"\N", r"\R", r"x\t"];
+    const SWITCHES: [&str; 3] = ["/persistent:no", "/savecred", "/delete"];
+    let password = [
+        PASSWORDS[next(PASSWORDS.len())],
+        RIGHT_AFTER[next(RIGHT_AFTER.len())],
+    ]
+    .concat();
+    let mut head = Vec::new();
+    if next(10) < 4 {
+        head.push(DEVICES[next(DEVICES.len())]);
+    }
+    if next(10) < 9 {
+        head.push(SHARES[next(SHARES.len())]);
+    }
+    // The password is the one `None`.
+    let mut tail = vec![None];
+    if next(10) < 7 {
+        let user = USERS[next(USERS.len())];
+        if next(10) < 3 {
+            head.insert(0, user);
+        } else {
+            tail.push(Some(user));
+        }
+    }
+    if next(10) < 3 {
+        tail.push(Some(SWITCHES[next(SWITCHES.len())]));
+    }
+    for i in (1..tail.len()).rev() {
+        tail.swap(i, next(i + 1));
+    }
+    let mut line = [BEFORE[next(BEFORE.len())], "net use"].concat();
+    let mut at = 0..0;
+    for part in head.into_iter().map(Some).chain(tail) {
+        line.push(' ');
+        let start = line.len();
+        line.push_str(part.unwrap_or(&password));
+        if part.is_none() {
+            at = start..line.len();
+        }
+    }
+    (line, at)
+}
+
+/// One generated line from `state`: a `net use` command, sometimes a second
+/// one joined on, sometimes a tail, and where each password sits.
+fn net_use_line(state: &mut u64) -> (String, Vec<std::ops::Range<usize>>) {
+    const JOINS: [&str; 5] = [";", "&", " & ", "; ", "\n"];
+    const TAILS: [&str; 8] = [
+        ";echo hi", "&echo hi", " 2>nul", " >nul", "&& dir", " # note", "\nnext", " ok",
+    ];
+    let mut next = |n: usize| {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        usize::try_from(*state % u64::try_from(n).unwrap_or(1)).unwrap_or(0)
+    };
+    let (mut line, at) = net_use_command(&mut next);
+    let mut passwords = vec![at];
+    if next(10) < 3 {
+        line.push_str(JOINS[next(JOINS.len())]);
+        let (second, at) = net_use_command(&mut next);
+        passwords.push(at.start + line.len()..at.end + line.len());
+        line.push_str(&second);
+    }
+    if next(10) < 3 {
+        line.push_str(TAILS[next(TAILS.len())]);
+    }
+    (line, passwords)
+}
+
+/// The regex of the one rule in `toml`, compiled as the scrubber compiles it.
+fn rule_regex(toml: &str) -> regex_automata::meta::Regex {
+    let config = RuleConfig::from_toml(toml).unwrap();
+    super::rule::compile(config.rules[0].regex.as_deref().unwrap()).unwrap()
+}
+
+/// The bytes of `text` `regex` masks: each match's first non-empty group,
+/// as the scrubber picks the secret.
+fn masked_bytes(regex: &regex_automata::meta::Regex, text: &str) -> Vec<bool> {
+    let mut masked = vec![false; text.len()];
+    for caps in regex.captures_iter(text.as_bytes()) {
+        let secret = caps.iter().skip(1).flatten().find(|span| !span.is_empty());
+        let whole = caps.get_match().map(|m| m.span());
+        for at in secret.or(whole).map_or(0..0, |span| span.range()) {
+            masked[at] = true;
+        }
+    }
+    masked
+}
+
+/// The password bytes in `text` 0.4.7's rule masks, those `new` masks, and
+/// whether `new` leaves one 0.4.7 masked.
+fn leaked(
+    old: &regex_automata::meta::Regex,
+    new: &regex_automata::meta::Regex,
+    text: &str,
+    password: std::ops::Range<usize>,
+) -> (usize, usize, bool) {
+    let (was, is) = (masked_bytes(old, text), masked_bytes(new, text));
+    let old_hid = password.clone().filter(|&i| was[i]).count();
+    let new_hid = password.clone().filter(|&i| is[i]).count();
+    (
+        old_hid,
+        new_hid,
+        password.into_iter().any(|i| was[i] && !is[i]),
+    )
+}
+
+/// `count` generated lines a seed, raw and inside a JSON string: every
+/// password byte 0.4.7's rule masks the rule in docs/scrub.md masks too.
+fn assert_net_use_never_leaks_where_0_4_7_masks(
+    seeds: std::ops::RangeInclusive<u64>,
+    count: usize,
+) {
+    let (old, new) = (
+        rule_regex(NET_USE_0_4_7),
+        rule_regex(&opt_in_snippet("windows-net-use-password")),
+    );
+    let (mut old_hid, mut new_hid, mut leaks) = (0, 0, Vec::new());
+    for seed in seeds {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed);
+        for _ in 0..count {
+            let (line, passwords) = net_use_line(&mut state);
+            let json = serde_json::json!({ "c": line, "k": "hello" }).to_string();
+            let escaped_len = |s: &str| serde_json::to_string(s).unwrap().len() - 2;
+            for at in passwords {
+                let start = r#"{"c":""#.len() + escaped_len(&line[..at.start]);
+                let in_json = start..start + escaped_len(&line[at.clone()]);
+                // A literal `\N` JSON-encoded is `\\N`, which no log holds.
+                let raw_only = [r"\N", r"\R", r"x\t"].iter().any(|p| line.contains(p));
+                let texts = [(line.as_str(), at), (json.as_str(), in_json)];
+                for (text, password) in texts.into_iter().take(if raw_only { 1 } else { 2 }) {
+                    let (was, is, leak) = leaked(&old, &new, text, password);
+                    (old_hid, new_hid) = (old_hid + was, new_hid + is);
+                    if leak {
+                        leaks.push(text.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    println!("{count} lines a seed: 0.4.7 masks {old_hid} password bytes, the rule {new_hid}");
+    assert!(
+        leaks.is_empty(),
+        "{} leaks:\n{}",
+        leaks.len(),
+        leaks[..leaks.len().min(10)].join("\n")
+    );
+    assert!(new_hid >= old_hid, "{new_hid} < {old_hid}");
+}
+
+/// Generated `net use` lines supplement the otrf-apt29 records: none leaks
+/// a password the rule as 0.4.7 shipped it masked.
+#[test]
+fn the_documented_net_use_rule_never_leaks_where_0_4_7_masks() {
+    assert_net_use_never_leaks_where_0_4_7_masks(1..=1, 8_000);
+}
+
+#[test]
+#[ignore = "slow: 16 seeds of 40,000 generated lines"]
+fn the_documented_net_use_rule_never_leaks_where_0_4_7_masks_at_length() {
+    assert_net_use_never_leaks_where_0_4_7_masks(1..=16, 40_000);
+}
+
+/// Lines where a quote around the user name, or one a password opens and
+/// never closes, hid a password 0.4.7 masked: the rule masks every byte of it.
+#[test]
+fn the_documented_net_use_rule_masks_passwords_inside_a_quoted_user() {
+    let (old, new) = (
+        rule_regex(NET_USE_0_4_7),
+        rule_regex(&opt_in_snippet("windows-net-use-password")),
+    );
+    for (text, password) in [
+        (
+            "net use \"\\\\srv\\my share\" 'p4;x; net use \\\\srv\\share /user:'bob 'p4\" /savecred",
+            63..67,
+        ),
+        (
+            "net use \"\\\\srv\\my share\" /user:\"bob pa'ss'\" 2>nul",
+            36..43,
+        ),
+        (
+            "net use '\\\\srv\\my share' /user:\"bob 1234\" # note",
+            36..41,
+        ),
+        ("net use /user:\"bob p;ss\" # note", 19..24),
+        (
+            "net use /user:'corp\\bob smith' Z: '\\\\srv\\my share' pa`ss\\x; net use x: '\\\\srv\\my share' /user:'bob pass' 2>nul",
+            99..104,
+        ),
+        (
+            "net use /user:bob\\ \"\\\\srv\\my share\" 'p4\\x & net use Z: '\\\\srv\\my share' /user:bob 'pa \"ss'\\x",
+            82..92,
+        ),
+        (
+            "net use Z: '\\\\srv\\my share' /user:\"bob 'p4\" 2>nul",
+            39..43,
+        ),
+        (
+            "net use Z: \\\\srv\\a;b /user:bob pass'&net use * \\\\srv\\share\\ /user:\"bob 'it''s ok'\" ok",
+            71..82,
+        ),
+        (
+            "net use \\\\srv\\ipc$ /user:CORP\\tom 'it''s ok'\nnext /savecred & net use \\\\srv\\share\\ /savecred /user:\"bob p;ss\" # note",
+            104..109,
+        ),
+        (
+            "net use \\\\srv\\share /USER:corp\\nancy 'p4\\x&net use x: '\\\\srv\\my share' /savecred /user:\"bob p;ss",
+            92..96,
+        ),
+        (
+            "net use \\\\srv\\share\\ /user:\"bob \\\\sec\\ret;net use /u:bob \\\\srv\\share\\ 'pa'\\ss\" ok",
+            32..41,
+        ),
+        ("net use \\\\srv\\share\\ /user:'bob pass' ok", 32..37),
+        (
+            "net use x: '\\\\srv\\my share' 'p4 & net use x: \\\\10.0.0.5\\c$ /savecred /user:'bob 'it''s ok'>nul",
+            80..94,
+        ),
+        (
+            "net use x: '\\\\srv\\my share' 'pa \"ss'\nnext /user:'corp\\bob smith'\nnet use * \\\\srv\\share /user:\"bob abc\\net123\" # note",
+            98..109,
+        ),
+        (
+            "net use x: \\\\srv\\ipc$ /user:\"bob 'it''s ok'\" # note",
+            33..44,
+        ),
+        (
+            "{\"c\":\"net use /user:'corp\\\\bob smith' Z: '\\\\\\\\srv\\\\my share' pa`ss\\\\x; net use x: '\\\\\\\\srv\\\\my share' /user:'bob pass' 2>nul\",\"k\":\"hello\"}",
+            113..118,
+        ),
+        (
+            "{\"c\":\"net use /user:\\\"bob p;ss\\\" # note\",\"k\":\"hello\"}",
+            26..32,
+        ),
+        (
+            "{\"c\":\"net use /user:\\\"bob\\\\\\\"s\\\" * \\\\\\\\srv\\\\share 'p4\\nnext&net use /user:'bob \\\"pa\\\"\\\"ss\\\"\\\\x /savecred\",\"k\":\"hello\"}",
+            79..94,
+        ),
+        (
+            "{\"c\":\"net use /user:bob@corp.local Z: \\\\\\\\10.0.0.5\\\\c$ 'p4;x\\nnet use '\\\\\\\\srv\\\\my share' /user:'bob pa'ss'\\\\x\",\"k\":\"hello\"}",
+            101..110,
+        ),
+        (
+            "{\"c\":\"net use /user:bob\\\\ \\\"\\\\\\\\srv\\\\my share\\\" 'p4\\\\x & net use Z: '\\\\\\\\srv\\\\my share' /user:bob 'pa \\\"ss'\\\\x\",\"k\":\"hello\"}",
+            98..110,
+        ),
+        (
+            "{\"c\":\"net use Z: '\\\\\\\\srv\\\\my share' /user:\\\"bob 'p4\\\" 2>nul\",\"k\":\"hello\"}",
+            49..54,
+        ),
+        (
+            "{\"c\":\"net use Z: \\\\\\\\srv\\\\a;b /user:bob pass'&net use * \\\\\\\\srv\\\\share\\\\ /user:\\\"bob 'it''s ok'\\\" ok\",\"k\":\"hello\"}",
+            85..97,
+        ),
+        (
+            "{\"c\":\"net use \\\"\\\\\\\\srv\\\\my share\\\" 'p4;x; net use \\\\\\\\srv\\\\share /user:'bob 'p4\\\" /savecred\",\"k\":\"hello\"}",
+            77..82,
+        ),
+        (
+            "{\"c\":\"net use \\\"\\\\\\\\srv\\\\my share\\\" /user:\\\"bob pa'ss'\\\" 2>nul\",\"k\":\"hello\"}",
+            48..56,
+        ),
+        (
+            "{\"c\":\"net use \\\\\\\\10.0.0.5\\\\c$ 'p4\\nnext; net use '\\\\\\\\srv\\\\my share' /u:bob 'pa'\\\\ss&echo hi\",\"k\":\"hello\"}",
+            77..85,
+        ),
+        (
+            "{\"c\":\"net use \\\\\\\\srv\\\\ipc$ /user:CORP\\\\tom 'it''s ok'\\nnext /savecred & net use \\\\\\\\srv\\\\share\\\\ /savecred /user:\\\"bob p;ss\\\" # note\",\"k\":\"hello\"}",
+            120..126,
+        ),
+        (
+            "{\"c\":\"net use \\\\\\\\srv\\\\share /USER:corp\\\\nancy 'p4\\\\x&net use x: '\\\\\\\\srv\\\\my share' /savecred /user:\\\"bob p;ss\",\"k\":\"hello\"}",
+            107..111,
+        ),
+        (
+            "{\"c\":\"net use \\\\\\\\srv\\\\share\\\\ /user:'bob pass' ok\",\"k\":\"hello\"}",
+            42..47,
+        ),
+        (
+            "{\"c\":\"net use \\\\\\\\srv\\\\share\\\\ /user:\\\"bob \\\\\\\\sec\\\\ret;net use /u:bob \\\\\\\\srv\\\\share\\\\ 'pa'\\\\ss\\\" ok\",\"k\":\"hello\"}",
+            43..55,
+        ),
+        (
+            "{\"c\":\"net use x: '\\\\\\\\srv\\\\my share' 'p4 & net use x: \\\\\\\\10.0.0.5\\\\c$ /savecred /user:'bob 'it''s ok'>nul\",\"k\":\"hello\"}",
+            92..106,
+        ),
+        (
+            "{\"c\":\"net use x: \\\\\\\\srv\\\\ipc$ /user:\\\"bob 'it''s ok'\\\" # note\",\"k\":\"hello\"}",
+            43..55,
+        ),
+        (
+            r#"net use "\\srv\my share" 'p4;x /user:bob\;net use '\\srv\my share' /user:bob \newSecret;echo hi"#,
+            77..87,
+        ),
+    ] {
+        assert!(!leaked(&old, &new, text, password).2, "{text}");
+    }
+    // In JSON text a password in `\"...\"` ends at its `\"`, so the string's own close stays.
+    for text in [
+        r#"{"c":"net use x: \\\\srv\\s \"p4ss\" /persistent:no"}"#,
+        r#"{"c":"net use \\\\srv\\ipc$ \"\" /user:\"\""}"#,
+    ] {
+        assert!(!masked_bytes(&new, text)[text.len() - 2], "{text}");
+    }
+    // A bare user name ends at the string's close, so the next key isn't read as a password.
+    let text = r#"{"c":"net use \\\\srv\\s /user:bob", "k": "hello"}"#;
+    assert!(!masked_bytes(&new, text).contains(&true), "{text}");
+}
+
+/// A value ending in a break character, a share or user name holding one, or
+/// a capital escape before `net`: every byte 0.4.7 masked stays masked.
+#[test]
+fn the_documented_net_use_rule_masks_values_at_break_characters() {
+    let (old, new) = (
+        rule_regex(NET_USE_0_4_7),
+        rule_regex(&opt_in_snippet("windows-net-use-password")),
+    );
+    for text in [
+        r"\Nnet use x: \\srv\share p4ss",
+        r"\Rnet use x: \\srv\share p4ss",
+        r"net use \\srv\a&b p4ss",
+        r"net use \\srv\share; p4ss",
+        r"net use \\srv\share\n p4ss",
+        r#"net use "\\srv\a&" p4ss"#,
+        r#"net use "\\srv\a;net" p4ss"#,
+        r#"net use "\\srv\a\n" p4ss"#,
+        r"net use x: /user:bob&1 p4ss",
+        r"net use x: /user:bob; p4ss",
+        r"net use x: /user:bob\n p4ss",
+        r#"net use x: /user:"bob\n" p4ss"#,
+        r#"net use x: /user:bob"" p4ss"#,
+        r"net use x: \\srv\share p4ss;",
+        r"net use x: \\srv\share ;",
+        r"net use x: \\srv\share p4ss\net",
+        r"net use x: \\srv\share p4ss\n /savecred",
+        r"net use x: \\srv\share 1234;",
+        r"net use \\srv\share P@ss&w0rd&& dir",
+        r"net use /user:'bob p;ss&;net use x: \\srv\share p4ss",
+        r#"{"c":"net use x: \\\\srv\\share \"p4ss\\\"","k":"hello"}"#,
+        r#"{"c":"net use x: \\\\srv\\share \"p4ss\\"}"#,
+        r#"{"c":"net use x: \\\\srv\\share \"p4ss","k":"hello"}"#,
+        // A second command's quoted user, reached from the first command.
+        r#"\Rnet use "\\srv\my share" /savecred 'p4;; \Nnet use /user:"bob * "\\srv\a\n" 'pa'ss"#,
+        r#"net use \\srv\a&b /user:bob"" /delete pass'&&x\tnet use /user:"bob * \\srv\share; \"\\">nul"#,
+        r"net use \\srv\internet /user:bob p4ss",
+        r"net use \\srv\s & xnet use /user:bob p4ss",
+    ] {
+        assert!(!leaked(&old, &new, text, 0..text.len()).2, "{text}");
+    }
+    // The escaped-quote password ends at its `\"`, so the string's close stays.
+    let text = r#"{"c":"net use x: \\\\srv\\share \"p4ss\\\"","k":"hello"}"#;
+    assert!(!masked_bytes(&new, text)[text.len() - 14], "{text}");
 }
 
 /// Each `ParameterBinding(<cmdlet>): name=...; value=...` of `out`: the
