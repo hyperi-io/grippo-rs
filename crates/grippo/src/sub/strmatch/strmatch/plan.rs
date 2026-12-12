@@ -24,6 +24,7 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 use super::Match;
 use super::cached::{CachedRegex, Lease};
 use super::dialect::Terminators;
+use super::endrun::EndRun;
 use super::scan::{LiteralScan, ScanIter};
 use crate::sub::kernel::kernel::ByteClass;
 
@@ -104,7 +105,7 @@ impl SmallByteSet {
 /// pre-computed search tables that can be hundreds of bytes. The other
 /// variants are small. Boxing keeps `ShapeOp` itself one cache line so
 /// dispatch doesn't pay for cold variant data.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) enum ShapeOp {
     /// `/x/` -- single byte, anywhere.
     ContainsByte(u8),
@@ -118,6 +119,8 @@ pub(super) enum ShapeOp {
     StartClasses(Box<[ByteClass]>),
     /// `/foo$/` -- anchored at end.
     EndsWith(Box<[u8]>),
+    /// `/[^ ]+$/`, `/\w+=\S+$/` -- a chain of ASCII class runs that ends the haystack.
+    EndRun(Box<EndRun>),
     /// `/^foo$/` -- must cover the whole haystack.
     ExactMatch(Box<[u8]>),
 }
@@ -184,9 +187,22 @@ pub(super) struct LineEnd {
     pub(super) inner: Plan,
     pub(super) java: JavaEnd,
     pub(super) terminators: Terminators,
-    /// No match takes a byte of a final terminator, so `inner` finds on the
-    /// haystack cut before it what `java` finds on all of it.
-    pub(super) cut: bool,
+    pub(super) rule: EndRule,
+}
+
+/// How [`LineEnd`] answers a haystack that ends in a line terminator.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum EndRule {
+    /// `java` searches it.
+    Marked,
+    /// No match takes a byte of the final terminator, so `inner` finds on
+    /// the haystack cut before it what `java` finds on all of it.
+    Cut,
+    /// The pattern ends in a class loop after a prefix of one length, so a
+    /// match from one start ends at the terminator or at the end. `inner`
+    /// searches the cut haystack, then the whole one: the cut match wins
+    /// unless `tie_long` and the whole match starts no later.
+    Ordered { tie_long: bool },
 }
 
 /// How a haystack that ends in a line terminator is searched.
@@ -336,6 +352,7 @@ impl Plan {
                 | ShapeOp::StartClasses(_)
                 | ShapeOp::ExactMatch(_)
                 | ShapeOp::EndsWith(_) => match_shape_find(op, hay).filter(|m| m.start >= from),
+                ShapeOp::EndRun(run) => run.find_from(hay, from),
                 ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_) | ShapeOp::Contains(_) => {
                     match_shape_find(op, &hay[from..]).map(|m| Match {
                         start: m.start + from,
@@ -430,7 +447,7 @@ impl Plan {
             Self::Shape(op @ ShapeOp::ExactMatch(_)) => (from == 0 && to == hay.len())
                 .then(|| match_shape_find(op, hay))
                 .flatten(),
-            Self::Shape(ShapeOp::EndsWith(_)) => (to == hay.len())
+            Self::Shape(ShapeOp::EndsWith(_) | ShapeOp::EndRun(_)) => (to == hay.len())
                 .then(|| self.find_from(hay, from).ok().flatten())
                 .flatten(),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -1182,11 +1199,15 @@ impl Iterator for Matches<'_, '_> {
 impl LineEnd {
     /// The haystack `inner` searches, or `Err` with where the final
     /// terminator starts when `java` has to.
-    #[inline]
+    #[allow(
+        clippy::inline_always,
+        reason = "called, it gave `Plan::find` two more saved registers and x-start-class-find 3.8% more instructions"
+    )]
+    #[inline(always)]
     fn plain<'h>(&self, hay: &'h [u8]) -> Result<&'h [u8], usize> {
         match self.terminators.final_in(hay) {
             None => Ok(hay),
-            Some(t) if self.cut => Ok(&hay[..t]),
+            Some(t) if matches!(self.rule, EndRule::Cut) => Ok(&hay[..t]),
             Some(t) => Err(t),
         }
     }
@@ -1211,6 +1232,11 @@ impl LineEnd {
     /// The first match starting at `from` or later in `hay`, whose final line
     /// terminator starts at `t`.
     pub(super) fn find_at(&self, hay: &[u8], t: usize, from: usize) -> Option<Match> {
+        if let EndRule::Ordered { tie_long } = self.rule
+            && let Ok(found) = self.ordered(hay, t, from, tie_long)
+        {
+            return found;
+        }
         match &self.java {
             JavaEnd::Literals {
                 literals,
@@ -1229,10 +1255,37 @@ impl LineEnd {
         }
     }
 
+    /// [`Self::find_at`] under [`EndRule::Ordered`]: `inner` from `from` on
+    /// the haystack cut at `t`, then on all of it. `Err` when `inner` gave
+    /// up, for the marked search to answer. Out of line, as it calls back
+    /// into [`Plan::find_from`].
+    #[inline(never)]
+    fn ordered(
+        &self,
+        hay: &[u8],
+        t: usize,
+        from: usize,
+        tie_long: bool,
+    ) -> Result<Option<Match>, BacktrackLimit> {
+        let short = match hay.get(..t) {
+            Some(cut) if from <= t => self.inner.find_from(cut, from)?,
+            _ => None,
+        };
+        if short.is_some() && !tie_long {
+            return Ok(short);
+        }
+        let long = self.inner.find_from(hay, from)?;
+        Ok(match (short, long) {
+            (Some(short), Some(long)) if short.start < long.start => Some(short),
+            (short, long) => long.or(short),
+        })
+    }
+
     /// Every non-overlapping match in `hay`, whose final line terminator
     /// starts at `t`, with the regex crate's rule for empty matches.
     pub(super) fn each_at(&self, hay: &[u8], t: usize, f: &mut impl FnMut(Match) -> bool) {
         let (mut lease, mut eol) = match &self.java {
+            JavaEnd::Regex { .. } if matches!(self.rule, EndRule::Ordered { .. }) => (None, None),
             JavaEnd::Regex { find, eol, .. } => {
                 (Some(find.lease()), eol.as_ref().map(|eol| eol.lease()))
             }
@@ -1440,6 +1493,7 @@ fn match_shape_is(op: &ShapeOp, hay: &[u8]) -> bool {
         ShapeOp::StartsWith(lit) => hay.starts_with(lit),
         ShapeOp::StartClasses(run) => starts_in(run, hay),
         ShapeOp::EndsWith(lit) => hay.ends_with(lit),
+        ShapeOp::EndRun(run) => run.find_from(hay, 0).is_some(),
         ShapeOp::ExactMatch(lit) => hay == lit.as_ref(),
     }
 }
@@ -1479,6 +1533,7 @@ fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
             start: hay.len() - lit.len(),
             end: hay.len(),
         }),
+        ShapeOp::EndRun(run) => run.find_from(hay, 0),
         ShapeOp::ExactMatch(lit) => (hay == lit.as_ref()).then_some(Match {
             start: 0,
             end: hay.len(),
@@ -1539,6 +1594,7 @@ fn each_shape(op: &ShapeOp, hay: &[u8], f: &mut impl FnMut(Match) -> bool) {
         ShapeOp::StartsWith(_)
         | ShapeOp::StartClasses(_)
         | ShapeOp::EndsWith(_)
+        | ShapeOp::EndRun(_)
         | ShapeOp::ExactMatch(_) => {
             if let Some(m) = match_shape_find(op, hay) {
                 f(m);

@@ -55,6 +55,7 @@ from grippo._grippo import (
     read_path,
     rule_token,
     url_passwords,
+    url_userinfos,
 )
 
 # Left out of `__all__`, so `from grippo import *` doesn't replace the
@@ -105,4 +106,5 @@ __all__ = [
     "read_path",
     "rule_token",
     "url_passwords",
+    "url_userinfos",
 ]

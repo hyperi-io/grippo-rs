@@ -44,6 +44,7 @@ __all__ = [
     "read_path",
     "rule_token",
     "url_passwords",
+    "url_userinfos",
 ]
 
 FIELD_NAMES: tuple[str, ...]
@@ -353,6 +354,20 @@ def normalised_number(text: str) -> str:
     `1.50` reads `1.5`, `1e2` reads `100.0`, `-0` reads `-0.0`, and a whole
     number that fits 64 bits is as written. Text that is no JSON number, or
     reads past an `f64`, comes back unchanged.
+    """
+
+def url_userinfos(text: str) -> list[str]:
+    """Return every URL userinfo in `text`, as written.
+
+    Each is `user:password`, or `user` alone as in `scheme://user@host`. The
+    userinfo is read from the URL's authority, the text after `://` up to the
+    first `/`, `?` or `#`, to the last `@` in it. So `https://h/a@b` and
+    `https://host:8443/@scope/pkg` have none. White space doesn't end an
+    authority, so `https://user :password@host` lists `user :password`, and an
+    empty userinfo is listed, so `https://@host` gives `""`. A guard on one
+    value can refuse it when the list isn't empty. `url_passwords` reads
+    further, past `/`, `?` and `#`, so that a password holding them is masked
+    whole.
     """
 
 def _detached_calls() -> int:
