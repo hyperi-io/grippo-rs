@@ -196,6 +196,7 @@ impl Parser for Xml {
             offset: e.valid_up_to(),
             reason: "XML that isn't UTF-8",
         })?;
+        out.input_text(text);
         let skipped = input.len() - input.strip_prefix(BOM).unwrap_or(input).len();
         let mark = out.mark();
         let mut walk = Walk {

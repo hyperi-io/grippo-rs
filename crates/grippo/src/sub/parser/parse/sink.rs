@@ -75,6 +75,14 @@ pub trait FieldSink<'a> {
         self.repeat();
     }
 
+    /// The parser's whole input, every byte as it was given, read as UTF-8
+    /// `text`. A sink over that input may read a span of it as text with no
+    /// check. Bytes the parser made or rewrote lie outside `text` and are
+    /// checked as before. The default does nothing.
+    fn input_text(&mut self, text: &'a str) {
+        let _ = text;
+    }
+
     /// The current position, for [`Self::rollback`].
     fn mark(&self) -> SinkMark;
 

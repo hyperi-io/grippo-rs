@@ -156,6 +156,7 @@ impl Parser for Toml {
             offset: e.valid_up_to(),
             reason: "TOML that isn't UTF-8",
         })?;
+        out.input_text(doc);
         let table = DeTable::parse(doc).map_err(|e| ParseError::Malformed {
             offset: e.span().map_or(0, |s| s.start.min(input.len())),
             reason: "TOML that doesn't parse",

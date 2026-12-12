@@ -1197,6 +1197,7 @@ impl Kv {
     ) -> Result<Parsed, ParseError> {
         let mark = out.mark();
         let read = if let Ok(text) = std::str::from_utf8(input) {
+            out.input_text(text);
             self.read_line(line, text, &mut |name, value| {
                 out.field(&key_part(Cow::Borrowed(name)), field_value(value));
             })

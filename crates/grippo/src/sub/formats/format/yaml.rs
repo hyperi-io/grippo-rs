@@ -143,6 +143,7 @@ impl Parser for Yaml {
             offset: e.valid_up_to(),
             reason: "YAML that isn't UTF-8",
         })?;
+        out.input_text(doc);
         let value = from_str_borrowed_with_config(doc, &self.config).map_err(|e| {
             if e.kind() == ErrorKind::Budget {
                 ParseError::Limit {

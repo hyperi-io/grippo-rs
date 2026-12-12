@@ -411,6 +411,10 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
         self.inner.repeat();
     }
 
+    fn input_text(&mut self, text: &'i str) {
+        self.inner.input_text(text);
+    }
+
     fn mark(&self) -> SinkMark {
         self.inner.mark()
     }
@@ -516,6 +520,9 @@ impl<'x> FieldSink<'x> for Promote<'_, '_> {
     fn repeat(&mut self) {
         self.inner.repeat();
     }
+
+    /// The sink below reads another input, so this text stops here.
+    fn input_text(&mut self, _text: &'x str) {}
 
     fn mark(&self) -> SinkMark {
         self.inner.mark()

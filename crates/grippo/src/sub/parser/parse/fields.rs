@@ -856,6 +856,13 @@ impl<'a> FieldSink<'a> for Fields<'a> {
         repeats.push_filled(at, b.prefixes.current());
     }
 
+    /// Kept only when `text` is the input the record was opened over.
+    fn input_text(&mut self, text: &'a str) {
+        if text.as_bytes().as_ptr_range() == self.input.as_ptr_range() {
+            self.text = Some(text);
+        }
+    }
+
     fn mark(&self) -> SinkMark {
         SinkMark(self.len())
     }

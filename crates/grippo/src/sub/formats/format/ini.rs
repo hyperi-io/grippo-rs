@@ -153,6 +153,7 @@ impl Parser for Ini {
             offset: e.valid_up_to(),
             reason: "text that isn't UTF-8",
         })?;
+        out.input_text(text);
         let mark = out.mark();
         let read = match self.dialect {
             IniSyntax::Ini => ini(text, out),

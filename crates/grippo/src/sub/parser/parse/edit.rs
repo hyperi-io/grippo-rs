@@ -196,6 +196,10 @@ impl<'a, S: FieldSink<'a> + ?Sized> FieldSink<'a> for EditSink<'_, '_, S> {
         self.inner.repeat();
     }
 
+    fn input_text(&mut self, text: &'a str) {
+        self.inner.input_text(text);
+    }
+
     fn mark(&self) -> SinkMark {
         self.inner.mark()
     }

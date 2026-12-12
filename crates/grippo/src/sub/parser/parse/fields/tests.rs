@@ -227,21 +227,36 @@ fn closed_buffers_open_empty_with_their_room_kept() {
 #[test]
 fn text_over_a_str_input_slices_it_and_any_other_is_checked() {
     let input = "naïve=über";
-    let mut fields = FieldBuffers::new().open_str(input);
-    fields.field(
-        "a",
-        FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
-    );
-    // A span that cuts a character in two isn't text.
-    fields.field(
-        "cut",
-        FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
-    );
-    fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
-    assert_eq!(fields.text_at(0), Some(Ok("über")));
-    assert!(matches!(fields.text_at(1), Some(Err(_))));
-    assert!(matches!(fields.text_at(2), Some(Err(_))));
-    assert_eq!(fields.text_at(3), None);
+    let other = String::from(input);
+    let opened: [(&str, fn(&str) -> Fields<'_>); 3] = [
+        ("open_str", |s| FieldBuffers::new().open_str(s)),
+        ("input_text", |s| {
+            let mut fields = FieldBuffers::new().open(s.as_bytes());
+            fields.input_text(s);
+            fields
+        }),
+        ("bytes", |s| FieldBuffers::new().open(s.as_bytes())),
+    ];
+    for (how, open) in opened {
+        let mut fields = open(input);
+        fields.input_text(&other);
+        fields.field(
+            "a",
+            FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
+        );
+        // A span that cuts a character in two isn't text.
+        fields.field(
+            "cut",
+            FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
+        );
+        fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
+        assert_eq!(fields.text_at(0), Some(Ok("über")), "{how}");
+        assert!(matches!(fields.text_at(1), Some(Err(_))), "{how}");
+        assert!(matches!(fields.text_at(2), Some(Err(_))), "{how}");
+        assert_eq!(fields.text_at(3), None, "{how}");
+        // Text of another input is never kept as this one's.
+        assert_eq!(fields.text.is_some(), how != "bytes", "{how}");
+    }
 }
 
 #[test]
