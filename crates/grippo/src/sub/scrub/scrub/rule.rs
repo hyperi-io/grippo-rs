@@ -744,6 +744,7 @@ impl Rule {
         let hits = self.starts.as_ref().map(|starts| starts.hits(text));
         let mut room = 4 * text.len() + 1024;
         let mut again = room;
+        let mut slashes = Slashes::default();
         let mut at = 0;
         // The secret of the last match left, and the keyword start it came from.
         let (mut left_secret, mut past): (Option<Range<usize>>, Option<usize>) = (None, None);
@@ -786,13 +787,11 @@ impl Rule {
                 on(Outcome::Dropped);
                 continue;
             };
-            let secret = escape_whole(text, found.clone());
-            // Text the match read after the secret is searched again, so it can start the next match.
-            let back = matched.end.saturating_sub(secret.end);
-            if back <= again {
-                again -= back;
-                at = secret.end.max(matched.start + 1);
-            }
+            let secret = escape_whole(text, found.clone(), &mut slashes);
+            let (back, resume) = (
+                matched.end.saturating_sub(secret.end),
+                secret.end.max(matched.start + 1),
+            );
             // The secret left last, found again from a later start.
             if left_secret.as_ref() == Some(&secret) {
                 if cost <= room {
@@ -835,6 +834,10 @@ impl Rule {
             if left && leave {
                 room -= cost;
                 (at, past, left_secret) = (inside, hit, Some(kept));
+            } else if back <= again {
+                // Text the match read after a masked secret is searched again, so it can start the next match.
+                again -= back;
+                at = resume;
             }
         }
     }
@@ -896,19 +899,19 @@ impl Rule {
 /// where it is found, so the masked text stays JSON when it was. A span that
 /// is only that backslash takes the character it escapes, and an edge inside
 /// a `\uXXXX` escape takes the whole escape. An empty span stays.
-fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
+fn escape_whole(text: &[u8], span: Range<usize>, slashes: &mut Slashes) -> Range<usize> {
     let Range { mut start, mut end } = span;
     if start == end {
         return span;
     }
-    if let Some(at) = unicode_escape_around(text, start) {
+    if let Some(at) = unicode_escape_around(text, start, slashes) {
         start = at;
-    } else if escaped(text, start) {
+    } else if slashes.escaped(text, start) {
         start -= 1;
     }
-    if let Some(at) = unicode_escape_around(text, end) {
+    if let Some(at) = unicode_escape_around(text, end, slashes) {
         end = at + 6;
-    } else if end < text.len() && escaped(text, end) {
+    } else if end < text.len() && slashes.escaped(text, end) {
         end = if end > start + 1 {
             end - 1
         } else {
@@ -919,17 +922,38 @@ fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
 }
 
 /// The start of the `\uXXXX` escape that `at` falls strictly inside.
-fn unicode_escape_around(text: &[u8], at: usize) -> Option<usize> {
+fn unicode_escape_around(text: &[u8], at: usize, slashes: &mut Slashes) -> Option<usize> {
     (at.saturating_sub(5)..at).find(|&e| {
         text.get(e..e + 6).is_some_and(|esc| {
             esc.starts_with(b"\\u") && esc[2..].iter().all(u8::is_ascii_hexdigit)
-        }) && !escaped(text, e)
+        }) && !slashes.escaped(text, e)
     })
 }
 
-/// Whether an odd run of backslashes ends just before `at`.
-fn escaped(text: &[u8], at: usize) -> bool {
-    text[..at].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1
+/// The run of backslashes last read in one text, so a run is read once
+/// however many matches fall in it.
+#[derive(Default)]
+struct Slashes(Range<usize>);
+
+impl Slashes {
+    /// Whether an odd run of backslashes ends just before `at`.
+    fn escaped(&mut self, text: &[u8], at: usize) -> bool {
+        if at == 0 || text[at - 1] != b'\\' {
+            return false;
+        }
+        let Range { start, end } = self.0;
+        let from = if start < at && at <= end {
+            start
+        } else if start < end && end < at && text[end..at].iter().all(|&b| b == b'\\') {
+            self.0.end = at;
+            start
+        } else {
+            let from = at - text[..at].iter().rev().take_while(|&&b| b == b'\\').count();
+            self.0 = from..at;
+            from
+        };
+        (at - from) % 2 == 1
+    }
 }
 
 /// The bytes of the UTF-8 character that opens with `lead`, 1 for a byte that opens none.
@@ -944,7 +968,27 @@ const fn utf8_width(lead: u8) -> usize {
 
 #[cfg(test)]
 mod escape_tests {
-    use super::escape_whole;
+    use std::ops::Range;
+
+    use super::Slashes;
+
+    fn escape_whole(text: &[u8], span: Range<usize>) -> Range<usize> {
+        super::escape_whole(text, span, &mut Slashes::default())
+    }
+
+    /// One `Slashes` read across a text answers as a fresh one does at every position.
+    #[test]
+    fn a_kept_backslash_run_answers_as_a_fresh_read() {
+        let text = br"a\\\b\c\\\\\\d\".as_slice();
+        let mut kept = Slashes::default();
+        let order = (0..=text.len())
+            .chain((0..=text.len()).rev())
+            .chain([9, 3, 12, 4, 15]);
+        for at in order {
+            let fresh = Slashes::default().escaped(text, at);
+            assert_eq!(kept.escaped(text, at), fresh, "{at}");
+        }
+    }
 
     #[test]
     fn a_span_never_splits_a_backslash_escape() {
