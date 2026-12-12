@@ -651,7 +651,7 @@ impl<'a> Json<'a> {
                 if read.is_absent(i, absent) {
                     Err(Miss::MissingRoot)
                 } else {
-                    self.find_planned_on::<B>(read, i)
+                    self.find_planned_at::<B>(read, i, absent.hit(read.root_of[i]))
                 },
             );
         }
@@ -683,8 +683,11 @@ impl<'a> Json<'a> {
         let mut escape = None;
         let mut absent = Absent::default();
         for (r, root) in read.roots.iter().enumerate() {
-            if root.absent(self.bytes, &mut escape) {
+            let mut hit = None;
+            if root.absent(self.bytes, &mut escape, &mut hit) {
                 absent.rule_out(r);
+            } else if let Some(at) = hit {
+                absent.keep_hit(r, at);
             }
         }
         if (0..n)
@@ -808,6 +811,17 @@ impl<'a> Json<'a> {
 
     /// [`Json::find_planned`] on the backend `B`.
     fn find_planned_on<B: Reads>(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
+        self.find_planned_at::<B>(read, i, None)
+    }
+
+    /// [`Json::find_planned_on`], with `known` where the root key's quoted
+    /// spelling first sits when a search of this record has found it.
+    fn find_planned_at<B: Reads>(
+        self,
+        read: &ReadPlan,
+        i: usize,
+        known: Option<usize>,
+    ) -> Result<&'a str, Miss> {
         let Some(path) = read.paths_keys.get(i).filter(|p| !p.is_empty()) else {
             return Err(Miss::MissingRoot);
         };
@@ -816,7 +830,7 @@ impl<'a> Json<'a> {
         let Some(root) = root.filter(|r| r.plain) else {
             return self.broken(self.find_on_with::<B, _>(path, named));
         };
-        let hit = root.find(self.bytes);
+        let hit = known.or_else(|| root.find(self.bytes));
         if hit.is_none() && !has_unicode_escape(self.bytes, &mut None) {
             return Err(Miss::MissingRoot);
         }
@@ -832,15 +846,34 @@ impl<'a> Json<'a> {
     }
 }
 
+/// The roots whose first hit [`Absent`] keeps.
+const KEPT_HITS: usize = 4;
+
 /// The root keys ruled out unread, the first 128 as bits of a word and any
-/// more in a list, so a set of any size reads as `find` reads it.
+/// more in a list, so a set of any size reads as `find` reads it. The first
+/// [`KEPT_HITS`] roots keep where their quoted spelling first sits, one more
+/// than the offset and 0 for none.
 #[derive(Debug, Default)]
 struct Absent {
     low: u128,
     high: Vec<bool>,
+    hits: [u32; KEPT_HITS],
 }
 
 impl Absent {
+    /// Notes that root `r`'s quoted spelling first sits at `at`.
+    fn keep_hit(&mut self, r: usize, at: usize) {
+        if let Some(slot) = self.hits.get_mut(r) {
+            *slot = u32::try_from(at + 1).unwrap_or(0);
+        }
+    }
+
+    /// Where root `r`'s quoted spelling first sits, if noted.
+    fn hit(&self, r: usize) -> Option<usize> {
+        let kept = *self.hits.get(r)?;
+        (kept != 0).then(|| kept as usize - 1)
+    }
+
     /// Notes that root `r` is ruled out.
     fn rule_out(&mut self, r: usize) {
         match r.checked_sub(128) {
@@ -1183,9 +1216,14 @@ impl RootKey {
         self.quoted.find(json)
     }
 
-    /// As [`root_absent`], for this key.
-    fn absent(&self, json: &[u8], escape: &mut Option<bool>) -> bool {
-        self.plain && self.quoted.find(json).is_none() && !has_unicode_escape(json, escape)
+    /// As [`root_absent`], for this key, with `hit` set to where its quoted
+    /// spelling first sits.
+    fn absent(&self, json: &[u8], escape: &mut Option<bool>, hit: &mut Option<usize>) -> bool {
+        if !self.plain {
+            return false;
+        }
+        *hit = self.quoted.find(json);
+        hit.is_none() && !has_unicode_escape(json, escape)
     }
 }
 
@@ -2385,7 +2423,7 @@ mod planned_tests {
     /// in a member it passes over, and is read on past after an opening brace.
     #[test]
     fn a_lone_read_fails_closed_as_find_does() {
-        let faults: [&[u8]; 17] = [
+        let faults: [&[u8]; 20] = [
             b"\"\x01\"",
             br#""\q""#,
             br#""\u12""#,
@@ -2403,6 +2441,9 @@ mod planned_tests {
             b"tru",
             b"\"\xff\"",
             b"\"\xc3\"",
+            br#"{,"k":1}"#,
+            b"{\x01\"k\":1}",
+            b"[,1]",
         ];
         let near: [(&[u8], &[u8]); 5] = [
             (br#"{"p":"#, br#","a":{"b":1}}"#),
@@ -2466,8 +2507,8 @@ mod planned_tests {
             }
         }
         // A byte where a key belongs, in the root and in the wanted object, past a comma and
-        // past the opening brace, then a key with no colon and a value with no separator. The
-        // path is the one read on past the fault.
+        // past the opening brace, then a key with no colon, a value with no separator and a
+        // passed container that opens on a comma. The path is the one read on past the fault.
         let junk: [&[u8]; 5] = [b"\x01", b",", b"}", b"x", b"1"];
         let slots: [(&[u8], &[u8], &[&str], bool); 4] = [
             (br#"{"p":1,"#, br#""a":{"b":1}}"#, &["a"], true),
@@ -2475,7 +2516,9 @@ mod planned_tests {
             (b"{", br#""a":{"b":1}}"#, &["a"], false),
             (br#"{"a":{"#, br#""b":1}}"#, &["a", "b"], false),
         ];
-        let torn: [(&[u8], &[&str]); 5] = [
+        let torn: [(&[u8], &[&str]); 7] = [
+            (br#"{"p":{,"k":1},"a":{"b":1}}"#, &["a"]),
+            (br#"{"p":[,1],"a":{"b":1}}"#, &["a"]),
             (br#"{"p" 1,"a":{"b":1}}"#, &["a"]),
             (br#"{"a" {"b":1}}"#, &["a"]),
             (br#"{"a":{"b" 1}}"#, &["a", "b"]),
