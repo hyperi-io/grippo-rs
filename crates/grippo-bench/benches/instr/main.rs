@@ -36,6 +36,8 @@ mod sinks;
 #[cfg(target_os = "linux")]
 mod sizes;
 #[cfg(target_os = "linux")]
+mod table;
+#[cfg(target_os = "linux")]
 mod w1;
 #[cfg(target_os = "linux")]
 mod w2;
@@ -55,7 +57,7 @@ use std::hint::black_box;
 
 #[cfg(target_os = "linux")]
 use grippo_bench_harness::{
-    Allocator, Arm, Case, Done, Workload, case, corpus_root, gungraun, row_id, run, teardown,
+    Allocator, Arm, Case, Done, case, corpus_root, gungraun, run, teardown,
 };
 #[cfg(target_os = "linux")]
 use grippo_testkit::corpus;
@@ -70,61 +72,10 @@ const LOCAL_VAR: &str = "GRIPPO_CORPUS";
 #[cfg(target_os = "linux")]
 const MODULE: &str = "instr::app";
 
-/// Each bench function below, the workload its arms belong to, and those arms. A workload's control
-/// arm joins the first function it names, which is the one that lists `#[bench::control]`.
-#[cfg(target_os = "linux")]
-const WORKLOADS: [(&str, &str, fn() -> Vec<Arm>); 8] = [
-    ("W1", "loader", w1::arms),
-    ("W2", "transform", w2::arms),
-    ("W3", "receiver", w3::arms),
-    ("W4", "agent", w4::arms),
-    ("W5", "hostile", w5::arms),
-    ("W6", "binary", w6::arms),
-    ("W7", "filters", w7::filters),
-    ("W7", "compile", w7::compile),
-];
-
-/// Every bench function with its arms, each workload's control arm on its first function.
-#[cfg(target_os = "linux")]
-fn workloads() -> Vec<Workload<'static>> {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut table = Vec::new();
-    for (label, function, make) in WORKLOADS {
-        let mut arms = make();
-        if !seen.contains(&label) {
-            seen.push(label);
-            arms.push(control::arm());
-        }
-        let arms = arms.into_iter().map(|arm| {
-            let listed = pending::PENDING_DIGEST.contains(&row_id(label, arm.name()).as_str());
-            if listed { arm.digest_pending() } else { arm }
-        });
-        table.push((label, function, arms.collect()));
-    }
-    table
-}
-
-/// Every id on the pending list and in the size table names an arm, so a renamed or dropped arm
-/// can't leave a stale entry.
-#[cfg(target_os = "linux")]
-fn check_ids(table: &[Workload<'_>]) {
-    let ids: Vec<String> = table
-        .iter()
-        .flat_map(|(label, _, arms)| arms.iter().map(|arm| row_id(label, arm.name())))
-        .collect();
-    for id in pending::PENDING_DIGEST {
-        assert!(
-            ids.iter().any(|have| have == id),
-            "{id} is on the pending list but names no arm"
-        );
-    }
-    sizes::check(&ids);
-}
-
 /// A workload's arms and the control every workload carries.
 #[cfg(target_os = "linux")]
 fn arms(workload: &str) -> Vec<Arm> {
-    let in_workload = workloads()
+    let in_workload = table::workloads()
         .into_iter()
         .filter(|(label, _, _)| *label == workload);
     in_workload.flat_map(|(_, _, arms)| arms).collect()
@@ -181,9 +132,9 @@ fn setup_w7(name: &str) -> Case {
 #[cfg(target_os = "linux")]
 fn config() -> LibraryBenchmarkConfig {
     let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
-    let table = workloads();
-    check_ids(&table);
-    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &table, checkout);
+    let workloads = table::workloads();
+    table::check(&workloads);
+    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &workloads, checkout);
     config.pass_through_env(LOCAL_VAR);
     config
 }

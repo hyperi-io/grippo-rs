@@ -140,6 +140,15 @@ struct Meta {
     resettable: bool,
     interference_sensitive: bool,
     digest_pending: bool,
+    diagnosis_n: bool,
+}
+
+impl Meta {
+    /// Count `n` iterations for a diagnosis run, and mark every row this meta writes.
+    const fn diagnosis(&mut self, n: usize) {
+        self.n = n;
+        self.diagnosis_n = true;
+    }
 }
 
 enum Body {
@@ -195,6 +204,7 @@ impl Arm {
             // A false "insensitive" is the worse error, so an arm is sensitive until its author says otherwise.
             interference_sensitive: true,
             digest_pending: false,
+            diagnosis_n: false,
         };
         Self {
             meta,
@@ -229,6 +239,9 @@ impl Arm {
     /// One iteration's expected result digest, from an independent source and never the bench's own
     /// run. Every iteration returns it, so a run of N returns it N times over. A setup with none
     /// stops the run, unless the arm is [`Arm::digest_pending`].
+    ///
+    /// An arm that cycles through records has no one digest. It becomes a [`Arm::batch`] arm, one
+    /// pass over its records an iteration, and its digest is the sum of the pass.
     #[must_use]
     pub const fn expect(mut self, digest: u64) -> Self {
         self.meta.expect = Some(digest);
@@ -261,6 +274,12 @@ impl Arm {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.meta.name
+    }
+
+    /// The iteration count the arm declares.
+    #[must_use]
+    pub const fn n(&self) -> usize {
+        self.meta.n
     }
 
     /// An arm that has no committed digest yet: its row writes `expect` null and `digest_checked`
@@ -597,25 +616,45 @@ pub fn declare_slices(bytes: u64) {
 
 /// Run `warm` under the warm instruction counters.
 ///
-/// It is a throwaway use of the arm's lazy init that doesn't consume its workload. A non-resettable
-/// arm calls it from setup and reports the count as its `warm_count`, and one that doesn't is cold.
+/// It warms the code and lazy statics of the arm's path on a spare value that doesn't consume its
+/// workload, so the arm's own buffers still grow inside the interval. A non-resettable arm calls it
+/// from setup and reports the count as its `warm_count`, and one that doesn't is cold.
 ///
 /// # Panics
 ///
-/// When the run records rows and a counter can't be opened or read.
+/// When the run records rows and a counter can't be opened or read, or `warm` starts or ends a thread.
 pub fn warm_throwaway(warm: impl FnOnce()) {
-    let count = if rows_recorded() {
-        let tids: Vec<u32> = tasks().keys().copied().collect();
-        let counted = sys::count_instructions(&tids, sys::current_tid(), pmu_bits(), warm);
-        Some(counted.unwrap_or_else(|why| panic!("the throwaway warm: {why}")))
-    } else {
-        warm();
-        None
-    };
+    let count = throwaway(warm, &tasks, rows_recorded())
+        .unwrap_or_else(|why| panic!("the throwaway warm: {why}"));
     DECLARED.with_borrow_mut(|declared| {
         declared.throwaway = true;
         declared.throwaway_count = count;
     });
+}
+
+/// Run `warm`, counted when `rows`, and fail when it started or ended a thread, since the counters
+/// cover the threads that ran when it began.
+fn throwaway(
+    warm: impl FnOnce(),
+    now: &dyn Fn() -> Tasks,
+    rows: bool,
+) -> Result<Option<u64>, String> {
+    let before = now();
+    let count = if rows {
+        let tids: Vec<u32> = before.keys().copied().collect();
+        let counted = sys::count_instructions(&tids, sys::current_tid(), pmu_bits(), warm);
+        Some(counted.map_err(|why| why.to_string())?)
+    } else {
+        warm();
+        None
+    };
+    let after = now();
+    if identities(&after) != identities(&before) {
+        return Err(format!(
+            "it changed the threads: {after:?} after it, {before:?} before"
+        ));
+    }
+    Ok(count)
 }
 
 /// Whether this run records rows: `BENCH_ROWS_FILE` is set and not empty.
@@ -838,6 +877,9 @@ fn line(m: &Meta, workload: &str, class: &str, record: &str, extra: Value) -> St
         "record": record, "id": id, "kind": "w", "tool": "gungraun", "build_class": class,
         "n": m.n, "b": m.b, "unit": unit, "path_label": m.path, "arm": m.name, "workload": workload,
     });
+    if m.diagnosis_n {
+        row["diagnosis_n"] = json!(true);
+    }
     if let (Some(row), Value::Object(extra)) = (row.as_object_mut(), extra) {
         row.extend(extra);
     }
@@ -862,10 +904,11 @@ fn inventory(
     });
     arms.map(|(label, function, m)| {
         let key = bench_key(module, function, &m.name);
-        let m = &Meta {
-            n: n_override.unwrap_or(m.n),
-            ..m.clone()
-        };
+        let mut marked = m.clone();
+        if let Some(n) = n_override {
+            marked.diagnosis(n);
+        }
+        let m = &marked;
         let extra = json!({
             "required": m.required, "control": m.control, "threads": m.threads, "bench_key": key,
             "resettable": m.resettable, "interference_sensitive": m.interference_sensitive,
@@ -1054,7 +1097,7 @@ pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
     if let Some(n) =
         n_override(std::env::var(N_VAR).ok().as_deref()).unwrap_or_else(|why| panic!("{why}"))
     {
-        case.meta.n = n;
+        case.meta.diagnosis(n);
     }
     let counted: Vec<u32> = case
         .tasks
@@ -2612,18 +2655,73 @@ mod tests {
             let why = n_override(Some(bad)).expect_err(bad);
             assert!(why.contains(N_VAR) && why.contains(bad), "{why}");
         }
-        let counts = |n| -> Vec<Value> {
+        let rows = |n| -> Vec<Value> {
             inventory("bench", "m::g", &[("W1", "f", arms())], n)
                 .lines()
                 .map(|l| {
                     let row = l.strip_prefix("BENCH_ROW ").expect("the prefix");
-                    serde_json::from_str::<Value>(row).expect("JSON")["n"].clone()
+                    serde_json::from_str::<Value>(row).expect("JSON")
                 })
                 .collect()
         };
         let declared: Vec<Value> = arms().iter().map(|arm| json!(arm.meta.n)).collect();
-        assert_eq!(counts(None), declared, "unset, the gate's counts stand");
-        assert!(counts(Some(7)).iter().all(|n| *n == json!(7)));
+        let gate = rows(None);
+        let counts: Vec<Value> = gate.iter().map(|row| row["n"].clone()).collect();
+        assert_eq!(counts, declared, "unset, the gate's counts stand");
+        assert!(
+            gate.iter().all(|row| row.get("diagnosis_n").is_none()),
+            "unset, no inventory line is marked"
+        );
+        assert!(
+            rows(Some(7))
+                .iter()
+                .all(|row| row["n"] == json!(7) && row["diagnosis_n"] == json!(true)),
+            "set, every inventory line has the count and the mark"
+        );
+        let mut case = built("tens", &[]);
+        case.meta.diagnosis(3);
+        let done = run(case);
+        let row = verify(&done, &done.case.tasks, None).expect("a clean diagnosis run");
+        let row: Value = serde_json::from_str(row.strip_prefix("BENCH_ROW ").expect("the prefix"))
+            .expect("JSON");
+        assert_eq!((&row["n"], &row["diagnosis_n"]), (&json!(3), &json!(true)));
+        let gate = observed("tens", &[]).expect("a clean arm");
+        assert!(gate.get("diagnosis_n").is_none(), "{gate}");
+    }
+
+    #[test]
+    fn an_arm_whose_output_varies_by_record_graduates_as_one_pass_over_its_records() {
+        let pass = |name: &'static str, outputs: [u64; 3]| {
+            Arm::batch(name, 4, 3, move || {
+                select(name.as_bytes());
+                Box::new(move |_| (outputs.iter().sum(), 3))
+            })
+            .expect(12)
+        };
+        let arms = [pass("right", [3, 5, 4]), pass("wrong", [3, 5, 9])];
+        for (name, clean) in [("right", true), ("wrong", false)] {
+            let mut case = build_case("W1", &arms, name, ENV);
+            case.tasks = main_only();
+            let done = run(case);
+            let got = verify(&done, &done.case.tasks, None);
+            assert_eq!(got.is_ok(), clean, "{name}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_throwaway_warm_that_changes_the_threads_stops_setup() {
+        let reads = std::cell::Cell::new(0);
+        let spawns = || {
+            reads.set(reads.get() + 1);
+            let mut tasks = main_only();
+            if reads.get() > 1 {
+                tasks.insert(7, task("spawned", 9));
+            }
+            tasks
+        };
+        let why = throwaway(|| {}, &spawns, false).expect_err("a thread started");
+        assert!(why.contains("changed the threads"), "{why}");
+        assert_eq!(throwaway(|| {}, &main_only, false), Ok(None));
     }
 
     /// The verb reads its counter floor from `setup_only::bare` and asserts `setup_only::burnt` equals it.
@@ -2637,6 +2735,13 @@ mod tests {
         for id in ["bare", "burnt"] {
             let attribute = format!(r#"#[bench::{id}("{id}")]"#);
             assert!(proof.contains(&attribute), "setup_only lost {attribute}");
+        }
+        for key in [
+            "fn setup_only(",
+            r#""proof::proof""#,
+            r#"("P3", "setup_only""#,
+        ] {
+            assert!(proof.contains(key), "the bench key lost {key}");
         }
     }
 }

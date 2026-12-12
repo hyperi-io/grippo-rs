@@ -90,6 +90,11 @@ const SIZES: [(&str, usize); 71] = [
     ("W7/compile_routing", 4_300),
 ];
 
+/// The iteration count in the table for the row id `id`.
+fn lookup(id: &str) -> Option<usize> {
+    SIZES.iter().find(|(have, _)| *have == id).map(|&(_, n)| n)
+}
+
 /// The arm `name` of `workload`, counting its entry in the table.
 ///
 /// # Panics
@@ -102,24 +107,32 @@ pub fn arm(
 ) -> Arm {
     let name = name.into();
     let id = row_id(workload, &name);
-    let entry = SIZES.iter().find(|(have, _)| *have == id);
-    let n = entry.map_or_else(
-        || panic!("{id} has no iteration count in sizes.rs"),
-        |&(_, n)| n,
-    );
+    let n = lookup(&id).unwrap_or_else(|| panic!("{id} has no iteration count in sizes.rs"));
     Arm::new(name, n, setup)
 }
 
-/// Every id in the table names an arm, so a renamed or dropped arm can't leave a stale entry.
+/// The table and the arms agree both ways: no entry repeats or names no arm, and every arm counts
+/// its entry, the control's being [`CONTROL`]. `arms` holds each arm's row id and declared count.
 ///
 /// # Panics
 ///
-/// When an entry names no arm.
-pub fn check(ids: &[String]) {
-    for (id, _) in SIZES {
+/// When an entry repeats or names no arm, or an arm has no entry or counts something else.
+pub fn check(arms: &[(String, usize)]) {
+    for (at, (id, _)) in SIZES.iter().enumerate() {
         assert!(
-            ids.iter().any(|have| have == id),
+            !SIZES[..at].iter().any(|(earlier, _)| earlier == id),
+            "{id} is in the size table twice"
+        );
+        assert!(
+            arms.iter().any(|(have, _)| have == id),
             "{id} has an iteration count but names no arm"
         );
+    }
+    for (id, n) in arms {
+        let control = id.ends_with("/control").then_some(CONTROL);
+        let Some(want) = lookup(id).or(control) else {
+            panic!("{id} has no iteration count in sizes.rs");
+        };
+        assert_eq!(*n, want, "{id} counts {n}, and sizes.rs says {want}");
     }
 }
