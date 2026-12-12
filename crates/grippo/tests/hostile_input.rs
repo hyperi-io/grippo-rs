@@ -1447,3 +1447,38 @@ fn scrub_value_depth_is_bounded() {
     }
     none_broke(&broke);
 }
+
+/// 64 literals of 4 KiB searched dense past the walk's fill count stay on
+/// Teddy, whose replans copy the 256 KiB of literals, where a DFA over them
+/// would take over 100 MiB.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_long_literal_set_stays_on_teddy() {
+    use grippo::strmatch::{StrMatcher, Tier};
+
+    const SYMBOLS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut state = 0x9e37_79b9_u32;
+    let literals: Vec<String> = (0..64)
+        .map(|i| {
+            let mut l = format!("{i:02}");
+            while l.len() < 4096 {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let at = usize::try_from(state).unwrap() % SYMBOLS.len();
+                l.push(char::from(SYMBOLS[at]));
+            }
+            l
+        })
+        .collect();
+    let m = Arc::new(StrMatcher::new(&literals.join("|")).unwrap());
+    assert_eq!(m.tier(), Tier::LiteralSet);
+    let hay: Arc<[u8]> = literals.concat().into_bytes().into();
+    let (found, used) = on_worker("strmatch 64 literals of 4 KiB", move || {
+        // Each pass fills about 32 times, so 64 passes cross 1024 fills.
+        (0..64).map(|_| m.find_iter(&hay).count()).sum::<usize>()
+    });
+    eprintln!("hostile strmatch 64 literals of 4 KiB: peak {used}, {found} matches");
+    assert_eq!(found, 64 * 64);
+    assert!(used <= 4 << 20, "peak {used} bytes, bound 4 MiB");
+}
