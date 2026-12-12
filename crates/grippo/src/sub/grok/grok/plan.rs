@@ -209,6 +209,8 @@ enum Step {
         /// Greedy, and what follows can't start where a pass starts, so a
         /// shorter count never lets the rest match.
         held: bool,
+        /// Held, and a pass has one end, so passes run one after another.
+        straight: bool,
     },
     /// Where capture `n` starts and ends, around a name with no native scanner.
     Open(usize),
@@ -567,6 +569,7 @@ impl Plan {
             budget,
             spent: false,
             passes: 0,
+            pass_end: 0,
         };
         ctx.caps.clear();
         let outcome = seq(&self.steps, None, at, &mut ctx);
@@ -608,6 +611,7 @@ impl Plan {
             budget,
             spent: false,
             passes: 0,
+            pass_end: 0,
         };
         let last = if self.anchored { 0 } else { h.len() };
         let line_starts = (self.anchored && self.lines)
@@ -1240,6 +1244,7 @@ fn repeated(mut inner: Vec<Step>, rest: &str) -> Result<(Vec<Step>, &str), &'sta
                 max,
                 lazy,
                 held: false,
+                straight: false,
             }],
             rest,
         ),
@@ -1515,6 +1520,7 @@ fn check_loop(step: &mut Step, f: &Follow, work: &mut Budget) -> Result<Follow, 
         min,
         lazy,
         held,
+        straight,
         ..
     } = step
     else {
@@ -1538,7 +1544,60 @@ fn check_loop(step: &mut Step, f: &Follow, work: &mut Budget) -> Result<Follow, 
     inside.end = false;
     inside.partly |= f.nullable && *min >= 2;
     check(body, &inside, work)?;
+    *straight = *held && one_end_steps(body, work)?;
     Ok(f.after(own_first, *min == 0))
+}
+
+/// `true` when settled `steps` can end in one place only from a given start.
+fn one_end_steps(steps: &[Step], work: &mut Budget) -> Result<bool, &'static str> {
+    for step in steps {
+        let one = match step {
+            // A field is settled to one end, or the line goes to the regex.
+            Step::Literal(_)
+            | Step::Look(_)
+            | Step::Open(_)
+            | Step::Close(_)
+            | Step::End
+            | Step::LineEnd
+            | Step::Field { .. } => true,
+            Step::Run {
+                class,
+                min,
+                max,
+                lazy,
+                possessive,
+                next,
+                next_nullable,
+                ..
+            } => {
+                let mut overlap = class.set.clone();
+                overlap.intersect(&next.set);
+                *possessive
+                    || *max == Some(*min)
+                    || (!*lazy && !*next_nullable && overlap.ranges().is_empty())
+            }
+            Step::Choice(branches) => {
+                let mut seen = Set::empty();
+                let mut one = true;
+                for b in branches {
+                    let (first, nullable) = start_of(b, work)?;
+                    let mut overlap = first.clone();
+                    overlap.intersect(&seen);
+                    if nullable || !overlap.ranges().is_empty() || !one_end_steps(b, work)? {
+                        one = false;
+                        break;
+                    }
+                    seen.union(&first);
+                }
+                one
+            }
+            Step::Loop { straight, .. } => *straight,
+        };
+        if !one {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The step visits [`check`] and [`start_of`] share, so a pattern that nests
@@ -1833,51 +1892,73 @@ fn op(
         },
         Step::Choice(branches) => alt(branches, group)?,
         Step::Look(_) => return Err("a zero-width check such as \\b"),
-        Step::Loop {
-            body,
-            min,
-            max,
-            lazy,
-            held,
-        } if group.is_none() => {
-            // Each pass runs with what follows the loop after it.
-            let tail: Vec<&Step> = next.into_iter().collect();
-            let passes = convert(body, &tail).and_then(|ops| {
-                let backtracks = ops.iter().any(|o| {
-                    matches!(
-                        o,
-                        Op::Choice(_)
-                            | Op::Optional(_)
-                            | Op::GiveBack { .. }
-                            | Op::Loop { .. }
-                            | Op::Repeat { .. }
-                    )
-                });
-                if backtracks {
-                    Err("a repeated group of choices")
-                } else {
-                    Ok(ops)
-                }
-            });
-            match passes {
-                Ok(body) => Op::Loop {
-                    body,
-                    min: *min,
-                    max: *max,
-                    lazy: *lazy,
-                },
-                Err(_) if *held => Op::Repeat {
-                    body: one_end(body, &tail)?,
-                    min: *min,
-                    max: *max,
-                },
-                Err(e) => return Err(e),
-            }
-        }
+        Step::Loop { .. } if group.is_none() => loop_op(step, next)?,
         Step::Loop { .. } => return Err("a repeated group"),
         Step::Literal(_) | Step::End => return Err("a literal or end inside a named group"),
         _ => return Err("a step outside the compiled subset"),
     })
+}
+
+/// A loop step as an op: a repeat when it's held and a pass has one end,
+/// else a loop of plain steps.
+fn loop_op(step: &Step, next: Option<&Step>) -> Result<super::spec::Op, &'static str> {
+    use super::spec::Op;
+    let Step::Loop {
+        body,
+        min,
+        max,
+        lazy,
+        held,
+        ..
+    } = step
+    else {
+        unreachable!("invariant: op hands loop_op only a loop step");
+    };
+    // Each pass runs with what follows the loop after it.
+    let tail: Vec<&Step> = next.into_iter().collect();
+    // A held loop's passes run straight through when each has one end.
+    let straight = if *held {
+        one_end(body, &tail)
+    } else {
+        Err("a repeated group that isn't held")
+    };
+    let unheld = match straight {
+        Ok(body) => {
+            return Ok(Op::Repeat {
+                body,
+                min: *min,
+                max: *max,
+            });
+        }
+        Err(e) => e,
+    };
+    let passes = convert(body, &tail).and_then(|ops| {
+        let backtracks = ops.iter().any(|o| {
+            matches!(
+                o,
+                Op::Choice(_)
+                    | Op::Optional(_)
+                    | Op::GiveBack { .. }
+                    | Op::Loop { .. }
+                    | Op::Repeat { .. }
+            )
+        });
+        if backtracks {
+            Err("a repeated group of choices")
+        } else {
+            Ok(ops)
+        }
+    });
+    match passes {
+        Ok(body) => Ok(Op::Loop {
+            body,
+            min: *min,
+            max: *max,
+            lazy: *lazy,
+        }),
+        Err(_) if *held => Err(unheld),
+        Err(e) => Err(e),
+    }
 }
 
 /// `steps`, then `tail`, as ops that each have one end, for a pass of a held
@@ -1997,6 +2078,8 @@ enum Cont<'a> {
         start: usize,
         next: Option<&'a Self>,
     },
+    /// A pass of a straight loop has ended: its end goes in [`Ctx::pass_end`].
+    Pass,
 }
 
 /// Run what's left once a sequence finishes at `i`.
@@ -2013,6 +2096,10 @@ fn resume(cont: Option<&Cont<'_>>, i: usize, ctx: &mut Ctx<'_, '_>) -> Outcome {
             start,
             next,
         }) => repeat(body, (min, max, lazy), n, start, i, next, ctx),
+        Some(Cont::Pass) => {
+            ctx.pass_end = i;
+            Outcome::Matched
+        }
     }
 }
 
@@ -2078,6 +2165,8 @@ struct Ctx<'h, 'c> {
     spent: bool,
     /// Loop passes open now, up to [`MAX_PASSES`].
     passes: usize,
+    /// Where the last pass of a straight loop ended.
+    pass_end: usize,
 }
 
 /// Spend `n` of the budget: 1 for a byte scanned, [`STEP`] for a step run or
@@ -2217,6 +2306,10 @@ fn seq(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'_, 
                 }
                 return Outcome::NoMatch;
             }
+            Step::Loop { straight: true, .. } => match straight_loop(step, i, ctx) {
+                Ok(end) => i = end,
+                Err(out) => return out,
+            },
             Step::Loop {
                 body,
                 min,
@@ -2234,6 +2327,26 @@ fn seq(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'_, 
         }
     }
     resume(cont, i, ctx)
+}
+
+/// A straight loop's passes from `i`, in turn: each has one end and the most
+/// passes is the only count that can work, so none nests in the one before.
+fn straight_loop(step: &Step, mut i: usize, ctx: &mut Ctx<'_, '_>) -> Result<usize, Outcome> {
+    let Step::Loop { body, min, max, .. } = step else {
+        unreachable!("invariant: seq hands straight_loop only a loop step");
+    };
+    let mut n = 0;
+    while max.is_none_or(|m| n < m) {
+        match seq(body, Some(&Cont::Pass), i, ctx) {
+            Outcome::Matched if ctx.pass_end > i => (i, n) = (ctx.pass_end, n + 1),
+            Outcome::Matched | Outcome::NoMatch => break,
+            Outcome::Unsure => return Err(Outcome::Unsure),
+        }
+    }
+    if n < *min {
+        return Err(Outcome::NoMatch);
+    }
+    Ok(i)
 }
 
 /// A run step from `i`, then `rest`: its ends tried in the regex's order,

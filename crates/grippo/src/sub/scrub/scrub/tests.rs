@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use super::rule::{entropy, from_re2};
 use super::*;
+use crate::sub::scrub::record::KeyVisit;
 
 /// Each field's name, bytes and hint, in write order.
 #[cfg(feature = "parse")]
@@ -81,6 +82,97 @@ fn the_gitleaks_config_reads_back_as_written() {
         let schema = serde_json::to_value(schemars::schema_for!(RuleConfig)).unwrap();
         assert_eq!(schema["type"], "object", "{schema}");
     }
+}
+
+/// The bundled rules are gitleaks' then grippo's own, and grippo's find what
+/// gitleaks' miss: a private key cut before its END line, GitHub's 2026
+/// installation token and Slack's rotated tokens. Each key-like string is
+/// built here, so none sits in the source.
+#[test]
+fn the_bundled_rules_add_grippos_own_after_gitleaks() {
+    let gitleaks = RuleConfig::from_toml(GITLEAKS).unwrap();
+    let bundled = RuleConfig::from_toml(BUNDLED).unwrap();
+    let ids = |c: &RuleConfig| c.rules.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    let (theirs, ours) = (ids(&gitleaks), ids(&bundled));
+    assert_eq!(ours[..theirs.len()], theirs[..]);
+    assert!(
+        ours[theirs.len()..]
+            .iter()
+            .all(|id| id.starts_with("grippo-"))
+    );
+    let bundled = Scrubber::bundled().unwrap();
+    let only_gitleaks = Scrubber::new(&gitleaks).unwrap();
+    let body = format!("MIIEowIBAAKCAQEA{}", "q7Xz".repeat(24));
+    // Built at runtime so the secret scan over this file finds no key block.
+    let begin = |kind: &str| format!("{0}BEGIN {kind}PRIVATE KEY{0}", "-".repeat(5));
+    let jwt = format!(
+        "eyJ{}.{}.{}",
+        "hbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+        "Qm9n5xT7vK2pL8wR4yZ1aB3cD6eF9gH0"
+    );
+    // A cut a few characters into the body still holds key bytes.
+    let short = "MC4CAQAwBQYDK2Vw";
+    let key = "grippo-private-key-unterminated";
+    let line = format!("MIIEowIBAAKCAQEA{}", "q7Xz".repeat(12));
+    let dek = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n";
+    for (text, secret, rule) in [
+        (
+            format!("key: {}\n{body}", begin("RSA ")),
+            body.as_str(),
+            key,
+        ),
+        (format!("{} {line} {short}", begin("")), short, key),
+        (format!("{}\n{dek}{short}", begin("RSA ")), short, key),
+        (
+            format!("{} {} {short}", begin("RSA "), dek.replace('\n', " ")),
+            short,
+            key,
+        ),
+        (
+            format!("{{\"k\":\"{}\\nQUJD\\/{short}\"}}", begin("")),
+            short,
+            key,
+        ),
+        (
+            format!("{{\"k\":\"{}\\n{body}\"}}", begin("")),
+            body.as_str(),
+            key,
+        ),
+        (format!("key: {}\n{short}", begin("")), short, key),
+        (
+            format!("{{\"k\":\"{}\\n{short}\"}}", begin("EC ")),
+            short,
+            key,
+        ),
+        (
+            format!("token ghs_123456_{jwt} next"),
+            jwt.as_str(),
+            "grippo-github-app-installation-token",
+        ),
+        (
+            format!("slack xoxe.xoxb-1-{} next", "MS0yLTE3Njk".repeat(12)),
+            "MS0yLTE3Njk",
+            "grippo-slack-rotated-access-token",
+        ),
+        (
+            format!("refresh xoxe-1-{} next", "My0xLTE3Njk".repeat(12)),
+            "My0xLTE3Njk",
+            "grippo-slack-refresh-token",
+        ),
+    ] {
+        let found = |report: &Report| report.entries().any(|e| e.rule == rule);
+        let (out, report) = scrub(&bundled, &text);
+        let out = out.unwrap_or_else(|| panic!("{text}"));
+        assert!(!out.contains(secret), "{out}");
+        assert!(found(&report), "{text}");
+        let (_, report) = scrub(&only_gitleaks, &text);
+        assert!(!found(&report), "{text}");
+    }
+    // A bare header gives up at most the next word, never the lines after it.
+    let rest = "connection accepted\nINFO retry succeeded";
+    let (out, _) = scrub(&bundled, &format!("{}\nINFO {rest}", begin("")));
+    assert!(out.is_some_and(|out| out.contains(rest)));
 }
 
 #[test]
@@ -156,12 +248,12 @@ fn a_config_key_grippo_does_not_know_fails_the_read() {
 
 #[test]
 fn whole_default_set_builds() {
-    let s = Scrubber::gitleaks().unwrap();
-    // 222 rules, 5 of them gated on a file path, then the PII checks and the
-    // credential-field rule's field and text rows.
+    let s = Scrubber::bundled().unwrap();
+    // gitleaks' 222 rules, 5 of them gated on a file path, and grippo's 4, then
+    // the PII checks and the credential-field rule's field and text rows.
     let secret = s.rules().filter(|r| r.layer == Layer::Secret).count();
-    assert_eq!(secret, 217);
-    assert_eq!(s.len(), 217 + PII_RULES.len() + 2);
+    assert_eq!(secret, 221);
+    assert_eq!(s.len(), 221 + PII_RULES.len() + 2);
     assert_eq!(s.skipped().len(), 5);
     assert!(
         s.skipped()
@@ -311,6 +403,13 @@ fn a_text_credential_hashes_as_its_field_does() {
         ("Authorization: Basic dXNlcjpwYXNz", flag(basic)),
         ("sent Bearer abcDEF123456 ok", pair(bearer)),
         ("sent Bearer abcDEF123456 ok", flag(bearer)),
+        (
+            r#"{"argv":["mysql","--password","hunter2"]}"#,
+            (
+                serde_json::json!({"args": ["--password", "hunter2"]}),
+                "/args/1",
+            ),
+        ),
     ] {
         assert!(s.scrub_value_with(&mut value, &mut scratch, &mut report));
         let token = value
@@ -663,7 +762,7 @@ fn keywords_gate_the_regex_without_case() {
     assert_eq!(secrets(&s, "Pin 1234"), ["1234"]);
     assert_eq!(secrets(&s, "code 1234"), NONE);
     // Short keywords and digest-prefix cuts: masked on a match, left on a near miss.
-    assert!(Scrubber::gitleaks().unwrap().compiled().cuts_keep_starts);
+    assert!(Scrubber::bundled().unwrap().compiled().cuts_keep_starts);
     let mut wrong = Vec::new();
     for (keyword, regex, text, masked, cuts_keep_starts) in [
         ("q", "q([a-z]{8})", "id qabcdefgh", true, true),
@@ -1087,6 +1186,83 @@ fn a_key_memo_answers_only_for_the_key_it_read() {
     }
 }
 
+/// Placing a path, or entering it a key at a time, reads each of its names
+/// as `reads_name` reads the whole path to it, whatever the last path shared
+/// and whichever policy placed it.
+#[test]
+fn scope_levels_read_each_name_as_its_whole_path_does() {
+    let many: Vec<String> = (0..70).map(|i| format!("w{i}.k{i}")).collect();
+    let many_below: Vec<String> = many.iter().map(|p| format!("{p}.*")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let many_below: Vec<&str> = many_below.iter().map(String::as_str).collect();
+    let policies: [(&[&str], &[&str]); 6] = [
+        (&[], &["a.b", "a.c.*"]),
+        (&["a.b"], &[]),
+        (&["a.*", "x.y.z"], &["a.b.c", "a.d.*"]),
+        (&["caf\u{e9}.k"], &["caf\u{e9}.k.z"]),
+        (&many, &many_below[..66]),
+        (&many_below, &many),
+    ];
+    let scrubbers: Vec<Scrubber> = policies
+        .iter()
+        .map(|(only, except)| {
+            let b = ScrubRules::builder()
+                .build(&RuleConfig::default())
+                .unwrap()
+                .policy();
+            let b = if only.is_empty() {
+                b
+            } else {
+                b.only_fields(*only)
+            };
+            b.except_fields(*except).build().unwrap()
+        })
+        .collect();
+    let deep = |n: usize| (0..n).map(|i| ["a", "b", "c", "d"][i % 4]).collect();
+    let paths: Vec<Vec<&str>> = vec![
+        vec![],
+        vec!["a"],
+        vec!["a", "b"],
+        vec!["a", "b", "c"],
+        vec!["a", "b", "c", "d"],
+        vec!["a", "c"],
+        vec!["a", "c", "x"],
+        vec!["a", "d", "e"],
+        vec!["x", "y", "z", "q"],
+        vec!["x", "y"],
+        vec!["cafe\u{301}", "k"],
+        vec!["caf\u{e9}", "k", "z"],
+        vec!["w65", "k65"],
+        vec!["w65", "k64", "q"],
+        vec!["w3", "k3", "q", "r"],
+        deep(17),
+        deep(40),
+        deep(2),
+        vec![],
+    ];
+    let (mut levels, mut stopped) = (ScopeLevels::default(), ScopeLevels::default());
+    for round in 0..2 {
+        for (p, s) in scrubbers.iter().enumerate() {
+            for path in &paths {
+                let at = |visit: KeyVisit<'_>| path.iter().try_for_each(|key| visit(key));
+                assert_eq!(s.place(&at, &mut levels, false), path.len(), "{path:?}");
+                let len = s.place(&at, &mut stopped, true);
+                let read = len == 0 || stopped.reads(len - 1);
+                let want = path.is_empty() || s.reads_name(path);
+                assert_eq!(read, want, "stopped, policy {p}, round {round}, {path:?}");
+                let mut entered = ScopeLevels::default();
+                s.own_levels(&mut entered);
+                for (i, key) in path.iter().enumerate() {
+                    let want = s.reads_name(&path[..=i]);
+                    let at = format!("policy {p}, round {round}, {path:?} to {i}");
+                    assert_eq!(levels.reads(i), want, "{at}");
+                    assert_eq!(s.enter(&mut entered, key), want, "entered, {at}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_scrubber_is_shared_across_threads() {
     fn shared<T: Send + Sync>() {}
@@ -1424,7 +1600,7 @@ fn a_token_already_in_the_text_never_breaks_the_count() {
 #[test]
 fn a_scrubbed_line_scrubbed_again_is_unchanged() {
     const T: &str = "[CREDENTIAL_FIELD_REDACTED]";
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let mut wrong = Vec::new();
     for (text, want) in [
         (
@@ -1633,7 +1809,7 @@ fn a_left_match_hides_no_match_starting_before_its_secret() {
 /// value.
 #[test]
 fn a_keyword_in_the_name_lets_a_rule_read_the_value() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let c = s.compiled();
     let rule = |id: &str| c.meta.iter().position(|m| &*m.id == id).unwrap();
     let airtable = rule("airtable-personnal-access-token");
@@ -1706,7 +1882,7 @@ fn a_keyword_in_the_name_lets_a_rule_read_the_value() {
 #[test]
 fn adversarial_lines_scan_in_linear_time() {
     use std::time::{Duration, Instant};
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     // The best of nine, so a stall has to hold every run to set the time.
     let best = |line: &str| {
         (0..9)
@@ -1821,7 +1997,7 @@ fn an_excepted_field_counts_its_text_pairs() {
 #[test]
 fn a_report_from_another_scrubber_is_replaced() {
     let a = Scrubber::new(&RuleConfig::default()).unwrap();
-    let b = Scrubber::gitleaks().unwrap();
+    let b = Scrubber::bundled().unwrap();
     let mut scratch = b.scratch();
     let mut foreign = a.report();
     let out = b.scrub_text_with(b"password=hunter2", &mut scratch, &mut foreign);
@@ -1937,7 +2113,7 @@ fn only_the_policys_allowlist_spares_a_pii_match() {
 /// a value starting `true`, holding `false` or ending `null` (gitleaks #2293).
 #[test]
 fn the_bundled_global_allowlist_spares_only_the_words() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     // Built here so no key-like literal sits in source.
     let key = format!("key {}{}", "AKIA", "Z7Q2MXFALSEL6PWN");
     for text in [
@@ -2148,11 +2324,12 @@ fn an_unknown_id_is_named_with_its_list() {
 
 #[test]
 fn a_scrubber_lists_the_rules_it_runs() {
-    let s = Scrubber::gitleaks().unwrap();
-    let config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    let s = Scrubber::bundled().unwrap();
+    let config = RuleConfig::bundled().unwrap();
     let known: Vec<RuleId> = known_rules(&config).collect();
     let count = |s: &Scrubber, layer: Layer| s.rules().filter(|r| r.layer == layer).count();
-    assert_eq!(count(&s, Layer::Secret), 217);
+    // gitleaks' 217 and grippo's 4.
+    assert_eq!(count(&s, Layer::Secret), 221);
     assert_eq!(count(&s, Layer::Pii), PII_RULES.len());
     assert_eq!((count(&s, Layer::Field), count(&s, Layer::Text)), (1, 1));
     assert!(s.rules().all(|r| known.contains(&r)));
@@ -2241,7 +2418,7 @@ fn a_policy_runs_a_subset_of_the_compiled_layers() {
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
     let text = format!("used ghp_{run} by a@corp.io password=hunter2");
-    let rules = ScrubRules::gitleaks().unwrap();
+    let rules = ScrubRules::bundled().unwrap();
     let (mut scratch, mut report) = (rules.scratch(), rules.report());
     let secret = "[GITHUB_PAT_REDACTED]";
     let (email, field) = ("[EMAIL_REDACTED]", "[CREDENTIAL_FIELD_REDACTED]");
@@ -2825,6 +3002,247 @@ fn the_documented_net_use_rule_masks_its_password() {
     }
 }
 
+/// Each `ParameterBinding(<cmdlet>): name=...; value=...` of `out`: the
+/// bound name, and whether its value is the mask.
+fn parameter_bindings(out: &str) -> Vec<(String, bool)> {
+    out.split("ParameterBinding(")
+        .skip(1)
+        .filter_map(|binding| {
+            let binding = binding.replace("\\\"", "\"");
+            let (_, rest) = binding.split_once("): name=\"")?;
+            let (name, rest) = rest.split_once('"')?;
+            let masked = rest.starts_with("; value=\"[CREDENTIAL_FIELD_REDACTED]\"");
+            Some((name.to_owned(), masked))
+        })
+        .collect()
+}
+
+/// PowerShell module logging writes each bound parameter as
+/// `ParameterBinding(<cmdlet>): name="..."; value="..."`. The value of a
+/// parameter named for a credential is masked, as JSON and as raw text, in
+/// the OTRF Empire records, and every other binding keeps its value.
+#[test]
+fn a_parameter_binding_named_for_a_credential_masks_its_value() {
+    use crate::sub::scrub::shared_tests::corpus::{MANIFEST, lines, load};
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let named = [
+        "SafemodeAdministratorPassword",
+        "DomainAdministratorCredential",
+    ];
+    let source = MANIFEST.iter().find(|s| s.id == "otrf-empire").unwrap();
+    match load(source, &source.files[0]) {
+        None => println!("otrf-empire not in the cache: run scripts/corpus_fetch.py"),
+        Some(bytes) => {
+            let (mut masked, mut kept) = (0, 0);
+            for (n, line) in lines(&bytes) {
+                let json = s.scrub_json_with(line, &mut scratch, &mut report);
+                let json = String::from_utf8_lossy(json.as_deref().unwrap_or(line)).into_owned();
+                let raw = s.scrub_text_with(line, &mut scratch, &mut report);
+                let raw = String::from_utf8_lossy(raw.as_deref().unwrap_or(line)).into_owned();
+                for out in [json, raw] {
+                    for (name, is_masked) in parameter_bindings(&out) {
+                        assert_eq!(is_masked, named.contains(&name.as_str()), "{n}: {name}");
+                        masked += usize::from(is_masked);
+                        kept += usize::from(!is_masked);
+                    }
+                }
+            }
+            println!("otrf-empire bindings: masked {masked}, kept {kept}");
+            assert_eq!((masked, kept), (24, 26_400), "bindings masked and kept");
+        }
+    }
+    let mut wrong = Vec::new();
+    // Hand-written supplements: hyperi-agent's report as text and as a JSON
+    // field, then pairs that name no credential or hold no value.
+    let report_lines = "ParameterBinding(Connect-Thing): name=\"Name\"; value=\"bob\"\n\
+                        ParameterBinding(Connect-Thing): name=\"AdminPassword\"; value=\"hunter2\"";
+    let json = serde_json::json!({ "Payload": report_lines }).to_string();
+    // A `\"` inside the value doesn't close it, in text or escaped again in JSON.
+    let escaped = r#"name="Password"; value="abc\" def""#.to_owned();
+    let masked = r#"name="Password"; value="[CREDENTIAL_FIELD_REDACTED]""#.to_owned();
+    let escaped_json = serde_json::json!({ "Payload": escaped }).to_string();
+    // A bare value runs on through a quote that doesn't end it.
+    let suffixed = r#"name=Password; value=abc"secret""#;
+    let suffix_masked = "name=Password; value=[CREDENTIAL_FIELD_REDACTED]";
+    for (text, want) in [
+        (
+            report_lines.to_owned(),
+            report_lines.replace("hunter2", "[CREDENTIAL_FIELD_REDACTED]"),
+        ),
+        (
+            json.clone(),
+            json.replace("hunter2", "[CREDENTIAL_FIELD_REDACTED]"),
+        ),
+        (
+            "key=api_token, val=abc123 next".to_owned(),
+            "key=api_token, val=[CREDENTIAL_FIELD_REDACTED] next".to_owned(),
+        ),
+        (
+            r#"{"m":"key=api_token, val=abc123"}"#.to_owned(),
+            r#"{"m":"key=api_token, val=[CREDENTIAL_FIELD_REDACTED]"}"#.to_owned(),
+        ),
+        (
+            "name='Password' value='two words'".to_owned(),
+            "name='Password' value='[CREDENTIAL_FIELD_REDACTED]'".to_owned(),
+        ),
+        (
+            "<add key=\"DbPassword\" value=\"x9\"/>".to_owned(),
+            "<add key=\"DbPassword\" value=\"[CREDENTIAL_FIELD_REDACTED]\"/>".to_owned(),
+        ),
+        (escaped, masked.clone()),
+        // A name spelled with an escape, as text and inside a JSON string.
+        (
+            r#"name="Pass\u0077ord"; value="secret""#.to_owned(),
+            r#"name="Pass\u0077ord"; value="[CREDENTIAL_FIELD_REDACTED]""#.to_owned(),
+        ),
+        (
+            serde_json::json!({ "m": r#"name="Pass\u0077ord"; value="secret""# }).to_string(),
+            serde_json::json!({ "m": r#"name="Pass\u0077ord"; value="[CREDENTIAL_FIELD_REDACTED]""# })
+                .to_string(),
+        ),
+        (suffixed.to_owned(), suffix_masked.to_owned()),
+        // Pairs set apart by U+00A0 and U+3000.
+        (
+            "name=\"Password\"\u{a0}value=\"secret\"".to_owned(),
+            "name=\"Password\"\u{a0}value=\"[CREDENTIAL_FIELD_REDACTED]\"".to_owned(),
+        ),
+        (
+            "name=Password\u{3000}value=secret".to_owned(),
+            "name=Password\u{3000}value=[CREDENTIAL_FIELD_REDACTED]".to_owned(),
+        ),
+        (
+            serde_json::json!({ "Payload": suffixed }).to_string(),
+            serde_json::json!({ "Payload": suffix_masked }).to_string(),
+        ),
+        (
+            escaped_json,
+            serde_json::json!({ "Payload": masked }).to_string(),
+        ),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        if out != want {
+            wrong.push(format!("{text}\n  got  {out}\n  want {want}"));
+        }
+    }
+    // An unclosed quote in a JSON string, the `""` and backtick escapes and an
+    // empty value leave the same bytes after a paired name as after `Password=`.
+    for value in ["'secret", r#""ab"" cd""#, "\"a`\" b\"", r#""""#, ""] {
+        for json in [false, true] {
+            let wrap = |text: String| {
+                if json {
+                    serde_json::json!({ "m": text, "other": "visible" }).to_string()
+                } else {
+                    text
+                }
+            };
+            let paired = wrap(format!("name=Password; value={value}"));
+            let plain = wrap(format!("Password={value}"));
+            let out = s.scrub_text_with(paired.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or(paired.as_bytes()))
+                .replacen("name=Password; value=", "Password=", 1);
+            let want = s.scrub_text_with(plain.as_bytes(), &mut scratch, &mut report);
+            let want =
+                String::from_utf8_lossy(want.as_deref().unwrap_or(plain.as_bytes())).into_owned();
+            if out != want {
+                wrong.push(format!("{paired}\n  got  {out}\n  want {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    for text in [
+        "ParameterBinding(Import-Module): name=\"PassThru\"; value=\"True\"",
+        "ParameterBinding(Connect-Thing): name=\"AdminPassword\"",
+        "filename=\"password.txt\"; value=\"report\"",
+        "name=\"Password\"; owner=\"bob\"; value=\"x\"",
+        // 20,000 values on one line, each read past once: unclosed, then
+        // closed by the line's last quote.
+        "name='a'; value=\"b ".repeat(20_000).as_str(),
+        format!("{}\"", "name=x; value=\"abc ".repeat(20_000)).as_str(),
+        // An empty name at a JSON string's close.
+        r#"{"m":"name=","x":"value=visible"}"#,
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        if let Some(out) = out {
+            let cut = |t: &str| t.chars().take(120).collect::<String>();
+            wrong.push(format!(
+                "{}\n  got  {}",
+                cut(text),
+                cut(&String::from_utf8_lossy(&out))
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// One bundled scrubber for the pair properties, built once.
+static PAIR_SCRUBBER: std::sync::LazyLock<Scrubber> =
+    std::sync::LazyLock::new(|| Scrubber::bundled().unwrap());
+
+/// Pieces of text around a name/value pair: quotes, escapes, blanks and the
+/// keys themselves.
+const PAIR_PIECES: &[&str] = &[
+    "name=", "value=", "key=", "val=", "\"", "'", "\\\"", "\\", "\\\\\\\"", "`\"", "\"\"", ";",
+    ",", "&", " ", "\u{a0}", "\u{3000}", "Password", "x", "{", "}", "/>", "\n",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(1024))]
+
+    /// A value after a `name=` naming a credential is hidden wherever the same
+    /// value after `Password=` is, whatever its keys, quotes, gap, surroundings
+    /// or JSON wrapping.
+    #[test]
+    fn a_named_credential_never_reaches_the_output(
+        name in proptest::sample::select(vec!["Password", "AdminPassword", "DbPassword", "api_token"]),
+        keys in proptest::sample::select(vec![("name", "value"), ("key", "val"), ("field", "value"), ("header", "value")]),
+        quote in proptest::sample::select(vec!["", "\"", "'"]),
+        head in "Zq[a-z0-9]{6}",
+        tail in "Zq[a-z0-9]{6}",
+        inner in proptest::sample::select(vec!["", "\\\"", "\""]),
+        gap in proptest::sample::select(vec!["; ", ", ", " ", "&", "\u{a0}", "; \u{3000}"]),
+        prefix in proptest::sample::select(vec!["", "ParameterBinding(Connect-Thing): ", "<add "]),
+        suffix in proptest::sample::select(vec!["", " next=1", "/>", ";"]),
+        json in proptest::bool::ANY,
+    ) {
+        // A `"` value takes an escaped quote inside it. A bare value takes none,
+        // since a quote inside it leaves where it ends a guess.
+        let inner = if quote == "\"" && inner == "\\\"" { inner } else { "" };
+        let (name_key, value_key) = keys;
+        let text = format!(
+            "{prefix}{name_key}={quote}{name}{quote}{gap}{value_key}={quote}{head}{inner}{tail}{quote}{suffix}"
+        );
+        let plain = format!("{prefix}{name}={quote}{head}{inner}{tail}{quote}{suffix}");
+        let wrap = |text: String| if json { serde_json::json!({ "Payload": text }).to_string() } else { text };
+        let s = &*PAIR_SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let mut scrub = |text: &str| {
+            let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+            let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+            !out.contains(&head) && !out.contains(&tail)
+        };
+        let (text, plain) = (wrap(text), wrap(plain));
+        let hidden = scrub(&plain);
+        proptest::prop_assert!(scrub(&text) || !hidden, "{text}");
+    }
+
+    /// Text of quotes, escapes, blanks and pair keys never panics the scrub, and
+    /// what it writes is UTF-8.
+    #[test]
+    fn pair_text_of_any_shape_never_panics(
+        parts in proptest::collection::vec(proptest::sample::select(PAIR_PIECES.to_vec()), 0..24),
+        json in proptest::bool::ANY,
+    ) {
+        let text = parts.concat();
+        let text = if json { serde_json::json!({ "m": text }).to_string() } else { text };
+        let s = &*PAIR_SCRUBBER;
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        proptest::prop_assert!(out.is_none_or(|out| std::str::from_utf8(&out).is_ok()));
+    }
+}
+
 /// The `net user` rule docs/scrub.md ships masks the password in the
 /// `attack_data` T1078 Sysmon events, run through net1, net.exe and
 /// PowerShell, and finds nothing in the three that only enable the account.
@@ -3323,7 +3741,8 @@ fn keyword_starts_give_the_matches_the_whole_search_gives() {
                 text.extend_from_slice(&hit[..keep]);
                 text.extend(around.new_tree(&mut runner).unwrap().current());
             }
-            let hits = starts.hits(&text);
+            let mut hits = Vec::new();
+            starts.hits(&text, &mut hits);
             let mut got = Vec::new();
             let mut at = 0;
             let mut from = Vec::new();
@@ -3730,7 +4149,7 @@ fn a_named_value_scrubs_the_same_from_every_source() {
         ),
     ]);
     // A raw duplicate `value` reads under the name like the first.
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let raw = br#"{"env":[{"name":"password","value":"decoy","value":"hunter2Zx9"}]}"#;
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let out = s.scrub_json_with(raw, &mut scratch, &mut report).unwrap();
@@ -3790,7 +4209,7 @@ fn a_label_names_its_sibling_from_every_source() {
     crate::sub::scrub::format::register_stock(&mut registry).unwrap();
     let plan = crate::sub::scrub::record::LayerPlan::from_chain("syslog > cef", &registry).unwrap();
     let line = "<134>Oct 30 16:05:55 fw01 CEF:0|Acme|Gate|1.0|100|login|5|cs1Label=Password cs1=hunter2Zx9 suser=bob";
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let out = s
         .scrub_layered_with(&plan, line.as_bytes(), &mut scratch, &mut report)
@@ -7212,7 +7631,7 @@ fn a_lookup_opens_a_mounted_field_as_the_walk_does() {
 /// text out early.
 #[test]
 fn a_find_after_a_long_clean_run_is_masked() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
@@ -7288,7 +7707,7 @@ fn text_scrubbed(s: &Scrubber, input: &str) -> String {
 #[test]
 fn a_card_is_found_after_cjk_text_and_through_zero_width_characters() {
     const CARD: &str = "[CREDIT_CARD_REDACTED]";
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let in_script = |zero: u32, text: &str| -> String {
         text.chars()
             .map(|c| {
@@ -7358,7 +7777,7 @@ fn a_card_is_found_after_cjk_text_and_through_zero_width_characters() {
 /// and field entry points.
 #[test]
 fn a_carriage_return_after_a_find_ends_it_in_every_layer() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     // Made at run time, so the source holds nothing a scanner would flag.
     let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
     let pat = format!("ghp_{run}");
@@ -7424,7 +7843,7 @@ fn a_connection_id_is_not_a_card_code() {
     else {
         return;
     };
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let mut seen = Vec::new();
     for (n, line) in corpus::lines(&bytes) {
         let line = String::from_utf8_lossy(line);
@@ -7482,7 +7901,7 @@ fn credential_terms_in_any_script_and_escaped_keys_mask_in_every_layer() {
             assert_eq!(value[name], mask, "{name}");
         }
     }
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let escaped = "p\\u0061ssword";
     assert_eq!(
         text_scrubbed(&s, "{\"p\\u0061ssword\": \"hunter2Zx9\"}"),
@@ -7495,7 +7914,7 @@ fn credential_terms_in_any_script_and_escaped_keys_mask_in_every_layer() {
 /// A raw JSON record with an escaped key spells the key as the parser does.
 #[test]
 fn a_raw_json_record_with_an_escaped_key_masks_its_value() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let got = s
         .scrub_json_with(
@@ -7514,7 +7933,7 @@ fn a_raw_json_record_with_an_escaped_key_masks_its_value() {
 /// text layer still reads a character past ASCII, an escape and a colour code.
 #[test]
 fn a_plain_record_leaves_no_word_that_later_text_is_plain() {
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     for record in [
         &br#"{"msg":"ok"}"#[..],
@@ -7557,7 +7976,7 @@ mod plain_paths {
     use super::*;
     use crate::sub::scrub::scrub::field::with_plain_off;
 
-    static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(|| Scrubber::gitleaks().unwrap());
+    static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(|| Scrubber::bundled().unwrap());
 
     /// What a scrub returns and counts, in a form two runs can be compared in.
     #[derive(Debug, PartialEq, Eq)]
@@ -8402,7 +8821,7 @@ mod names {
         // A namespace declaration's URI is no node either, so PII, a URL's
         // password or a secret in one, plain or as character references,
         // fails the document closed too, in a default or a prefixed one.
-        let secrets = Scrubber::gitleaks().unwrap();
+        let secrets = Scrubber::bundled().unwrap();
         // Built here so no token-like literal sits in source.
         let token = format!("ghp_{}", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY2zA4");
         let entity = token.replacen('g', "&#x67;", 1);
@@ -8531,12 +8950,13 @@ mod names {
         let input = json!({"r": {"msg": msg, "headers": {key: "1"}}});
         let doc =
             format!(r#"<r><msg>{msg}</msg><headers {tok}="1"><{tok}>1</{tok}></headers></r>"#);
-        let rules = ScrubRules::gitleaks().unwrap();
+        let rules = ScrubRules::bundled().unwrap();
         // Scope, exceptions, and whether they read the token's names.
-        let cases: [(&[&str], &[&str], bool); 3] = [
+        let cases: [(&[&str], &[&str], bool); 4] = [
             (&["r.msg"], &[], false),
             (&[], &excepted, false),
             (&["r.headers"], &[], true),
+            (&["r.headers.*"], &[], true),
         ];
         for (only, except, read) in cases {
             let name = format!("only {only:?} except {except:?}");
@@ -8611,7 +9031,7 @@ mod names {
 #[test]
 fn the_plain_calls_scrub_as_their_with_forms() {
     use crate::sub::scrub::shared_tests::corpus::for_each_record_of;
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let tags = ["syslog", "cef", "kv", "text", "json", "ndjson", "naughty"];
     let n = for_each_record_of(&tags, |r| {
@@ -8665,7 +9085,7 @@ fn with_buffers_lends_an_empty_report_and_a_nested_call_its_own_pair() {
 #[test]
 fn a_buffer_grown_past_the_limit_leaves_the_pool() {
     use crate::sub::core::lease::{KEEP_BYTES, Scratch};
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let grow = |scratch: &mut ScrubScratch| {
         scratch.lower.reserve(1 << 20);
         scratch.spliced.reserve(1 << 20);

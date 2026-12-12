@@ -6,6 +6,8 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use std::fmt::NumBuffer;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::fmt::strtime::BrokenDownTime;
@@ -131,20 +133,12 @@ pub(super) fn number(out: &mut String, value: i128, width: usize) {
     if value < 0 {
         out.push('-');
     }
-    let mut digits = [0_u8; 40];
-    let mut v = value.unsigned_abs();
-    let mut len = 0;
-    while v > 0 || len == 0 {
-        digits[len] = u8::try_from(v % 10).unwrap_or(0);
-        v /= 10;
-        len += 1;
-    }
-    for _ in len..width {
+    let mut buf = NumBuffer::new();
+    let digits = value.unsigned_abs().format_into(&mut buf);
+    for _ in digits.len()..width {
         out.push('0');
     }
-    for &d in digits[..len].iter().rev() {
-        out.push(char::from(b'0' + d));
-    }
+    out.push_str(digits);
 }
 
 /// `YYYY-MM-DD`, with a sign and five places for a year before 0.

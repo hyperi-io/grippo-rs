@@ -534,8 +534,8 @@ pub fn directive(ext: Ext, letter: char, out: &mut Vec<Step>) -> Option<()> {
         })
     };
     let hand = |kind: HandKind| {
-        let flag = ext.flag.map(String::from).unwrap_or_default();
-        let width = ext.jiff_width.map(|w| w.to_string()).unwrap_or_default();
+        let flag = ext.flag.map_or_default(String::from);
+        let width = ext.jiff_width.map_or_default(|w| w.to_string());
         let colons = ":".repeat(usize::from(ext.colons));
         Step::Hand(Hand {
             kind,

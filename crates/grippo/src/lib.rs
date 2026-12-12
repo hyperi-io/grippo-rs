@@ -96,9 +96,11 @@ pub mod ip {
 #[cfg(feature = "time")]
 pub mod time {
     pub use crate::sub::field::time::{
-        ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
-        Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
-        TimeFormat, YearRule, parse, parse_any, parse_value, render, render_into,
+        BatchContext, BatchReader, ChronoFormat, DstRule, EpochUnit, FormatCache, Fraction,
+        IsoProfile, JavaPattern, ReadOptions, RecordContext, RenderFormat, Resolution, Stamp,
+        StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError, TimeFormat,
+        TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames, parse, parse_any,
+        parse_value, render, render_into,
     };
 }
 
@@ -287,7 +289,7 @@ pub mod scrub {
     #[cfg(all(feature = "record", feature = "xml"))]
     pub use crate::sub::scrub::scrub::XmlBytes;
     pub use crate::sub::scrub::scrub::{
-        AllowMarker, AllowlistConfig, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
+        AllowMarker, AllowlistConfig, BUNDLED, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
         HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES,
         PiiConfig, PolicyBuilder, Redaction, Report, RuleConfig, RuleId, RuleList, RuleSpec, Scrub,
         ScrubError, ScrubRules, ScrubRulesBuilder, ScrubScratch, Scrubber, SkipReason, SkipTarget,
@@ -323,11 +325,15 @@ pub mod expr {
         Call, Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Names, Options, Outcome,
         Program, ProgramSet, Refusal, SetError, Value, ValueProgram, names,
     };
+    #[cfg(feature = "expr-cel")]
+    pub use crate::sub::expr::expr::{Diag, Stats, check};
 }
 /// Raw JSON bytes read with no value tree: many field paths in one pass,
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
+    #[cfg(feature = "compare-number")]
+    pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
         Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
         Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,

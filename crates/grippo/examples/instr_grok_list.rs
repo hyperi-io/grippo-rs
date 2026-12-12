@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/examples/instr_grok_list.rs
-// Purpose:   Grok against the regex crate: an unanchored list on sshd lines, and the stock RFC 5424 line
+// Purpose:   Grok against the regex crate: an unanchored list on sshd lines, and the stock RFC 5424 line, and stock repeated groups
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -21,6 +21,9 @@
 //!   with no structured data.
 //! - `rfc5424-sd` and `regex-5424-sd`: the corpus lines with structured data,
 //!   escapes in values among them.
+//!
+//! And `held`: stock formats with a repeated group, on the tests' sample
+//! lines, as no corpus holds them.
 //!
 //! Run `instr_grok_list grippo 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_grok_list`.
@@ -160,6 +163,7 @@ fn rfc5424_lines(sd: bool) -> &'static [Vec<u8>] {
                 "tests/fixtures/generic/syslog-5424-escaped-backslash.out",
             ),
             ("jc", "tests/fixtures/generic/syslog-5424-long-sd.out"),
+            ("logtriage", "samples/syslog/malicious/syslog_port_scan.log"),
         ]
     } else {
         &[
@@ -217,6 +221,60 @@ fn regex_5424(sd: bool) -> Iteration {
     })
 }
 
+/// Stock formats with a repeated group, each beside a line it matches.
+const HELD: [(&str, &str); 6] = [
+    (
+        "^%{INGRESS_NGINX}$",
+        concat!(
+            "10.0.0.7 - - [27/Nov/2026:13:55:36 +1100] \"GET /a HTTP/1.1\" 200 612 \"-\" \"curl/8.0\" ",
+            "78 0.004 [default-web-80] [] 10.1.0.5:80, 10.1.0.6:80 612, 612 0.003, 0.001 502, 200 ",
+            "2c5e7e1f0b2d4e9a",
+        ),
+    ),
+    (
+        "^%{CISCOFW106006_106007_106010}$",
+        "Deny inbound UDP from 10.1.1.1/137 to 10.2.2.2/137 on interface outside",
+    ),
+    (
+        "^%{CISCOFW106006_106007_106010}$",
+        "Deny inbound TCP from 10.1.1.1/1(bob) to 10.2.2.2/80(alice) on interface dmz",
+    ),
+    (
+        "^%{BACULA_LOG_END_VOLUME}$",
+        r#"End of medium on Volume "Vol-0001" Bytes=1,234 Blocks=5 at 09-Jan-2013 14:05."#,
+    ),
+    (
+        "^%{BACULA_LOG_MAX_CAPACITY}$",
+        r#"User defined maximum volume capacity 1,000,000 exceeded on device "FileStorage" (/var/bacula)"#,
+    ),
+    (
+        "^%{BACULA_LOGLINE}$",
+        r#"09-Jan 14:05 backup-dir JobId 12: End of medium on Volume "Vol-0001" Bytes=1,234 Blocks=5 at 09-Jan-2013 14:05."#,
+    ),
+];
+
+fn held() -> Iteration {
+    let groks: Vec<(Grok, &[u8])> = HELD
+        .iter()
+        .map(|(p, line)| {
+            let grok = Grok::builder("held").pattern(*p).build().unwrap();
+            assert!(
+                grok.parse_indexed(line.as_bytes(), &mut Count::default())
+                    .unwrap()
+                    .is_some(),
+                "{p} misses {line}"
+            );
+            (grok, line.as_bytes())
+        })
+        .collect();
+    Box::new(move |i| {
+        let (grok, line) = &groks[i % groks.len()];
+        let mut out = Count::default();
+        let won = grok.parse_indexed(line, &mut out).unwrap();
+        out.0 + won.map_or(0, |w| w as u64 + 1)
+    })
+}
+
 fn main() -> ExitCode {
     let arms = [
         Arm::new("grippo", || grippo(false)),
@@ -229,6 +287,7 @@ fn main() -> ExitCode {
         Arm::new("regex-5424", || regex_5424(false)),
         Arm::new("rfc5424-sd", || rfc5424(true)),
         Arm::new("regex-5424-sd", || regex_5424(true)),
+        Arm::new("held", held),
     ];
     instr::run("instr_grok_list", &arms)
 }

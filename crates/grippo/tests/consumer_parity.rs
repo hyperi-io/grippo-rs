@@ -183,7 +183,7 @@ fn table(name: &str) -> (String, Vec<Row>) {
                 output: unescape(cells[1]),
                 status,
                 grippo: unescape(cells[4]),
-                opt: cells.get(5).map(|cell| unescape(cell)).unwrap_or_default(),
+                opt: cells.get(5).map_or_default(|cell| unescape(cell)),
             }
         })
         .collect();

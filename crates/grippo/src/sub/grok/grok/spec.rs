@@ -35,6 +35,8 @@ pub const UNSET: (usize, usize) = (usize::MAX, usize::MAX);
 /// The most passes of a repeated group open at once, in the steps and in
 /// generated code. Each pass nests the rest of the match inside it, so this
 /// bounds the stack and the record's length doesn't.
+///
+/// A held loop with one end a pass runs its passes in turn, with no bound.
 pub const MAX_PASSES: usize = 128;
 
 /// What a continuation entered or a try that failed costs generated code's

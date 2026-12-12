@@ -2375,7 +2375,7 @@ mod xml_text {
     fn an_instruction_named_xml_is_the_declaration_or_fails_closed() {
         let parsers = stock();
         let s = Scrubber::new(&RuleConfig::default()).unwrap();
-        let defaults = Scrubber::gitleaks().unwrap();
+        let defaults = Scrubber::bundled().unwrap();
         let first = LayerPlan::from_chain("xml", &parsers).unwrap();
         let mounted = LayerPlan::from_chain(r#"ndjson > field("doc"):xml"#, &parsers).unwrap();
         let pair = format!("password={SECRET}");
@@ -2562,7 +2562,7 @@ mod xml_text {
     fn a_secret_in_a_name_fails_closed() {
         const TOKEN: &str = "tok:abcdef";
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let config = "[[rules]]\nid = \"tok\"\nregex = '''tok:[a-z]{6}'''\n";
         let colon = Scrubber::new(&RuleConfig::from_toml(config).unwrap()).unwrap();
         let first = LayerPlan::from_chain("xml", &parsers).unwrap();
@@ -2811,7 +2811,7 @@ mod xml_text {
                 "pairs and PII",
                 Scrubber::new(&RuleConfig::default()).unwrap(),
             ),
-            ("secrets too", Scrubber::gitleaks().unwrap()),
+            ("secrets too", Scrubber::bundled().unwrap()),
         ];
         let mut kept: Vec<_> = scrubbers
             .iter()
@@ -2911,7 +2911,7 @@ mod xml_text {
         use crate::record::Xml;
         use crate::xml::Keyed;
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let plan = LayerPlan::from_chain(r#"xml > field("Event.System"):xml"#, &parsers).unwrap();
         let chain = r#"xml > field("Event.EventData"):ndjson"#;
@@ -2977,7 +2977,7 @@ mod xml_text {
         use crate::xml::Keyed;
         const CHAIN: &str = r#"xml > field("Event.EventData"):ndjson"#;
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let plan = LayerPlan::from_chain(CHAIN, &parsers).unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -3057,7 +3057,7 @@ mod xml_text {
         use crate::xml::Keyed;
         const ID: &str = "Zq7hunXter9Lm2PwB4vK";
         let parsers = stock();
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let plan = LayerPlan::from_chain(r#"xml > field("Event.System"):xml"#, &parsers).unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -3395,7 +3395,7 @@ mod key_names {
     /// never comes back.
     #[test]
     fn a_key_holding_a_secret_never_comes_back() {
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
         let mut kept: BTreeMap<String, usize> = BTreeMap::new();
         let mut ran: BTreeMap<&str, usize> = BTreeMap::new();
@@ -3463,8 +3463,8 @@ mod key_names {
         use serde_json::Value;
 
         use crate::scrub::{FIELD_RULE, FindKind, Redaction, ScrubRules};
-        let s = Scrubber::gitleaks().unwrap();
-        let observe = ScrubRules::gitleaks()
+        let s = Scrubber::bundled().unwrap();
+        let observe = ScrubRules::bundled()
             .and_then(|rules| rules.policy().redaction(Redaction::Observe).build())
             .unwrap();
         let (mut scratch, mut report) = (s.scratch(), s.report());
@@ -3610,7 +3610,7 @@ mod key_names {
     #[test]
     fn no_corpus_name_reads_as_a_secret() {
         let scrubbers = [
-            Scrubber::gitleaks().unwrap(),
+            Scrubber::bundled().unwrap(),
             Scrubber::new(&RuleConfig::default()).unwrap(),
         ];
         let mut scratch: Vec<_> = scrubbers.iter().map(Scrubber::scratch).collect();
@@ -3761,7 +3761,7 @@ mod key_names {
     #[test]
     fn a_key_holding_an_address_is_masked_in_place_or_fails_closed() {
         use crate::record::Xml;
-        let s = Scrubber::gitleaks().unwrap();
+        let s = Scrubber::bundled().unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let (mut scratch, mut report) = (s.scratch(), s.report());
         let mut wrong: BTreeMap<String, usize> = BTreeMap::new();
@@ -3865,8 +3865,8 @@ mod key_names {
     fn two_names_masked_alike_fail_the_record_closed() {
         use crate::record::Xml;
         use crate::scrub::{FIELD_RULE, FindKind, HashKey, Redaction, ScrubRules};
-        let s = Scrubber::gitleaks().unwrap();
-        let hashed = ScrubRules::gitleaks()
+        let s = Scrubber::bundled().unwrap();
+        let hashed = ScrubRules::bundled()
             .and_then(|rules| {
                 let key = HashKey::new(*b"two-names-hash-key").unwrap();
                 rules.policy().redaction(Redaction::Hash(key)).build()

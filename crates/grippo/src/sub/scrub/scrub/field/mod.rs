@@ -46,9 +46,9 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use super::ScrubError;
 use super::prefix::{Fold, Prefixes};
 use super::written::Written;
+use super::{Role, ScrubError};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use skeleton::{escape_before, escape_len, is_joiner, may_escape, sgr_before, sgr_len, skeleton};
 pub(super) use skeleton::{is_mark, skeleton as key_skeleton};
@@ -484,11 +484,20 @@ impl CredentialMatcher {
 
     /// [`Self::parameter_term`] for a `name` already known to match no term.
     pub(super) fn prefix_term(&self, name: &str) -> Option<&str> {
-        let prefix = joined_words(name).replace('_', "");
+        let spelled;
+        // ASCII letters alone spell their own lower case, so they need no reading.
+        let prefix = if name.bytes().all(|b| b.is_ascii_alphabetic()) {
+            name.as_bytes()
+        } else {
+            spelled = joined_words(name).replace('_', "");
+            spelled.as_bytes()
+        };
         (prefix.len() >= 4)
             .then(|| {
                 self.terms.iter().find(|t| {
-                    t.len() >= SUFFIX_MIN && t.len() > prefix.len() && t.starts_with(&prefix)
+                    t.len() >= SUFFIX_MIN
+                        && t.len() > prefix.len()
+                        && t.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
                 })
             })
             .flatten()
@@ -704,7 +713,7 @@ pub(super) fn joined_words(name: &str) -> String {
 /// Anything else separates words, so a name is never normalised: `cafe` and
 /// `cafe` with a combining acute are different names, and a zero-width
 /// character splits the word it sits in.
-fn joined_words_into(name: &str, out: &mut String) {
+pub(super) fn joined_words_into(name: &str, out: &mut String) {
     // Lower-case ASCII words set apart by single `_`, `-` or `.` need no
     // reading: each separator becomes `_`.
     let b = name.as_bytes();
@@ -1312,6 +1321,8 @@ fn url_masked<'a>(text: &'a str, mask: Mask<'_>, keep_user: bool, n: &mut Writte
 /// one the masker replaces. Code that checks or refuses a URL password needs
 /// no pattern of its own.
 ///
+/// A user with no password isn't listed here: [`url_userinfos`] lists it.
+///
 /// # Examples
 ///
 /// ```
@@ -1326,6 +1337,50 @@ pub fn url_passwords(text: &str) -> Vec<&str> {
         .filter(|&(_, colon, at)| at > colon + 1)
         .map(|(_, colon, at)| &text[colon + 1..at])
         .collect()
+}
+
+/// Every URL userinfo in `text`, in order, as written: `user:password`, or `user` alone as in
+/// `scheme://user@host`.
+///
+/// A URL's userinfo sits in its authority, the text after `://` up to the first `/`, `?` or `#`,
+/// and runs to the last `@` there. So `https://h/a@b`, `https://h/?to=a@b` and `https://h/#a@b`
+/// have none, and neither has text with no `://`, as `mailto:u@h` and `u:p@h`.
+///
+/// A guard on one value can rely on it. White space doesn't end an authority, so
+/// `https://user :password@host` lists `user :password`, and an empty userinfo is listed, so
+/// `https://@host` gives `""`. A non-empty result means some `://` is followed by an `@` before
+/// its first `/`, `?` or `#`. In free text the authority runs past a space into the next word,
+/// so an `@` in prose after a bare `://` is listed.
+///
+/// [`url_passwords`] also reads further the other way. Its password runs to the last `@` a host
+/// follows, past `/`, `?` and `#`, so a secret holding them is masked whole. This reads the
+/// authority as a URL parser does, so `https://host:8443/@scope/pkg` has no userinfo, where a
+/// masker has to read one.
+///
+/// # Examples
+///
+/// ```
+/// use grippo::scrub::field::url_userinfos;
+///
+/// let line = "a://u:p@ss@h1/x b://git@h2:22/repo c://h3/a@b d://@h4/ e://h5?to=u@h";
+/// assert_eq!(url_userinfos(line), ["u:p@ss", "git", ""]);
+/// assert_eq!(url_userinfos("https://user :password@host"), ["user :password"]);
+/// ```
+#[must_use]
+pub fn url_userinfos(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(head) = text[from..].find("://") {
+        let start = from + head + 3;
+        let end = text[start..]
+            .find(['/', '?', '#'])
+            .map_or(text.len(), |n| start + n);
+        if let Some(at) = text[start..end].rfind('@') {
+            found.push(&text[start..start + at]);
+        }
+        from = end;
+    }
+    found
 }
 
 /// Where the `://`, the `:` ending the user, and the `@` ending the password sit, for each URL in `text`.
@@ -1965,6 +2020,71 @@ fn next_flag(bytes: &[u8], from: usize) -> Option<usize> {
         })
 }
 
+/// The verdict on a flag's `name`: the credential rules' own, else theirs on
+/// the `pass` term it is a prefix of, as PowerShell reads `-Passw` as
+/// `-Password`, else on the `pass` or `pw` it ends with. Free text has no
+/// command around a flag, so other prefixes, as `-conn` of `connection_string`
+/// in `openssl s_client -connect host:443`, name nothing here.
+fn flag_verdict(matcher: &CredentialMatcher, name: &str, spellings: &mut Spellings) -> NameMatch {
+    let found = matcher.name_match(name, "", spellings);
+    if found != NameMatch::None {
+        return found;
+    }
+    let term = matcher
+        .prefix_term(name)
+        .filter(|term| term.starts_with("pass"));
+    match term.or_else(|| super::pass_suffix(name)) {
+        Some(end) => matcher.name_match(end, "", spellings),
+        None => found,
+    }
+}
+
+/// The span of the string after a flag that is a whole `"`-quoted element of
+/// a JSON array, as `secret` is in `["mysql","--password","secret"]`: a `[`
+/// or `,` before the flag's string, and a `,` or `]` after the value's, with
+/// JSON white space between. `None` anywhere else, as in an object.
+fn listed_value(bytes: &[u8], name_start: usize, name_end: usize) -> Option<(usize, usize)> {
+    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
+    let open = name_start
+        - bytes[..name_start]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'-')
+            .count();
+    let before = bytes[..open.checked_sub(1)?]
+        .iter()
+        .rev()
+        .find(|b| !space(b));
+    if bytes.get(open.checked_sub(1)?) != Some(&b'"')
+        || !matches!(before, Some(b'[' | b','))
+        || bytes.get(name_end) != Some(&b'"')
+    {
+        return None;
+    }
+    let mut at = name_end + 1;
+    at += bytes.get(at..)?.iter().take_while(|b| space(b)).count();
+    if bytes.get(at) != Some(&b',') {
+        return None;
+    }
+    at += 1;
+    at += bytes.get(at..)?.iter().take_while(|b| space(b)).count();
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    let start = at + 1;
+    let mut end = start;
+    loop {
+        match *bytes.get(end)? {
+            b'"' => break,
+            b'\\' => end += 2,
+            b'\n' | b'\r' => return None,
+            _ => end += 1,
+        }
+    }
+    let after = bytes[end + 1..].iter().find(|b| !space(b));
+    (end > start && matches!(after, Some(b',' | b']'))).then_some((start, end))
+}
+
 /// Whether the character ending at `at` is a blank past ASCII, as a no-break
 /// space is, which the value guard in [`mask_flags`] steps over too.
 fn wide_blank_before(bytes: &[u8], at: usize) -> bool {
@@ -2206,6 +2326,27 @@ fn mask_flags<'a>(
         from = name_start;
         let name_end = scan_until(text, name_start, |c| !is_key_char(c));
         let value_start = scan_until(text, name_end, |c| !is_blank(c));
+        // A flag that is a whole string of a list names the next string.
+        if value_start == name_end
+            && let Some((start, end)) = listed_value(bytes, name_start, name_end)
+            && flag_name_start(bytes, start).is_none()
+        {
+            if flag_verdict(matcher, &text[name_start..name_end], spellings) == NameMatch::None {
+                continue;
+            }
+            let cover = writes.cover(mask, text, start);
+            from = end;
+            if mask_end(text, start, mask, cover, |at| at) == Some(end) {
+                continue;
+            }
+            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            buf.push_str(&text[copied..start]);
+            let to = buf.len();
+            cover.write(buf, mask, &text[start..end]);
+            n.wrote(start..end, to..buf.len());
+            copied = end;
+            continue;
+        }
         if value_start == name_end
             || matches!(bytes.get(value_start), None | Some(b'\n' | b'\r'))
             || flag_name_start(bytes, value_start).is_some()
@@ -2222,7 +2363,7 @@ fn mask_flags<'a>(
             from = masked;
             continue;
         }
-        let found = matcher.name_match(&text[name_start..name_end], "", spellings);
+        let found = flag_verdict(matcher, &text[name_start..name_end], spellings);
         if found == NameMatch::None {
             continue;
         }
@@ -4069,6 +4210,95 @@ impl Nesting {
     }
 }
 
+/// Whether the key at `head` is a role word of `role`: `name`, `key`,
+/// `field` or `header` for a name, `value` or `val` for a value.
+fn has_role(text: &str, head: &Head, role: Role) -> bool {
+    let key = &text[head.start..head.key_end];
+    super::is_role_word(key) && super::role_of(key) == role
+}
+
+/// Whether `gap`, between a name's value and the next key, holds only blanks
+/// and at most one `;`, `,` or `&`.
+fn pairs_across(gap: &str) -> bool {
+    let gap = gap.trim_start_matches(is_blank);
+    let gap = gap.strip_prefix([';', ',', '&']).unwrap_or(gap);
+    gap.trim_start_matches(is_blank).is_empty()
+}
+
+/// A value as read, without the `\"` or the one pair of quotes around it,
+/// its escapes decoded.
+fn without_quotes(value: &str) -> Cow<'_, str> {
+    let Some(inner) = value
+        .strip_prefix("\\\"")
+        .and_then(|inner| inner.strip_suffix("\\\""))
+    else {
+        return unquoted(value);
+    };
+    if !inner.contains('\\') {
+        return Cow::Borrowed(inner);
+    }
+    // Inside a JSON string: decode that string's escapes, then the value's own.
+    let mut decoded = Vec::with_capacity(inner.len() + 2);
+    decoded.push(b'"');
+    match crate::sub::scrub::path::unescape(inner.as_bytes(), |b| decoded.extend_from_slice(b)) {
+        Ok(()) => {
+            decoded.push(b'"');
+            Cow::Owned(unquoted(&String::from_utf8_lossy(&decoded)).into_owned())
+        }
+        Err(_) => Cow::Borrowed(inner),
+    }
+}
+
+/// What the key at `head` names: its own name, a header name of words set
+/// apart by single spaces as `API Key:`, or a credential word before its last
+/// name as `user[password][confirm]`.
+fn key_names(
+    text: &str,
+    head: &Head,
+    copied: usize,
+    separator: Separator,
+    matcher: &CredentialMatcher,
+    spellings: &mut Spellings,
+) -> NameMatch {
+    let (name_start, name_end) = head.name;
+    let mut found = matcher.name_match(&text[name_start..name_end], "", spellings);
+    if found == NameMatch::None
+        && separator == Separator::Colon
+        && name_start == head.start
+        && let Some(spaced) = spaced_start(text, copied, head.start)
+    {
+        found = matcher.name_match(&text[spaced..name_end], "", spellings);
+    }
+    if found == NameMatch::None && head.name != (head.start, head.key_end) {
+        let key = percent_brackets(&text[head.start..head.key_end]);
+        found = matcher.name_match(&key, "", spellings);
+    }
+    found
+}
+
+/// The value of the `name=` just before the `value=` at `head`, as
+/// `name="AdminPassword"; value="x"` writes a credential's value.
+fn paired<'t>(
+    text: &'t str,
+    head: &Head,
+    before: Option<Head>,
+    separator: Separator,
+    values: &mut Values<'_>,
+    enclosure: &mut Enclosure,
+) -> Option<Cow<'t, str>> {
+    let name = before.filter(|name| {
+        separator == Separator::Equals
+            && has_role(text, head, Role::Value)
+            && has_role(text, name, Role::Name)
+    })?;
+    let enclosed = enclosure.at(text, key_open(text, &name));
+    let end = values
+        .equals(name.end, Header::Plain, enclosed)
+        .end
+        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
+    Some(without_quotes(&text[name.end..end]))
+}
+
 /// The value after every `separator` key that `matcher` names a credential, and the run past each one.
 ///
 /// Only a credential key's value is consumed, so a key inside another pair's
@@ -4086,25 +4316,20 @@ fn pair_spans(
     let mut runs = Vec::new();
     let mut copied = 0;
     let mut from = 0;
+    let mut previous: Option<Head> = None;
     while let Some(head) = next_head(text, from, separator) {
         from = head.end;
+        let before = previous.take();
         if head.start < copied {
             continue;
         }
+        previous = Some(head);
         let (name_start, name_end) = head.name;
-        let mut found = matcher.name_match(&text[name_start..name_end], "", spellings);
-        // A header-style name of words set apart by single spaces, as `API Key:`.
+        let mut found = key_names(text, &head, copied, separator, matcher, spellings);
         if found == NameMatch::None
-            && separator == Separator::Colon
-            && name_start == head.start
-            && let Some(spaced) = spaced_start(text, copied, head.start)
+            && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
-            found = matcher.name_match(&text[spaced..name_end], "", spellings);
-        }
-        // `user[password][confirm]` holds a credential word before its last name.
-        if found == NameMatch::None && head.name != (head.start, head.key_end) {
-            let key = percent_brackets(&text[head.start..head.key_end]);
-            found = matcher.name_match(&key, "", spellings);
+            found = matcher.name_match(&name, "", spellings);
         }
         if found == NameMatch::None {
             continue;
@@ -4341,7 +4566,8 @@ fn mask_pairs<'a>(
 /// Masks, in order: URL passwords, signed URL query parameters such as
 /// `?sig=` and `&X-Amz-Signature=`, the quoted value after `Illegal header
 /// value`, bearer tokens, the plain text given to `ConvertTo-SecureString`,
-/// the value after a `--key value` flag, the value after `key: value`
+/// the value after a `--key value` flag, the `value=` after a
+/// `name=` that names a credential, the value after `key: value`
 /// or `key::value` and the value after `key=value`, where `matcher` names the
 /// key a credential. After an authorization header key the value is the scheme
 /// and its credentials, so `Authorization: Basic ...` masks whole, and so is a

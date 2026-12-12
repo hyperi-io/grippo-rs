@@ -218,8 +218,7 @@ impl<'f> RecordUnit<'f> {
     pub(super) fn take_held(&self) -> Vec<Held> {
         self.held
             .as_ref()
-            .map(|held| std::mem::take(&mut *held.borrow_mut()))
-            .unwrap_or_default()
+            .map_or_default(|held| std::mem::take(&mut *held.borrow_mut()))
     }
 }
 

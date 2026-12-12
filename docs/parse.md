@@ -384,7 +384,7 @@ Each format's settings are a serde type in its module of `grippo::format`, `grip
 | `ndjson` | `ndjson::NdjsonConfig` | `arrays`: `each`, `json` or `json_compact`. `objects`: `flatten`, `json` or `json_compact`. `nulls`: `skip` or `keep` |
 | `kv` | `kv::KvConfig` | [Key=value lines](formats.md#keyvalue-lines) |
 | `csv` | `csv::CsvConfig` | [CSV options](formats.md#csv-options) |
-| `dissect` | `dissect::DissectConfig` | `pattern`, needed, and `append_separator` |
+| `dissect` | `dissect::DissectConfig` | `pattern`, needed, `append_separator`, and `trim_line_end` (default true, false matches the input as given) |
 | `xml` | `xml::XmlParserConfig` | `keyed` ([XML documents](formats.md#xml-documents)) |
 | `grok` | `grok::GrokConfig` | `patterns`, needed, `library`, `dialect`, `strict`, `validate`, `span`, `drop_empty` |
 | `ini`, `properties`, `dotenv` | `ini::IniConfig` | none: the name picks the syntax |

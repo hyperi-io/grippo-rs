@@ -14,11 +14,7 @@ default = ["convert", "time"]
 convert = []
 time = []
 
-[dependencies]
-# gungraun-runner on each bench host must be this same version.
-gungraun = "=0.20.1"
-
-# The cases live beside each bench, so all they read is a dev-dependency.
+# The bench and its cases are all there is, so everything they read is a dev-dependency.
 [dev-dependencies]
 grippo = { workspace = true, features = [
     "convert",
@@ -46,8 +42,13 @@ regex = { workspace = true }
 rmpv = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
+# The harness builds on Linux only, as the instr target does.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+grippo-bench-harness = { path = "../grippo-bench-harness" }
+
 [[bench]]
-name = "app"
+name = "instr"
+path = "benches/instr/main.rs"
 harness = false
 
 [lints]

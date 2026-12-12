@@ -1,5 +1,5 @@
 // Project:   grippo
-// File:      crates/grippo-bench/benches/cases/w5.rs
+// File:      crates/grippo-bench/benches/instr/w5.rs
 // Purpose:   W5, hostile records: the numbers-densest and widest corpus records, and 10,000 held
 // Language:  Rust
 //
@@ -21,7 +21,10 @@ use grippo::record::{Json, Record};
 use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use grippo_bench::{Arm, Iteration};
+use grippo_bench_harness::{Arm, Iteration, select_all};
+
+/// Iterations each arm counts.
+const N: usize = 100_000;
 
 /// A corpus JSON record, with what makes it hostile.
 struct Rec {
@@ -65,6 +68,7 @@ fn worst(score: impl Fn(&Rec) -> usize, keep: impl Fn(&Rec) -> bool) -> Vec<(Vec
     all.sort_by_key(|r| std::cmp::Reverse(score(r)));
     all.truncate(16);
     assert!(!all.is_empty(), "the corpus has no record for this arm");
+    select_all(all.iter().map(|r| &r.bytes));
     all.into_iter().map(|r| (r.bytes, r.key)).collect()
 }
 
@@ -86,7 +90,7 @@ fn wide() -> Vec<(Vec<u8>, String)> {
 #[must_use]
 pub fn arms() -> Vec<Arm> {
     vec![
-        Arm::new("numbers-count", || {
+        Arm::new("numbers-count", N, || {
             let recs = numbers();
             let ndjson = Ndjson::new();
             Box::new(move |i: usize| {
@@ -95,7 +99,7 @@ pub fn arms() -> Vec<Arm> {
                 out.0
             }) as Iteration
         }),
-        Arm::new("numbers-typed", || {
+        Arm::new("numbers-typed", N, || {
             let recs = numbers();
             let ndjson = Ndjson::new();
             let parsed: Vec<Fields<'_>> = recs
@@ -115,7 +119,7 @@ pub fn arms() -> Vec<Arm> {
                 out.held() as u64
             })
         }),
-        Arm::new("wide-fields", || {
+        Arm::new("wide-fields", N, || {
             let recs = wide();
             let ndjson = Ndjson::new();
             Box::new(move |i: usize| {
@@ -127,7 +131,7 @@ pub fn arms() -> Vec<Arm> {
                 u64::from(record.kind(at).is_ok()) + fields.len() as u64
             })
         }),
-        Arm::new("wide-json", || {
+        Arm::new("wide-json", N, || {
             let recs = wide();
             Box::new(move |i: usize| {
                 let (bytes, key) = &recs[i % recs.len()];
@@ -136,7 +140,7 @@ pub fn arms() -> Vec<Arm> {
                 u64::from(record.kind(at).is_ok())
             })
         }),
-        Arm::new("held-store", || {
+        Arm::new("held-store", N, || {
             let recs = wide();
             let ndjson = Ndjson::new();
             let mut held = Store::new();

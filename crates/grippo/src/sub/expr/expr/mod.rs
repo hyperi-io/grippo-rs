@@ -26,6 +26,8 @@
 //! ```
 
 #[cfg(feature = "expr-cel")]
+mod check;
+#[cfg(feature = "expr-cel")]
 mod fallback;
 mod lex;
 mod names;
@@ -38,6 +40,8 @@ mod value;
 mod valued;
 
 pub use crate::sub::core::Value;
+#[cfg(feature = "expr-cel")]
+pub use check::{Diag, Stats, check};
 pub use names::{Call, Names, names};
 pub use parse::Refusal;
 pub use program::{Engine, Fallback, MAX_FIELDS, Options, Outcome, Program};

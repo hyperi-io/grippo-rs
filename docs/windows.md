@@ -78,7 +78,7 @@ The process image picks the reading: `NewProcessName` in a 4688 event, `Image` i
 With scrub, `scrub_argument_with` reads the flag before an argument as a field name and the argument as its value, so scrub's own credential terms decide which flags count:
 
 ```rust
-let scrubber = Scrubber::gitleaks()?;
+let scrubber = Scrubber::bundled()?;
 let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
 let args: Vec<_> = normalized(&line).collect();
 for i in (1..args.len()).rev() {

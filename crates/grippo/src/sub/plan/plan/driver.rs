@@ -911,8 +911,8 @@ struct Run<'r> {
     budget: &'r Budget,
     /// Whether a promote is already copying what the hop below writes.
     promoting: bool,
-    /// The record's address range, to turn a slice of it into offsets.
-    record: Range<usize>,
+    /// The record, to turn a slice of it into offsets.
+    record: &'r [u8],
     /// The sink's position when the record started.
     mark: SinkMark,
     /// Parser calls left.
@@ -937,10 +937,7 @@ struct Run<'r> {
 impl Run<'_> {
     /// `input`'s range in the record, when it is a slice of it.
     fn span(&self, input: &[u8]) -> Option<Range<usize>> {
-        let start = input.as_ptr().addr();
-        let end = start + input.len();
-        (self.record.start <= start && end <= self.record.end)
-            .then(|| start - self.record.start..end - self.record.start)
+        self.record.subslice_range(input).map(Range::from)
     }
 
     /// Take `status` if it outranks the record's, with the failure behind it.
@@ -1343,13 +1340,12 @@ impl ParsePlan {
     ) -> ParseOutcome {
         let passes = PASSES_PER_LEVEL.saturating_mul(self.max_depth);
         let budget = Budget::new(input.len().saturating_mul(passes).max(BUDGET_FLOOR));
-        let start = input.as_ptr().addr();
         let mut cx = Run {
             scan,
             trace,
             budget: &budget,
             promoting: false,
-            record: start..start + input.len(),
+            record: input,
             mark: out.mark(),
             calls: self.max_invocations,
             status: ParseStatus::Parsed,

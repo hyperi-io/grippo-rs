@@ -29,7 +29,15 @@ from uuid import UUID
 
 import grippo
 import pytest
-from grippo import MASK_VALUE, is_credential_name, mask_url_userinfo, url_passwords
+from _corpus import CORPUS as CORPUS_DIR
+from _corpus import committed_files
+from grippo import (
+    MASK_VALUE,
+    is_credential_name,
+    mask_url_userinfo,
+    url_passwords,
+    url_userinfos,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "scrub"
 CORPUS = json.loads(
@@ -334,7 +342,7 @@ def test_rules_are_kept_or_left_out_by_id() -> None:
 def test_known_rules_list_every_id_a_build_accepts() -> None:
     known = grippo.known_rules()
     secret = [rule for rule, layer in known if layer == "secret"]
-    assert len(secret) == 222
+    assert len(secret) == 226
     assert "github-pat" in secret
     assert ("email", "pii") in known
     assert ("credential-field", "field") in known
@@ -367,7 +375,7 @@ def test_a_scrubber_lists_the_rules_it_runs() -> None:
     rules = scrubber.rules()
     known = grippo.known_rules()
     assert all(row in known for row in rules)
-    assert len([rule for rule, layer in rules if layer == "secret"]) == 217
+    assert len([rule for rule, layer in rules if layer == "secret"]) == 221
     # What it doesn't run is what the build skipped and the regions it wasn't given.
     not_run = {rule for rule, _ in known} - {rule for rule, _ in rules}
     assert not_run == {name for name, _, _ in scrubber.skipped()} | set(REGIONAL)
@@ -435,7 +443,7 @@ def test_rules_are_compiled_once_and_policies_over_them_are_cheap() -> None:
     policy_time = (perf_counter() - start) / runs
     assert policy_time * 20 < compile_time, (compile_time, policy_time)
     assert len(rules) == len(rules.rules())
-    assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 217
+    assert len([rule for rule, layer in rules.rules() if layer == "secret"]) == 221
     compiled = dict(rules.rules())
     assert {name for name, _, _ in rules.skipped()} | set(REGIONAL) == {
         rule for rule, _ in grippo.known_rules() if rule not in compiled
@@ -499,6 +507,110 @@ def test_url_passwords_list_what_the_masker_replaces(
     text: str, passwords: list[str]
 ) -> None:
     assert url_passwords(text) == passwords
+
+
+@pytest.mark.parametrize(
+    ("text", "userinfos", "passwords"),
+    [
+        # The rows scalo-py's managed config refuses a value on, or keeps.
+        ("https://u:p@h/x", ["u:p"], ["p"]),
+        ("https://u@h/x", ["u"], []),
+        ("postgres://svc@db:5432/app", ["svc"], []),
+        ("https://h/x?a=b@c", [], []),
+        ("https://h/a@b", [], []),
+        ("https://h/#u@x", [], []),
+        ("u:p@h", [], []),
+        ("mailto:u@h", [], []),
+        # Where the list reads the authority and the masker reads further.
+        ("https://u:p@ss/w@h/x", ["u:p"], ["p@ss/w"]),
+        ("https://host:8443/@scope/pkg", [], ["8443/"]),
+        # The authority ends at `/`, `?` or `#` and not at white space, and an empty
+        # userinfo is listed, as scalo-py's guard reads them.
+        ("https://user :password@host", ["user :password"], []),
+        ("https://@h/ https://:@h/", ["", ":"], []),
+        ("ssh://git@host/ a://u:p@h/ b://v@h/", ["git", "u:p", "v"], ["p"]),
+        ("db://u:p\ud800w@h/a", ["u:p\ufffdw"], ["p\ufffdw"]),
+    ],
+)
+def test_url_userinfos_list_a_user_with_or_without_a_password(
+    text: str, userinfos: list[str], passwords: list[str]
+) -> None:
+    assert url_userinfos(text) == userinfos
+    assert url_passwords(text) == passwords
+
+
+def has_userinfo(text: str) -> bool:
+    """Return whether scalo-py's managed config refuses `text` for a URL userinfo.
+
+    This is `_has_userinfo` from scalo-py's `src/scalo/config/managed.py`
+    (Apache-2.0), copied as it stands.
+    """
+    _, separator, rest = text.partition("://")
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    return bool(separator) and "@" in authority
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("https://u:p@h/x", True),
+        ("https://u@h/x", True),
+        ("postgres://svc@db:5432/app", True),
+        ("https://h/x?a=b@c", False),
+        ("https://h/a@b", False),
+        ("https://h/#u@x", False),
+        ("u:p@h", False),
+        ("mailto:u@h", False),
+        ("https://user :password@host", True),
+        ("https://@host", True),
+        ("https://:@host", True),
+        ("https://u @h", True),
+        ("https://h/a b@c", False),
+        ("", False),
+    ],
+)
+def test_url_userinfos_refuse_what_the_managed_config_guard_refuses(
+    text: str, refused: bool
+) -> None:
+    assert has_userinfo(text) is refused
+    assert bool(url_userinfos(text)) is refused
+
+
+@pytest.mark.parametrize(
+    ("text", "userinfos"),
+    [
+        ("https://h/x?next=https://u:p@h2/", ["u:p"]),
+        ("a://h/ b://u@h", ["u"]),
+    ],
+)
+def test_url_userinfos_refuse_a_later_url_the_guard_does_not_read(
+    text: str, userinfos: list[str]
+) -> None:
+    # The guard reads the first `://` alone, so the list refuses more than it does.
+    assert has_userinfo(text) is False
+    assert url_userinfos(text) == userinfos
+
+
+def test_url_userinfos_refuse_what_the_guard_refuses_on_the_url_parser_cases() -> None:
+    path = CORPUS_DIR / "wpt-url" / "url" / "resources" / "urltestdata.json"
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    inputs = [c["input"] for c in cases if isinstance(c, dict) and "://" in c["input"]]
+    assert len(inputs) == 568
+    assert sum(has_userinfo(text) for text in inputs) == 43
+    assert [t for t in inputs if bool(url_userinfos(t)) != has_userinfo(t)] == []
+
+
+def test_url_userinfos_refuse_what_the_guard_refuses_on_corpus_text() -> None:
+    tags = ["text", "syslog", "kv", "access", "cef", "w3c", "csv", "ua"]
+    checked = refused = 0
+    for file in committed_files(tags):
+        for text in file.texts():
+            checked += 1
+            if has_userinfo(text):
+                refused += 1
+                assert url_userinfos(text), file.key
+    assert checked > 1_000
+    assert refused > 0
 
 
 @pytest.mark.parametrize(

@@ -194,6 +194,26 @@ fn an_id_followed_by_more_is_found_at_its_own_end() {
     }
 }
 
+/// With no default region the phone parser refuses every number without a
+/// plus, so the check skipping those before the parser changes no answer.
+#[cfg(feature = "scrub-phone")]
+#[test]
+fn a_number_without_a_plus_never_parses_with_no_region() {
+    use rlibphonenumber::PHONE_NUMBER_UTIL;
+    for text in [
+        "0412 345 678",
+        "(415) 555-2671",
+        "020 7946 0958",
+        "00 44 20 7946 0958",
+        "011 44 20 7946 0958",
+        "14155552671",
+        "61412345678",
+        "tel:0412345678",
+    ] {
+        assert!(PHONE_NUMBER_UTIL.parse(text, None).is_err(), "{text}");
+    }
+}
+
 /// An AU keyword anchors its number as a whole word or its plural in the 30
 /// characters before it, as `TFNs`, `TFNo` and `ABNs` do, and never inside a
 /// longer word, as in `abnormally`, `outfname` or a name holding `acn`. A
@@ -2059,7 +2079,7 @@ fn a_key_the_gate_passes_over_anchors_nothing() {
 fn a_name_never_hides_a_secret_its_value_holds() {
     use crate::sub::scrub::scrub::Scrubber;
     let h32 = hex(0x1405_7B7E, 32);
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let held =
         |out: Option<Vec<u8>>| out.is_none_or(|o| o.windows(32).any(|w| w == h32.as_bytes()));
@@ -2126,7 +2146,7 @@ fn a_name_never_hides_a_secret_its_value_holds() {
 fn a_digest_prefix_or_separator_never_beats_the_key() {
     use crate::sub::scrub::scrub::Scrubber;
     let (h32, h64) = (hex(0x1405_7B7E, 32), hex(0x9E37_79B9, 64));
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let mut wrong = Vec::new();
     for (text, value) in [
@@ -2161,7 +2181,7 @@ fn a_digest_prefix_or_separator_never_beats_the_key() {
 #[test]
 fn wide_gaps_marks_and_raised_digits_hide_no_card() {
     use crate::sub::scrub::scrub::Scrubber;
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let keycaps: String = "4111111111111111"
         .chars()
@@ -2221,7 +2241,7 @@ fn an_ancestor_a_kind_or_a_pair_name_anchors_a_value() {
     const CARD: &str = "4242424242424242";
     let pass = hex(0x5EC2_E7A5, 20);
     let h32 = hex(0x1405_7B7E, 32);
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let rows: Vec<(Value, Vec<&str>)> = vec![
         (json!({ "card": { "number": CARD } }), vec![CARD]),
@@ -2424,7 +2444,7 @@ fn token_spellings_flags_and_short_labels_anchor() {
 #[test]
 fn a_record_reads_the_tokens_every_field_writes() {
     use crate::scrub::Scrubber;
-    let s = Scrubber::gitleaks().unwrap();
+    let s = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let path = "tests/fixtures/generic/authorized_keys--key-type-names.json";
     let bytes = crate::shared_tests::corpus::file_bytes("jc", path);
@@ -3115,7 +3135,7 @@ mod read_props {
     use super::hex;
     use crate::sub::scrub::scrub::Scrubber;
 
-    static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(|| Scrubber::gitleaks().unwrap());
+    static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(|| Scrubber::bundled().unwrap());
 
     /// The generic rule's keywords, words its stopwords and match allowlist
     /// hold, and names its allowlist leaves.

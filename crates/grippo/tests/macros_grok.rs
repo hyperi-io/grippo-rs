@@ -226,28 +226,34 @@ fn overlapping_runs_on_a_long_failing_line_stay_within_a_work_bound() {
 
 /// Each pass of a repeated group calls the next, so past a fixed number of
 /// passes the code leaves the line to the regex and the stack stays shallow.
+/// A held loop with one end a pass runs its passes in turn, on any length.
 #[test]
 fn a_compiled_loop_over_a_long_line_leaves_the_regex_to_decide() {
-    const LOOP: &str = "^(?:[a-z]+ )+$";
-    let parser = grippo_macros::grok!("^(?:[a-z]+ )+$");
-    assert_eq!(parser.steps(b"ab c d "), Steps::Matched);
-    assert_eq!(parser.steps(b"ab c d"), Steps::NoMatch);
-    let line = "a ".repeat(500_000);
-    let (steps, code, regex) = std::thread::Builder::new()
-        .stack_size(2 << 20)
-        .spawn(move || {
-            (
-                parser.steps(line.as_bytes()),
-                by_code(parser, line.as_bytes()),
-                by_regex(LOOP, line.as_bytes()),
-            )
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(steps, Steps::Unsure);
-    assert_eq!(code, regex);
-    assert!(code.is_some());
+    let nested = grippo_macros::grok!("^(?:[a-z]+ )+[a-z]+$");
+    let held = grippo_macros::grok!("^(?:[a-z]+ )+$");
+    assert_eq!(held.steps(b"ab c d "), Steps::Matched);
+    assert_eq!(held.steps(b"ab c d"), Steps::NoMatch);
+    for (parser, pattern, tail, want) in [
+        (nested, "^(?:[a-z]+ )+[a-z]+$", "a", Steps::Unsure),
+        (held, "^(?:[a-z]+ )+$", "", Steps::Matched),
+    ] {
+        let line = "a ".repeat(500_000) + tail;
+        let (steps, code, regex) = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                (
+                    parser.steps(line.as_bytes()),
+                    by_code(parser, line.as_bytes()),
+                    by_regex(pattern, line.as_bytes()),
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(steps, want, "{pattern}");
+        assert_eq!(code, regex, "{pattern}");
+        assert!(code.is_some(), "{pattern}");
+    }
 }
 
 /// A recorder that sums each counter by name and labels.

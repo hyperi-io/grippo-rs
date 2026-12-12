@@ -626,6 +626,58 @@ impl JavaEnds {
     pub(super) fn cuttable(&self) -> bool {
         terminator_free(&self.hir, self.terminators)
     }
+
+    /// Whether each `$` is reached only after a greedy, unbounded repeat of a
+    /// class holding every terminator stops, through groups, branches and
+    /// skippable repeats, as in `[^ ]+$` or `^[^,]+(?:,[^,]+)*$`. The repeat
+    /// takes a final terminator before `$` can stop short of it, so `$` holds
+    /// at the end alone.
+    pub(super) fn whole(&self) -> bool {
+        ends_whole(&self.hir, self.terminators)
+    }
+
+    /// `Some(tie_long)` when the pattern is a prefix of one length that takes
+    /// no terminator, a class or a repeat of one, then its one `$`, as
+    /// `k=[^ ]+?$` is. A match from one start then ends at the final
+    /// terminator or at the end, and the loop's greed picks: a lazy or
+    /// fixed-count loop takes the terminator's end if it can, and otherwise
+    /// the end wins a tie (`tie_long`).
+    pub(super) fn ordered(&self) -> Option<bool> {
+        if self.count != 1 {
+            return None;
+        }
+        let bare = rebuild(&self.hir, &|c, sub| {
+            if c.index == MARK {
+                Hir::capture(Capture {
+                    index: c.index,
+                    name: c.name.clone(),
+                    sub: Box::new(sub),
+                })
+            } else {
+                sub
+            }
+        });
+        let HirKind::Concat(parts) = bare.kind() else {
+            return None;
+        };
+        let [prefix @ .., tail, end] = parts.as_slice() else {
+            return None;
+        };
+        if !matches!(end.kind(), HirKind::Capture(c) if c.index == MARK) {
+            return None;
+        }
+        let tie_long = match tail.kind() {
+            HirKind::Class(_) => false,
+            HirKind::Repetition(rep) if matches!(rep.sub.kind(), HirKind::Class(_)) => {
+                rep.greedy && rep.max != Some(rep.min)
+            }
+            _ => return None,
+        };
+        let prefix = Hir::concat(prefix.to_vec());
+        let props = prefix.properties();
+        (props.minimum_len() == props.maximum_len() && terminator_free(&prefix, self.terminators))
+            .then_some(tie_long)
+    }
 }
 
 /// Whether `hir` takes no byte of `terminators` and tests the end only
@@ -647,19 +699,87 @@ fn terminator_free(hir: &Hir, terminators: Terminators) -> bool {
             |_| !lit.0.iter().any(|b| terminators.bytes().contains(b)),
             |text| !text.chars().any(|c| terminators.chars().contains(&c)),
         ),
-        HirKind::Class(Class::Unicode(class)) => !terminators.chars().iter().any(|c| {
-            class
-                .ranges()
-                .iter()
-                .any(|r| r.start() <= *c && *c <= r.end())
-        }),
-        HirKind::Class(Class::Bytes(class)) => !terminators.bytes().iter().any(|b| {
-            class
-                .ranges()
-                .iter()
-                .any(|r| r.start() <= *b && *b <= r.end())
-        }),
+        HirKind::Class(class) => terminators_held(class, terminators).0 == 0,
     }
+}
+
+/// How many of `terminators`' characters `class` holds, or of their bytes for
+/// a byte class, and how many there are.
+fn terminators_held(class: &Class, terminators: Terminators) -> (usize, usize) {
+    match class {
+        Class::Unicode(class) => {
+            let chars = terminators.chars();
+            let held = chars.iter().filter(|c| {
+                class
+                    .ranges()
+                    .iter()
+                    .any(|r| r.start() <= **c && **c <= r.end())
+            });
+            (held.count(), chars.len())
+        }
+        Class::Bytes(class) => {
+            let bytes = terminators.bytes();
+            let held = bytes.iter().filter(|b| {
+                class
+                    .ranges()
+                    .iter()
+                    .any(|r| r.start() <= **b && **b <= r.end())
+            });
+            (held.count(), bytes.len())
+        }
+    }
+}
+
+/// Whether every marked `$` in `hir` holds at the end alone: on every path
+/// to it, the last step that read the haystack was a taker deciding to stop.
+/// That taker would rather take a final terminator, so `$` can't stop short
+/// of one.
+fn ends_whole(hir: &Hir, terminators: Terminators) -> bool {
+    after(hir, false, terminators).is_some()
+}
+
+/// The [`ends_whole`] state after `hir`, from `taker` before it: true when
+/// a taker stopped last on every path. `None` when a marked `$` is reached
+/// while it is false.
+fn after(hir: &Hir, taker: bool, terminators: Terminators) -> Option<bool> {
+    match hir.kind() {
+        HirKind::Empty => Some(taker),
+        HirKind::Look(_) | HirKind::Literal(_) | HirKind::Class(_) => Some(false),
+        HirKind::Capture(c) if c.index == MARK => taker.then_some(true),
+        HirKind::Capture(c) => after(&c.sub, taker, terminators),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .try_fold(taker, |state, part| after(part, state, terminators)),
+        HirKind::Alternation(branches) => branches.iter().try_fold(true, |all, branch| {
+            let state = after(branch, taker, terminators)?;
+            Some(all && state)
+        }),
+        HirKind::Repetition(rep) if is_taker(rep, terminators) => Some(true),
+        HirKind::Repetition(rep) if rep.max == Some(0) => Some(taker),
+        HirKind::Repetition(rep) => {
+            let first = after(&rep.sub, taker, terminators)?;
+            if rep.max != Some(1) {
+                after(&rep.sub, first, terminators)?;
+            }
+            Some(if rep.min > 0 { first } else { taker && first })
+        }
+    }
+}
+
+/// Whether `rep` is a taker: a greedy, unbounded repeat of a class holding
+/// every terminator, as in `[^ ]+`.
+fn is_taker(rep: &Repetition, terminators: Terminators) -> bool {
+    let mut sub = &*rep.sub;
+    while let HirKind::Capture(c) = sub.kind()
+        && c.index != MARK
+    {
+        sub = &c.sub;
+    }
+    let HirKind::Class(class) = sub.kind() else {
+        return false;
+    };
+    let (held, all) = terminators_held(class, terminators);
+    rep.greedy && rep.max.is_none() && held == all
 }
 
 /// Wrap each node `hit` picks in a group of capture index `index`.

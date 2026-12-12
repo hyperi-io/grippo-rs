@@ -133,6 +133,15 @@ pub struct FrameState {
 }
 
 impl FrameState {
+    /// Start a new stream, keeping the buffers. A stream's feed was restarted
+    /// as it ended, and a container's lines were released.
+    fn restart(&mut self) {
+        self.pending.clear();
+        self.lines = 0;
+        self.latest = None;
+        self.names = None;
+    }
+
     /// Bytes held of a stream frame cut across inputs.
     #[cfg(feature = "framing")]
     #[doc(hidden)]
@@ -539,7 +548,7 @@ impl FramingPlan {
         #[cfg(not(feature = "framing"))]
         let result = Ok(());
         self.release_due(state, None, out);
-        *state = FrameState::default();
+        state.restart();
         result
     }
 
@@ -852,6 +861,7 @@ fn json_array<'a>(input: &'a [u8], max: usize, out: &mut Vec<Frame<'a>>) -> Resu
 mod otlp {
     use std::cell::Cell;
     use std::marker::PhantomData;
+    use std::mem::DropGuard;
 
     use serde::Deserialize;
     use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
@@ -882,19 +892,15 @@ mod otlp {
         groups: usize,
         parse: impl FnOnce() -> T,
     ) -> (T, Option<Over>) {
-        /// Puts the budgets back however `parse` ends.
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                RECORDS.set(usize::MAX);
-                GROUPS.set(usize::MAX);
-                OVER.set(None);
-            }
-        }
         RECORDS.set(records);
         GROUPS.set(groups);
         OVER.set(None);
-        let _reset = Reset;
+        // Puts the budgets back however `parse` ends.
+        let _reset = DropGuard::new((), |()| {
+            RECORDS.set(usize::MAX);
+            GROUPS.set(usize::MAX);
+            OVER.set(None);
+        });
         let got = parse();
         (got, OVER.get())
     }
@@ -1094,7 +1100,6 @@ impl<'de> serde::Deserialize<'de> for Properties<'de> {
 /// as written. The record is borrowed unless an id changes.
 #[cfg(feature = "format-ndjson")]
 fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
-    let base = record.as_ptr().addr();
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     if let Ok(Properties(properties)) = serde_json::from_str::<Properties<'_>>(&record) {
         for (name, raw) in &properties {
@@ -1105,7 +1110,7 @@ fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
             let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
                 continue;
             };
-            let Some(at) = text.as_ptr().addr().checked_sub(base) else {
+            let Some(at) = record.substr_range(text).map(|span| span.start) else {
                 continue;
             };
             if id.contains('\\') {
@@ -1382,6 +1387,58 @@ mod tests {
             text(&FramingConfig::None { trim_cr: true }),
             r#"{"kind":"none","trim_cr":true}"#
         );
+    }
+
+    #[cfg(feature = "framing")]
+    #[test]
+    fn a_finished_state_frames_by_the_next_plans_settings() {
+        let mut lines = Vec::new();
+        crate::sub::framing::shared_tests::corpus::for_each_record("syslog", |r| {
+            if lines.len() < 64 && !r.bytes.iter().any(|b| b"\n\r\0".contains(b)) {
+                lines.push(r.bytes.to_vec());
+            }
+        });
+        assert_eq!(lines.len(), 64, "the corpus holds 64 syslog lines");
+        // Each line twice, ended once by LF and once by NUL, so the splits differ.
+        let input: Vec<u8> = lines
+            .iter()
+            .flat_map(|l| [&l[..], b"\n", l, b"\0"].concat())
+            .collect();
+        let stream = |split, max_bytes| {
+            plan(FramingConfig::Stream(StreamConfig {
+                split,
+                max_bytes,
+                ..StreamConfig::default()
+            }))
+        };
+        let short = lines.iter().map(Vec::len).min().unwrap_or(0) + 8;
+        let lf = stream(StreamSplit::Lf, 1 << 20);
+        let nul = stream(StreamSplit::Nul, 1 << 20);
+        let lf_short = stream(StreamSplit::Lf, short);
+        let run = |c: &FramingPlan, state: &mut FrameState| {
+            let (mut out, mut ended) = (Vec::new(), Vec::new());
+            let framed = c.frame(&input, state, Instant::now(), &mut out);
+            let finished = c.finish(state, &mut ended);
+            let records: Vec<Vec<u8>> =
+                out.iter().chain(&ended).map(|f| f.bytes.to_vec()).collect();
+            (records, framed, finished)
+        };
+        for (first, next) in [(&lf, &nul), (&nul, &lf), (&lf, &lf_short), (&lf_short, &lf)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        // A second finish with another plan and no frame between restarts the
+        // stream it has, so the plan after it still frames by its own settings.
+        for (first, again, next) in [(&lf, &nul, &nul), (&lf, &nul, &lf_short)] {
+            let mut state = FrameState::default();
+            let _ended_with = run(first, &mut state);
+            again.finish(&mut state, &mut Vec::new()).unwrap();
+            assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
+        }
+        let fresh = |c| run(c, &mut FrameState::default());
+        assert_ne!(fresh(&lf), fresh(&nul));
+        assert_ne!(fresh(&lf), fresh(&lf_short));
     }
 
     #[cfg(feature = "format-ndjson")]

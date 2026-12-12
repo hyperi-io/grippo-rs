@@ -22,7 +22,7 @@ use libfuzzer_sys::fuzz_target;
 
 /// The bundled rules and every layer, built once.
 static SCRUBBER: LazyLock<Scrubber> =
-    LazyLock::new(|| Scrubber::gitleaks().expect("the bundled rules build"));
+    LazyLock::new(|| Scrubber::bundled().expect("the bundled rules build"));
 
 const SECRET: &[u8] = b"hunter2Zx9q";
 

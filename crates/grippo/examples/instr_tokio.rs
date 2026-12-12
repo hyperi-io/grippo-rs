@@ -11,7 +11,7 @@
 //!
 //! - `parse`: the `syslog` parser into a reused `Fields`.
 //! - `parse_sized`: the same through `sized(Work::Json, ..)`.
-//! - `scrub`: then `Scrubber::gitleaks()` over the fields, in place.
+//! - `scrub`: then `Scrubber::bundled()` over the fields, in place.
 //! - `scrub_sized`: the scrub through `sized(Work::Scrub, ..)`.
 //!
 //! Run `scripts/bench_optimised.py --instructions instr_tokio`. A sized arm
@@ -66,7 +66,7 @@ fn arm((name, scrubs, through_sized): (&'static str, bool, bool)) -> Arm {
         let recs = lines();
         let plan = plan();
         let mut scratch = plan.scratch();
-        let scrubber = scrubs.then(|| Scrubber::gitleaks().unwrap());
+        let scrubber = scrubs.then(|| Scrubber::bundled().unwrap());
         let mut kept = scrubber.as_ref().map(|s| (s.scratch(), s.report()));
         let iteration: Iteration = Box::new(move |i: usize| {
             let line = &recs[i % recs.len()];

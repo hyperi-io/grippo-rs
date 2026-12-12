@@ -12,8 +12,8 @@
 
 use crate::Tier;
 use crate::scrub::{
-    FindKind, GITLEAKS, HashKey, Layer, Redaction, RuleConfig, RuleList, ScrubRules, SkipReason,
-    SkipTarget, known_rules,
+    FindKind, HashKey, Layer, Redaction, RuleConfig, RuleList, ScrubRules, SkipReason, SkipTarget,
+    known_rules,
 };
 
 #[test]
@@ -116,7 +116,7 @@ fn skip_reasons_stay() {
 /// it is there only with `scrub-phone`.
 #[test]
 fn rule_ids_stay() {
-    let config = RuleConfig::from_toml(GITLEAKS).unwrap();
+    let config = RuleConfig::bundled().unwrap();
     let got: Vec<String> = known_rules(&config)
         .filter(|r| r.id != "phone")
         .map(|r| format!("{} {}", r.id, r.layer.as_str()))

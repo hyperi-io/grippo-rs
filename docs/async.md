@@ -71,7 +71,7 @@ So parse or scrub a record inline, in the task that read it. A big record, an en
 | parse a big XML record | 34 us at 2.2 KiB, 1.1 ms at 64 KiB, 18 ms at 1 MiB | `sized(Work::Xml, ..)` |
 | parse a big NDJSON record | 193 us at 64 KiB, 3.4 ms at 1 MiB | `sized(Work::Json, ..)` |
 | decode, by output | gzip 99 us for 64 KiB, 25 ms for 15 MiB. zstd 4.3 ms and snappy 6.8 ms for 15 MiB | `sized(Work::Decode, ..)` on the input's length |
-| build an engine | `Scrubber::gitleaks()` 130 ms, `UaParser` on uap-core 236 ms, the 200 stock grok composites 664 ms, one grok 5.3 ms, 986 CEL filters as a `ProgramSet` 1.2 ms, a `ParsePlan` 11 us | `build` |
+| build an engine | `Scrubber::bundled()` 130 ms, `UaParser` on uap-core 236 ms, the 200 stock grok composites 664 ms, one grok 5.3 ms, 986 CEL filters as a `ProgramSet` 1.2 ms, a `ParsePlan` 11 us | `build` |
 | a batch, 1,000 real lines scrubbed | about 10 ms | your pool |
 | a loop over `frames()` | no yield between frames a read buffered | `consume_budget().await` a record |
 
@@ -111,7 +111,7 @@ drop(permit);
 An engine, once at start:
 
 ```rust
-let scrubber = Arc::new(grippo::tokio::build(Scrubber::gitleaks).await??);
+let scrubber = Arc::new(grippo::tokio::build(Scrubber::bundled).await??);
 ```
 
 A socket. tokio makes a task yield after 128 socket reads, and one 8 KiB read of 200-byte lines holds about 40 frames, so a loop can run 5,000 records between yields. One line a record gives the runtime its turn, at 9.3 ns:

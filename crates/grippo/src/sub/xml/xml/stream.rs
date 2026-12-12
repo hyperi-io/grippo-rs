@@ -732,26 +732,21 @@ impl<'c> Records<'c> {
         let fields = self
             .soap
             .as_ref()
-            .map(|d| d.fault_fields.clone())
-            .unwrap_or_default();
+            .map_or_default(|d| d.fault_fields.clone());
         let text = |path: &Option<String>| {
             path.as_ref()
                 .and_then(|p| tree.text_at(&self.cfg, &p.split('/').collect::<Vec<_>>()))
         };
         SoapFault {
-            version: self
-                .soap
-                .as_ref()
-                .map(|d| d.version.clone())
-                .unwrap_or_default(),
-            code: text(&fields.code).map(local).unwrap_or_default(),
+            version: self.soap.as_ref().map_or_default(|d| d.version.clone()),
+            code: text(&fields.code).map_or_default(local),
             subcode: text(&fields.subcode).map(local),
             reason: text(&fields.reason).unwrap_or_default(),
             node: text(&fields.node),
             role: text(&fields.role),
             detail: fields.detail.as_ref().and_then(|p| {
                 tree.value_at(&self.cfg, &p.split('/').collect::<Vec<_>>())
-                    .map(|v| String::from_utf8_lossy(&v).into_owned())
+                    .map(String::from_utf8_lossy_owned)
             }),
         }
     }

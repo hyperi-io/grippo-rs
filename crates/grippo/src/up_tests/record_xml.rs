@@ -271,7 +271,7 @@ mod scrub {
         let run: String = (0..36_u8).map(|i| char::from(b'a' + i * 7 % 26)).collect();
         let tok = format!("ghp_{run}");
         let rules = [crate::xml::Keyed::new("Event.EventData.Data", "Name")];
-        let gitleaks = crate::scrub::ScrubRules::gitleaks().unwrap();
+        let gitleaks = crate::scrub::ScrubRules::bundled().unwrap();
         let s = gitleaks.policy().only_fields(["Event.EventData.User"]);
         let s = s.build().unwrap();
         let doc = format!(

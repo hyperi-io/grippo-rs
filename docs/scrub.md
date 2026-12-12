@@ -4,7 +4,7 @@ Scrub finds secrets, credentials and personal data in a record's text and replac
 
 | Module | Features | Source | Rule config |
 | --- | --- | --- | --- |
-| `grippo::scrub` | `scrub`, `scrub-json` for a `serde_json::Value`, `record` for raw JSON, parser fields and any record that walks, `xml` with `record` for raw XML, `scrub-phone` for phone numbers | `crates/grippo/src/sub/scrub/scrub/` | `crates/grippo/src/sub/scrub/scrub/gitleaks.toml` |
+| `grippo::scrub` | `scrub`, `scrub-json` for a `serde_json::Value`, `record` for raw JSON, parser fields and any record that walks, `xml` with `record` for raw XML, `scrub-phone` for phone numbers | `crates/grippo/src/sub/scrub/scrub/` | `crates/grippo/src/sub/scrub/scrub/gitleaks.toml`, `crates/grippo/src/sub/scrub/scrub/grippo.toml` |
 
 Build one `Scrubber` and share it across threads. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form, as below. `with_buffers` lends the pooled pair to any `_with` call.
 
@@ -37,7 +37,7 @@ assert_eq!(report.count("api-key", FindKind::LowEntropy), 1);
 assert_eq!(report.count("api-key", FindKind::AllowlistedValue), 1);
 ```
 
-`Scrubber::gitleaks()` builds the same thing from gitleaks' default rules, with every layer on.
+`Scrubber::bundled()` builds the same thing from the bundled rules, with every layer on. `BUNDLED` is gitleaks' default rules followed by grippo's own, each with an id starting `grippo-`. Those find a private key cut before its END line, GitHub's 2026 installation token and Slack's rotated tokens. `GITLEAKS` is gitleaks' rules alone.
 
 ## A whole record, in place or as a copy
 
@@ -62,7 +62,7 @@ Raw bytes don't say what format they are, so the newtype says it. Each record go
 The case this is for is a log line written into one buffer, record after record:
 
 ```rust
-let scrubber = Scrubber::gitleaks().unwrap();
+let scrubber = Scrubber::bundled().unwrap();
 let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
 let mut line = JsonBytes(Vec::with_capacity(1024));
 for event in events {
@@ -447,7 +447,7 @@ AWS's documented example key, `AKIAIOSFODNN7EXAMPLE`, stays in the text. gitleak
 A `Scrubber` is compiled rules plus a policy, and the rules are the cost. Compile them once as `ScrubRules` and build a policy for each way you scrub.
 
 ```rust
-let rules = ScrubRules::gitleaks().unwrap();
+let rules = ScrubRules::bundled().unwrap();
 let enforce = rules.policy().build().unwrap();
 let observe = rules.policy().observe_all().build().unwrap();
 let (mut scratch, mut report) = (rules.scratch(), rules.report());
@@ -460,7 +460,7 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 - A policy runs the layers the rules compiled or fewer, and asking for another is `ScrubError::LayersNotCompiled`. It can't drop one compiled rule, because the keyword set would still run. Leave a rule out with `without_rules` when you compile.
 - Scratch and report belong to the rules, so one pair serves every policy over them. A pair from other rules is replaced on first use.
 - A policy starts from the rules' `strictness`, so rules built `Strict` refuse a bad field path in the policy too. Set the policy's own to override it.
-- `Scrubber::new(&config)` and `Scrubber::gitleaks()` are the default policy over freshly compiled rules.
+- `Scrubber::new(&config)` and `Scrubber::bundled()` are the default policy over freshly compiled rules.
 
 ## Rules by id
 
@@ -475,7 +475,7 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 
 ## Opt-in rules
 
-These rules aren't in the bundled set. Append one to your config's `[[rules]]`, `GITLEAKS` or your own, and it runs under its id as any rule does.
+These rules aren't in the bundled set. Append one to your config's `[[rules]]`, `BUNDLED` or your own, and it runs under its id as any rule does.
 
 `windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A digit or an escaped `\n`, `\r` or `\t` before `net` doesn't hide it, as in the `00035net use` a script cuts its command from or a JSON string's `\r\nnet use`. The share may be quoted. A bare password may start with `\` and stops at `&`, `|`, `<` or `>`. A switch, `*`, `&&`, a redirect such as `2>nul`, an empty `""` or the next line is no password.
 
@@ -532,6 +532,8 @@ keywords = ["net"]
 - After any other `key:`, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz`, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
 - After a key holding an `auth` word and no other credential word, an outcome word (`SUCCEEDED`, `FAILED`, `denied`, `ok` and the like) stays, so `Authentication: FAILED` is left and `auth_password=FAILED` is masked.
 - `--password x` and `-api-key x` mask the next shell word, unless it is another flag, and so does `–Password x` with PowerShell's en dash, em dash or horizontal bar (U+2013, U+2014, U+2015): quoted and bare pieces with no blank between them are one word, so `--password "a""b"` and `--password a"b"` mask whole. Outside any string a `\"` followed by a letter or digit is a shell's escaped quote, so `--password a\"b` masks whole, and a `\"` followed by punctuation still ends the value, as an escaped-JSON string's close does. After `--authorization` or a scheme the credentials are masked too. Any other flag's argument is read as text, so `--cmd "--password x"` masks. `--password=` ending a line or JSON string stays.
+- On a cmdlet that also takes `-PassThru`, a bare `-Pass Foo` masks `Foo` as a password. It over-masks and never leaks, by design.
+- A `name=` naming a credential masks the `value=` right after it, as PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with blanks and at most one `;`, `,` or `&` between them.
 - A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. Inside `\"`, `\\\"` is part of the value.
 - A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word is a credential, `password_confirmation`, `user_pw_new` and `AuthorizationHeader` included, unless a later word says it is about the credential, as `PasswordLastSet`, `password_min_length` and `authorization_status` do. `authorized` holds no such word.
 - In plain text the layer reads no XML element, SQL `IDENTIFIED BY` or name/value object: `<password>x</password>`, `ALTER USER bob IDENTIFIED BY 'x'` and `{"name":"password","value":"x"}` pass through. The XML and JSON layers cover structured input.
@@ -542,7 +544,7 @@ These pass through the default policy. Issue [#21](https://github.com/hyperi-io/
 
 - A YAML block scalar after a credential key: `password: |` with the value on the next line, `>-`, `!!str x` or `&anchor x`.
 - A kind member naming the value, as in `{"type":"password","value":"x"}`, or a `values` list beside a credential name.
-- XML attribute pairs, `<add key="DbPassword" value="x"/>`, and text named by an attribute, `<Data Name="Password">x</Data>`.
+- Text named by an XML attribute, `<Data Name="Password">x</Data>`.
 - `curl -u user:pw` in an argv list or through `scrub_argument_with`. The text layer masks it.
 - Names that don't end in a credential term, such as `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID` and `SECRET_KEY_BASE`. Add the ones you see through `credential_terms`.
 - The short flags `-pX` and `-P X`, and the separators `%253D` and `::=`.
@@ -577,7 +579,7 @@ The gitleaks v8.30.1 default rules agree with gitleaks on all 6,306 of that rele
 - A find an allowlist or the entropy gate leaves hides nothing. gitleaks reads on past its end, and grippo from a character past its start, so `api_hash=...` inside an allowlisted `token_note=api_hash=...` is found. A match giving the same secret again is passed over. Those reads cover at most four times the text and 1 KiB, and a find past that is masked, so the work stays linear.
 - A config key grippo doesn't know fails the read, so a misspelt `condition` can't widen an allowlist. gitleaks' own `title`, `minVersion`, `description` and `tags` read and do nothing, and `[extend]` isn't supported. An older config's one `[rules.allowlist]` reads as the rule's first allowlist.
 
-The bundled rules are gitleaks v8.30.1, named in the header of `gitleaks.toml`. `scripts/gitleaks_rules.py` fetches a release (the latest, or `--tag`), applies the changes above and prints the rules added, removed and changed, and `.github/workflows/gitleaks-rules.yml` runs it each week and opens a pull request when the file changes. An agent reviews that pull request and it is never merged on green CI alone: it reads the rules diff, runs the scrub parity tests, and reads the fp recount and the corpus FP tables, then holds back any rule that raises false positives. Each release cut refreshes the rules first.
+The gitleaks rules are v8.30.1, named in the header of `gitleaks.toml`, and grippo's own sit in `grippo.toml`. `scripts/gitleaks_rules.py` fetches a release (the latest, or `--tag`), applies the changes above and prints the rules added, removed and changed, and `.github/workflows/gitleaks-rules.yml` runs it each week and opens a pull request when the file changes. An agent reviews that pull request and it is never merged on green CI alone: it reads the rules diff, runs the scrub parity tests, and reads the fp recount and the corpus FP tables, then holds back any rule that raises false positives. Each release cut refreshes the rules first.
 
 ## Tokens and the report
 

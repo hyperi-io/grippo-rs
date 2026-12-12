@@ -20,6 +20,8 @@ quality:
     feature_matrix:
       warnings: blocking
     feature_matrix_tests: blocking
+    # Every tracked Cargo.lock must resolve under `cargo metadata --locked`.
+    cargo_lock: blocking
   # Jobs of .github/workflows/wasm.yml, repeated so a local check predicts them,
   # and expr-cel built beside cel's chrono feature, which no workspace build can turn on.
   local_gates:
@@ -30,9 +32,9 @@ quality:
     # The release packages every published crate. A packaging error shows only there.
     - name: every crate packages
       command: ["cargo", "package", "--workspace", "--no-verify", "--allow-dirty", "--exclude", "grippo-testkit"]
-    # grippo-bench is out of default-members, so the quality stage's clippy never reaches it.
+    # grippo-bench and its harness are out of default-members, so the quality stage's clippy never reaches them.
     - name: grippo-bench clippy
-      command: ["cargo", "clippy", "-p", "grippo-bench", "--all-targets", "--all-features", "--", "-D", "warnings"]
+      command: ["cargo", "clippy", "-p", "grippo-bench", "-p", "grippo-bench-harness", "--all-targets", "--all-features", "--", "-D", "warnings"]
 test:
   enabled: true
   coverage: false

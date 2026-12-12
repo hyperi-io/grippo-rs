@@ -78,7 +78,7 @@ When a field's value comes from somewhere other than the record's bytes, such as
 
 `Compare::Number` reads a number as `serde_json` prints it, the way a rules engine reads one from raw bytes and from a `serde_json::Value` alike. `1.50` reads `1.5`, `1e2` reads `100.0`, `-0` reads `-0.0`, `18446744073709551616` reads `1.8446744073709552e+19` and an integer reads as written. The literal is read the same way when the index is built, so `"1.50"` matches `1.5`, `1.50` and `15e-1`, but `"1e2"` doesn't match `100`. A literal that isn't a JSON number, such as `"abc"` or `"1e400"`, stays as written. A string or a bool matches the literal as written, as `Compare::Text` reads it, so `"1.50"` matches the string `"1.50"` but not `"1.5"`.
 
-`Compare::Number` needs the `compare-number` feature, because it prints with `serde_json`, and so it agrees with a rules engine under whatever `serde_json` features the build turns on. An integer of up to 18 digits is compared as written with no parse. Any other number on a path with a `Compare::Number` row is parsed and printed, which allocates.
+`Compare::Number` needs the `compare-number` feature, because it prints with `serde_json`, and so it agrees with a rules engine under whatever `serde_json` features the build turns on. An integer of up to 18 digits is compared as written with no parse. Any other number on a path with a `Compare::Number` row is parsed and printed, which allocates. `json::number_form(text)` is that print for one number: `1.50` is `1.5`, `1e2` is `100.0` and `-0` is `-0.0`.
 
 ## What a read checks and costs
 

@@ -30,6 +30,7 @@ use std::fmt::Write as _;
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
 use super::pii::Gate;
+use super::scope::ScopeLevels;
 use super::written::{Held, Written};
 use super::{
     FieldException, FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber,
@@ -344,12 +345,16 @@ impl Scrubber {
         scratch.stack = stack;
         scratch.path = recycle(path);
         done?;
-        let left = surviving(events, edits.iter().map(|(j, ..)| *j));
+        let left = std::mem::take(&mut scratch.left);
+        let left = surviving(events, edits.iter().map(|(j, ..)| *j), left);
         let left = self.names_left(events, left);
         if self.keys_hold_secret(events, &left, scratch) {
+            scratch.left = left;
             return Err(Malformed);
         }
-        let keys = self.key_edits(events, &left, scratch, report)?;
+        let keys = self.key_edits(events, &left, scratch, report);
+        scratch.left = left;
+        let keys = keys?;
         if !held.is_empty() {
             self.settle_held((events, values), &mut edits, &keys, held, report)?;
         }
@@ -496,23 +501,25 @@ impl Scrubber {
         }
     }
 
-    /// Whether each event's key is read as a name, by
-    /// [`Scrubber::reads_name`] on its path. `None` when every key is: no
-    /// scope and no exception.
+    /// Whether each event's key is read as a name, as
+    /// [`Scrubber::reads_name`] would say of its path. `None` when every key
+    /// is: no scope and no exception.
     pub(super) fn events_read<P>(&self, events: &[Event<'_, P>]) -> Option<Vec<bool>> {
         if !self.names_scoped() {
             return None;
         }
         let mut read = vec![false; events.len()];
-        let (mut lens, mut path): (Vec<usize>, Vec<&str>) = (Vec::new(), Vec::new());
+        let mut levels = ScopeLevels::default();
+        self.own_levels(&mut levels);
+        // The levels placed after the event at each depth.
+        let mut lens: Vec<usize> = Vec::new();
         for (e, read) in events.iter().zip(&mut read) {
             lens.truncate(e.depth);
-            path.truncate(lens.last().copied().unwrap_or(0));
+            levels.truncate(lens.last().copied().unwrap_or(0));
             if let Some(key) = e.key.as_deref() {
-                path.push(key);
-                *read = self.reads_name(&path);
+                *read = self.enter(&mut levels, key);
             }
-            lens.push(path.len());
+            lens.push(levels.len());
         }
         Some(read)
     }
@@ -1484,16 +1491,19 @@ fn link<P>(events: &mut [Event<'_, P>], open: &mut Vec<usize>) {
     }
 }
 
-/// The index of each event the edits leave: a list or object `replaced` whole,
-/// by event in order, stays, its key with it, and its members go.
+/// The index of each event the edits leave, in `left`: a list or object
+/// `replaced` whole, by event in order, stays, its key with it, and its
+/// members go.
 pub(super) fn surviving<P>(
     events: &[Event<'_, P>],
     replaced: impl Iterator<Item = usize>,
+    mut left: Vec<usize>,
 ) -> Vec<usize> {
     let mut whole = replaced
         .filter(|&j| matches!(events[j].kind, ValueKind::List | ValueKind::Map))
         .peekable();
-    let mut left = Vec::with_capacity(events.len());
+    left.clear();
+    left.reserve(events.len());
     let mut i = 0;
     while let Some(e) = events.get(i) {
         left.push(i);

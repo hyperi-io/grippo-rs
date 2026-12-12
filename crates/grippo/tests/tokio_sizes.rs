@@ -122,7 +122,7 @@ fn median_us(mut run: impl FnMut() -> usize) -> f64 {
 fn by_hand_a_record_of_each_inline_size_takes_about_100_us() {
     let mut rows = Vec::new();
 
-    let scrubber = Scrubber::gitleaks().unwrap();
+    let scrubber = Scrubber::bundled().unwrap();
     let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
     let record = text(Work::Scrub.inline_bytes());
     rows.push((
