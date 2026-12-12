@@ -1,0 +1,86 @@
+// Project:   grippo
+// File:      crates/grippo-bench/tests/arm_sizes.rs
+// Purpose:   Every instr arm counts its entry in the size table, and every entry names an arm
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! The instr bench runs these checks when it starts. This target runs them under `cargo test`, so
+//! a stale, repeated or missing entry fails the gate before any bench does.
+
+#![cfg(target_os = "linux")]
+#![allow(
+    dead_code,
+    missing_docs,
+    reason = "the arm modules are the bench's, and this target reads only the table"
+)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    clippy::panic,
+    reason = "a case that fails to build is a bench bug"
+)]
+
+#[path = "../benches/instr/control.rs"]
+mod control;
+#[path = "../benches/instr/pending.rs"]
+mod pending;
+#[path = "../../grippo/benches/common/sinks.rs"]
+mod sinks;
+#[path = "../benches/instr/sizes.rs"]
+mod sizes;
+#[path = "../benches/instr/table.rs"]
+mod table;
+#[path = "../benches/instr/w1.rs"]
+mod w1;
+#[path = "../benches/instr/w2.rs"]
+mod w2;
+#[path = "../benches/instr/w3.rs"]
+mod w3;
+#[path = "../benches/instr/w4.rs"]
+mod w4;
+#[path = "../benches/instr/w5.rs"]
+mod w5;
+#[path = "../benches/instr/w6.rs"]
+mod w6;
+#[path = "../benches/instr/w7.rs"]
+mod w7;
+
+#[test]
+fn every_arm_counts_its_entry_and_every_entry_names_an_arm() {
+    table::check(&table::workloads());
+}
+
+#[test]
+fn a_repeated_id_is_found() {
+    assert_eq!(table::repeated(&["W1/a", "W1/b", "W1/a"]), Some("W1/a"));
+    assert_eq!(table::repeated(&["W1/a", "W2/a"]), None);
+}
+
+#[test]
+fn a_missing_stale_or_different_count_stops_the_check() {
+    let message = |edit: &dyn Fn(&mut Vec<(String, usize)>)| -> String {
+        let mut arms = table::counts(&table::workloads());
+        edit(&mut arms);
+        let stopped = std::panic::catch_unwind(|| sizes::check(&arms)).expect_err("a bad table");
+        stopped
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let dropped = message(&|arms| arms.retain(|(id, _)| id != "W2/grok"));
+    assert!(
+        dropped.contains("W2/grok has an iteration count but names no arm"),
+        "{dropped}"
+    );
+    let extra = message(&|arms| arms.push(("W9/extra".into(), 5)));
+    assert!(extra.contains("W9/extra has no iteration count"), "{extra}");
+    let moved = message(&|arms| {
+        if let Some((_, n)) = arms.iter_mut().find(|(id, _)| id == "W2/grok") {
+            *n += 1;
+        }
+    });
+    assert!(moved.contains("W2/grok counts"), "{moved}");
+}

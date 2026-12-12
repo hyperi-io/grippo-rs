@@ -35,10 +35,8 @@ use grippo::time::{
 use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
 
+use crate::sizes;
 use grippo_bench_harness::{Arm, Iteration, select};
-
-/// Iterations each arm counts.
-const N: usize = 200_000;
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
@@ -139,7 +137,7 @@ impl Steps {
 }
 
 fn arm(name: &'static str) -> Arm {
-    Arm::new(name, N, move || {
+    sizes::arm("W2", name, move || {
         let grok = Grok::builder("w2").pattern(PATTERN).build().unwrap();
         let recs = lines(&grok);
         let steps = Steps::new();
@@ -165,6 +163,7 @@ fn arm(name: &'static str) -> Arm {
         });
         iteration
     })
+    .interference_sensitive(false)
 }
 
 /// Each step on its own after the grok, and all of them.

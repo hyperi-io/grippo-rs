@@ -21,6 +21,12 @@ gungraun = "0.20.1"
 serde_json = { workspace = true }
 xxhash-rust = { workspace = true, features = ["xxh3"] }
 
+# The affinity and instruction-counter calls, both safe wrappers, so the harness needs no unsafe.
+[target.'cfg(target_os = "linux")'.dependencies]
+perf-event = { workspace = true }
+# use-libc-auxv: rustix's own /proc/self/auxv read finds a vDSO Valgrind hides, and Callgrind then crashes in sched_getcpu.
+rustix = { workspace = true, features = ["std", "thread", "use-libc-auxv"] }
+
 # A bench of the harness's own, run for the teardown, thread and inventory proofs.
 [[bench]]
 name = "proof"

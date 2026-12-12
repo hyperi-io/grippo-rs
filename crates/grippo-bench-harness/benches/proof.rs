@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo-bench-harness/benches/proof.rs
-// Purpose:   The harness's own bench: teardown outside the count, a declared thread set, the inventory
+// Purpose:   The harness's own bench: teardown and setup outside the count, a declared thread set, the inventory
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -10,6 +10,9 @@
 //! `plain::sum` and `busy::sum` are one arm under two workloads, and `busy`'s teardown also burns a
 //! known number of instructions, so equal counts show teardown is outside the count. `plain::threads`
 //! starts two named threads in setup, the set `strace -f -e trace=clone,clone3` must show.
+//! `setup_only::bare` and `setup_only::burnt` run one empty iteration in perf's direct mode, and
+//! `burnt`'s setup burns `BURN` instructions. Both carry a hard limit of `FLOOR` instructions, so a
+//! count past it means setup leaked into the interval and the bench fails.
 
 #![allow(missing_docs, reason = "the bench macros generate the items")]
 #![allow(
@@ -26,11 +29,19 @@ use std::sync::mpsc;
 use std::thread;
 
 use grippo_bench_harness::gungraun;
-use grippo_bench_harness::{Allocator, Arm, Case, Done, case, config, run, select, teardown};
-use gungraun::{library_benchmark, library_benchmark_group, main};
+use grippo_bench_harness::{
+    Allocator, Arm, Case, Done, case, config, run, select, teardown, worker_started,
+};
+use gungraun::{
+    LibraryBenchmarkConfig, Limit, Perf, PerfRunMode, library_benchmark, library_benchmark_group,
+    main,
+};
 
 const N: usize = 100_000;
 const BURN: u64 = 1_000_000;
+/// The harness's fixed cost in `perf`'s interval: one empty iteration of `run` and the enable and
+/// disable around it, 2,235 instructions on `bare`, rounded up for the run-to-run drift.
+const FLOOR: u64 = 2_500;
 
 /// Two threads that wait on their channel, named and started before setup returns.
 fn parked_threads() -> Vec<mpsc::Sender<()>> {
@@ -40,6 +51,7 @@ fn parked_threads() -> Vec<mpsc::Sender<()>> {
             let (tx, rx) = mpsc::channel::<()>();
             let ready = ready_tx.clone();
             let started = thread::Builder::new().name(name.into()).spawn(move || {
+                worker_started();
                 ready.send(()).ok();
                 rx.recv().ok();
             });
@@ -51,16 +63,17 @@ fn parked_threads() -> Vec<mpsc::Sender<()>> {
     senders
 }
 
-/// Iteration i makes 3 * i, so the digest is 3 * (0 + 1 + ... + N - 1).
-const DIGEST: u64 = 3 * (N as u64) * (N as u64 - 1) / 2;
+/// Every iteration makes 3, the digest of one iteration, so N of them sum to 3 * N.
+const DIGEST: u64 = 3;
 
 fn sum_arm() -> Arm {
     Arm::new("sum", N, || {
         select(b"proof");
-        Box::new(|i| 3 * i as u64)
+        Box::new(|_| DIGEST)
     })
     .expect(DIGEST)
     .control()
+    .interference_sensitive(false)
 }
 
 fn arms() -> Vec<Arm> {
@@ -69,9 +82,9 @@ fn arms() -> Vec<Arm> {
         Arm::new("threads", N, || {
             select(b"proof");
             let held = parked_threads();
-            Box::new(move |i| {
+            Box::new(move |_| {
                 let _parked = &held;
-                3 * i as u64
+                DIGEST
             })
         })
         .threads(["proof-a", "proof-b"])
@@ -79,8 +92,31 @@ fn arms() -> Vec<Arm> {
     ]
 }
 
+/// One iteration of an empty body. `burnt` spends `BURN` instructions in setup and the control `bare` none.
+fn setup_only_arms() -> Vec<Arm> {
+    ["bare", "burnt"]
+        .map(|name| {
+            let arm = Arm::new(name, 1, move || {
+                select(b"proof");
+                if name == "burnt" {
+                    let burnt = (0..BURN).fold(0_u64, |acc, x| black_box(acc ^ x));
+                    println!("SETUP BURN {BURN} {burnt}");
+                }
+                Box::new(|_| DIGEST)
+            })
+            .expect(DIGEST)
+            .interference_sensitive(false);
+            if name == "bare" { arm.control() } else { arm }
+        })
+        .into()
+}
+
 fn prepare(name: &str) -> Case {
     case("P1", &arms(), name)
+}
+
+fn prepare_setup_only(name: &str) -> Case {
+    case("P3", &setup_only_arms(), name)
 }
 
 fn prepare_busy(name: &str) -> Case {
@@ -106,12 +142,32 @@ fn busy(case: Case) -> Done {
     black_box(run(case))
 }
 
-library_benchmark_group!(name = proof, benchmarks = [plain, busy]);
+#[library_benchmark(
+    config = LibraryBenchmarkConfig::default()
+        .tool(
+            Perf::default()
+                .run_mode(PerfRunMode::Direct)
+                .hard_limits([("*instructions*", None, Limit::Int(FLOOR))])
+        ),
+    setup = prepare_setup_only,
+    teardown = teardown
+)]
+#[bench::bare("bare")]
+#[bench::burnt("burnt")]
+fn setup_only(case: Case) -> Done {
+    black_box(run(case))
+}
+
+library_benchmark_group!(name = proof, benchmarks = [plain, busy, setup_only]);
 main!(
     config = config(
         Allocator::Glibc,
         "proof::proof",
-        &[("P1", "plain", arms()), ("P2", "busy", vec![sum_arm()])],
+        &[
+            ("P1", "plain", arms()),
+            ("P2", "busy", vec![sum_arm()]),
+            ("P3", "setup_only", setup_only_arms())
+        ],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"))
     ),
     library_benchmark_groups = proof
