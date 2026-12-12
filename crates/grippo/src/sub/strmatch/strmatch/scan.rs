@@ -150,6 +150,10 @@ const RUNGS: [Rung; 2] = [
     },
 ];
 
+/// Bytes a search that would plan a rung on its own searches first on the
+/// engine in place, so a match near its start costs no plan.
+const PROBE: usize = 4 * 1024;
+
 /// A set this small takes a bucket a pattern, so no order beats the caller's.
 const UNPLANNED: usize = 8;
 
@@ -166,6 +170,8 @@ pub(crate) struct Tuned {
     /// A bit a rung, set by the one thread that plans it.
     claimed: AtomicU8,
     literals: Box<[Box<[u8]>]>,
+    /// The longest literal's length.
+    longest: usize,
     prefer: Prefer,
 }
 
@@ -238,6 +244,7 @@ impl Tuned {
             searched: AtomicUsize::new(0),
             claimed: AtomicU8::new(0),
             given,
+            longest: literals.iter().map(|l| l.len()).max().unwrap_or(0),
             literals,
             prefer,
         };
@@ -263,24 +270,44 @@ impl Tuned {
     /// [`Self::find_in`] before the last rung. It first plans the highest
     /// rung whose `after` the bytes searched and the span asked for reach, so
     /// one long search runs on the plan it pays for, then counts the bytes
-    /// searched.
+    /// searched. A span reaching it on its own first searches [`PROBE`] bytes
+    /// on the engine in place, and a match there pays for no plan.
     #[inline(never)]
     fn find_counted<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
-        let ahead = self.searched.load(Ordering::Relaxed) + (to - from);
+        let before = self.searched.load(Ordering::Relaxed);
         if let Some((i, (rung, at))) = RUNGS
             .iter()
             .zip(&self.rungs)
             .enumerate()
             .rev()
-            .find(|(_, (rung, at))| ahead >= rung.after && at.get().is_none())
-            && self.claimed.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0
+            .find(|(_, (rung, at))| before + (to - from) >= rung.after && at.get().is_none())
         {
-            self.plan(rung, at);
+            if before < rung.after
+                && let Some(m) = self.probe::<IDS>(hay, from, to)
+            {
+                self.searched.fetch_add(m.end() - from, Ordering::Relaxed);
+                return Some(m);
+            }
+            if self.claimed.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0 {
+                self.plan(rung, at);
+            }
         }
         let found = self.current().find_in::<IDS>(hay, from, to);
         let bytes = found.map_or(to, |m| m.end()) - from;
         self.searched.fetch_add(bytes, Ordering::Relaxed);
         found
+    }
+
+    /// The first match in `hay[from..to]` when it lies in the first [`PROBE`]
+    /// bytes and no longer literal starting at or before it can cross their
+    /// end, so it is the match the whole span holds.
+    #[cold]
+    #[inline(never)]
+    fn probe<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        let end = from.checked_add(PROBE).filter(|&end| end < to)?;
+        self.current()
+            .find_in::<IDS>(hay, from, end)
+            .filter(|m| m.start() + self.longest <= end)
     }
 
     /// Sets `at` to the plan `rung` makes, or the best engine below it when
@@ -335,9 +362,28 @@ impl Clone for Tuned {
             searched: AtomicUsize::new(self.searched.load(Ordering::Relaxed)),
             claimed: AtomicU8::new(0),
             literals: self.literals.clone(),
+            longest: self.longest,
             prefer: self.prefer,
         }
     }
+}
+
+/// Whether packed Teddy runs here: SSSE3 on `x86_64` and NEON on little-endian
+/// aarch64 (aho-corasick 1.1.5 `packed/teddy/builder.rs`).
+#[cfg(target_arch = "x86_64")]
+fn teddy_runs() -> bool {
+    std::arch::is_x86_feature_detected!("ssse3")
+}
+
+/// Whether packed Teddy runs here: SSSE3 on `x86_64` and NEON on little-endian
+/// aarch64 (aho-corasick 1.1.5 `packed/teddy/builder.rs`).
+#[cfg(not(target_arch = "x86_64"))]
+const fn teddy_runs() -> bool {
+    cfg!(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))
 }
 
 /// Whether packed Teddy can run 16 buckets here: fat Teddy needs AVX2.
@@ -979,7 +1025,8 @@ impl LiteralScan {
     /// The leftmost-first scan for `literals`, matched without ASCII case when
     /// `fold`. `None` when the automaton refuses them.
     pub(crate) fn new<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Option<Self> {
-        match rule(literals, fold) {
+        let picked = rule(literals, fold);
+        match picked {
             Rule::One => {
                 if let [one] = literals {
                     let finder = memchr::memmem::Finder::new(one.as_ref()).into_owned();
@@ -1008,8 +1055,12 @@ impl LiteralScan {
         if fold {
             return Self::with_kind(literals, fold, MatchKind::LeftmostFirst, None).ok();
         }
-        // aho-corasick may pick packed Teddy as its prefilter.
-        if let Some(order) = teddy_order(literals, Prefer::First, RUNGS[RUNGS.len() - 1].passes) {
+        // aho-corasick may pick packed Teddy as its prefilter. Rule 0 lands
+        // here only when packed refused the set, so Teddy can't run.
+        if picked == Rule::Exact
+            && teddy_runs()
+            && let Some(order) = teddy_order(literals, Prefer::First, RUNGS[RUNGS.len() - 1].passes)
+        {
             let planned: Vec<&[u8]> = order.iter().map(|&i| literals[i].as_ref()).collect();
             return Self::with_kind(&planned, fold, MatchKind::LeftmostFirst, None).ok();
         }
@@ -1588,15 +1639,38 @@ mod tests {
         assert_eq!(scan.rungs_planned(), Some(0));
     }
 
-    /// A search asked to cover a rung's `after` plans that rung before it
-    /// starts.
+    /// A search asked to cover the last rung's `after` plans it before it
+    /// starts, unless the span's match lies in its first [`PROBE`] bytes. A
+    /// match crossing their end still comes from the whole span.
     #[test]
-    fn one_long_search_plans_first() {
+    fn one_long_search_plans_first_unless_it_hits_early() {
         let log = file_bytes("own-syslog", "3164/sshd.log");
-        let hay = log.repeat(RUNGS[0].after / log.len() + 1);
-        let scan = LiteralScan::new(&firewall_words(32), false).unwrap();
-        let _ = scan.find_in(&hay, 0, hay.len());
-        assert_eq!(scan.rungs_planned(), Some(1));
+        let sshd = words(&log, 32);
+        let alternation: Vec<String> = sshd.iter().map(|w| regex::escape(w)).collect();
+        let re = regex::bytes::Regex::new(&alternation.join("|")).unwrap();
+        let repeated = log.repeat(RUNGS[RUNGS.len() - 1].after / log.len() + 1);
+        let first = re.find(&log).unwrap();
+        let mut crossing = vec![b' '; PROBE + 1 - first.end()];
+        crossing.extend_from_slice(&repeated);
+        for (hay, planned) in [(&repeated, 0), (&crossing, 1)] {
+            let scan = LiteralScan::new(&sshd, false).unwrap();
+            let want = re.find(hay).map(|g| (g.start(), g.end()));
+            let got = scan
+                .find_in(hay, 0, hay.len())
+                .map(|m| (m.start(), m.end()));
+            assert_eq!(got, want);
+            assert_eq!(scan.rungs_planned(), Some(planned));
+        }
+    }
+
+    /// The Exact fallback plans for Teddy only where packed Teddy builds.
+    #[test]
+    fn teddy_runs_where_packed_builds() {
+        let built = packed::Config::new()
+            .builder()
+            .extend(firewall_words(17))
+            .build();
+        assert_eq!(teddy_runs(), built.is_some());
     }
 
     /// A set past Teddy's 64 patterns keeps the caller's order, and a merged

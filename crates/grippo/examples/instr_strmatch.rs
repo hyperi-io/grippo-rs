@@ -59,6 +59,8 @@
 //!   is regex-syntax's parse of the 256 alone.
 //! - `cold-set-17` to `-64`: the firewall words built, then 256 KiB of sshd
 //!   heads searched, beside the same by the regex crate and aho-corasick.
+//! - `cold-early-32`, `-64`: the sshd words built, then one `find` over 2 MiB
+//!   of sshd heads, which hits in its first line.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -849,6 +851,12 @@ fn sshd_head_256k() -> &'static [u8] {
     Vec::leak(sshd_head().repeat(64))
 }
 
+/// The sshd head 512 times, 2 MiB, past the last rung.
+fn sshd_head_2m() -> &'static [u8] {
+    static HAY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    HAY.get_or_init(|| sshd_head().repeat(512))
+}
+
 /// Line-by-line rows, a sparse and a clustered set, and a long haystack
 /// whose matches all sit in its first 4 KiB.
 fn push_line_arms(arms: &mut Vec<Arm>) {
@@ -1040,6 +1048,38 @@ fn push_build_arms(arms: &mut Vec<Arm>) {
                     let hay = sshd_head_256k();
                     let words = words.clone();
                     Box::new(move |_| ac_of(&words, kind).find_iter(hay).count() as u64)
+                },
+            ));
+        }
+    }
+    for n in [32, 64] {
+        let words = sshd_words(n);
+        let pattern: &'static str = String::leak(words.join("|"));
+        let end = |f: Option<usize>| f.map_or(0, |e| e as u64);
+        arms.push(Arm::new(format!("cold-early-{n}"), move || -> Iteration {
+            let hay = sshd_head_2m();
+            Box::new(move |_| end(StrMatcher::new(pattern).unwrap().find(hay).map(|f| f.end)))
+        }));
+        arms.push(Arm::new(
+            format!("cold-early-{n}-regex"),
+            move || -> Iteration {
+                let hay = sshd_head_2m();
+                Box::new(move |_| {
+                    end(regex::bytes::Regex::new(pattern)
+                        .unwrap()
+                        .find(hay)
+                        .map(|f| f.end()))
+                })
+            },
+        ));
+        for (tag, kind) in AC_KINDS {
+            let words = words.clone();
+            arms.push(Arm::new(
+                format!("cold-early-{n}-{tag}"),
+                move || -> Iteration {
+                    let hay = sshd_head_2m();
+                    let words = words.clone();
+                    Box::new(move |_| end(ac_of(&words, kind).find(hay).map(|f| f.end())))
                 },
             ));
         }

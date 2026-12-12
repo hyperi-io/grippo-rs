@@ -693,7 +693,7 @@ The set now beats the hand-written loop: `matching` takes 0.90 to 0.94 times its
 
 ## A literal set in any order
 
-aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead, once a set has searched enough bytes to pay for the plan: a greedy order after 32 KiB and two passes of moves and swaps after 1 MiB. Until then it searches in the caller's order, and a search asked to cover a threshold plans first. Patterns that can match at one start keep their order, so matches don't change.
+aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead, once a set has searched enough bytes to pay for the plan: a greedy order after 32 KiB and two passes of moves and swaps after 1 MiB. Until then it searches in the caller's order. A search asked to cover a threshold plans first, unless its match lies in the first 4 KiB. Patterns that can match at one start keep their order, so matches don't change.
 
 Words from a web firewall log (miss) and from an sshd log (hit), searched in the first lines of the sshd log, in instructions an iteration over six orders: given, reversed, sorted and three fixed shuffles. Each row searches 2 MiB first, so it reads the two-pass order (`scripts/bench_optimised.py instr_strmatch --instructions --base`, build host, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
 
