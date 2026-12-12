@@ -40,6 +40,10 @@
 //!   with firewall words to make 32.
 //! - `find-iter-set-32-hit-256k`: the 32 sshd words on 256 KiB whose matches
 //!   all sit in its first 4 KiB.
+//! - `find-iter-set-17-hit-proto-walk` to `-64-hit-lines-proto-walk`: the hit
+//!   sets walked a byte at a time through aho-corasick's leftmost-first DFA
+//!   with no prefilter, whole and a line at a time, each checked in setup to
+//!   find grippo's spans.
 //!
 //! Every arm of ours searches 2 MiB in setup, past the last rung at which a
 //! literal set's Teddy replans, so its row reads the steady state.
@@ -117,6 +121,9 @@ mod instr;
 
 use std::process::ExitCode;
 
+use aho_corasick::Anchored;
+use aho_corasick::automaton::{Automaton, StateID};
+use aho_corasick::dfa::DFA;
 use grippo::strmatch::{Dialect, ReplaceSyntax, StrMatcher, StrMatcherSet, Tier};
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
@@ -771,7 +778,87 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
         }
     }
     push_line_arms(arms);
+    push_walk_arms(arms);
     push_planner_arms(arms);
+}
+
+/// aho-corasick's DFA of `words`, leftmost-first with no prefilter, and its
+/// unanchored start state.
+fn walk_dfa(words: &[String]) -> (DFA, StateID) {
+    let dfa = DFA::builder()
+        .match_kind(aho_corasick::MatchKind::LeftmostFirst)
+        .prefilter(false)
+        .build(words)
+        .unwrap();
+    let start = dfa.start_state(Anchored::No).unwrap();
+    (dfa, start)
+}
+
+/// The first match in `hay[from..]`: a match state records it and the dead
+/// state ends the walk.
+#[inline]
+fn walk_find(dfa: &DFA, start: StateID, hay: &[u8], from: usize) -> Option<(usize, usize)> {
+    let mut sid = start;
+    let mut found = None;
+    for (at, &b) in (from..).zip(&hay[from..]) {
+        sid = dfa.next_state(Anchored::No, sid, b);
+        if dfa.is_special(sid) {
+            if dfa.is_dead(sid) {
+                break;
+            }
+            if dfa.is_match(sid) {
+                let len = dfa.pattern_len(dfa.match_pattern(sid, 0));
+                found = Some((at + 1 - len, at + 1));
+            }
+        }
+    }
+    found
+}
+
+/// Every match on `hay`, each walk starting at the last match's end.
+fn walk_spans<'a>(
+    dfa: &'a DFA,
+    start: StateID,
+    hay: &'a [u8],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let (s, e) = walk_find(dfa, start, hay, from)?;
+        from = e;
+        Some((s, e))
+    })
+}
+
+/// Every match of `words` on the sshd head, or on each of its lines when
+/// `lines`, by [`walk_spans`].
+fn proto_walk(name: &str, words: Vec<String>, lines: bool) -> Arm {
+    let label = name.to_owned();
+    Arm::new(name, move || -> Iteration {
+        let (dfa, start) = walk_dfa(&words);
+        let hay = sshd_head();
+        let hays = if lines { lines_of(hay) } else { vec![hay] };
+        let m = StrMatcher::new(&words.join("|")).unwrap();
+        for h in &hays {
+            let ours: Vec<(usize, usize)> = m.find_iter(h).map(|f| (f.start, f.end)).collect();
+            let walked: Vec<(usize, usize)> = walk_spans(&dfa, start, h).collect();
+            assert_eq!(walked, ours, "{label}");
+        }
+        Box::new(move |_| {
+            hays.iter()
+                .map(|h| walk_spans(&dfa, start, h).count() as u64)
+                .sum()
+        })
+    })
+}
+
+/// The hit sets by [`proto_walk`], whole and a line at a time.
+fn push_walk_arms(arms: &mut Vec<Arm>) {
+    for n in [17, 32, 64] {
+        for (suffix, lines) in [("hit", false), ("hit-lines", true)] {
+            let name = format!("find-iter-set-{n}-{suffix}-proto-walk");
+            arms.push(proto_walk(&name, sshd_words(n), lines));
+        }
+    }
 }
 
 /// An arm of ours, the regex crate's and aho-corasick's under both kinds,
