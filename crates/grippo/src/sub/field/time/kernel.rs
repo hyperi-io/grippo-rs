@@ -26,6 +26,7 @@ use jiff::civil::DateTime;
 use jiff::tz::{Offset, TimeZone};
 
 use super::{Stamp, TimeDefaults, TimeError, check_fields, year_for};
+use crate::sub::kernel::kernel::digits::{self, PAIR};
 
 /// What a kernel made of a text.
 pub(super) enum Read {
@@ -530,9 +531,6 @@ fn byte(word: u64, at: u32) -> i64 {
     i64::try_from((word >> at) & 0xFF).unwrap_or_default()
 }
 
-/// A multiplier that leaves each digit pair's value, tens digit first, in the pair's second byte.
-const PAIR: u64 = (10 << 8) | 1;
-
 /// `HH:MM:SS` as hour, minute and second, read as one word the way `head16` reads a head.
 #[inline(always)]
 fn clock(b: &[u8; 8]) -> Option<(i64, i64, i64)> {
@@ -592,15 +590,14 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
     }
     let from = FRACTION_AT.min(h.len() - 8);
     let word = u64::from_le_bytes(*h[from..].first_chunk::<8>()?) >> (8 * (FRACTION_AT - from));
-    let lanes = word ^ 0x3030_3030_3030_3030;
-    let not_digit = (lanes.wrapping_add(0x0606_0606_0606_0606) | lanes) & 0xF0F0_F0F0_F0F0_F0F0;
-    let n = not_digit.trailing_zeros() / 8;
+    let lanes = word ^ digits::ZEROS;
+    let n = digits::not_digits(lanes).trailing_zeros() / 8;
     if n == 0 {
         return None;
     }
     // Lanes past the digits are cleared, so a short fraction reads as one padded with zeros.
     let kept = lanes & (u64::MAX >> (64 - 8 * n));
-    let value = eight_digits(kept) * 10;
+    let value = i32::try_from(digits::value(kept)).unwrap_or_default() * 10;
     let n = usize::try_from(n).ok()?;
     if n < 8 {
         return Some((value, n));
@@ -613,14 +610,6 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
         .filter(|_| extra > 0)
         .map_or(0, |&b| i32::from(b - b'0'));
     Some((value + ninth, 8 + extra))
-}
-
-/// Eight digit values, one to a byte with the first in the lowest, as the number they spell.
-#[inline(always)]
-fn eight_digits(word: u64) -> i32 {
-    let pairs = (word.wrapping_mul(PAIR) >> 8) & 0x00FF_00FF_00FF_00FF;
-    let quads = (pairs.wrapping_mul((100 << 16) | 1) >> 16) & 0x0000_FFFF_0000_FFFF;
-    i32::try_from(quads.wrapping_mul((10_000 << 32) | 1) >> 32).unwrap_or_default()
 }
 
 #[inline(never)]
