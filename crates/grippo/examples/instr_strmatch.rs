@@ -94,6 +94,19 @@
 //!   it, each ending in `\n`, against the regex crate on the haystack
 //!   stripped by hand, which ends its match before the `\n` PCRE2's takes.
 //! - `x-pcre-line-end-lazy-for`: the same with a lazy repeat, `[^ ]+?$`.
+//!   `-stepped` is the like-for-like control: the regex crate on the
+//!   rewritten pattern, stepping on from each match's end as PCRE2 does, so
+//!   it finds both the last field and the `\n`.
+//! - `x-pcre-line-end-kv-for`, `x-pcre-line-end-list-for`: a key, `=` and a
+//!   value ended by `;` or `$`, and a comma list, under PCRE2's `$`.
+//!   `-regex` is the regex crate on the stripped line and `-fancy`, built
+//!   with `backtracking`, fancy-regex on the line as it is.
+//! - `x-pcre-line-end-kv-caps`: the kv pattern's `captures_iter`.
+//! - `build-pcre-kv`, `build-pcre-list`: one build of each, where the kv
+//!   pattern's three groups raise its dense DFA state limit.
+//! - `probe-kv-*`: the kv pattern on regex-automata's `meta::Regex` with
+//!   capture states on, implicit or off, its state limit at 36, and capture
+//!   free with no DFA, so a change in that crate shows apart from grippo's.
 //! - `x-once-end-for`, `x-once-start-for`: an end- and a start-anchored
 //!   pattern, which match once at most, in a `for` loop.
 //! - `x-start-digit-find`, `x-start-class-find`: `^\d` and `^[0-7]` on the
@@ -520,6 +533,43 @@ fn theirs_ac_lines(
         let lines = lines_of(line());
         same_as_ours(&ac, &words, &lines);
         Box::new(move |_| lines.iter().map(|l| ac.find_iter(*l).count() as u64).sum())
+    })
+}
+
+/// [`theirs_rewritten`] stepping on from where each match ends, the
+/// terminator in group 1 left out, as the dialect's `find_iter` does.
+fn theirs_rewritten_stepped(
+    name: &str,
+    rewritten: &'static str,
+    line: fn() -> &'static [u8],
+) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let re = regex::bytes::Regex::new(rewritten).unwrap();
+        let hay = line();
+        let mut locs = re.capture_locations();
+        Box::new(move |_| {
+            let (mut sum, mut at) = (0, 0);
+            while at <= hay.len() {
+                let Some(m) = re.captures_read_at(&mut locs, hay, at) else {
+                    break;
+                };
+                let end = locs.get(1).map_or_else(|| m.end(), |(start, _)| start);
+                sum += end as u64;
+                at = if end == m.start() { end + 1 } else { end };
+            }
+            sum
+        })
+    })
+}
+
+/// fancy-regex's `find_iter` on `line` as it is, its `$` holding at the end
+/// alone.
+#[cfg(feature = "backtracking")]
+fn theirs_fancy(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let re = fancy_regex::Regex::new(pattern).unwrap();
+        let hay = std::str::from_utf8(line()).unwrap();
+        Box::new(move |_| re.find_iter(hay).map(|f| f.unwrap().end() as u64).sum())
     })
 }
 
@@ -1170,6 +1220,133 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
         r"[^ ]+?$",
         long_line_nl,
     ));
+    for (name, pattern) in [
+        ("x-pcre-line-end-kv-for", r"([^=]+)=([^;]+)(;|$)"),
+        ("x-pcre-line-end-list-for", r"^[^,]+(?:,[^,]+)*$"),
+    ] {
+        arms.push(ours_pcre(name, pattern, long_line_nl));
+        arms.push(theirs_java(&format!("{name}-regex"), pattern, long_line_nl));
+        #[cfg(feature = "backtracking")]
+        arms.push(theirs_fancy(
+            &format!("{name}-fancy"),
+            pattern,
+            long_line_nl,
+        ));
+    }
+    let kv = r"([^=]+)=([^;]+)(;|$)";
+    arms.push(Arm::new("x-pcre-line-end-kv-caps", move || -> Iteration {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(kv)
+            .unwrap();
+        let hay = long_line_nl();
+        Box::new(move |_| {
+            m.captures_iter(hay)
+                .map(|c| c.get(0).map_or(0, |f| f.end as u64))
+                .sum()
+        })
+    }));
+    arms.push(Arm::new(
+        "x-pcre-line-end-kv-caps-regex",
+        move || -> Iteration {
+            let re = regex::bytes::Regex::new(kv).unwrap();
+            let hay = strip_terminator(long_line_nl());
+            Box::new(move |_| {
+                re.captures_iter(hay)
+                    .map(|c| c.get(0).map_or(0, |f| f.end() as u64))
+                    .sum()
+            })
+        },
+    ));
+    for (name, pattern) in [
+        ("build-pcre-kv", kv),
+        ("build-pcre-list", r"^[^,]+(?:,[^,]+)*$"),
+    ] {
+        arms.push(Arm::new(name, move || -> Iteration {
+            Box::new(move |_| {
+                let m = StrMatcher::builder()
+                    .dialect(Dialect::Pcre)
+                    .build(pattern)
+                    .unwrap();
+                m.group_len() as u64
+            })
+        }));
+        arms.push(Arm::new(format!("{name}-regex"), move || -> Iteration {
+            Box::new(move |_| regex::bytes::Regex::new(pattern).unwrap().captures_len() as u64)
+        }));
+    }
+    probe_arms(arms);
+    arms.push(theirs_rewritten_stepped(
+        "x-pcre-line-end-lazy-for-stepped",
+        r"[^ ]+?(\n)?\z",
+        long_line_nl,
+    ));
+}
+
+/// The kv pattern through the regex crate's own settings, to find what its
+/// cost on a long line depends on.
+fn probe_arms(arms: &mut Vec<Arm>) {
+    for (name, pattern) in [
+        ("probe-kv-nc", r"[^=]+=[^;]+(?:;|$)"),
+        ("probe-kv-m", r"([^=]+)=([^;]+)(;|(?m:$))"),
+        ("probe-kv-m-nc", r"[^=]+=[^;]+(?:;|(?m:$))"),
+    ] {
+        arms.push(theirs_java(name, pattern, long_line_nl));
+    }
+    {
+        use regex_automata::nfa::thompson::WhichCaptures;
+        for (tag, which, caps) in [
+            ("all-find", WhichCaptures::All, false),
+            ("implicit-find", WhichCaptures::Implicit, false),
+            ("none-find", WhichCaptures::None, false),
+            ("all-caps", WhichCaptures::All, true),
+        ] {
+            arms.push(Arm::new(
+                format!("probe-kv-meta-{tag}"),
+                move || -> Iteration {
+                    let re = regex_automata::meta::Regex::builder()
+                        .configure(regex_automata::meta::Config::new().which_captures(which))
+                        .build(r"([^=]+)=([^;]+)(;|$)")
+                        .unwrap();
+                    let hay = strip_terminator(long_line_nl());
+                    Box::new(move |_| {
+                        let mut sum = 0;
+                        if caps {
+                            for c in re.captures_iter(hay) {
+                                sum += c.get_match().unwrap().end() as u64;
+                            }
+                        } else {
+                            for f in re.find_iter(hay) {
+                                sum += f.end() as u64;
+                            }
+                        }
+                        sum
+                    })
+                },
+            ));
+        }
+        for (name, pattern, config) in [
+            (
+                "probe-kv-meta-limit36-find",
+                r"([^=]+)=([^;]+)(;|$)",
+                regex_automata::meta::Config::new().dfa_state_limit(Some(36)),
+            ),
+            (
+                "probe-kv-meta-nc-nodfa-find",
+                r"[^=]+=[^;]+(?:;|$)",
+                regex_automata::meta::Config::new().dfa(false),
+            ),
+        ] {
+            arms.push(Arm::new(name, move || -> Iteration {
+                let re = regex_automata::meta::Regex::builder()
+                    .configure(config.clone())
+                    .build(pattern)
+                    .unwrap();
+                let hay = strip_terminator(long_line_nl());
+                Box::new(move |_| re.find_iter(hay).map(|f| f.end() as u64).sum())
+            }));
+        }
+    }
 }
 
 fn main() -> ExitCode {
