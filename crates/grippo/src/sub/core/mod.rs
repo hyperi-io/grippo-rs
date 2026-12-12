@@ -27,6 +27,8 @@ pub mod lease;
 mod miss;
 pub mod number;
 pub mod path;
+#[cfg(any(feature = "record", feature = "xml"))]
+pub(crate) mod siblings;
 #[doc(hidden)]
 pub mod tier;
 mod value;

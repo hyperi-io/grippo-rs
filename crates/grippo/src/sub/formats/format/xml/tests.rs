@@ -477,7 +477,8 @@ fn a_repeat_read_from_its_field_survives_rename_and_retain() {
 }
 
 /// Thousands of sibling names of one length and the same end bytes, each
-/// written twice, cost a linear count of name comparisons.
+/// written twice, cost a linear count of name reads: one a repeat, and each
+/// name read again as the sibling table grows.
 #[test]
 fn many_sibling_names_cost_linear_work() {
     use std::fmt::Write as _;
@@ -495,7 +496,7 @@ fn many_sibling_names_cost_linear_work() {
     ));
     assert_eq!(fields.repeat_count(), n);
     let compares = super::NAME_COMPARES.with(std::cell::Cell::get);
-    assert!(compares < 2 * n, "{compares} comparisons for {n} names");
+    assert!(compares < 3 * n, "{compares} name reads for {n} names");
 }
 
 /// An element `depth` deep at most. `grouped` puts the repeats of a name

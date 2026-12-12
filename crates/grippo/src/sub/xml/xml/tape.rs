@@ -12,20 +12,17 @@
 //!
 //! The record is held because `<a/><b/><a/>` must group both `a` under one
 //! key. A child whose name a sibling already has is linked to that sibling as
-//! it opens, so the write needs no map: one 64-bit mask of name bits answers
-//! most children with no compare, the sibling before answers a run of one
-//! name, and past [`WIDE`] names a table does.
+//! it opens, so the write needs no map: the sibling before answers a run of
+//! one name, and the parent's sibling set the rest.
 //!
 //! Each element, attribute and run of text is charged as it arrives, so a
 //! caller can hold the tape to a byte budget: an element costs [`NODE_BYTES`]
 //! on top of its name, attributes and text.
 
-use std::hash::BuildHasher as _;
 use std::io::Write as _;
 
-use hashbrown::HashTable;
-
 use crate::sub::core::escape::{Spelling, push_escaped};
+use crate::sub::core::siblings::{Names, Wide, linked};
 
 use super::{Arrays, XmlConfig};
 
@@ -37,10 +34,6 @@ const ATTRIBUTE_BYTES: usize = 48;
 
 /// No node, piece or attribute.
 const NONE: u32 = u32::MAX;
-
-/// How many child names an element looks through one by one before they go
-/// in the table, so an element with many children costs linear work.
-const WIDE: u32 = 16;
 
 /// Bytes of the arena.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -55,7 +48,7 @@ impl Span {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct Node {
     /// The name as the namespace mode writes it.
     name: Span,
@@ -75,10 +68,8 @@ struct Node {
     /// The next sibling of this name, and on the first, the last.
     again: u32,
     last_again: u32,
-    /// A bit for each child name, from [`bit`].
-    bits: u64,
-    /// How many child names it has.
-    names: u32,
+    /// Its children's names.
+    names: Names,
 }
 
 /// Where a record sits in its document.
@@ -103,20 +94,10 @@ pub(super) struct Tape {
     attrs: Vec<(Span, Span)>,
     /// Text pieces, each with the next piece of its element.
     pieces: Vec<(Span, u32)>,
-    /// The first child of each name below an element past [`WIDE`] names.
-    wide: HashTable<u32>,
-    hasher: Option<ahash::RandomState>,
+    /// The child names of every element past the sibling set's scan.
+    wide: Wide,
     /// The bytes charged, as the elements and text arrived.
     bytes: usize,
-}
-
-/// One bit of 64 for `name`, from its length and end bytes.
-fn bit(name: &[u8]) -> u64 {
-    let first = u64::from(name.first().copied().unwrap_or(0));
-    let last = u64::from(name.last().copied().unwrap_or(0));
-    let mixed =
-        ((name.len() as u64) ^ (first << 8) ^ (last << 16)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    1 << (mixed >> 58)
 }
 
 /// `n` as a node, piece or attribute id. The tape is bounded by the record cap
@@ -185,8 +166,7 @@ impl Tape {
             first: at,
             again: NONE,
             last_again: at,
-            bits: 0,
-            names: 0,
+            names: Names::default(),
         });
         if parent != NONE {
             self.link(parent, at);
@@ -197,102 +177,38 @@ impl Tape {
     /// Link `at` as the last child of `parent`, after the first sibling of
     /// its name when it has one.
     fn link(&mut self, parent: u32, at: u32) {
-        let mask = bit(self.name(at));
-        let first = if self.nodes[parent as usize].bits & mask == 0 {
-            None
-        } else {
-            self.first_named(parent, at)
-        };
+        let up = self.nodes[parent as usize];
+        let mut first = None;
+        if up.last_child != NONE {
+            let before = self.nodes[up.last_child as usize].first;
+            if self.name(before) == self.name(at) {
+                first = Some(before);
+            }
+        }
+        let mut names = up.names;
+        if first.is_none() {
+            let (nodes, arena) = (&self.nodes, &self.arena);
+            let name_of = |n: u32| {
+                let span = nodes[n as usize].name;
+                &arena[span.start..span.end]
+            };
+            let firsts = linked(up.first_child, |c| nodes[c as usize].next)
+                .filter(|&c| nodes[c as usize].first == c);
+            first = names.find_or_add(parent, name_of(at), at, &mut self.wide, firsts, name_of);
+        }
         if let Some(first) = first {
             let last = std::mem::replace(&mut self.nodes[first as usize].last_again, at);
             self.nodes[last as usize].again = at;
             self.nodes[at as usize].first = first;
-        } else {
-            let up = &mut self.nodes[parent as usize];
-            up.bits |= mask;
-            up.names += 1;
-            if up.names > WIDE {
-                self.widen(parent, at);
-            }
         }
         let up = &mut self.nodes[parent as usize];
+        up.names = names;
         let last = std::mem::replace(&mut up.last_child, at);
         if last == NONE {
             up.first_child = at;
         } else {
             self.nodes[last as usize].next = at;
         }
-    }
-
-    /// The first child of `parent` with the name of `at`, which isn't linked yet.
-    fn first_named(&self, parent: u32, at: u32) -> Option<u32> {
-        let up = &self.nodes[parent as usize];
-        if up.last_child != NONE {
-            let first = self.nodes[up.last_child as usize].first;
-            if self.name(first) == self.name(at) {
-                return Some(first);
-            }
-        }
-        if up.names > WIDE {
-            return self.first_wide(parent, at);
-        }
-        let mut child = up.first_child;
-        while child != NONE {
-            let node = &self.nodes[child as usize];
-            if node.first == child && self.name(child) == self.name(at) {
-                return Some(child);
-            }
-            child = node.next;
-        }
-        None
-    }
-
-    fn hash(&self, parent: u32, name: &[u8]) -> u64 {
-        self.hasher
-            .as_ref()
-            .map_or(0, |hasher| hasher.hash_one((parent, name)))
-    }
-
-    /// [`Tape::first_named`] for an element past [`WIDE`] names.
-    #[cold]
-    fn first_wide(&self, parent: u32, at: u32) -> Option<u32> {
-        let name = self.name(at);
-        let (nodes, arena) = (&self.nodes, &self.arena);
-        self.wide
-            .find(self.hash(parent, name), |&first| {
-                let node = &nodes[first as usize];
-                node.parent == parent && &arena[node.name.start..node.name.end] == name
-            })
-            .copied()
-    }
-
-    /// Put `at`, a new name of `parent`, in the table, and every name before it
-    /// the first time `parent` passes [`WIDE`].
-    #[cold]
-    fn widen(&mut self, parent: u32, at: u32) {
-        let hasher = self
-            .hasher
-            .get_or_insert_with(ahash::RandomState::new)
-            .clone();
-        let (nodes, arena) = (&self.nodes, &self.arena);
-        let rehash = |&first: &u32| {
-            let node = &nodes[first as usize];
-            hasher.hash_one((node.parent, &arena[node.name.start..node.name.end]))
-        };
-        let mut add = |first: u32| {
-            let hash = rehash(&first);
-            self.wide.insert_unique(hash, first, rehash);
-        };
-        if nodes[parent as usize].names == WIDE + 1 {
-            let mut child = nodes[parent as usize].first_child;
-            while child != NONE {
-                if nodes[child as usize].first == child {
-                    add(child);
-                }
-                child = nodes[child as usize].next;
-            }
-        }
-        add(at);
     }
 
     /// An attribute of the element opened last, before any child or text.
@@ -482,7 +398,7 @@ impl<'t> Writer<'t> {
     fn rename(&self, at: u32, text: &[u8], taken: &str) -> String {
         // One more name than the object has keys always leaves one free.
         let node = &self.tape.nodes[at as usize];
-        let keys = (node.attrs.1 - node.attrs.0 + node.names) as usize + 1;
+        let keys = (node.attrs.1 - node.attrs.0 + node.names.len()) as usize + 1;
         (1..=keys + 1)
             .map(|n| format!("{}{taken}", "_".repeat(n)))
             .find(|candidate| !self.holds(at, text, candidate))
