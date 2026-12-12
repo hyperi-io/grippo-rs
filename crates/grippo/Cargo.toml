@@ -73,7 +73,7 @@ format-kv-patterns = ["format-kv", "dep:fancy-regex"]
 format-dissect = ["parse"]
 format-cri = ["parse"]
 format-w3c = ["parse"]
-format-xml = ["parse", "xml"]
+format-xml = ["parse", "xml", "dep:ahash", "dep:hashbrown"]
 format-access = ["format-dissect"]
 format-uri = ["parse", "uri"]
 format-query = ["parse", "uri"]
@@ -348,6 +348,10 @@ required-features = ["format-ndjson", "record"]
 [[example]]
 name = "instr_xml_reads"
 required-features = ["xml", "record"]
+
+[[example]]
+name = "instr_xml_repeats"
+required-features = ["format-xml", "record"]
 
 [[example]]
 name = "instr_syslog"

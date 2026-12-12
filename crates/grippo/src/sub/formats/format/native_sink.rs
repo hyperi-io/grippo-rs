@@ -44,6 +44,14 @@ impl<'a> FieldSink<'a> for Natives<'a> {
         self.fields.pop_prefix();
     }
 
+    fn repeat(&mut self) {
+        self.fields.repeat();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.fields.repeat_filled();
+    }
+
     fn mark(&self) -> SinkMark {
         self.fields.mark()
     }
@@ -70,6 +78,14 @@ impl<'a> FieldSink<'a> for Plain<'a> {
 
     fn pop_prefix(&mut self) {
         self.0.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.0.repeat_filled();
     }
 
     fn mark(&self) -> SinkMark {

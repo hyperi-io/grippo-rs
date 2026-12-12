@@ -975,6 +975,10 @@ impl<'a> FieldSink<'a> for NonEmpty<'_, 'a> {
         self.0.pop_prefix();
     }
 
+    fn repeat(&mut self) {
+        self.0.repeat();
+    }
+
     fn mark(&self) -> SinkMark {
         self.0.mark()
     }
