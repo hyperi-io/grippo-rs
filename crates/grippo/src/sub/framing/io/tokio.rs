@@ -102,13 +102,12 @@ impl StreamCodec {
 
     /// Find every frame `src` holds and take their bytes as `chunk`.
     fn batch(&mut self, src: &mut BytesMut, eof: bool) {
-        let base = src.as_ptr().addr();
+        let whole: &[u8] = src;
         let ready = &mut self.ready;
-        let used = self.scanner.each(src, eof, |frame| {
-            ready.push_back(frame.map(|bytes| {
-                let start = bytes.as_ptr().addr() - base;
-                start..start + bytes.len()
-            }));
+        let used = self.scanner.each(whole, eof, |frame| {
+            ready.push_back(
+                frame.map(|bytes| whole.subslice_range(bytes).map_or(0..0, Range::from)),
+            );
         });
         // One split a batch, so each frame costs a reference count, not a split. With no
         // frame the last batch's bytes go, so the next read can reuse the buffer.
