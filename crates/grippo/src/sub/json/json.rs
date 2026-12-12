@@ -23,6 +23,8 @@
 
 use wide::u8x32;
 
+use crate::sub::core::escape::{Spelling, escape_pieces};
+
 mod closer;
 mod keys;
 mod literals;
@@ -39,34 +41,14 @@ pub use paths::{Kind, Paths, Raw, Slot, Slots, Values, Wanted};
 /// real data and well under a stack hazard.
 pub const MAX_DEPTH: usize = 64;
 
-/// The JSON escape for each byte below U+0020, as `serde_json` writes it.
-const CONTROL: [&str; 32] = [
-    "\\u0000", "\\u0001", "\\u0002", "\\u0003", "\\u0004", "\\u0005", "\\u0006", "\\u0007", "\\b",
-    "\\t", "\\n", "\\u000b", "\\f", "\\r", "\\u000e", "\\u000f", "\\u0010", "\\u0011", "\\u0012",
-    "\\u0013", "\\u0014", "\\u0015", "\\u0016", "\\u0017", "\\u0018", "\\u0019", "\\u001a",
-    "\\u001b", "\\u001c", "\\u001d", "\\u001e", "\\u001f",
-];
-
 /// Calls `put` with the pieces of `text` written as a JSON string, quotes
-/// included: the runs that need no escape as they are, and each escape. A
-/// caller appends the pieces to a `String` or a `Vec<u8>` as it likes.
+/// included: the runs that need no escape as they are, and each escape as
+/// `serde_json` writes it. A caller appends the pieces to a `String` or a
+/// `Vec<u8>` as it likes.
 #[doc(hidden)]
 pub fn string_pieces(text: &str, mut put: impl FnMut(&str)) {
     put("\"");
-    let mut from = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        let escape = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            0..=0x1f => CONTROL[usize::from(byte)],
-            _ => continue,
-        };
-        // The byte is ASCII, so `at` is a character boundary.
-        put(&text[from..at]);
-        put(escape);
-        from = at + 1;
-    }
-    put(&text[from..]);
+    escape_pieces(text, Spelling::Named, &mut put);
     put("\"");
 }
 

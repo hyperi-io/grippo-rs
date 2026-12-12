@@ -11,6 +11,7 @@
 //! the value `Fields::write_json` writes. Under its root key `hand` holds the
 //! value `xml::to_json` writes with the config `instr_xml_fields` gives it, and
 //! `hand-records` writes the records `xml::to_records` writes, one for one.
+//! `hand-stream` writes what `hand` writes wherever no name repeats.
 
 #![cfg(all(feature = "format-xml", feature = "record"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test")]
@@ -50,10 +51,20 @@ fn differ(at: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// Whether a name repeats anywhere in `value`, which the hand tree shows as a list.
+fn repeats(value: &Value) -> bool {
+    match value {
+        Value::Array(_) => true,
+        Value::Object(map) => map.values().any(repeats),
+        _ => false,
+    }
+}
+
 #[test]
 fn the_hand_arm_writes_what_grippo_writes() {
     let (xml, cfg) = (Xml::new(), xml_hand::to_json_config());
     let (mut read, mut diffs) = (0, Vec::new());
+    let mut streamed = (0, 0);
     corpus::for_each_record_of(&["xml-lines", "xml"], |r| {
         let mut fields = FieldBuffers::new().open(r.bytes);
         if !xml
@@ -76,6 +87,15 @@ fn the_hand_arm_writes_what_grippo_writes() {
             &json,
             &mut diffs,
         );
+        // `hand-stream` writes a repeated name as a second member, so it is held
+        // to the others only where no name repeats.
+        if repeats(&hand) {
+            streamed.1 += 1;
+        } else {
+            streamed.0 += 1;
+            let stream: Value = serde_json::from_slice(&xml_hand::by_stream(r.bytes)).unwrap();
+            differ(&format!("{at} stream"), &hand, &stream, &mut diffs);
+        }
         match grippo::xml::to_json(r.bytes, &cfg) {
             Ok(tojson) => {
                 let root = hand
@@ -115,6 +135,11 @@ fn the_hand_arm_writes_what_grippo_writes() {
         }
     });
     assert!(read > 100, "{read} records read");
+    assert!(
+        streamed.0 > 0,
+        "hand-stream held to none, {} skipped",
+        streamed.1
+    );
     let shown: Vec<_> = diffs.iter().take(40).collect();
     let mut kinds = std::collections::BTreeMap::<String, (usize, &String)>::new();
     for diff in &diffs {

@@ -224,6 +224,123 @@ pub fn by_hand<T: Tree>(input: &[u8]) -> String {
     T::write(&tree::<T>(&String::from_utf8_lossy(input)))
 }
 
+/// How far an element's object is written.
+#[derive(Default, PartialEq, Eq)]
+enum Object {
+    /// Not opened: the element is text so far.
+    #[default]
+    None,
+    /// `{` written.
+    Open,
+    /// A member written.
+    Member,
+}
+
+/// An element being written by [`by_stream`]: its text so far, its object,
+/// whether it has a child, and whether its text is more than white space.
+#[derive(Default)]
+struct Level {
+    text: String,
+    object: Object,
+    child: bool,
+    counts: bool,
+}
+
+/// Opens `level`'s object if it isn't, then writes the key `name`.
+fn key(out: &mut Vec<u8>, level: &mut Level, name: &str) {
+    match level.object {
+        Object::None => out.push(b'{'),
+        Object::Open => {}
+        Object::Member => out.push(b','),
+    }
+    level.object = Object::Member;
+    serde_json::to_writer(&mut *out, name).unwrap();
+    out.push(b':');
+}
+
+fn stream_open(out: &mut Vec<u8>, stack: &mut Vec<Level>, start: &BytesStart<'_>) {
+    let parent = stack.last_mut().unwrap();
+    parent.child = true;
+    key(out, parent, start.local_name().as_ref());
+    let mut level = Level::default();
+    for a in start.attributes().flatten() {
+        if a.key.as_namespace_binding().is_some() {
+            continue;
+        }
+        let value = quick_xml::escape::unescape(&a.value)
+            .map_or_else(|_| a.value.to_string(), Cow::into_owned);
+        let name = format!("@{}", a.key.local_name().as_ref());
+        key(out, &mut level, &name);
+        serde_json::to_writer(&mut *out, &value).unwrap();
+    }
+    stack.push(level);
+}
+
+fn stream_close(out: &mut Vec<u8>, mut level: Level) {
+    if level.object == Object::None {
+        serde_json::to_writer(&mut *out, &level.text).unwrap();
+        return;
+    }
+    if !level.child || level.counts {
+        let text = std::mem::take(&mut level.text);
+        key(out, &mut level, "#text");
+        serde_json::to_writer(&mut *out, &text).unwrap();
+    }
+    out.push(b'}');
+}
+
+/// The document as JSON text written straight from quick-xml's events, with
+/// no tree: what `by_hand` writes, except that a name met twice is written as
+/// a second member of that name, because making it a list needs the whole
+/// element first.
+pub fn by_stream(input: &[u8]) -> Vec<u8> {
+    let doc = String::from_utf8_lossy(input);
+    let mut reader = Reader::from_str(&doc);
+    let mut out = Vec::with_capacity(input.len());
+    let mut stack = vec![Level {
+        object: Object::Open,
+        ..Level::default()
+    }];
+    out.push(b'{');
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(start) => stream_open(&mut out, &mut stack, &start),
+            Event::Empty(start) => {
+                stream_open(&mut out, &mut stack, &start);
+                let one = stack.pop().unwrap();
+                stream_close(&mut out, one);
+            }
+            Event::End(_) if stack.len() > 1 => {
+                let one = stack.pop().unwrap();
+                stream_close(&mut out, one);
+            }
+            Event::Text(run) => add_stream_text(&mut stack, &run.into_inner(), true),
+            Event::CData(run) => add_stream_text(&mut stack, &run.into_inner(), false),
+            Event::GeneralRef(name) => {
+                add_stream_text(&mut stack, &reference(&name.into_inner()), false);
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    while stack.len() > 1 {
+        let one = stack.pop().unwrap();
+        stream_close(&mut out, one);
+    }
+    out.push(b'}');
+    out
+}
+
+/// [`add_text`] for [`by_stream`].
+fn add_stream_text(stack: &mut [Level], piece: &str, plain: bool) {
+    let one = stack.last_mut().unwrap();
+    one.counts |= !plain
+        || !piece
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+    one.text.push_str(piece);
+}
+
 /// An element's value as `xml::to_json` writes it, by the differences
 /// `agrees_with_to_json` in `format/xml.rs` lists: text alone goes under
 /// `#text`, an empty `#text` is left out, and of two attributes of one local

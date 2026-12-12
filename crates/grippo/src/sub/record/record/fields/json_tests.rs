@@ -1256,7 +1256,7 @@ fn every_corpus_record_a_stock_chain_parses_writes_and_reads_back() {
 /// would have to find.
 fn pieces(text: &str) -> String {
     let mut out = String::new();
-    super::string_pieces(text, |piece| out.push_str(piece));
+    crate::sub::record::json::string_pieces(text, |piece| out.push_str(piece));
     out
 }
 

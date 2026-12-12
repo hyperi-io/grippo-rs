@@ -26,11 +26,10 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use thiserror::Error;
-use wide::u8x32;
 
 use crate::sub::core::Value;
+use crate::sub::core::escape::{Spelling, escape_pieces};
 
-use crate::sub::record::json::string_pieces;
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
 use crate::sub::record::path::{after_key, below, first_key, keys};
@@ -1326,36 +1325,9 @@ fn write_decimal(n: impl std::fmt::Display, out: &mut String) {
 
 /// Appends `s` as a JSON string.
 fn write_string(s: &str, out: &mut String) {
-    if escape_free(s.as_bytes()) {
-        out.push('"');
-        out.push_str(s);
-        out.push('"');
-    } else {
-        string_pieces(s, |piece| out.push_str(piece));
-    }
-}
-
-/// Whether no byte of `bytes` needs a JSON escape: `"`, `\` or one below U+0020.
-fn escape_free(bytes: &[u8]) -> bool {
-    let (quote, backslash, high, zero) = (
-        u8x32::splat(b'"'),
-        u8x32::splat(b'\\'),
-        u8x32::splat(0xE0),
-        u8x32::splat(0),
-    );
-    // A byte below U+0020 has none of its top three bits set.
-    let escapes = |block: &[u8; 32]| {
-        let v = u8x32::new(*block);
-        (v.simd_eq(quote) | v.simd_eq(backslash) | (v & high).simd_eq(zero)).to_bitmask() != 0
-    };
-    let (blocks, tail) = bytes.as_chunks::<32>();
-    if blocks.iter().any(escapes) {
-        return false;
-    }
-    bytes.last_chunk::<32>().map_or_else(
-        || !tail.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20),
-        |last| tail.is_empty() || !escapes(last),
-    )
+    out.push('"');
+    escape_pieces(s, Spelling::Named, |piece| out.push_str(piece));
+    out.push('"');
 }
 
 #[cfg(test)]

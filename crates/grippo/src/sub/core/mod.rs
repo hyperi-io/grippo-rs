@@ -17,6 +17,8 @@ pub mod cost;
 #[doc(hidden)]
 pub mod dialect;
 mod error;
+#[cfg(any(feature = "json", feature = "record", feature = "xml"))]
+pub(crate) mod escape;
 pub mod fold;
 pub mod fp;
 mod hint;

@@ -38,6 +38,8 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 
+use crate::sub::core::escape::{Spelling, push_quoted};
+
 use crate::sub::core::lease::{Lease, Scratch};
 use memchr::{memchr, memrchr};
 use thiserror::Error;
@@ -848,39 +850,7 @@ fn string_is(raw: &[u8], want: &[u8]) -> bool {
 /// Appends `s` as a JSON string, escaping what `serde_json` escapes: the
 /// quote, the backslash and control characters.
 fn push_string(out: &mut Vec<u8>, s: &str) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.push(b'"');
-    let bytes = s.as_bytes();
-    let mut run = 0;
-    for (i, &b) in bytes.iter().enumerate() {
-        let short = match b {
-            b'"' => b'"',
-            b'\\' => b'\\',
-            b'\n' => b'n',
-            b'\r' => b'r',
-            b'\t' => b't',
-            0x08 => b'b',
-            0x0c => b'f',
-            0x00..=0x1f => 0,
-            _ => continue,
-        };
-        out.extend_from_slice(&bytes[run..i]);
-        if short == 0 {
-            out.extend_from_slice(&[
-                b'\\',
-                b'u',
-                b'0',
-                b'0',
-                HEX[usize::from(b >> 4)],
-                HEX[usize::from(b & 0xf)],
-            ]);
-        } else {
-            out.extend_from_slice(&[b'\\', short]);
-        }
-        run = i + 1;
-    }
-    out.extend_from_slice(&bytes[run..]);
-    out.push(b'"');
+    push_quoted(out, s.as_bytes(), Spelling::Named);
 }
 
 /// Writes `"name":`, with a comma first once a member is written.

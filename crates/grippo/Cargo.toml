@@ -134,7 +134,7 @@ json = ["dep:ahash", "dep:wide"]
 compare-number = ["json", "dep:serde_json"]
 # Bytes in UTF-16 or a legacy code page turned to UTF-8 a chunk at a time.
 charset = ["dep:encoding_rs"]
-xml = ["charset", "dep:quick-xml"]
+xml = ["charset", "dep:quick-xml", "dep:ahash", "dep:hashbrown"]
 strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
 # A record read by field path: raw JSON, a raw line, or parse::Fields with `parse`.
 record = ["dep:ahash", "dep:hashbrown", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]

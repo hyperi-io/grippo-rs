@@ -20,6 +20,7 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use crate::sub::core::Value;
+use crate::sub::core::escape::{Spelling, push_quoted};
 use crate::sub::core::lease::{Lease, Scratch};
 
 use super::{
@@ -1240,10 +1241,12 @@ pub(super) fn span_in(bytes: &[u8], at: &str) -> Option<Range<usize>> {
 
 /// Appends `value` as a JSON string, invalid UTF-8 as U+FFFD.
 pub(super) fn push_string(out: &mut Vec<u8>, value: &[u8]) {
-    // Writing to a Vec can't fail.
-    string_pieces(&String::from_utf8_lossy(value), |piece| {
-        out.extend_from_slice(piece.as_bytes());
-    });
+    match std::str::from_utf8(value) {
+        Ok(_) => push_quoted(out, value, Spelling::Named),
+        Err(_) => string_pieces(&String::from_utf8_lossy(value), |piece| {
+            out.extend_from_slice(piece.as_bytes());
+        }),
+    }
 }
 
 /// JSON whitespace from `at` on, skipped.

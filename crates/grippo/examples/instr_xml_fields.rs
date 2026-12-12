@@ -12,8 +12,10 @@
 //! would, and writes it with `to_string`. `{set}-hand-sonic` does the same with a
 //! `sonic_rs::Value` tree. `{set}-tojson` is `grippo::xml::to_json`,
 //! `{set}-records` `grippo::xml::to_records`, and `{set}-hand-records` splits
-//! the hand-built document into the same records. `tests/xml_hand_equal.rs`
-//! holds the hand arms to the JSON the grippo arms write.
+//! the hand-built document into the same records. `{set}-hand-stream` writes
+//! quick-xml's events straight to JSON text with no tree, a repeated name as a
+//! second member. `tests/xml_hand_equal.rs` holds the hand arms to the JSON the
+//! grippo arms write, `hand-stream` only where no name repeats.
 //! `events` is the Sysmon events tagged `xml-lines`, `docs` the whole files
 //! tagged `xml` that the parser reads. Each set is its first 64 records.
 
@@ -65,6 +67,7 @@ fn main() -> ExitCode {
             "records",
             "hand-sonic",
             "hand-records",
+            "hand-stream",
         ] {
             arms.push(Arm::new(format!("{set}-{how}"), move || -> Iteration {
                 let records = records(tag);
@@ -77,6 +80,9 @@ fn main() -> ExitCode {
                     match how {
                         "hand" => {
                             return xml_hand::by_hand::<serde_json::Value>(input).len() as u64;
+                        }
+                        "hand-stream" => {
+                            return xml_hand::by_stream(input).len() as u64;
                         }
                         "hand-sonic" => {
                             return xml_hand::by_hand::<sonic_rs::Value>(input).len() as u64;
