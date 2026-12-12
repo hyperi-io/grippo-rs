@@ -27,7 +27,8 @@
 //! (a pointer into the `Value`), `paths` and `walk`.
 //!
 //! The sonic rows pay for the checks the grippo rows do (`get` and `get_many` validate what they
-//! return, `Value` the whole record), so the unchecked rows are the floor and not the rival.
+//! return, `Value` the whole record), so the unchecked rows are the floor and not the rival. The
+//! sonic rows build on `x86_64` and `aarch64` only, where sonic-rs does.
 //!
 //! With `PATHS_DIGEST` set, `{set}-digest` prints a hash of every slot [`Paths`] gives for each
 //! pick and for every JSON pointer in each record, with a missing key and a path through a scalar
@@ -52,11 +53,12 @@ use std::process::ExitCode;
 
 use grippo::format::ndjson::Ndjson;
 use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots, Values, Wanted};
-use grippo::number::NumberReading::Exact;
 use grippo::parse::{FieldBuffers, Parser};
 use grippo::record::{Found, Json, Reads, Slot as ReadSlot};
 use instr::{Arm, Iteration};
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use serde::de::IgnoredAny;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 use sonic_rs::{JsonValueTrait, PointerNode, PointerTree};
 
 /// A set of records: those that hold this many fields.
@@ -83,7 +85,7 @@ const fn sets() -> [Set; 3] {
     ]
 }
 
-/// Up to 64 records that parse, hold a field count in range and write as JSON.
+/// Up to 64 records that are valid JSON as they stand and hold a field count in range.
 fn inputs(set: &Set) -> Vec<&'static [u8]> {
     let ndjson = Ndjson::new();
     let mut all: Vec<&'static [u8]> = Vec::new();
@@ -92,12 +94,9 @@ fn inputs(set: &Set) -> Vec<&'static [u8]> {
             return;
         }
         let mut fields = FieldBuffers::new().open(r.bytes);
-        let parsed = ndjson.parse(r.bytes, &mut fields);
-        let mut out = String::new();
-        if parsed.is_ok()
+        if ndjson.parse(r.bytes, &mut fields).is_ok()
             && set.range.contains(&fields.len())
-            && fields.write_json(Exact, &mut out).is_ok()
-            && serde_json::from_str::<serde_json::Value>(&out).is_ok()
+            && serde_json::from_slice::<serde_json::Value>(r.bytes).is_ok()
         {
             all.push(Box::leak(r.bytes.to_vec().into_boxed_slice()));
         }
@@ -217,6 +216,7 @@ fn reads_of(keys: &[Vec<String>]) -> Vec<(Reads, Vec<ReadSlot>)> {
         .collect()
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn trees_of(keys: &[Vec<String>]) -> Vec<PointerTree> {
     keys.iter()
         .map(|ks| {
@@ -348,80 +348,83 @@ fn pick_arms(set: &Set, pick: &'static str, keys_of: Keys, arms: &mut Vec<Arm>) 
         let set = set.clone();
         Arm::new(name, move || make(&inputs(&set), keys_of))
     };
-    arms.push(arm("sonic", |inputs, keys_of| {
-        let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
-        Box::new(move |i: usize| {
-            let at = i % inputs.len();
-            keys[at]
-                .iter()
-                .filter_map(|k| sonic_rs::get(inputs[at], &[k.as_str()]).ok())
-                .map(|v| v.as_raw_str().len() as u64)
-                .sum()
-        })
-    }));
-    arms.push(arm("sonic-u", |inputs, keys_of| {
-        let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
-        Box::new(move |i: usize| {
-            let at = i % inputs.len();
-            keys[at]
-                .iter()
-                .filter_map(|k| {
-                    // SAFETY: `inputs` keeps the records that parse as JSON, so they are valid
-                    // JSON and valid UTF-8.
-                    let found = unsafe { sonic_rs::get_unchecked(inputs[at], &[k.as_str()]) };
-                    found.ok()
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        arms.push(arm("sonic", |inputs, keys_of| {
+            let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
+            Box::new(move |i: usize| {
+                let at = i % inputs.len();
+                keys[at]
+                    .iter()
+                    .filter_map(|k| sonic_rs::get(inputs[at], &[k.as_str()]).ok())
+                    .map(|v| v.as_raw_str().len() as u64)
+                    .sum()
+            })
+        }));
+        arms.push(arm("sonic-u", |inputs, keys_of| {
+            let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
+            Box::new(move |i: usize| {
+                let at = i % inputs.len();
+                keys[at]
+                    .iter()
+                    .filter_map(|k| {
+                        // SAFETY: `inputs` keeps the records that parse as JSON, so they are valid
+                        // JSON and valid UTF-8.
+                        let found = unsafe { sonic_rs::get_unchecked(inputs[at], &[k.as_str()]) };
+                        found.ok()
+                    })
+                    .map(|v| v.as_raw_str().len() as u64)
+                    .sum()
+            })
+        }));
+        arms.push(arm("many", |inputs, keys_of| {
+            let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
+            let trees = trees_of(&keys);
+            Box::new(move |i: usize| {
+                let at = i % inputs.len();
+                if keys[at].is_empty() {
+                    return 0;
+                }
+                sonic_rs::get_many(inputs[at], &trees[at]).map_or(0, |found| {
+                    found
+                        .iter()
+                        .flatten()
+                        .map(|v| v.as_raw_str().len() as u64)
+                        .sum()
                 })
-                .map(|v| v.as_raw_str().len() as u64)
-                .sum()
-        })
-    }));
-    arms.push(arm("many", |inputs, keys_of| {
-        let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
-        let trees = trees_of(&keys);
-        Box::new(move |i: usize| {
-            let at = i % inputs.len();
-            if keys[at].is_empty() {
-                return 0;
-            }
-            sonic_rs::get_many(inputs[at], &trees[at]).map_or(0, |found| {
-                found
+            })
+        }));
+        arms.push(arm("many-u", |inputs, keys_of| {
+            let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
+            let trees = trees_of(&keys);
+            Box::new(move |i: usize| {
+                let at = i % inputs.len();
+                if keys[at].is_empty() {
+                    return 0;
+                }
+                // SAFETY: as in `sonic-u`, the records are valid JSON and valid UTF-8.
+                let found = unsafe { sonic_rs::get_many_unchecked(inputs[at], &trees[at]) };
+                found.map_or(0, |found| {
+                    found
+                        .iter()
+                        .flatten()
+                        .map(|v| v.as_raw_str().len() as u64)
+                        .sum()
+                })
+            })
+        }));
+        arms.push(arm("value", |inputs, keys_of| {
+            let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
+            Box::new(move |i: usize| {
+                let at = i % inputs.len();
+                let tree: sonic_rs::Value = sonic_rs::from_slice(inputs[at]).unwrap();
+                keys[at]
                     .iter()
-                    .flatten()
-                    .map(|v| v.as_raw_str().len() as u64)
+                    .map(|k| u64::from(tree.get(k.as_str()).is_some()))
                     .sum()
             })
-        })
-    }));
-    arms.push(arm("many-u", |inputs, keys_of| {
-        let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
-        let trees = trees_of(&keys);
-        Box::new(move |i: usize| {
-            let at = i % inputs.len();
-            if keys[at].is_empty() {
-                return 0;
-            }
-            // SAFETY: as in `sonic-u`, the records are valid JSON and valid UTF-8.
-            let found = unsafe { sonic_rs::get_many_unchecked(inputs[at], &trees[at]) };
-            found.map_or(0, |found| {
-                found
-                    .iter()
-                    .flatten()
-                    .map(|v| v.as_raw_str().len() as u64)
-                    .sum()
-            })
-        })
-    }));
-    arms.push(arm("value", |inputs, keys_of| {
-        let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
-        Box::new(move |i: usize| {
-            let at = i % inputs.len();
-            let tree: sonic_rs::Value = sonic_rs::from_slice(inputs[at]).unwrap();
-            keys[at]
-                .iter()
-                .map(|k| u64::from(tree.get(k.as_str()).is_some()))
-                .sum()
-        })
-    }));
+        }));
+    }
     arms.push(arm("paths", |inputs, keys_of| {
         let (inputs, keys) = (inputs.to_vec(), keys_of(inputs));
         let paths = paths_of(&keys);
@@ -639,6 +642,7 @@ fn pointer_of(path: &[Seg]) -> String {
     out
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn nodes(path: &[Seg]) -> Vec<PointerNode> {
     path.iter()
         .map(|seg| match seg {
@@ -651,7 +655,9 @@ fn nodes(path: &[Seg]) -> Vec<PointerNode> {
 /// One record with each reader's form of the paths it reads.
 struct Prepared {
     input: &'static [u8],
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     sonic: Vec<Vec<PointerNode>>,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     tree: PointerTree,
     paths: Paths,
     wanted: Wanted,
@@ -663,18 +669,25 @@ fn prepare(data: &Deep, shape: Shape) -> Vec<Prepared> {
     data.iter()
         .map(|(input, paths)| {
             let slots = wanted_of(shape, paths.len());
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             let mut tree = PointerTree::new();
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             let mut sonic = Vec::new();
             let mut wanted = Wanted::default();
             for &slot in &slots {
-                let steps = nodes(&paths[slot]);
-                tree.add_path(&steps);
-                sonic.push(steps);
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+                {
+                    let steps = nodes(&paths[slot]);
+                    tree.add_path(&steps);
+                    sonic.push(steps);
+                }
                 wanted.insert(slot);
             }
             Prepared {
                 input,
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 sonic,
+                #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
                 tree,
                 paths: Paths::new(
                     paths
@@ -710,38 +723,41 @@ fn deep_arms(set: &Set, pick: &'static str, shape: Shape, arms: &mut Vec<Arm>) {
             make(prepared)
         })
     };
-    arms.push(arm("sonic", |prepared| {
-        Box::new(move |i: usize| {
-            let p = &prepared[i % prepared.len()];
-            p.sonic
-                .iter()
-                .filter_map(|steps| sonic_rs::get(p.input, steps).ok())
-                .map(|v| v.as_raw_str().len() as u64)
-                .sum()
-        })
-    }));
-    arms.push(arm("many", |prepared| {
-        Box::new(move |i: usize| {
-            let p = &prepared[i % prepared.len()];
-            sonic_rs::get_many(p.input, &p.tree).map_or(0, |found| {
-                found
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        arms.push(arm("sonic", |prepared| {
+            Box::new(move |i: usize| {
+                let p = &prepared[i % prepared.len()];
+                p.sonic
                     .iter()
-                    .flatten()
+                    .filter_map(|steps| sonic_rs::get(p.input, steps).ok())
                     .map(|v| v.as_raw_str().len() as u64)
                     .sum()
             })
-        })
-    }));
-    arms.push(arm("value", |prepared| {
-        Box::new(move |i: usize| {
-            let p = &prepared[i % prepared.len()];
-            let tree: sonic_rs::Value = sonic_rs::from_slice(p.input).unwrap();
-            p.sonic
-                .iter()
-                .map(|steps| u64::from(tree.pointer(steps).is_some()))
-                .sum()
-        })
-    }));
+        }));
+        arms.push(arm("many", |prepared| {
+            Box::new(move |i: usize| {
+                let p = &prepared[i % prepared.len()];
+                sonic_rs::get_many(p.input, &p.tree).map_or(0, |found| {
+                    found
+                        .iter()
+                        .flatten()
+                        .map(|v| v.as_raw_str().len() as u64)
+                        .sum()
+                })
+            })
+        }));
+        arms.push(arm("value", |prepared| {
+            Box::new(move |i: usize| {
+                let p = &prepared[i % prepared.len()];
+                let tree: sonic_rs::Value = sonic_rs::from_slice(p.input).unwrap();
+                p.sonic
+                    .iter()
+                    .map(|steps| u64::from(tree.pointer(steps).is_some()))
+                    .sum()
+            })
+        }));
+    }
     arms.push(arm("paths", |prepared| {
         let mut scratch = Slots::new();
         Box::new(move |i: usize| {
@@ -772,6 +788,7 @@ fn main() -> ExitCode {
             digest(set);
             Box::new(|_: usize| 0_u64)
         }));
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         arms.push(arm("value", |set| {
             let inputs = inputs(set);
             Box::new(move |i: usize| {
@@ -779,6 +796,7 @@ fn main() -> ExitCode {
                 u64::from(tree.is_object())
             })
         }));
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         arms.push(arm("skip", |set| {
             let inputs = inputs(set);
             Box::new(move |i: usize| {

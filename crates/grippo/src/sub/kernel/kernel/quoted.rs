@@ -110,7 +110,7 @@ fn ascii(h: &[u8]) -> bool {
             all(target_arch = "x86_64", target_feature = "avx2") => {
                 if h.len() >= 32 { x86::ascii32(h) } else { x86::ascii(h) }
             }
-            target_arch = "x86_64" => x86::ascii(h),
+            all(target_arch = "x86_64", target_feature = "sse2") => x86::ascii(h),
             _ => h.is_ascii(),
         };
     }
@@ -133,9 +133,9 @@ enum Steps {
 
 #[inline]
 fn scan<const CONTROL: bool>(h: &[u8]) -> Option<usize> {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     let steps = x86::steps::<CONTROL>(h);
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
     let steps = words::<CONTROL>(h);
     match steps {
         Steps::Stop(at) => Some(at),
@@ -153,7 +153,7 @@ fn by_byte<const CONTROL: bool>(h: &[u8], at: usize) -> Option<usize> {
 }
 
 /// Whole words of 8 bytes, tested with word arithmetic.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
 #[inline]
 fn words<const CONTROL: bool>(h: &[u8]) -> Steps {
     const ONES: u64 = u64::from_le_bytes([1; 8]);
@@ -177,7 +177,7 @@ fn words<const CONTROL: bool>(h: &[u8]) -> Steps {
     Steps::Through(chunks.len() * 8)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod x86 {
     #[cfg(target_feature = "avx2")]
     use std::arch::x86_64::{

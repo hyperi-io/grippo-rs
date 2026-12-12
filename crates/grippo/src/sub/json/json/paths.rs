@@ -272,9 +272,6 @@ struct Edge {
     node: usize,
     /// The key holds a control character, which a record can only escape.
     control: bool,
-    /// The key holds no quote, backslash or control character, so a record spells it one way
-    /// with no escape.
-    direct: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -501,7 +498,6 @@ impl Tree {
                 longest = longest.max(key.len());
                 edges.push(Edge {
                     control: key.bytes().any(|b| b < 0x20),
-                    direct: direct(&key),
                     key,
                     node,
                 });
