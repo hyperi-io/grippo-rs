@@ -12,6 +12,7 @@ mod errors;
 mod expr;
 mod fields;
 mod gil;
+mod paths;
 mod strmatch;
 mod walk;
 
@@ -766,6 +767,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ScrubRules>()?;
     m.add_class::<Report>()?;
     fields::register(m)?;
+    paths::register(m)?;
     strmatch::register(m)?;
     expr::register(m)?;
     #[cfg(debug_assertions)]

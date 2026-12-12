@@ -328,6 +328,8 @@ pub mod expr {
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
+    #[cfg(feature = "compare-number")]
+    pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
         Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
         Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,

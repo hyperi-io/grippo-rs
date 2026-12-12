@@ -1,0 +1,161 @@
+// Project:   grippo
+// File:      grippo-py/src/paths.rs
+// Purpose:   The value at a field path of a JSON record, as text or a marker, and a number's printed text
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! `read_path` and `normalised_number`: the value at a path of keys in a JSON
+//! record, read by grippo's `Json` record, and a number's text as
+//! `serde_json` prints it.
+
+use grippo::json::{MAX_DEPTH, depth_within, number_form};
+use grippo::record::{Json, Kind, Miss, Record};
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyTuple};
+use pyo3::{Bound, Py, PyAny, PyResult, Python, pyfunction, wrap_pyfunction};
+
+use crate::errors::guarded;
+use crate::expr::json_bytes;
+use crate::fields::readable;
+use crate::gil::detached_over;
+
+/// Add `read_path` and `normalised_number` to the module.
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(read_path, m)?)?;
+    m.add_function(wrap_pyfunction!(normalised_number, m)?)
+}
+
+/// What a read of one path found.
+enum Read {
+    Missing,
+    Null,
+    Composite,
+    /// A string decoded, or `true` or `false`.
+    Text(String),
+    /// A number, as `serde_json` prints it.
+    Number(String),
+}
+
+/// Why a record can't be read at a path.
+#[derive(Clone, Copy)]
+enum Fault {
+    TooDeep,
+    Malformed,
+    Kind,
+}
+
+impl Fault {
+    const fn message(self) -> &'static str {
+        match self {
+            Self::TooDeep => "the record nests deeper than 64 levels",
+            Self::Malformed => "the record is malformed where the path was read",
+            Self::Kind => "the value is of a kind this binding can't read",
+        }
+    }
+}
+
+/// The value of `bytes` at `segments`, one key a step, into objects only.
+fn read(bytes: &[u8], segments: &[String]) -> Result<Read, Fault> {
+    // A lazy read recurses into nested values, so a hostile record is refused first.
+    if !depth_within(bytes, MAX_DEPTH) {
+        return Err(Fault::TooDeep);
+    }
+    let json = Json::new(bytes);
+    let at = match json.find(segments) {
+        Ok(at) => at,
+        Err(Miss::MissingRoot | Miss::MissingField | Miss::WrongParentType) => {
+            return Ok(Read::Missing);
+        }
+        Err(_) => return Err(Fault::Malformed),
+    };
+    let text = || json.text(at).map_err(|_| Fault::Malformed);
+    match json.kind(at).map_err(|_| Fault::Malformed)? {
+        Kind::Null => Ok(Read::Null),
+        Kind::List | Kind::Map => Ok(Read::Composite),
+        Kind::Str | Kind::Bool => Ok(Read::Text(text()?.into_owned())),
+        Kind::Number => Ok(Read::Number(number_form(&text()?).into_owned())),
+        _ => Err(Fault::Kind),
+    }
+}
+
+/// The markers and the number class of `grippo._paths`, fetched once.
+struct Found {
+    missing: Py<PyAny>,
+    null: Py<PyAny>,
+    composite: Py<PyAny>,
+    number_text: Py<PyAny>,
+}
+
+static FOUND: PyOnceLock<Found> = PyOnceLock::new();
+
+fn found(py: Python<'_>) -> PyResult<&'static Found> {
+    FOUND.get_or_try_init(py, || {
+        let module = py.import("grippo._paths")?;
+        let get = |name: &str| module.getattr(name).map(Bound::unbind);
+        Ok(Found {
+            missing: get("MISSING")?,
+            null: get("NULL")?,
+            composite: get("COMPOSITE")?,
+            number_text: get("NumberText")?,
+        })
+    })
+}
+
+/// The keys of `segments`, a sequence of `str`.
+fn keys(segments: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    // One `str` would read as its characters, each a key.
+    if segments.is_instance_of::<PyString>() {
+        return Err(PyTypeError::new_err(
+            "segments is a sequence of str, not one str",
+        ));
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for key in segments.try_iter()? {
+        keys.push(readable(key?.cast::<PyString>()?)?.into_owned());
+    }
+    if keys.is_empty() {
+        return Err(PyValueError::new_err("a path has at least one segment"));
+    }
+    Ok(keys)
+}
+
+/// What the JSON record `record` holds at the path `segments`: its text, or
+/// `MISSING`, `NULL` or `COMPOSITE`. A step reads into objects only, never an
+/// array. A string is its decoded text, a bool `true` or `false`, and a number
+/// a `NumberText` as `serde_json` prints it.
+#[pyfunction]
+fn read_path<'py>(
+    record: &Bound<'py, PyAny>,
+    segments: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    guarded(|| {
+        let py = record.py();
+        let bytes = json_bytes(record)?;
+        let keys = keys(segments)?;
+        let outcome = detached_over(py, bytes.len(), || read(&bytes, &keys))
+            .map_err(|fault| PyValueError::new_err(fault.message()))?;
+        let classes = found(py)?;
+        Ok(match outcome {
+            Read::Missing => classes.missing.bind(py).clone(),
+            Read::Null => classes.null.bind(py).clone(),
+            Read::Composite => classes.composite.bind(py).clone(),
+            Read::Text(text) => PyString::new(py, &text).into_any(),
+            Read::Number(text) => classes
+                .number_text
+                .bind(py)
+                .call1(PyTuple::new(py, [text])?)?,
+        })
+    })
+}
+
+/// JSON number text as `serde_json` prints it: `1.50` is `1.5`, `1e2` is
+/// `100.0`, `-0` is `-0.0`, and a whole number that fits 64 bits is as
+/// written. Text that is no JSON number, or reads past an `f64`, comes back
+/// unchanged.
+#[pyfunction]
+fn normalised_number(text: &Bound<'_, PyString>) -> PyResult<String> {
+    guarded(|| Ok(number_form(&readable(text)?).into_owned()))
+}

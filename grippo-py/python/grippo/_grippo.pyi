@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Literal, Self, final
 
 from grippo._errors import Refusal
+from grippo._paths import Found
 from grippo._rows import Count, RuleId, Skipped, StandIn
 
 __all__ = [
@@ -39,6 +40,8 @@ __all__ = [
     "mask_text",
     "mask_url_userinfo",
     "names",
+    "normalised_number",
+    "read_path",
     "rule_token",
     "url_passwords",
 ]
@@ -323,6 +326,31 @@ def mask_url_userinfo(
 
 def url_passwords(text: str) -> list[str]:
     """Return every URL password in `text`, as written."""
+
+def read_path(record: str | bytes, segments: Sequence[str]) -> Found:
+    """Return what the JSON `record` holds at the path of keys `segments`.
+
+    A step reads into objects only, never an array. The result is the field's
+    text, or one of three markers: `MISSING` when a key is absent or a step
+    reads into a value that isn't an object, `NULL` for JSON null, and
+    `COMPOSITE` for an object or an array. A string is its decoded text, a
+    bool `true` or `false`, and a number a `NumberText` as `normalised_number`
+    prints it. A key an object repeats reads as its first.
+
+    Raises:
+        TypeError: For a `record` that is neither `str` nor `bytes`, or
+            `segments` that is one `str` or holds a non-`str`.
+        ValueError: For no segments, a record nested past 64 levels, or one
+            that is malformed where the path was read.
+    """
+
+def normalised_number(text: str) -> str:
+    """Return JSON number text as `serde_json` prints it.
+
+    `1.50` reads `1.5`, `1e2` reads `100.0`, `-0` reads `-0.0`, and a whole
+    number that fits 64 bits is as written. Text that is no JSON number, or
+    reads past an `f64`, comes back unchanged.
+    """
 
 def _detached_calls() -> int:
     """Return how many calls have released the GIL since the module loaded.

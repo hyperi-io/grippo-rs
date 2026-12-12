@@ -24,7 +24,7 @@ name = "_grippo"
 crate-type = ["cdylib"]
 
 [dependencies]
-grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel"] }
+grippo = { path = "../crates/grippo", default-features = false, features = ["parse", "field", "scrub", "scrub-json", "scrub-phone", "expr", "expr-cel", "compare-number"] }
 pyo3 = { version = ">=0.30.1, <0.31", features = ["abi3-py314"] }
 # A walked record keeps its keys in the order Python gave them.
 serde_json = { version = ">=1.0.157, <2", features = ["preserve_order"] }
