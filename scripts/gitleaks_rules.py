@@ -31,6 +31,7 @@ import re
 import sys
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -48,6 +49,10 @@ PROSE = [
     if path.exists()
 ]
 REPO = "gitleaks/gitleaks"
+# The only hosts get() reaches, and the shapes a tag and a commit may take in a URL.
+HOSTS = frozenset({"api.github.com", "raw.githubusercontent.com"})
+TAG = re.compile(r"v\d+\.\d+\.\d+")
+SHA = re.compile(r"[0-9a-f]{40}")
 HEADER_RE = re.compile(
     r"^# Upstream: gitleaks (v\d+\.\d+\.\d+) ([0-9a-f]{40})$", re.MULTILINE
 )
@@ -72,27 +77,41 @@ LOCAL_EDITS = [
 
 
 def get(url: str) -> bytes:
-    """Return the body of `url`, or stop the run."""
+    """Return the body of `url`, an https URL on one of HOSTS, or stop the run."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.hostname not in HOSTS:
+        sys.exit(f"refusing to fetch {url}: only https on {sorted(HOSTS)}")
     request = urllib.request.Request(
         url, headers={"User-Agent": "grippo-gitleaks-rules"}
     )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        # The URL is https on HOSTS only, checked above.
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        response = urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS)
+        with response:
             return response.read()
     except urllib.error.URLError as e:
         sys.exit(f"fetching {url} failed: {e}")
 
 
+def checked(value: str, shape: re.Pattern[str], what: str) -> str:
+    """Return `value` when it is wholly `shape`, or stop the run."""
+    if not shape.fullmatch(value):
+        sys.exit(f"refusing {what} {value!r}: it doesn't match {shape.pattern}")
+    return value
+
+
 def latest_tag() -> str:
     """Return the tag of the latest gitleaks release."""
     body = json.loads(get(f"https://api.github.com/repos/{REPO}/releases/latest"))
-    return body["tag_name"]
+    return checked(body["tag_name"], TAG, "tag")
 
 
 def tag_commit(tag: str) -> str:
     """Return the commit sha a gitleaks tag points at."""
+    tag = checked(tag, TAG, "tag")
     body = json.loads(get(f"https://api.github.com/repos/{REPO}/commits/{tag}"))
-    return body["sha"]
+    return checked(body["sha"], SHA, "commit")
 
 
 def build(tag: str) -> tuple[str, str]:

@@ -104,10 +104,10 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 | `Iso(IsoProfile::STRICT)` | `T`, `t` or a space, `:SS` required, a `.` fraction only, and no offset, `Z`, `z`, `+HH`, `+HHMM` or `+HH:MM` |
 | `Iso(profile)` | Any other mix of those rules. See [ISO profiles](#iso-profiles) |
 | `HttpDate`, `Syslog` | What the grok field of that name matched |
-| `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction. `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1 |
+| `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs) |
 | `MsJsonDate` | `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\` |
 | `Tai64n` | A TAI64N label, `@` and 24 hex digits, as daemontools and runit write it |
-| `Rfc2822` | The date form mail and HTTP headers write |
+| `Rfc2822` | The date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names) |
 | `Strptime(format)` | A strptime format in jiff's dialect, from `TimeFormat::strptime` |
 | `Java(pattern)` | A Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` |
 | `Chrono(format)` | A strptime format read exactly as chrono 0.4.45 reads it, `%f` and `%s` and all. See [Chrono formats](#chrono-formats) |
@@ -122,9 +122,21 @@ Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. Th
 
 Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822`, `Strptime` and a Java zone id. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
 
-`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. With none read, the error is the last format's.
+`time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d` and reads as `%d/%m`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject`, and `TimeError::NoYear`. With none read, the error is the last format's.
 
 `time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under a date pattern is refused. A bool, a null, a list or a map is `TimeError::Shape`.
+
+### Zone names
+
+`time::ZoneNames` is one table of names with two lookups, chosen by where the text sits.
+
+- `zone(text)` reads a setting or a record field as `ZoneId.of` does: an alias, `Z`, `UTC`, `GMT`, `UT` or an offset (`+h`, `+hh`, `+hhmm`, `+hh:mm`, `+hhmmss`, `+hh:mm:ss`, up to 18:00, after an optional `UTC`, `GMT` or `UT`), a tz database id or link such as `CET`, `EST` or `US/Eastern`, then a POSIX TZ string. `CET` is the zone with its daylight saving. `EDT`, `PST` and `AEST` fail.
+- `abbreviation(text)` reads zone text inside a stamp: an alias, then the abbreviation table as a fixed offset, then the same `Z`, offset and id forms. `CET` is +01:00 and `EDT` is -04:00. `EST`, `EDT`, `CST`, `CDT`, `MST`, `MDT`, `PST` and `PDT` keep the US offsets RFC 5322 gives them. `IST` and `AST` are `ZoneError::Ambiguous`, naming India, Israel and Ireland, and Atlantic and Arabia.
+- `alias(name, zone)` wins over every built-in name in both lookups, whatever its ASCII case. `PST` as `America/Los_Angeles` is one.
+- `with_windows_names()` makes `zone(text)` also read a Windows zone name such as `AUS Eastern Standard Time`, in any ASCII case, as the tz database zone CLDR's windowsZones table gives it for territory 001, ahead of a POSIX string. An alias, an id and an offset win over it. `abbreviation(text)` never reads one.
+- Ids come from the tz database jiff bundles with `time-tz`, so every host reads them the same, and match exactly, as Java reads them, so `cet` is unknown. Text over 64 bytes is `ZoneError::Unknown`.
+
+`Rfc2822` reads a name of three or more letters through `abbreviation`. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Zone`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
 
 ### The offset the text named
 
@@ -134,7 +146,22 @@ A `Stamp` holds the instant and the offset the text gave. That tells zoned text 
 - An epoch count, a FILETIME, a TAI64N label and a JSON date with no offset are UTC. A JSON date's `+hhmm` is its offset.
 - Text that names none, which `TimeDefaults::zone` placed, has `None`.
 
+Three more fields say how the zone placed it:
+
+- `effective` is the offset in force at the instant whichever zone placed it, so `render` in `TimeZone::fixed(stamp.effective)` writes the local time the stamp was read as.
+- `from` is `ZoneFrom::Text` where the text named an offset or a zone, `ZoneFrom::Format` where the format fixes UTC (an epoch count, a TAI64N label, a FILETIME), and `ZoneFrom::Reader` where `TimeDefaults::zone` placed it. Under a `TimeReader` it is `Record`, `Batch`, `Reader` or `Fallback`, whichever zone placed it.
+- `resolution` is `Resolution::Unique` except for a local time in a daylight saving change. A time the clock showed twice is `Fold` and reads as the earlier instant. A time the clock skipped is `Gap` and reads as java.time reads it, with the clock run on: `2026-10-04 02:30` in Sydney is 03:30 AEDT.
+
 `stamp.zone_or(&zone)` is the text's own offset as a fixed zone, or `zone` for a stamp with none, so `render` in it writes `2026-11-30T10:00:00+10:00` back with its `+10:00`. See [Instants to text](#instants-to-text).
+
+### Reading under a zone chain
+
+`time::TimeReader::new(formats, options)` holds a list of formats and a `ReadOptions` once, and is `Send + Sync`. A stamp whose text names no zone takes the record's, else the batch's, else the reader's `ReadOptions::zone`, else `ZoneFallback`: `Utc`, or `System` for the host's zone, read once by `new`. Epoch counts, TAI64N labels and FILETIMEs are UTC and skip the chain.
+
+- `read(bytes, &record)` and `read_value(&value, &record)` read one record. `RecordContext::zone` is the text of a zone field, read through `ReadOptions::names` and only where the stamp's text names none. Empty is unset. Text that names no zone is `TimeError::Zone`, and never a step down the chain.
+- `batch(&BatchContext)` gives a `BatchReader` for one batch on one worker. `BatchContext` and `RecordContext` carry a `year` and a `date`. A time of day with no date takes the record's date, then the batch's. With neither, a Java pattern reads 1 January and strptime fails.
+- `ReadOptions::dst` is the `DstRule` for a local time in a gap or fold. `now` and `year_rule` give a year-less stamp its year in the zone that places it, and a batch's `now` wins.
+- A `ReadOptions::names` alias settles an ambiguous name such as `IST` for a record zone and an `Rfc2822` stamp.
 
 ### Epoch units by size
 
@@ -148,6 +175,22 @@ A `Stamp` holds the instant and the offset the text gave. That tells zoned text 
 | above | nanoseconds |
 
 `1764460800000` is milliseconds and `1764460800` seconds. Seconds cover 1970 to year 9999, and each finer unit starts at 2001-09-09, where its count passes the bound below it. A finer count from before then reads one unit too coarse: from before 1978 it lands in the wrong year, and from 1978 on it's an error. Name the unit where the data goes back that far. A positive 18-digit count is `TimeError::UnitNeeded`: as microseconds it lands in year 5138 or later, and it is the size of a Windows tick count, which `Auto` never picks. `FileTime` counts 100 ns ticks from 1601 in UTC. `DotNetTicks` counts from year 1 on the writer's clock, which `TimeDefaults::zone` places. 0 and 9223372036854775807 are `TimeError::Never` in both.
+
+### Counts from other epochs
+
+A count is read as decimal digits and never passes through a float, so `43044.480556` is exactly that many days. A leading `+` and an exponent read the same as the digits they stand for: `1.7e9` is `1700000000`. A fraction past nanoseconds is dropped.
+
+| Unit | Counts | From | Rules |
+| --- | --- | --- | --- |
+| `WebKit` | microseconds | 1601-01-01 | whole units, a sign allowed. Chrome's visit and cookie times |
+| `Cocoa` | seconds | 2001-01-01 | sign and fraction. `NSDate` and Core Data |
+| `HfsPlus` | seconds | 1904-01-01 | whole units, a sign allowed |
+| `Excel1904` | days | 1904-01-01 | fraction of a day, no negative serial |
+| `JulianDay` | days | -4713-11-24T12:00 | sign and fraction |
+| `ModifiedJulianDay` | days | 1858-11-17 | sign and fraction |
+| `OleDate` | days | 1899-12-30 | the digits after the point are the time of day whatever the sign: `-1.25` is 1899-12-29T06:00 |
+
+Excel's 1900 date system is an `OleDate` from serial 61 (1900-03-01). Below that Excel counts a 1900-02-29 that never was, so serial 59 is 1900-02-28 in Excel and 1900-02-27 as an `OleDate`. A count past what `Timestamp` holds, such as a Julian day over 5373484, is an error.
 
 ### TAI64N
 
@@ -187,6 +230,7 @@ An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's 
 - `zone`, for a text with no offset: UTC, a fixed offset, or with `time-tz` a zone such as `Europe/Berlin` that follows its daylight saving rules.
 - `year`, for a syslog timestamp or a strptime format with a month and no year.
 - `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
+- Both read `now` in the zone that places the stamp, which is the one the text names, else `zone`. `Jan 01 00:30:00 +1100` read at 18:00 UTC on 31 December is in 2027, because it is already 2027 at +11:00. Elasticsearch takes the year in UTC, so it differs for the hours either side of new year where the zone and UTC disagree.
 
 Day 31 of November is an error.
 
