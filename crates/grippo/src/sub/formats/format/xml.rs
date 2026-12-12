@@ -15,11 +15,11 @@
 //! it. An element's own text is one value under its path, written when the
 //! element closes. Namespace prefixes and declarations are dropped.
 //!
-//! What that loses: a repeated element's values and attributes are each
-//! written in order, so which attribute went with which value is lost when
-//! one repeat lacks either. Text either side of a child element is joined
-//! into one value. A carriage return, line feed or tab stays as written,
-//! where XML would normalise it.
+//! An element whose name its parent already holds is a repeat, and
+//! [`FieldSink::repeat`] marks where it starts. A sink that drops the mark
+//! loses which attribute went with which value when one repeat lacks either.
+//! Text either side of a child element is joined into one value. A carriage
+//! return, line feed or tab stays as written, where XML would normalise it.
 //!
 //! It reads what a log line or a field holds, and is no validating XML
 //! parser. Checked: UTF-8, matching end tags, comments, one attribute name
@@ -29,7 +29,9 @@
 //! `<` inside an attribute value.
 
 use std::borrow::Cow;
+use std::hash::BuildHasher as _;
 
+use hashbrown::HashTable;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use serde::{Deserialize, Serialize};
@@ -203,6 +205,9 @@ impl Parser for Xml {
             text,
             out,
             stack: Vec::new(),
+            seen: Vec::with_capacity(32),
+            wide: HashTable::new(),
+            hasher: None,
             path: String::new(),
             pushed: 0,
             names: NameBudget::new(input.len()),
@@ -266,6 +271,30 @@ struct Frame<'a> {
     has_child: bool,
     /// Its text holds more than white space between children.
     counts: bool,
+    /// Where its children's names start in the walk's `seen`.
+    seen: usize,
+    /// Each child name's [`bit`], so a name with its bit clear is new without
+    /// a look through `seen`.
+    children: u64,
+    /// Its children's names are in the walk's `wide` table, past [`WIDE`].
+    wide: bool,
+}
+
+/// How many child names a frame looks through one by one before it keeps them
+/// in a table, so an element with many children costs linear work.
+const WIDE: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// Child names compared on this thread, so a test can bound the work.
+    static NAME_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a child name already seen is `name`.
+fn same(seen: &str, name: &str) -> bool {
+    #[cfg(test)]
+    NAME_COMPARES.with(|n| n.set(n.get() + 1));
+    seen == name
 }
 
 struct Walk<'s, 'a, 'o> {
@@ -273,6 +302,13 @@ struct Walk<'s, 'a, 'o> {
     text: &'a str,
     out: &'o mut dyn FieldSink<'a>,
     stack: Vec<Frame<'a>>,
+    /// The names of each open element's children so far, so a repeat is told
+    /// to the sink.
+    seen: Vec<Cow<'a, str>>,
+    /// For each wide frame, by where its children start in `seen`, each
+    /// child name's place there.
+    wide: HashTable<(usize, usize)>,
+    hasher: Option<ahash::RandomState>,
     /// Local names of the open elements as a field name, kept only when
     /// there are keyed rules to match it against.
     path: String,
@@ -290,6 +326,17 @@ const fn malformed(offset: usize, reason: &'static str) -> ParseError {
 /// `piece` as a slice of `text`, when it is one.
 fn within<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
     text.get(text.substr_range(piece)?)
+}
+
+/// One bit of 64 for `name`, from its length and end bytes, which tells most
+/// sibling names apart without comparing them.
+fn bit(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    let first = u64::from(bytes.first().copied().unwrap_or(0));
+    let last = u64::from(bytes.last().copied().unwrap_or(0));
+    let mixed =
+        ((bytes.len() as u64) ^ (first << 8) ^ (last << 16)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    1 << (mixed >> 58)
 }
 
 /// `piece` borrowed from `text` when it lies in it, copied when it doesn't.
@@ -410,6 +457,9 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         }
         let name = key_part(name);
         self.push_prefix(&name);
+        if self.repeats(&name) {
+            self.out.repeat_filled();
+        }
         self.push_prefix(".");
         let mut count = 0;
         for attribute in start.attributes() {
@@ -444,8 +494,97 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             text: Text::None,
             has_child: false,
             counts: false,
+            seen: self.seen.len(),
+            children: 0,
+            wide: false,
         });
         Ok(())
+    }
+
+    /// Whether the innermost open element already holds a child `name`. A
+    /// new name is kept for the next child.
+    #[allow(
+        clippy::ptr_arg,
+        reason = "a borrowed name is kept in `seen` without a copy"
+    )]
+    fn repeats(&mut self, name: &Cow<'a, str>) -> bool {
+        let Some(parent) = self.stack.last_mut() else {
+            return false;
+        };
+        let start = parent.seen;
+        if parent.wide {
+            return self.repeats_wide(start, name);
+        }
+        let bit = bit(name);
+        if parent.children & bit != 0 && self.seen[start..].iter().any(|seen| same(seen, name)) {
+            return true;
+        }
+        parent.children |= bit;
+        self.seen.push(name.clone());
+        if self.seen.len() - start > WIDE {
+            self.widen(start);
+        }
+        false
+    }
+
+    /// [`Walk::repeats`] for a frame whose child names, from `start` in
+    /// `seen`, are in `wide`.
+    #[allow(
+        clippy::ptr_arg,
+        reason = "a borrowed name is kept in `seen` without a copy"
+    )]
+    #[cold]
+    fn repeats_wide(&mut self, start: usize, name: &Cow<'a, str>) -> bool {
+        let Self {
+            seen, wide, hasher, ..
+        } = self;
+        let hasher = hasher.get_or_insert_with(ahash::RandomState::new);
+        let hash = hasher.hash_one((start, &**name));
+        if wide
+            .find(hash, |&(s, i)| s == start && same(&seen[i], name))
+            .is_some()
+        {
+            return true;
+        }
+        let at = seen.len();
+        wide.insert_unique(hash, (start, at), |&(s, i)| hasher.hash_one((s, &*seen[i])));
+        seen.push(name.clone());
+        false
+    }
+
+    /// Moves the innermost frame's child names, from `start` in `seen`, into
+    /// `wide`.
+    #[cold]
+    fn widen(&mut self, start: usize) {
+        let Self {
+            stack,
+            seen,
+            wide,
+            hasher,
+            ..
+        } = self;
+        if let Some(parent) = stack.last_mut() {
+            parent.wide = true;
+        }
+        let hasher = hasher.get_or_insert_with(ahash::RandomState::new);
+        for i in start..seen.len() {
+            let hash = hasher.hash_one((start, &*seen[i]));
+            wide.insert_unique(hash, (start, i), |&(s, j)| hasher.hash_one((s, &*seen[j])));
+        }
+    }
+
+    /// Drops from `wide` the child names of the frame whose children start at
+    /// `start` in `seen`.
+    fn forget(&mut self, start: usize) {
+        let Some(hasher) = &self.hasher else {
+            return;
+        };
+        for i in start..self.seen.len() {
+            let hash = hasher.hash_one((start, &*self.seen[i]));
+            if let Ok(entry) = self.wide.find_entry(hash, |&(s, j)| s == start && j == i) {
+                entry.remove();
+            }
+        }
     }
 
     /// Close the innermost element: write its own text under its path.
@@ -455,6 +594,10 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             .pop()
             .ok_or_else(|| malformed(at, "an end tag with no element open"))?;
         self.path.truncate(self.path.len() - frame.path_len);
+        if frame.wide {
+            self.forget(frame.seen);
+        }
+        self.seen.truncate(frame.seen);
         self.pop_prefix(1);
         self.pop_prefix(frame.name.len());
         if frame.has_child && !frame.counts {
@@ -529,6 +672,70 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             }
             first = false;
         }
+    }
+}
+
+/// Whether `written`, the JSON `Fields::write_json` wrote of what this parser
+/// read from `doc`, holds under its one key what `xml::to_json` writes of
+/// `doc` with arrays only for a repeat. A document `to_json` refuses agrees.
+/// An empty `#text`, which this parser writes and `to_json` leaves out, is
+/// left out. Two attributes of one local name, such as `p:name` and `name`,
+/// are a list here and a duplicate key in `to_json`, which reads as the last.
+#[cfg(test)]
+pub(crate) fn agrees_with_to_json(doc: &[u8], written: &str) -> Result<(), String> {
+    use crate::sub::xml::xml::{Arrays, Envelopes, XmlConfig, to_json};
+    let cfg = XmlConfig {
+        arrays: Arrays::Auto,
+        meta_key: None,
+        trim_text: false,
+        dialects: Envelopes::Off,
+        ..XmlConfig::default()
+    };
+    let Ok(theirs) = to_json(doc, &cfg) else {
+        return Ok(());
+    };
+    let theirs: serde_json::Value = serde_json::from_slice(&theirs).map_err(|e| e.to_string())?;
+    let ours: serde_json::Value = serde_json::from_str(written).map_err(|e| e.to_string())?;
+    let ours = match ours
+        .as_object()
+        .map(|root| root.values().collect::<Vec<_>>())
+    {
+        Some(root) if root.len() == 1 => root[0].clone(),
+        _ => return Err(format!("{written} is not one root")),
+    };
+    // A root with no attribute or child is its text, which to_json writes under `#text`.
+    let mut ours = match ours {
+        serde_json::Value::String(text) if text.is_empty() => serde_json::json!({}),
+        serde_json::Value::String(text) => serde_json::json!({ "#text": text }),
+        ours => ours,
+    };
+    as_to_json_reads(&mut ours);
+    if ours == theirs {
+        Ok(())
+    } else {
+        Err(format!("{ours} where xml::to_json writes {theirs}"))
+    }
+}
+
+#[cfg(test)]
+fn as_to_json_reads(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if object.get("#text").and_then(serde_json::Value::as_str) == Some("") {
+                object.remove("#text");
+            }
+            for (key, value) in object.iter_mut() {
+                if key.starts_with('@')
+                    && let serde_json::Value::Array(values) = value
+                    && let Some(last) = values.pop()
+                {
+                    *value = last;
+                }
+                as_to_json_reads(value);
+            }
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(as_to_json_reads),
+        _ => {}
     }
 }
 

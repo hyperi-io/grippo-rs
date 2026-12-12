@@ -118,8 +118,9 @@ fn trim_span(bytes: &[u8], set: &str) -> (usize, usize) {
 /// A [`FieldSink`] that writes each field to `inner` as `edits` says.
 ///
 /// A key is trimmed, kept or dropped, then prefixed, and its value trimmed
-/// and unbracketed. Prefixes pushed on it, marks and rollbacks go to `inner`
-/// unchanged.
+/// and unbracketed. Prefixes pushed on it, repeats, marks and rollbacks go to
+/// `inner` unchanged. A repeat names the prefixes, which no edit touches, and
+/// one whose element keeps no field is dropped where it lands.
 #[derive(Debug)]
 pub struct EditSink<'e, 's, S: ?Sized> {
     edits: &'e FieldEdits,
@@ -193,6 +194,10 @@ impl<'a, S: FieldSink<'a> + ?Sized> FieldSink<'a> for EditSink<'_, '_, S> {
 
     fn pop_prefix(&mut self) {
         self.inner.pop_prefix();
+    }
+
+    fn repeat(&mut self) {
+        self.inner.repeat();
     }
 
     fn mark(&self) -> SinkMark {
