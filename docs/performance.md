@@ -968,11 +968,16 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. The app group in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. Benches read the repo's `tests/corpus`, or the copy `GRIPPO_CORPUS` names.
+The benches above time one primitive. The app group in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench, and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. "Gungraun used to be iai-callgrind, and I still prefer the old name, because a perf grind loop is exactly what I used it for." Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_CORPUS` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
 
 ```sh
-cargo bench -p grippo-bench --bench app -- --default-tool=perf
+hyperi-ci bench install-runner
+cargo bench -p grippo-bench --bench instr -- --default-tool=perf
 ```
+
+Gungraun rejects a runner of another version than its library. The first line installs the `gungraun-runner` that `Cargo.lock` resolves to under `$CARGO_HOME/gungraun-runner/<version>`, and sets `GUNGRAUN_RUNNER` for the CI steps after it. Anywhere else, set `GUNGRAUN_RUNNER` to that path for the `cargo bench`, because the bench binary reads it when it is built. It needs hyperi-ci 2.17.31 or later.
+
+A saved executable runs outside cargo, with `gungraun-runner` on `PATH` and `--home` and `--workspace-root` given: `./instr --bench --default-tool=perf --nocapture --home DIR --workspace-root DIR`. The arm inventory is written under `--home`, so a run without it stops.
 
 A record costs the count over `N`. W1's `flat15-count` reads 13,319.9 where the example it replaced read 13,319.4. The table below is from those examples on a 32-core x86_64 build host, on 2 Dec 2026: the release profile with CPU flags and fat LTO, no PGO or BOLT. Each count ran three times, and the spread is the widest repeat's distance from the others as a percent of their mean.
 
