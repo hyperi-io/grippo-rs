@@ -46,9 +46,9 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use super::ScrubError;
 use super::prefix::{Fold, Prefixes};
 use super::written::Written;
+use super::{Role, ScrubError};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use skeleton::{escape_before, escape_len, is_joiner, may_escape, sgr_before, sgr_len, skeleton};
 pub(super) use skeleton::{is_mark, skeleton as key_skeleton};
@@ -4210,6 +4210,95 @@ impl Nesting {
     }
 }
 
+/// Whether the key at `head` is a role word of `role`: `name`, `key`,
+/// `field` or `header` for a name, `value` or `val` for a value.
+fn has_role(text: &str, head: &Head, role: Role) -> bool {
+    let key = &text[head.start..head.key_end];
+    super::is_role_word(key) && super::role_of(key) == role
+}
+
+/// Whether `gap`, between a name's value and the next key, holds only blanks
+/// and at most one `;`, `,` or `&`.
+fn pairs_across(gap: &str) -> bool {
+    let gap = gap.trim_start_matches(is_blank);
+    let gap = gap.strip_prefix([';', ',', '&']).unwrap_or(gap);
+    gap.trim_start_matches(is_blank).is_empty()
+}
+
+/// A value as read, without the `\"` or the one pair of quotes around it,
+/// its escapes decoded.
+fn without_quotes(value: &str) -> Cow<'_, str> {
+    let Some(inner) = value
+        .strip_prefix("\\\"")
+        .and_then(|inner| inner.strip_suffix("\\\""))
+    else {
+        return unquoted(value);
+    };
+    if !inner.contains('\\') {
+        return Cow::Borrowed(inner);
+    }
+    // Inside a JSON string: decode that string's escapes, then the value's own.
+    let mut decoded = Vec::with_capacity(inner.len() + 2);
+    decoded.push(b'"');
+    match crate::sub::scrub::path::unescape(inner.as_bytes(), |b| decoded.extend_from_slice(b)) {
+        Ok(()) => {
+            decoded.push(b'"');
+            Cow::Owned(unquoted(&String::from_utf8_lossy(&decoded)).into_owned())
+        }
+        Err(_) => Cow::Borrowed(inner),
+    }
+}
+
+/// What the key at `head` names: its own name, a header name of words set
+/// apart by single spaces as `API Key:`, or a credential word before its last
+/// name as `user[password][confirm]`.
+fn key_names(
+    text: &str,
+    head: &Head,
+    copied: usize,
+    separator: Separator,
+    matcher: &CredentialMatcher,
+    spellings: &mut Spellings,
+) -> NameMatch {
+    let (name_start, name_end) = head.name;
+    let mut found = matcher.name_match(&text[name_start..name_end], "", spellings);
+    if found == NameMatch::None
+        && separator == Separator::Colon
+        && name_start == head.start
+        && let Some(spaced) = spaced_start(text, copied, head.start)
+    {
+        found = matcher.name_match(&text[spaced..name_end], "", spellings);
+    }
+    if found == NameMatch::None && head.name != (head.start, head.key_end) {
+        let key = percent_brackets(&text[head.start..head.key_end]);
+        found = matcher.name_match(&key, "", spellings);
+    }
+    found
+}
+
+/// The value of the `name=` just before the `value=` at `head`, as
+/// `name="AdminPassword"; value="x"` writes a credential's value.
+fn paired<'t>(
+    text: &'t str,
+    head: &Head,
+    before: Option<Head>,
+    separator: Separator,
+    values: &mut Values<'_>,
+    enclosure: &mut Enclosure,
+) -> Option<Cow<'t, str>> {
+    let name = before.filter(|name| {
+        separator == Separator::Equals
+            && has_role(text, head, Role::Value)
+            && has_role(text, name, Role::Name)
+    })?;
+    let enclosed = enclosure.at(text, key_open(text, &name));
+    let end = values
+        .equals(name.end, Header::Plain, enclosed)
+        .end
+        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
+    Some(without_quotes(&text[name.end..end]))
+}
+
 /// The value after every `separator` key that `matcher` names a credential, and the run past each one.
 ///
 /// Only a credential key's value is consumed, so a key inside another pair's
@@ -4227,25 +4316,20 @@ fn pair_spans(
     let mut runs = Vec::new();
     let mut copied = 0;
     let mut from = 0;
+    let mut previous: Option<Head> = None;
     while let Some(head) = next_head(text, from, separator) {
         from = head.end;
+        let before = previous.take();
         if head.start < copied {
             continue;
         }
+        previous = Some(head);
         let (name_start, name_end) = head.name;
-        let mut found = matcher.name_match(&text[name_start..name_end], "", spellings);
-        // A header-style name of words set apart by single spaces, as `API Key:`.
+        let mut found = key_names(text, &head, copied, separator, matcher, spellings);
         if found == NameMatch::None
-            && separator == Separator::Colon
-            && name_start == head.start
-            && let Some(spaced) = spaced_start(text, copied, head.start)
+            && let Some(name) = paired(text, &head, before, separator, &mut values, &mut enclosure)
         {
-            found = matcher.name_match(&text[spaced..name_end], "", spellings);
-        }
-        // `user[password][confirm]` holds a credential word before its last name.
-        if found == NameMatch::None && head.name != (head.start, head.key_end) {
-            let key = percent_brackets(&text[head.start..head.key_end]);
-            found = matcher.name_match(&key, "", spellings);
+            found = matcher.name_match(&name, "", spellings);
         }
         if found == NameMatch::None {
             continue;
@@ -4482,7 +4566,8 @@ fn mask_pairs<'a>(
 /// Masks, in order: URL passwords, signed URL query parameters such as
 /// `?sig=` and `&X-Amz-Signature=`, the quoted value after `Illegal header
 /// value`, bearer tokens, the plain text given to `ConvertTo-SecureString`,
-/// the value after a `--key value` flag, the value after `key: value`
+/// the value after a `--key value` flag, the `value=` after a
+/// `name=` that names a credential, the value after `key: value`
 /// or `key::value` and the value after `key=value`, where `matcher` names the
 /// key a credential. After an authorization header key the value is the scheme
 /// and its credentials, so `Authorization: Basic ...` masks whole, and so is a
