@@ -66,7 +66,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | Scan back over a field's class bytes for a chain of class runs | Finds the last field of a line (`\w+=\S+$`, `[^ ]+$`) by scanning back over the bytes of its class with a table, then reads the chain forward from where that run starts. A byte past ASCII that the class holds goes to the regex engine. | `strmatch/strmatch/endrun.rs` | `\w+=\S+$` under Java's `$`: 633.6 to 433.0 instructions a line (-31.7%), 31.9% under the regex arm. `[^ ]+$` under Java's and PCRE's `$`: 1,099.0 to 371.0 (-66.2%), 65.4% under the regex arm on the stripped line | A reverse regex search for a field whose bytes all share one class |
 | Read a found string once | Takes a string's end, its control bytes and its escapes from one scan, and turns text that is all ASCII into a `&str` with no UTF-8 check. `from_utf8` runs only where a byte has its high bit set. | `json/json/paths.rs`, `kernel/kernel/quoted.rs` (`text`) and `record/record/json/keyed.rs` | `Paths` small `get4` 4,608 to 3,196 instructions (-30.6%), `get1f` 2,222 to 1,144 (-48.5%), `first4` -29.8%, `last4` -29.5%. Record-side JSON filters in the W1 to W7 suite -1.7% to -16.4%, no arm up more than 0.30% | A found string scanned for its end, again for its escapes and again for its UTF-8 |
 | Match a member's key on its quoted bytes | Compares a key with the record's quoted bytes, closing quote first, a word at a time, where a node holds up to 8 plain keys. A byte table ends numbers and literals, and the string scan says whether every escape is plain. The string scan is inlined into the walk and the ASCII test steps 32 bytes. | `json/json/paths.rs`, `kernel/kernel/quoted.rs` (`string_end`, `text`) and `core/path.rs` (`same_bytes`, `escapes_ok`) | `Paths` small `get4` 3,196 to 2,261 instructions (-29.3%), `get1f` 1,144 to 893 (-21.9%), wide `get4` 7,884 to 6,776 (-14.1%). Every row of `instr_paths_small` at or under its best checked sonic-rs row. Record-side JSON filters in the W1 to W7 suite -2.1% to -17.8% against the build before both changes, worst rise +0.19% | A key found by binary search on every member, and a found string's escapes decoded to be checked |
-| Walk a masked array with no buffer | Skips a child that no wanted slot leads to as the array walk advances, and finds the last wanted child once, where the walk collected the wanted children into a `Vec` for every array. | `json/json/paths.rs` (`Walk::array`) | Wide `mask` 9,762 to 9,736 instructions (-0.27%), and the `Vec` per array is gone | A `Vec` built to filter a list that is read once |
+| Walk a masked array with no buffer | Skips a child that no wanted slot leads to as the array walk advances, and finds the last wanted child once, where the walk collected the wanted children into a `Vec` for every array. | `json/json/paths.rs` (`Walk::array`) | `mask` over 8 wide records 9,762 to 9,736 instructions (-0.27%), and the `Vec` per array is gone | A `Vec` built to filter a list that is read once |
 
 One technique has a decision and no measured win yet: nominating a dialect by its literal key. It moves into the table when a bench shows a gain.
 
@@ -651,15 +651,17 @@ The member loop came next. A node with up to 8 plain keys is matched on the reco
 
 The same code serves the keyed record reader, so the JSON filter arms of the W1 to W7 suite fall 2.1% to 17.8% against the build before both changes. Of the 78 arms the worst rise is 0.19% (`compile::compile_routing`, spread 0.04%).
 
-Below the top level `nest` reads a member of a member (up to three keys deep), `idx` the first element of an array member, and `mask` the first and third of three elements, with the middle slot unwanted so the array walk skips a child between two it reads. Each runs on the records of the set that have the shape, so the counts are small: 3 small records have a nested member and 1 an array, 64 mid records have a nested member, and 8 wide records have an array, each holding three elements or more. The other sets have no record of that shape. The walk of a masked array used to collect the children it reads into a `Vec` for every array. It now skips an unwanted child as it goes, which took 0.27% off wide `mask` and builds no `Vec`.
+Below the top level `nest` reads a member of a member (up to three keys deep), `idx` the first element of an array up to three keys down, and `mask` the first and third of three elements of such an array, with the middle slot unwanted so the array walk skips a child between two it reads. They run on `json-deep`, records of any size from every JSON corpus, up to 128 a pick. The corpus holds 128 or more records with a nested member, 128 or more with an array and 22 with an array of three elements or more, so `mask` runs on 22. The walk of a masked array used to collect the children it reads into a `Vec` for every array. It skips an unwanted child as it goes, which took 0.27% off a `mask` over 8 wide records and builds no `Vec`.
 
-| Set | Pick | sonic get | sonic get_many | sonic Value | `Paths` |
+Instructions a record (build host, 13 Dec 2026, 2 repeats, spread under 0.1%):
+
+| Pick | Records | sonic get | sonic get_many | sonic Value | `Paths` |
 | --- | --- | --- | --- | --- | --- |
-| small | nest | 1,922 | 3,393 | 3,571 | 1,869 |
-| small | idx | 2,758 | 4,580 | 4,300 | 2,374 |
-| mid | nest | 1,147 | 2,097 | 6,925 | 1,128 |
-| wide | idx | 13,628 | 17,144 | 60,241 | 5,299 |
-| wide | mask | 46,076 | 36,276 | 60,857 | 9,736 |
+| nest | 128 | 1,261 | 2,254 | 7,986 | 1,195 |
+| idx | 128 | 5,900 | 7,856 | 12,913 | 2,994 |
+| mask | 22 | 26,476 | 21,060 | 34,679 | 6,492 |
+
+`Paths` is 5% under the best checked sonic-rs row on `nest`, 49% under on `idx` and 69% under on `mask`.
 
 Bad strings are in the same tables as good ones. A control byte, a bad escape, a lone surrogate and a byte that isn't UTF-8 are put at each place of strings from 0 to 300 bytes in `paths/tests.rs`, and `Paths` must say `Malformed` where `serde_json` refuses the string. The plain-escape scan is held to a byte loop on every byte value at every place of a string, and a table adds `\u` with a surrogate digit, a bad escape and a string cut inside an escape.
 
