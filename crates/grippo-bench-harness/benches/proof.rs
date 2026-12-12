@@ -51,13 +51,13 @@ fn parked_threads() -> Vec<mpsc::Sender<()>> {
     senders
 }
 
-/// Iteration i makes 3 * i, so the digest is 3 * (0 + 1 + ... + N - 1).
-const DIGEST: u64 = 3 * (N as u64) * (N as u64 - 1) / 2;
+/// Every iteration makes 3, the digest of one iteration, so N of them sum to 3 * N.
+const DIGEST: u64 = 3;
 
 fn sum_arm() -> Arm {
     Arm::new("sum", N, || {
         select(b"proof");
-        Box::new(|i| 3 * i as u64)
+        Box::new(|_| DIGEST)
     })
     .expect(DIGEST)
     .control()
@@ -69,9 +69,9 @@ fn arms() -> Vec<Arm> {
         Arm::new("threads", N, || {
             select(b"proof");
             let held = parked_threads();
-            Box::new(move |i| {
+            Box::new(move |_| {
                 let _parked = &held;
-                3 * i as u64
+                DIGEST
             })
         })
         .threads(["proof-a", "proof-b"])

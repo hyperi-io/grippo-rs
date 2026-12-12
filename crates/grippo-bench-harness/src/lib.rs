@@ -9,11 +9,13 @@
 //! A case's setup reads its fixture and builds its plans outside the counted
 //! region, and returns an iteration the bench calls N times. Gungraun counts
 //! only the bench call, and [`run`] hands the case back inside [`Done`], so
-//! neither building nor freeing the setup reaches the count. [`teardown`] runs
-//! after counting stops: it checks the completion count, the result digest and
-//! the thread set, then appends one `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets
-//! one. Stdout carries no row. The row has the `/proc/stat` ticks of the pinned CPU and its SMT
-//! sibling between setup and teardown, the counted run's noise, and the host it ran on.
+//! neither building nor freeing the setup reaches the count. Setup ends with one untimed warm
+//! iteration, read by an instruction counter on every thread, and the arm's reset. [`teardown`] runs
+//! after counting stops: it checks the completion count, the run sum against the committed
+//! one-iteration digest times N, the thread identities and the CPU slots, then appends one
+//! `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets one. Stdout carries no row. The row
+//! has the `/proc/stat` ticks of each pinned CPU and its SMT sibling between setup and teardown,
+//! the counted run's noise, and the host it ran on.
 
 #![allow(
     clippy::panic,
@@ -21,19 +23,25 @@
     reason = "a failed bench check must stop the run"
 )]
 
-use std::cell::Cell;
+mod pin;
+mod sink;
+mod sys;
+
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::hint::black_box;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Arc, Once};
 
 use gungraun::LibraryBenchmarkConfig;
 use serde_json::{Value, json};
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 pub use gungraun;
+pub use pin::{Slot, loop_thread, worker_started};
+pub use sink::Sink;
 
 /// glibc's malloc cache raised to 4,096 entries, as every published A/B ran with it.
 pub const TCACHE: &str = "glibc.malloc.tcache_count=4096";
@@ -47,17 +55,28 @@ const ROWS_VAR: &str = "BENCH_ROWS_FILE";
 /// Says once a process that a plain `cargo bench` (no rows file, or an empty one) records no rows.
 static ROWS_UNSET: Once = Once::new();
 
-/// Says once a process that a run with no rows file counts unpinned, with no noise fields.
-static UNPINNED: Once = Once::new();
-
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
 
-/// One record or prepare iteration: the work, and a sum of what it made.
+/// The cap on the slices setup builds, in bytes, which `config()` resolves for the counted process.
+const CAP_VAR: &str = "BENCH_SLICE_CAP";
+
+/// Where the cap came from: `grant`, `cgroup` or `meminfo`.
+const CAP_SOURCE_VAR: &str = "BENCH_SLICE_CAP_SOURCE";
+
+/// The grant `hyperi-ai remote` exports to an admitted job, in MiB.
+const GRANT_VAR: &str = "HYPERI_BUDGET_MEM_MB";
+
+/// One record or prepare iteration: the work, and a sum of what it made. Every iteration returns the
+/// arm's committed digest, so the sum of N is that digest times N.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
 
-/// One batch iteration: a sum of what it made, and how many records it completed.
+/// One batch iteration: its digest, and how many records it completed.
 pub type BatchIteration = Box<dyn FnMut(usize) -> (u64, u64)>;
+
+/// One record iteration of a returned-path arm: its output goes into the [`Sink`], and the harness
+/// takes the digest from there.
+pub type SunkIteration = Box<dyn FnMut(usize, &mut Sink)>;
 
 /// What one completion is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +108,10 @@ impl Allocator {
 }
 
 #[derive(Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one of the inventory's own declarations"
+)]
 struct Meta {
     name: String,
     n: usize,
@@ -99,11 +122,14 @@ struct Meta {
     threads: Vec<String>,
     required: bool,
     control: bool,
+    resettable: bool,
+    interference_sensitive: bool,
 }
 
 enum Body {
     Record(Iteration),
     Batch(BatchIteration),
+    Sunk(SunkIteration),
 }
 
 /// One bench function's workload: the label its rows carry (`W1`), the name of the function that
@@ -149,6 +175,8 @@ impl Arm {
             threads: Vec::new(),
             required: true,
             control: false,
+            resettable: true,
+            interference_sensitive: false,
         };
         Self {
             meta,
@@ -170,7 +198,19 @@ impl Arm {
         self
     }
 
-    /// The fixture's expected result digest, from an independent source and never the bench's own run.
+    /// A returned-path record arm of `n` iterations. Each iteration puts its output into the [`Sink`]
+    /// it is given, and the harness takes the digest from the sink.
+    pub fn sunk(
+        name: impl Into<String>,
+        n: usize,
+        setup: impl Fn() -> SunkIteration + 'static,
+    ) -> Self {
+        Self::build(name, n, 1, Unit::Record, move || Body::Sunk(setup()))
+    }
+
+    /// One iteration's expected result digest, from an independent source and never the bench's own
+    /// run. Every iteration returns it, so a run of N returns it N times over, and a setup with none
+    /// stops the run.
     #[must_use]
     pub const fn expect(mut self, digest: u64) -> Self {
         self.meta.expect = Some(digest);
@@ -198,6 +238,21 @@ impl Arm {
         self.meta.required = false;
         self
     }
+
+    /// An arm that can't reset its workload, which runs no warm iteration. Its row is cold unless
+    /// setup warms its lazy init with [`warm_throwaway`].
+    #[must_use]
+    pub const fn non_resettable(mut self) -> Self {
+        self.meta.resettable = false;
+        self
+    }
+
+    /// An arm whose count a job on the same host can change: two threads, or a timer, retry or poll path.
+    #[must_use]
+    pub const fn interference_sensitive(mut self) -> Self {
+        self.meta.interference_sensitive = true;
+        self
+    }
 }
 
 /// An arm after setup, passed to the counted call.
@@ -208,9 +263,48 @@ pub struct Case {
     allocator: String,
     class: String,
     fingerprint: u64,
-    tasks: BTreeMap<u32, String>,
-    noise: Option<Ticks>,
+    tasks: Tasks,
+    /// The `/proc/stat` ticks of each masked CPU at the end of setup, none for a run that isn't pinned.
+    noise: Vec<Ticks>,
+    /// One iteration's committed digest.
+    expect: u64,
+    /// The driver's record of the CPU it ran on.
+    slot: Option<Arc<Slot>>,
+    sink: Sink,
+    /// The digest of the declared workload state, or of the selected inputs where none is declared.
+    state: Box<dyn Fn() -> u64>,
+    reset: Option<Box<dyn FnMut()>>,
+    /// The state's digest as the counted interval starts.
+    state_start: u64,
+    warm: Warm,
+    cap: Cap,
 }
+
+/// What setup's warm read found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Warm {
+    /// The warm iteration's instructions, none where no counter was read or the arm is cold.
+    count: Option<u64>,
+    /// A non-resettable arm whose lazy init setup couldn't warm.
+    cold: bool,
+}
+
+/// The bound on the slices setup builds: a quarter of the run's memory, and where that came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cap {
+    bytes: u64,
+    source: String,
+}
+
+/// A thread: its name, and the start time that tells it from a later thread that reuses its id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Task {
+    name: String,
+    start: u64,
+}
+
+/// The process's threads by thread id.
+type Tasks = BTreeMap<u32, Task>;
 
 /// The CPU a pinned run counts on, its SMT sibling, and their `/proc/stat` ticks at one moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,18 +331,6 @@ fn cpu_list(text: &str) -> Option<Vec<usize>> {
 
 fn read_cpu_list(path: &Path) -> Option<Vec<usize>> {
     cpu_list(&std::fs::read_to_string(path).ok()?)
-}
-
-/// The one CPU this process may run on, or `None` when it may run on more.
-fn pinned_cpu() -> Option<usize> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let list = status
-        .lines()
-        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
-    match cpu_list(list)?.as_slice() {
-        &[cpu] => Some(cpu),
-        _ => None,
-    }
 }
 
 /// `cpu`'s SMT sibling, `None` without SMT.
@@ -296,32 +378,46 @@ fn sample(cpu: usize, sibling: Option<usize>) -> Option<Ticks> {
     })
 }
 
-/// The ticks at the end of setup. A run that records rows must be pinned to one CPU and read
-/// `/proc/stat`, and any other run goes ahead with no noise fields and says so once.
-fn noise_start(records_rows: bool) -> Option<Ticks> {
-    let start = pinned_cpu().and_then(|cpu| sample(cpu, sibling_of(cpu)));
-    if start.is_none() {
+/// The ticks of each masked CPU at the end of setup. A run that records rows must read `/proc/stat`,
+/// and any other run goes ahead with no noise fields.
+fn noise_start(cpus: &[usize], records_rows: bool) -> Vec<Ticks> {
+    let start: Option<Vec<Ticks>> = cpus
+        .iter()
+        .map(|&cpu| sample(cpu, sibling_of(cpu)))
+        .collect();
+    start.unwrap_or_else(|| {
         assert!(
             !records_rows,
-            "{ROWS_VAR} is set, so the run must be pinned to one CPU and read /proc/stat"
+            "{ROWS_VAR} is set, so the run must read /proc/stat"
         );
-        UNPINNED.call_once(|| eprintln!("unpinned: rows carry no noise fields"));
-    }
-    start
+        Vec::new()
+    })
 }
 
-/// The row's `cpus` field from the setup and teardown samples, one entry for the pinned CPU, and
+/// The ticks of the CPUs `start` sampled, now.
+fn noise_end(start: &[Ticks]) -> Option<Vec<Ticks>> {
+    start.iter().map(|s| sample(s.cpu, s.sibling)).collect()
+}
+
+/// The row's `cpus` field from the setup and teardown samples, one entry for each masked CPU, and
 /// no field where a sample is missing, which only a run that records no rows has.
-fn noise_fields(start: Option<Ticks>, end: Option<Ticks>) -> Value {
-    let Some((s, e)) = start.zip(end) else {
+fn noise_fields(start: &[Ticks], end: &[Ticks]) -> Value {
+    if start.is_empty() || start.len() != end.len() {
         return json!({});
-    };
-    json!({"cpus": [{
-        "cpu": s.cpu,
-        "sibling_cpu": s.sibling,
-        "interval_ticks": e.total.saturating_sub(s.total),
-        "sibling_busy_ticks": s.sibling.map(|_| e.sibling_busy.saturating_sub(s.sibling_busy)),
-    }]})
+    }
+    let cpus: Vec<Value> = start
+        .iter()
+        .zip(end)
+        .map(|(s, e)| {
+            json!({
+                "cpu": s.cpu,
+                "sibling_cpu": s.sibling,
+                "interval_ticks": e.total.saturating_sub(s.total),
+                "sibling_busy_ticks": s.sibling.map(|_| e.sibling_busy.saturating_sub(s.sibling_busy)),
+            })
+        })
+        .collect();
+    json!({ "cpus": cpus })
 }
 
 /// The value of `key` in one `/proc/cpuinfo` entry.
@@ -392,8 +488,32 @@ pub struct Done {
     completed: u64,
 }
 
+/// What setup declares about the workload besides its inputs.
+struct Declared {
+    state: Option<Box<dyn Fn() -> u64>>,
+    reset: Option<Box<dyn FnMut()>>,
+    slices: u64,
+    /// Setup ran a throwaway warm.
+    throwaway: bool,
+    /// The throwaway warm's instructions, where a counter was read.
+    throwaway_count: Option<u64>,
+}
+
+impl Declared {
+    const fn new() -> Self {
+        Self {
+            state: None,
+            reset: None,
+            slices: 0,
+            throwaway: false,
+            throwaway_count: None,
+        }
+    }
+}
+
 thread_local! {
     static FINGERPRINT: Cell<Option<u64>> = const { Cell::new(None) };
+    static DECLARED: RefCell<Declared> = const { RefCell::new(Declared::new()) };
 }
 
 /// Fold one selected record into this setup's fingerprint, so the row names what the arm read, in order.
@@ -414,6 +534,109 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
     }
 }
 
+/// Declare the workload state the counted interval starts from, as a digest of its inputs and what
+/// setup builds from them, never the code's own caches or allocator state.
+///
+/// The harness takes it after setup, again after the warm iteration's reset, and again at teardown.
+/// An arm that declares none starts from the inputs it [`select`]ed.
+pub fn declare_state(digest: impl Fn() -> u64 + 'static) {
+    DECLARED.with_borrow_mut(|declared| declared.state = Some(Box::new(digest)));
+}
+
+/// Declare how the arm puts its workload back after the warm iteration, by rebuilding its input or
+/// rewinding its cursor. The reset starts and ends no thread.
+pub fn declare_reset(reset: impl FnMut() + 'static) {
+    DECLARED.with_borrow_mut(|declared| declared.reset = Some(Box::new(reset)));
+}
+
+/// Declare the bytes of the per-iteration slices setup built, which must fit the run's cap.
+pub fn declare_slices(bytes: u64) {
+    DECLARED.with_borrow_mut(|declared| declared.slices = bytes);
+}
+
+/// Run `warm` under the warm instruction counters.
+///
+/// It is a throwaway use of the arm's lazy init that doesn't consume its workload. A non-resettable
+/// arm calls it from setup and reports the count as its `warm_count`, and one that doesn't is cold.
+///
+/// # Panics
+///
+/// When the run records rows and a counter can't be opened or read.
+pub fn warm_throwaway(warm: impl FnOnce()) {
+    let count = if rows_recorded() {
+        let tids: Vec<u32> = tasks().keys().copied().collect();
+        let counted = sys::count_instructions(&tids, sys::current_tid(), pmu_bits(), warm);
+        Some(counted.unwrap_or_else(|why| panic!("the throwaway warm: {why}")))
+    } else {
+        warm();
+        None
+    };
+    DECLARED.with_borrow_mut(|declared| {
+        declared.throwaway = true;
+        declared.throwaway_count = count;
+    });
+}
+
+/// Whether this run records rows: `BENCH_ROWS_FILE` is set and not empty.
+fn rows_recorded() -> bool {
+    std::env::var_os(ROWS_VAR).is_some_and(|rows| !rows.is_empty())
+}
+
+/// The config's high bits that name the pinned CPUs' PMU on a hybrid host, 0 elsewhere.
+fn pmu_bits() -> u64 {
+    let text = std::fs::read_to_string("/sys/bus/event_source/devices/cpu_core/type").ok();
+    sys::pmu_config_bits(sys::pmu_type(text.as_deref()))
+}
+
+/// The slice cap in bytes, a quarter of the run's memory, and its source, from the grant in MiB, the
+/// text of the cgroup's `memory.max` (`max` holds no number) and the text of `/proc/meminfo`, in that
+/// order.
+fn slice_cap(
+    grant: Option<&str>,
+    memory_max: Option<&str>,
+    meminfo: Option<&str>,
+) -> Result<Cap, String> {
+    let number = |text: Option<&str>| text.and_then(|t| t.trim().parse::<u64>().ok());
+    let available = meminfo.and_then(|text| {
+        let line = text.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+        let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
+        Some(kib.saturating_mul(1024))
+    });
+    let (bytes, source) = if let Some(mib) = number(grant).filter(|&mib| mib > 0) {
+        (mib.saturating_mul(1 << 20), "grant")
+    } else if let Some(max) = number(memory_max).filter(|&max| max > 0) {
+        (max, "cgroup")
+    } else if let Some(bytes) = available {
+        (bytes, "meminfo")
+    } else {
+        return Err(format!(
+            "no memory reading for the slice cap: set {GRANT_VAR}, or run where /proc/meminfo has MemAvailable"
+        ));
+    };
+    Ok(Cap {
+        bytes: bytes / 4,
+        source: source.to_owned(),
+    })
+}
+
+/// The cgroup v2 `memory.max` of this process, `None` outside one.
+fn cgroup_memory_max() -> Option<String> {
+    let own = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let path = own.lines().find_map(|line| line.strip_prefix("0::"))?;
+    std::fs::read_to_string(format!("/sys/fs/cgroup{path}/memory.max")).ok()
+}
+
+/// This run's slice cap, read as `config()` runs.
+fn slice_cap_now() -> Result<Cap, String> {
+    let grant = std::env::var(GRANT_VAR).ok();
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
+    slice_cap(
+        grant.as_deref(),
+        cgroup_memory_max().as_deref(),
+        meminfo.as_deref(),
+    )
+}
+
 /// The config every group's `main!` takes.
 ///
 /// It runs in the parent process only, so it also writes `<target>-inventory.jsonl`, one `BENCH_ROW `
@@ -429,11 +652,14 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 /// `BENCH_FIXTURES` if set, else the `corpus` bundle beside the executable, else `checkout` (the
 /// bench crate's corpus, from `env!("CARGO_MANIFEST_DIR")`) when cargo started the bench.
 ///
+/// It also hands over the cap on the slices an arm's setup may build, a quarter of the run's memory,
+/// as `BENCH_SLICE_CAP` in bytes and `BENCH_SLICE_CAP_SOURCE` (`grant`, `cgroup` or `meminfo`).
+///
 /// # Panics
 ///
 /// When a workload doesn't have exactly one control arm, two arms share a row id or a bench key, no
-/// fixtures or home can be found, or the output directory or the inventory can't be written, so no
-/// run starts without a complete inventory.
+/// fixtures, home or memory reading can be found, or the output directory or the inventory can't be
+/// written, so no run starts without a complete inventory.
 #[must_use]
 pub fn config(
     allocator: Allocator,
@@ -459,15 +685,24 @@ pub fn config(
         let rows = std::path::absolute(&rows).unwrap_or_else(|e| panic!("{ROWS_VAR}: {e}"));
         config.env(ROWS_VAR, rows);
     }
+    let cap = slice_cap_now().unwrap_or_else(|why| panic!("{why}"));
+    config.env(CAP_VAR, cap.bytes.to_string());
+    config.env(CAP_SOURCE_VAR, cap.source);
     let args: Vec<String> = std::env::args().collect();
-    let dir = home(&args);
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    let path = dir.join(inventory_name(module));
-    let part = path.with_extension(format!("jsonl.{}.part", std::process::id()));
-    std::fs::write(&part, inventory(&class, module, workloads))
-        .and_then(|()| std::fs::rename(&part, &path))
+    let path = home(&args).join(inventory_name(module));
+    write_inventory(&path, &inventory(&class, module, workloads))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     config
+}
+
+/// `text` at `path` through `<path>.<pid>.part` and a rename, creating the directory, so a reader
+/// never sees half of it and two bench targets on one home never overwrite each other.
+fn write_inventory(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = path.with_extension(format!("jsonl.{}.part", std::process::id()));
+    std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, path))
 }
 
 /// Each workload carries one control arm, the drift check every comparison is read against, and no
@@ -542,6 +777,8 @@ fn inventory(class: &str, module: &str, workloads: &[Workload<'_>]) -> String {
         let key = bench_key(module, function, &m.name);
         let extra = json!({
             "required": m.required, "control": m.control, "threads": m.threads, "bench_key": key,
+            "resettable": m.resettable, "interference_sensitive": m.interference_sensitive,
+            "view_id": "none",
         });
         line(m, label, class, "inventory", extra) + "\n"
     })
@@ -663,47 +900,78 @@ fn read_fixture(root: &Path, rel: &Path) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("fixture {}: {e}", path.display()))
 }
 
-fn tasks() -> BTreeMap<u32, String> {
+/// A thread's start time in `/proc/<pid>/task/<tid>/stat`: the 20th whitespace-separated field after
+/// the last `)`, which is field 22 overall. The name in field 2 can hold spaces and brackets, so
+/// counting from the first `)` or from the front would land on the wrong field.
+fn start_time(stat: &str) -> Option<u64> {
+    let (_, after) = stat.rsplit_once(')')?;
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
+fn tasks() -> Tasks {
     let dir = std::fs::read_dir("/proc/self/task").expect("/proc/self/task");
     dir.map(|entry| {
         let entry = entry.expect("a /proc/self/task entry");
-        let tid = entry
+        let tid: u32 = entry
             .file_name()
             .to_string_lossy()
             .parse()
             .expect("a thread id");
         let name = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-        (tid, name.trim().to_owned())
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let Some(began) = start_time(&stat) else {
+            panic!("thread {tid}: no start time in its stat {stat:?}");
+        };
+        let name = name.trim().to_owned();
+        (tid, Task { name, start: began })
     })
     .collect()
 }
 
-/// Build the arm `name` of workload `workload`'s `arms`, the setup a bench id names.
+/// Each thread's id and start time, which together tell a thread from a later one that reuses its id.
+fn identities(tasks: &Tasks) -> Vec<(u32, u64)> {
+    tasks.iter().map(|(tid, task)| (*tid, task.start)).collect()
+}
+
+/// Build the arm `name` of workload `workload`'s `arms`, the setup a bench id names, then pin the
+/// run, warm it and reset it.
 ///
 /// # Panics
 ///
-/// When `arms` has no arm `name`, its setup [`select`]s no record, the run's config didn't set the
-/// allocator, or under glibc malloc the run's `GLIBC_TUNABLES` lacks [`TCACHE`], so no count is
-/// taken without them. With `BENCH_ROWS_FILE` set, also when the process isn't pinned to one CPU
-/// or `/proc/stat` can't be read.
+/// When `arms` has no arm `name`, the arm commits no [`Arm::expect`] digest, its setup [`select`]s no
+/// record or declares more slice bytes than the cap, the run's config didn't set the allocator or the
+/// cap, or under glibc malloc the run's `GLIBC_TUNABLES` lacks [`TCACHE`], so no count is taken
+/// without them. Also when a pin read back wrong, the warm iteration or the reset changed the thread
+/// set, or the reset left the declared state changed. With `BENCH_ROWS_FILE` set, also when the
+/// affinity mask can't carry a measured run, `/proc/stat` can't be read or the warm counters can't be
+/// opened.
 #[must_use]
 #[track_caller]
 pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
     let var = |name| std::env::var(name).unwrap_or_default();
     let (allocator, class) = (var(ALLOCATOR_VAR), var(CLASS_VAR));
+    let (cap, source) = (var(CAP_VAR), var(CAP_SOURCE_VAR));
+    let rows = rows_recorded();
+    let slot = pin::start(rows);
     let mut case = build_case(
         workload,
         arms,
         name,
-        [&allocator, &class, &var("GLIBC_TUNABLES")],
+        [&allocator, &class, &var("GLIBC_TUNABLES"), &cap, &source],
     );
-    case.noise = noise_start(std::env::var_os(ROWS_VAR).is_some_and(|rows| !rows.is_empty()));
+    case.slot = slot;
+    if let Err(why) = pin::readback() {
+        panic!("{name}: {why}");
+    }
+    let bits = if rows { pmu_bits() } else { 0 };
+    warm_up(&mut case, rows, &tasks, bits).unwrap_or_else(|why| panic!("{why}"));
+    case.noise = noise_start(&pin::cpus(), rows);
     case
 }
 
 #[track_caller]
-fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 3]) -> Case {
-    let [allocator, class, tunables] = env;
+fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 5]) -> Case {
+    let [allocator, class, tunables, cap, cap_source] = env;
     assert!(
         !allocator.is_empty(),
         "{ALLOCATOR_VAR} unset: main! must take config()"
@@ -712,14 +980,44 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 3]) -> Case 
         allocator != "glibc" || tunables.contains(TCACHE),
         "GLIBC_TUNABLES lacks {TCACHE}: {tunables:?}"
     );
+    let cap = cap
+        .parse::<u64>()
+        .ok()
+        .filter(|_| !cap_source.is_empty())
+        .map(|bytes| Cap {
+            bytes,
+            source: cap_source.to_owned(),
+        });
+    let Some(cap) = cap else {
+        panic!("{CAP_VAR} unset: main! must take config()");
+    };
     let Some(arm) = arms.iter().find(|arm| arm.meta.name == name) else {
         panic!("no arm {name}");
     };
+    let Some(expect) = arm.meta.expect else {
+        panic!(
+            "{name}: no committed expected digest: call .expect(d) with one iteration's digest, from an independent source"
+        );
+    };
     FINGERPRINT.set(None);
+    DECLARED.with_borrow_mut(|declared| *declared = Declared::new());
     let body = (arm.setup)();
     let Some(fingerprint) = FINGERPRINT.get() else {
         panic!("{name}: setup selected no record, so the row has no fingerprint");
     };
+    let declared =
+        DECLARED.with_borrow_mut(|declared| std::mem::replace(declared, Declared::new()));
+    assert!(
+        declared.slices <= cap.bytes,
+        "{name}: setup builds {} bytes of slices, over the {} byte cap from {}",
+        declared.slices,
+        cap.bytes,
+        cap.source
+    );
+    let state: Box<dyn Fn() -> u64> = declared
+        .state
+        .unwrap_or_else(|| Box::new(move || fingerprint));
+    let cold = !arm.meta.resettable && !declared.throwaway;
     Case {
         meta: arm.meta.clone(),
         workload: workload.to_owned(),
@@ -728,22 +1026,110 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 3]) -> Case 
         class: class.to_owned(),
         fingerprint,
         tasks: tasks(),
-        noise: None,
+        noise: Vec::new(),
+        expect,
+        slot: None,
+        sink: Sink::new(name, expect),
+        state_start: state(),
+        state,
+        reset: declared.reset,
+        warm: Warm {
+            count: declared.throwaway_count,
+            cold,
+        },
+        cap,
     }
+}
+
+/// One warm iteration of `body`, whose sink output is checked like any other iteration's.
+fn warm_once(body: &mut Body, sink: &mut Sink) {
+    match body {
+        Body::Record(one) => {
+            black_box(one(black_box(0)));
+        }
+        Body::Batch(one) => {
+            black_box(one(black_box(0)));
+        }
+        Body::Sunk(one) => {
+            sink.begin();
+            one(black_box(0), sink);
+            black_box(sink.finish());
+        }
+    }
+}
+
+/// Setup's last steps for a resettable arm: one untimed iteration under the warm counters, a check
+/// that it started no thread, the arm's reset, and a check that the reset started none and left the
+/// declared state as setup built it. A non-resettable arm runs none of it.
+///
+/// `now` reads the thread set, and `bits` is the counter config's PMU bits.
+fn warm_up(case: &mut Case, rows: bool, now: &dyn Fn() -> Tasks, bits: u64) -> Result<(), String> {
+    let name = case.meta.name.clone();
+    case.state_start = (case.state)();
+    if !case.meta.resettable {
+        return Ok(());
+    }
+    let before = case.state_start;
+    let tids: Vec<u32> = case.tasks.keys().copied().collect();
+    case.warm.count = if rows {
+        let warm = || warm_once(&mut case.body, &mut case.sink);
+        let counted = sys::count_instructions(&tids, sys::current_tid(), bits, warm)
+            .map_err(|why| format!("{name}: the warm read: {why}"))?;
+        Some(counted)
+    } else {
+        warm_once(&mut case.body, &mut case.sink);
+        None
+    };
+    let after = now();
+    if identities(&after) != identities(&case.tasks) {
+        return Err(format!(
+            "{name}: the warm iteration changed the threads: {after:?} after it, {:?} at setup",
+            case.tasks
+        ));
+    }
+    if let Some(reset) = case.reset.as_mut() {
+        reset();
+    }
+    let reset = now();
+    if identities(&reset) != identities(&after) {
+        return Err(format!(
+            "{name}: the reset started or ended a thread: {after:?} before it, {reset:?} after"
+        ));
+    }
+    case.state_start = (case.state)();
+    if case.state_start != before {
+        return Err(format!(
+            "{name}: the reset left the declared state at digest {}, and setup built {before}",
+            case.state_start
+        ));
+    }
+    Ok(())
 }
 
 /// Run the case's iteration `n` times and return the sum, so nothing is optimised away.
 ///
 /// The case comes back inside [`Done`]: Gungraun drops a bench's result after the count
 /// stops, so the setup data the iteration holds is freed outside the count.
+///
+/// # Panics
+///
+/// When a returned-path arm's iteration leaves a digest in its [`Sink`] other than the arm's
+/// committed one, naming the iteration.
 #[must_use]
 pub fn run(mut case: Case) -> Done {
     let n = case.meta.n;
+    let slot = case.slot.as_deref();
+    let note = || {
+        if let Some(slot) = slot {
+            slot.note();
+        }
+    };
     let (sum, completed) = match &mut case.body {
         Body::Record(one) => {
             let mut sum = 0_u64;
             for i in 0..n {
                 sum = sum.wrapping_add(black_box(one(black_box(i))));
+                note();
             }
             (sum, n as u64)
         }
@@ -753,8 +1139,20 @@ pub fn run(mut case: Case) -> Done {
                 let (result, done) = black_box(one(black_box(i)));
                 sum = sum.wrapping_add(result);
                 completed += done;
+                note();
             }
             (sum, completed)
+        }
+        Body::Sunk(one) => {
+            let sink = &mut case.sink;
+            let mut sum = 0_u64;
+            for i in 0..n {
+                sink.begin();
+                one(black_box(i), sink);
+                sum = sum.wrapping_add(black_box(sink.finish()));
+                note();
+            }
+            (sum, n as u64)
         }
     };
     Done {
@@ -764,7 +1162,7 @@ pub fn run(mut case: Case) -> Done {
     }
 }
 
-fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Result<String, String> {
+fn verify(done: &Done, now: &Tasks, end: Option<&[Ticks]>) -> Result<String, String> {
     let Done {
         case,
         sum,
@@ -778,38 +1176,42 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Resul
             m.name
         ));
     }
-    if let Some(expect) = m.expect.filter(|expect| expect != sum) {
+    let times_n = case.expect.wrapping_mul(m.n as u64);
+    if *sum != times_n {
         return Err(format!(
-            "{}: digest {sum}, fixture expects {expect}",
-            m.name
+            "{}: digest {sum}, fixture expects {} x N = {times_n}",
+            m.name, case.expect
         ));
     }
     let main = std::process::id();
     let mut threads: Vec<&str> = now
         .iter()
         .filter(|(t, _)| **t != main)
-        .map(|(_, n)| n.as_str())
+        .map(|(_, task)| task.name.as_str())
         .collect();
     threads.sort_unstable();
-    if !now.keys().eq(case.tasks.keys()) || threads != m.threads {
+    if identities(now) != identities(&case.tasks) || threads != m.threads {
         let (then, declared) = (&case.tasks, &m.threads);
         return Err(format!(
             "{}: threads {now:?} at teardown, {then:?} at setup, {declared:?} declared",
             m.name
         ));
     }
-    if case.noise.is_some() && end.is_none() {
+    if !case.noise.is_empty() && end.is_none() {
         return Err(format!("{}: /proc/stat unreadable at teardown", m.name));
     }
     let mut extra = json!({
-        "fingerprint": case.fingerprint, "count": completed, "digest": sum,
-        "digest_checked": m.expect.is_some(), "allocator": case.allocator, "threads": threads,
+        "fingerprint": case.fingerprint, "count": completed, "digest": sum, "expect": case.expect,
+        "digest_checked": true, "allocator": case.allocator, "threads": threads,
+        "state_digest": case.state_start, "end_state_digest": (case.state)(),
+        "warm_count": case.warm.count, "cold": case.warm.cold,
+        "slice_cap": case.cap.bytes, "slice_cap_source": case.cap.source,
         "view_id": "none",
     });
     if let (Some(extra), Value::Object(noise), Value::Object(host)) = (
         extra.as_object_mut(),
-        noise_fields(case.noise, end),
-        host(case.noise.map(|t| t.cpu)),
+        noise_fields(&case.noise, end.unwrap_or_default()),
+        host(case.noise.first().map(|t| t.cpu)),
     ) {
         extra.extend(noise);
         extra.extend(host);
@@ -819,10 +1221,12 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Resul
 
 /// A bench's `teardown`, run after counting stops.
 ///
-/// It reads `/proc/stat` first, then checks the completion count against N x B, the digest against
-/// the fixture's, and the thread set against setup's and the arm's declared names, then appends the arm's observed `BENCH_ROW ` line
-/// to `BENCH_ROWS_FILE`, because Gungraun captures a perf run's stdout. Stdout carries no row, so
-/// a run with that variable unset or empty records none and says so once in each process.
+/// It reads `/proc/stat` first, then checks that no thread that ran the loop left its CPU, the
+/// completion count against N x B, the run sum against the committed digest times N, and the thread
+/// identities against setup's and the arm's declared names, then appends the arm's observed
+/// `BENCH_ROW ` line to `BENCH_ROWS_FILE`, because Gungraun captures a perf run's stdout. Stdout
+/// carries no row, so a run with that variable unset or empty records none and says so once in each
+/// process.
 ///
 /// # Panics
 ///
@@ -832,8 +1236,11 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Resul
     reason = "Gungraun passes the bench's result by value"
 )]
 pub fn teardown(done: Done) {
-    let end = done.case.noise.and_then(|s| sample(s.cpu, s.sibling));
-    match verify(&done, &tasks(), end) {
+    let end = noise_end(&done.case.noise);
+    if let Err(why) = pin::strays() {
+        panic!("{}: {why}", done.case.meta.name);
+    }
+    match verify(&done, &tasks(), end.as_deref()) {
         Ok(row) => match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
             Some(path) => OpenOptions::new()
                 .create(true)
@@ -854,15 +1261,27 @@ fn append_row(out: &mut impl Write, row: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
+
+    /// The run's environment as `config()` sets it: glibc with its tunable, and a 1 MB slice cap.
+    const ENV: [&str; 5] = ["glibc", "bench", TCACHE, "1000000", "meminfo"];
+
+    /// The digest a [`Sink`] holds after one record of `bytes`: its length as a little-endian u64,
+    /// then the bytes, each chained from the last.
+    fn folded(bytes: &[u8]) -> u64 {
+        let digest = xxh3_64_with_seed(&(bytes.len() as u64).to_le_bytes(), 0);
+        xxh3_64_with_seed(bytes, digest)
+    }
 
     fn arms() -> Vec<Arm> {
         vec![
             Arm::new("tens", 4, || {
                 select(b"tens");
-                Box::new(|i| 10 * i as u64)
+                Box::new(|_| 15)
             })
-            .expect(60),
+            .expect(15),
             Arm::new("wrong", 4, || {
                 select(b"wrong");
                 Box::new(|_| 1)
@@ -872,29 +1291,80 @@ mod tests {
                 select(b"pairs");
                 Box::new(|_| (1, 2))
             })
+            .expect(1)
             .path("tier-2")
             .control(),
             Arm::new("short", 3, || {
                 select(b"short");
                 Box::new(|_| 1)
             })
+            .expect(1)
             .prepare()
             .optional(),
             Arm::new("pooled", 1, || {
                 select(b"pooled");
                 Box::new(|_| 1)
             })
+            .expect(1)
             .threads(["w-b", "w-a"]),
-            Arm::new("blind", 1, || Box::new(|_| 1)),
+            Arm::new("blind", 1, || Box::new(|_| 1)).expect(1),
+            Arm::new("bare", 1, || {
+                select(b"bare");
+                Box::new(|_| 1)
+            }),
+            Arm::new("drifting", 4, || {
+                select(b"drifting");
+                Box::new(|i| i as u64)
+            })
+            .expect(1),
+            Arm::new("wide", 3, || {
+                select(b"wide");
+                Box::new(|_| u64::MAX)
+            })
+            .expect(u64::MAX),
+            Arm::new("fixed", 2, || {
+                select(b"fixed");
+                Box::new(|_| 1)
+            })
+            .expect(1)
+            .non_resettable()
+            .interference_sensitive(),
+            Arm::sunk("returned", 3, || {
+                select(b"returned");
+                Box::new(|_, sink| sink.record(b"ab"))
+            })
+            .expect(folded(b"ab")),
+            Arm::sunk("changing", 3, || {
+                select(b"changing");
+                Box::new(|i, sink| sink.record(if i == 1 { b"xy" } else { b"ab" }))
+            })
+            .expect(folded(b"ab")),
+            Arm::sunk("silent", 2, || {
+                select(b"silent");
+                Box::new(|_, _| {})
+            })
+            .expect(folded(b"ab")),
         ]
+    }
+
+    fn task(name: &str, start: u64) -> Task {
+        Task {
+            name: name.to_owned(),
+            start,
+        }
+    }
+
+    /// The thread set of a process with nothing but its main thread.
+    fn main_only() -> Tasks {
+        BTreeMap::from([(std::process::id(), task("main", 1))])
     }
 
     /// A case whose setup saw the main thread and `pool`, since the test harness starts and ends threads.
     fn built(name: &str, pool: &[&str]) -> Case {
-        let mut case = build_case("W1", &arms(), name, ["glibc", "bench", TCACHE]);
-        case.tasks = BTreeMap::from([(std::process::id(), "main".to_owned())]);
+        let mut case = build_case("W1", &arms(), name, ENV);
+        case.tasks = BTreeMap::from([(std::process::id(), task("main", 1))]);
         for (tid, name) in (1..).zip(pool) {
-            case.tasks.insert(tid, (*name).to_owned());
+            case.tasks.insert(tid, task(name, u64::from(tid)));
         }
         case
     }
@@ -934,6 +1404,10 @@ mod tests {
             (&json!(4), &json!(60), &json!([]))
         );
         assert_eq!(
+            (&row["n"], &row["expect"], &row["digest_checked"]),
+            (&json!(4), &json!(15), &json!(true))
+        );
+        assert_eq!(
             observed("pairs", &[]).expect("a clean batch")["count"],
             json!(6)
         );
@@ -942,7 +1416,8 @@ mod tests {
             json!(["w-a", "w-b"])
         );
         for (name, pool, why) in [
-            ("wrong", &[][..], "digest 4, fixture expects 5"),
+            ("wrong", &[][..], "digest 4, fixture expects 5 x N = 20"),
+            ("drifting", &[][..], "digest 6, fixture expects 1 x N = 4"),
             ("pooled", &["w-a"][..], "declared"),
             ("tens", &["extra"][..], "declared"),
         ] {
@@ -952,10 +1427,7 @@ mod tests {
             );
         }
         let done = run(built("tens", &[]));
-        let now = BTreeMap::from([
-            (std::process::id(), "main".to_owned()),
-            (1, "late".to_owned()),
-        ]);
+        let now = BTreeMap::from([(std::process::id(), task("main", 1)), (1, task("late", 1))]);
         assert!(verify(&done, &now, None).is_err_and(|e| e.contains("at teardown")));
         let mut done = run(built("short", &[]));
         done.completed -= 1;
@@ -982,6 +1454,360 @@ mod tests {
             text.ends_with('\n') && ids == ["W1/tens", "W1/pairs"],
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_run_sum_is_one_iterations_digest_times_n_and_a_setup_without_one_stops() {
+        for (name, sum) in [
+            ("tens", 60),
+            ("pairs", 3),
+            ("wide", u64::MAX.wrapping_mul(3)),
+        ] {
+            let done = run(built(name, &[]));
+            assert_eq!(done.sum, sum, "{name}");
+            verify(&done, &done.case.tasks, None).expect(name);
+        }
+        let stopped = std::panic::catch_unwind(|| build_case("W1", &arms(), "bare", ENV))
+            .map(|_| ())
+            .expect_err("a setup with no committed digest");
+        let message = stopped.downcast_ref::<String>().expect("a formatted panic");
+        assert!(
+            message.contains("bare") && message.contains("expected digest"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_returned_value_reaches_the_sink_and_a_different_one_fails_naming_the_iteration() {
+        let row = observed("returned", &[]).expect("an arm that sinks what it makes");
+        assert_eq!(row["digest"], json!(folded(b"ab").wrapping_mul(3)));
+        assert_eq!(row["expect"], json!(folded(b"ab")));
+        assert_ne!(folded(b"ab"), folded(b"abx"));
+        assert_ne!(folded(b"ab"), folded(b"a"));
+        for (name, iteration) in [("changing", "iteration 2"), ("silent", "iteration 1")] {
+            let stopped = std::panic::catch_unwind(|| run(built(name, &[])))
+                .map(|_| ())
+                .expect_err(name);
+            let message = stopped.downcast_ref::<String>().expect("a formatted panic");
+            assert!(
+                message.contains(name) && message.contains(iteration),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_start_time_is_the_20th_field_after_the_last_bracket() {
+        let stat = |name: &str, start: &str| {
+            format!(
+                "123 ({name}) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 {start} 21 22 23\n"
+            )
+        };
+        for name in [
+            "bash",
+            "tokio runtime",
+            "a) (b c",
+            "x)y",
+            "(",
+            ")",
+            "a b) S 9 9 9 (",
+        ] {
+            assert_eq!(start_time(&stat(name, "777")), Some(777), "{name:?}");
+        }
+        for bad in [
+            "",
+            "123 bash S 1 2 3",
+            "123 (bash) S 1 2 3",
+            "123 (bash) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18",
+            stat("bash", "later").as_str(),
+            stat("bash", "-1").as_str(),
+        ] {
+            assert_eq!(start_time(bad), None, "{bad:?}");
+        }
+        let (reused, same) = (
+            BTreeMap::from([(7_u32, task("w", 100))]),
+            BTreeMap::from([(7_u32, task("renamed", 100))]),
+        );
+        assert_eq!(identities(&reused), identities(&same));
+        assert_ne!(
+            identities(&reused),
+            identities(&BTreeMap::from([(7_u32, task("w", 101))]))
+        );
+        let done = run(built("pooled", &["w-a", "w-b"]));
+        let mut now = done.case.tasks.clone();
+        verify(&done, &now, None).expect("the same threads");
+        now.get_mut(&1).expect("thread 1").start += 1;
+        let why = verify(&done, &now, None).expect_err("a reused thread id");
+        assert!(why.contains("at teardown"), "{why}");
+    }
+
+    /// `warm_up` over a thread set a test controls, since the test harness starts and ends threads.
+    fn warmed(case: &mut Case, then: &[Tasks]) -> Result<(), String> {
+        let calls = Cell::new(0);
+        let now = || {
+            calls.set(calls.get() + 1);
+            then[(calls.get() - 1).min(then.len() - 1)].clone()
+        };
+        warm_up(case, false, &now, 0)
+    }
+
+    #[test]
+    fn the_warm_iteration_runs_once_and_the_reset_restores_the_declared_state() {
+        let cursor = Rc::new(Cell::new(0_u64));
+        let walker = |reset: bool| {
+            let cursor = Rc::clone(&cursor);
+            Arm::new("walker", 3, move || {
+                select(b"walker");
+                let (body, view, rewind) = (cursor.clone(), cursor.clone(), cursor.clone());
+                declare_state(move || view.get());
+                if reset {
+                    declare_reset(move || rewind.set(0));
+                }
+                Box::new(move |_| {
+                    body.set(body.get() + 1);
+                    7
+                })
+            })
+            .expect(7)
+        };
+        let prep = |arm: Arm| {
+            let mut case = build_case("W1", &[arm], "walker", ENV);
+            case.tasks = main_only();
+            case
+        };
+        let same = vec![main_only()];
+        let mut with_reset = prep(walker(true));
+        assert_eq!(warmed(&mut with_reset, &same), Ok(()));
+        assert_eq!((cursor.get(), with_reset.state_start), (0, 0));
+        let done = run(with_reset);
+        assert_eq!(cursor.get(), 3);
+        let row = verify(&done, &done.case.tasks, None).expect("a clean walker");
+        let row: Value = serde_json::from_str(&row["BENCH_ROW ".len()..]).expect("JSON");
+        assert_eq!(
+            (
+                &row["state_digest"],
+                &row["end_state_digest"],
+                &row["warm_count"]
+            ),
+            (&json!(0), &json!(3), &Value::Null)
+        );
+        assert_eq!(
+            (&row["cold"], &row["slice_cap"], &row["slice_cap_source"]),
+            (&json!(false), &json!(1_000_000), &json!("meminfo"))
+        );
+        assert!(row.get("schedule").is_none(), "no sink-only arm: {row}");
+        cursor.set(0);
+        let why = warmed(&mut prep(walker(false)), &same).expect_err("no reset");
+        assert!(
+            why.contains("walker")
+                && why.contains("left the declared state at digest 1, and setup built 0"),
+            "{why}"
+        );
+        let mut grown = main_only();
+        grown.insert(std::process::id() + 1, task("late", 5));
+        for (then, why) in [
+            (
+                vec![grown.clone()],
+                "the warm iteration changed the threads",
+            ),
+            (
+                vec![same[0].clone(), grown],
+                "the reset started or ended a thread",
+            ),
+        ] {
+            cursor.set(0);
+            let got = warmed(&mut prep(walker(true)), &then).expect_err(why);
+            assert!(got.contains(why), "{got}");
+        }
+    }
+
+    #[test]
+    fn a_non_resettable_arm_runs_no_warm_iteration_and_is_cold_unless_setup_warmed_it() {
+        let ran = Rc::new(Cell::new(0_u32));
+        let arm = |throwaway: bool| {
+            let ran = Rc::clone(&ran);
+            Arm::new("once", 2, move || {
+                select(b"once");
+                let body = Rc::clone(&ran);
+                if throwaway {
+                    let warm = Rc::clone(&ran);
+                    warm_throwaway(move || warm.set(warm.get() + 10));
+                }
+                Box::new(move |_| {
+                    body.set(body.get() + 1);
+                    1
+                })
+            })
+            .expect(1)
+            .non_resettable()
+        };
+        for (throwaway, cold, warmed_by_setup) in [(false, true, 0), (true, false, 10)] {
+            ran.set(0);
+            let mut case = build_case("W1", &[arm(throwaway)], "once", ENV);
+            case.tasks = main_only();
+            let then = [case.tasks.clone()];
+            assert_eq!(warmed(&mut case, &then), Ok(()));
+            assert_eq!(ran.get(), warmed_by_setup, "no warm iteration ran");
+            assert_eq!(
+                (case.warm.cold, case.warm.count),
+                (cold, None),
+                "{throwaway}"
+            );
+        }
+        let inert = observed("fixed", &[]).expect("a non-resettable arm");
+        assert_eq!(inert["cold"], json!(true));
+        let mut sunk = build_case("W1", &arms(), "returned", ENV);
+        sunk.tasks = main_only();
+        let then = [sunk.tasks.clone()];
+        assert_eq!(warmed(&mut sunk, &then), Ok(()));
+        assert!(!sunk.warm.cold);
+    }
+
+    #[test]
+    fn the_slice_cap_is_a_quarter_of_the_grant_then_the_cgroup_then_meminfo() {
+        let mem = "MemTotal:  999 kB\nMemAvailable:    4096 kB\nMemFree: 1 kB\n";
+        let cap = |bytes: u64, source: &str| {
+            Ok(Cap {
+                bytes,
+                source: source.to_owned(),
+            })
+        };
+        let cases = [
+            (Some("8"), Some("1000000"), Some(mem), cap(2 << 20, "grant")),
+            (None, Some("4000000\n"), Some(mem), cap(1_000_000, "cgroup")),
+            (None, Some("max\n"), Some(mem), cap(1 << 20, "meminfo")),
+            (Some("junk"), None, Some(mem), cap(1 << 20, "meminfo")),
+            (Some("0"), Some("0"), Some(mem), cap(1 << 20, "meminfo")),
+            (None, None, Some(mem), cap(1 << 20, "meminfo")),
+        ];
+        for (grant, memory_max, meminfo, want) in cases {
+            assert_eq!(
+                slice_cap(grant, memory_max, meminfo),
+                want,
+                "{grant:?} {memory_max:?}"
+            );
+        }
+        for meminfo in [
+            None,
+            Some("MemTotal: 1 kB\n"),
+            Some("MemAvailable: lots kB\n"),
+        ] {
+            let why = slice_cap(None, Some("max"), meminfo).expect_err("no reading");
+            assert!(
+                why.contains(GRANT_VAR) && why.contains("MemAvailable"),
+                "{why}"
+            );
+        }
+        let slices = |bytes: u64| {
+            Arm::new("sliced", 1, move || {
+                select(b"sliced");
+                declare_slices(bytes);
+                Box::new(|_| 1)
+            })
+            .expect(1)
+        };
+        build_case("W1", &[slices(1_000_000)], "sliced", ENV);
+        let stopped =
+            std::panic::catch_unwind(|| build_case("W1", &[slices(1_000_001)], "sliced", ENV))
+                .map(|_| ())
+                .expect_err("slices over the cap");
+        let message = stopped.downcast_ref::<String>().expect("a formatted panic");
+        assert!(
+            message.contains("sliced")
+                && message.contains("over the 1000000 byte cap from meminfo"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn the_warm_counter_config_carries_the_pmu_type_and_counts_a_threads_work() {
+        for (text, want) in [
+            (Some("4\n"), Some(4)),
+            (Some("10"), Some(10)),
+            (Some("cpu"), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            assert_eq!(sys::pmu_type(text), want, "{text:?}");
+        }
+        assert_eq!(sys::pmu_config_bits(Some(4)), 4 << 32);
+        assert_eq!(sys::pmu_config_bits(None), 0);
+        let tids: Vec<u32> = tasks().keys().copied().collect();
+        let work = || {
+            black_box((0..100_000_u64).fold(0, |acc, x| black_box(acc ^ x)));
+        };
+        match sys::count_instructions(&tids, sys::current_tid(), pmu_bits(), work) {
+            Ok(count) => assert!(
+                count >= 100_000,
+                "{count} instructions for 100,000 iterations"
+            ),
+            Err(why) => eprintln!("no warm count on this host: {why}"),
+        }
+    }
+
+    /// The whole setup path on a real host: the mask check, the pins, the warm read under counters,
+    /// the reset and the noise samples of every masked CPU.
+    #[test]
+    #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=/tmp/rows taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_pinned_run_pins_warms_and_reads_each_masked_cpu)'"]
+    fn a_pinned_run_pins_warms_and_reads_each_masked_cpu() {
+        let mask = sys::affinity(None).expect("an affinity mask");
+        let mut case = case("W1", &arms(), "tens");
+        assert_eq!(pin::cpus(), mask);
+        assert_eq!(
+            case.noise.iter().map(|t| t.cpu).collect::<Vec<_>>(),
+            mask,
+            "one noise entry for each masked CPU"
+        );
+        let warm = case.warm.count.expect("a warm count");
+        assert!(warm > 0, "the warm iteration retired {warm} instructions");
+        assert_eq!(sys::affinity(None).expect("the pin"), vec![mask[0]]);
+        case.tasks = main_only();
+        let done = run(case);
+        let end = noise_end(&done.case.noise).expect("a second /proc/stat read");
+        pin::strays().expect("the driver stayed on its CPU");
+        let row = verify(&done, &main_only(), Some(&end)).expect("a clean pinned row");
+        let row: Value = serde_json::from_str(&row["BENCH_ROW ".len()..]).expect("JSON");
+        let cpus = row["cpus"].as_array().expect("the cpus field");
+        assert_eq!(cpus.len(), mask.len(), "{row}");
+        assert_eq!(row["warm_count"], json!(warm));
+        assert_eq!(row["cold"], json!(false));
+        assert_ne!(row["host"]["cpu_model"], json!(""), "{row}");
+        eprintln!("{row}");
+    }
+
+    /// The warm counters over threads that never run in the window: two named threads parked in setup.
+    #[test]
+    #[ignore = "needs a pinned run and the config's environment -- run: env BENCH_ALLOCATOR=glibc BENCH_BUILD_CLASS=bench GLIBC_TUNABLES=glibc.malloc.tcache_count=4096 BENCH_SLICE_CAP=1000000 BENCH_SLICE_CAP_SOURCE=meminfo BENCH_ROWS_FILE=/tmp/rows taskset -c 0,2 cargo nextest run -p grippo-bench-harness --run-ignored all -E 'test(a_warm_read_counts_parked_threads_too)'"]
+    fn a_warm_read_counts_parked_threads_too() {
+        let parked = Arm::new("parked", 2, || {
+            select(b"parked");
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let held: Vec<_> = ["pk-a", "pk-b"]
+                .map(|name| {
+                    let (tx, rx) = std::sync::mpsc::channel::<()>();
+                    let ready = ready_tx.clone();
+                    let started = std::thread::Builder::new()
+                        .name(name.into())
+                        .spawn(move || {
+                            ready.send(()).ok();
+                            rx.recv().ok();
+                        });
+                    started.expect("a parked thread");
+                    tx
+                })
+                .into();
+            ready_rx.iter().take(2).for_each(drop);
+            Box::new(move |_| {
+                let _parked = &held;
+                3
+            })
+        })
+        .expect(3)
+        .threads(["pk-a", "pk-b"]);
+        let case = case("W1", &[parked], "parked");
+        let warm = case.warm.count.expect("a warm count over three threads");
+        assert!(warm > 0, "{warm}");
+        assert!(case.tasks.len() >= 3, "{:?}", case.tasks);
     }
 
     #[test]
@@ -1066,22 +1892,43 @@ mod tests {
             total,
             sibling_busy,
         };
-        let fields = noise_fields(Some(at(1000, 50, Some(11))), Some(at(1400, 80, Some(11))));
+        let fields = noise_fields(&[at(1000, 50, Some(11))], &[at(1400, 80, Some(11))]);
         assert_eq!(
             fields,
             json!({"cpus": [{"cpu": 3, "sibling_cpu": 11, "interval_ticks": 400, "sibling_busy_ticks": 30}]})
         );
-        let alone = noise_fields(Some(at(1000, 0, None)), Some(at(1200, 0, None)));
+        let alone = noise_fields(&[at(1000, 0, None)], &[at(1200, 0, None)]);
         assert_eq!(
             alone,
             json!({"cpus": [{"cpu": 3, "sibling_cpu": null, "interval_ticks": 200, "sibling_busy_ticks": null}]})
         );
-        assert_eq!(noise_fields(None, None), json!({}));
-        assert_eq!(noise_fields(Some(at(1000, 0, None)), None), json!({}));
+        let other = |total| Ticks {
+            cpu: 5,
+            sibling: Some(13),
+            total,
+            sibling_busy: 0,
+        };
+        let two = noise_fields(
+            &[at(1000, 0, None), other(10)],
+            &[at(1200, 0, None), other(70)],
+        );
+        assert_eq!(
+            two,
+            json!({"cpus": [
+                {"cpu": 3, "sibling_cpu": null, "interval_ticks": 200, "sibling_busy_ticks": null},
+                {"cpu": 5, "sibling_cpu": 13, "interval_ticks": 60, "sibling_busy_ticks": 0},
+            ]})
+        );
+        assert_eq!(noise_fields(&[], &[]), json!({}));
+        assert_eq!(noise_fields(&[at(1000, 0, None)], &[]), json!({}));
+        assert_eq!(
+            noise_fields(&[at(1000, 0, None), other(1)], &[at(1200, 0, None)]),
+            json!({})
+        );
         let row = observed("tens", &[]).expect("a clean arm");
         assert!(row.get("cpus").is_none(), "{row}");
         let mut case = built("tens", &[]);
-        case.noise = Some(at(1000, 0, None));
+        case.noise = vec![at(1000, 0, None)];
         let done = run(case);
         let why = verify(&done, &done.case.tasks, None).expect_err("no teardown sample");
         assert!(why.contains("/proc/stat"), "{why}");
@@ -1090,14 +1937,22 @@ mod tests {
     #[test]
     fn a_missing_arm_or_tunable_stops_the_run() {
         for (name, env) in [
-            ("nope", ["glibc", "bench", TCACHE]),
-            ("tens", ["glibc", "bench", ""]),
-            ("tens", ["", "bench", TCACHE]),
+            ("nope", ENV),
+            ("tens", ["glibc", "bench", "", "1000000", "meminfo"]),
+            ("tens", ["", "bench", TCACHE, "1000000", "meminfo"]),
+            ("tens", ["glibc", "bench", TCACHE, "", "meminfo"]),
+            ("tens", ["glibc", "bench", TCACHE, "lots", "meminfo"]),
+            ("tens", ["glibc", "bench", TCACHE, "1000000", ""]),
         ] {
             let stopped = std::panic::catch_unwind(|| build_case("W1", &arms(), name, env));
             assert!(stopped.is_err(), "{name} {env:?}");
         }
-        let _ = build_case("W1", &arms(), "tens", ["jemalloc", "bench", ""]);
+        let _ = build_case(
+            "W1",
+            &arms(),
+            "tens",
+            ["jemalloc", "bench", "", "1000000", "meminfo"],
+        );
     }
 
     #[test]
@@ -1110,7 +1965,7 @@ mod tests {
                     .expect("JSON")
             })
             .collect();
-        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.len(), 13);
         let get = |row: usize, key: &str| rows[row][key].clone();
         assert_eq!(get(0, "record"), json!("inventory"));
         assert_eq!(
@@ -1134,6 +1989,47 @@ mod tests {
             (get(0, "bench_key"), get(2, "bench_key")),
             (json!("m::g::f::tens"), json!("m::g::f::pairs"))
         );
+        for (row, resettable, sensitive) in [(0, true, false), (9, false, true)] {
+            assert_eq!(
+                (
+                    get(row, "resettable"),
+                    get(row, "interference_sensitive"),
+                    get(row, "view_id")
+                ),
+                (json!(resettable), json!(sensitive), json!("none")),
+                "row {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_inventory_is_written_whole_through_a_part_file_into_a_created_directory() {
+        let dir = std::env::temp_dir().join(format!("grippo-inventory-{}", std::process::id()));
+        let home = dir.join("not/yet/there");
+        let (instr, proof) = (
+            home.join(inventory_name("instr::app")),
+            home.join(inventory_name("proof::proof")),
+        );
+        write_inventory(&instr, "one\n").expect("a created directory");
+        write_inventory(&proof, "two\n").expect("a second target in the same home");
+        write_inventory(&instr, "three\n").expect("a rewrite");
+        assert_eq!(std::fs::read_to_string(&instr).expect("instr"), "three\n");
+        assert_eq!(std::fs::read_to_string(&proof).expect("proof"), "two\n");
+        let mut names: Vec<String> = std::fs::read_dir(&home)
+            .expect("the home")
+            .map(|e| {
+                e.expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["instr-inventory.jsonl", "proof-inventory.jsonl"]);
+        let blocked = dir.join("instr-inventory.jsonl");
+        std::fs::create_dir(&blocked).expect("a directory where the file goes");
+        assert!(write_inventory(&blocked, "x").is_err());
+        std::fs::remove_dir_all(&dir).expect("the temp dir goes");
     }
 
     #[test]
@@ -1194,9 +2090,7 @@ mod tests {
         let pairs = observed("pairs", &[]).expect("a clean batch");
         assert!(tens["fingerprint"].is_u64() && tens["fingerprint"] != pairs["fingerprint"]);
         assert_eq!(tens["view_id"], "none");
-        let stopped = std::panic::catch_unwind(|| {
-            build_case("W1", &arms(), "blind", ["glibc", "bench", TCACHE])
-        });
+        let stopped = std::panic::catch_unwind(|| build_case("W1", &arms(), "blind", ENV));
         assert!(stopped.is_err());
     }
 

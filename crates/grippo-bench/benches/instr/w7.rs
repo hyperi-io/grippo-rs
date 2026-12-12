@@ -566,6 +566,7 @@ fn compile_arm() -> Arm {
         assert!(ProgramSet::compile(&texts, &Options::default()).is_ok());
         Box::new(move |_| u64::from(ProgramSet::compile(&texts, &Options::default()).is_ok()))
     })
+    .expect(1)
     .prepare()
 }
 
