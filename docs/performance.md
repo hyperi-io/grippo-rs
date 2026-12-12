@@ -64,6 +64,7 @@ These are the techniques that have won on a bench, and each grind round carries 
 | A table for a one-byte marker | Reads a MessagePack marker's head length, length width and kind from 256 entries built from `rmp::Marker::from_u8` at compile time. | `framing/frame/msgpack.rs` | Measured with the run loop, in the MessagePack rows above | A decoder call through `io::Read` for every marker |
 | Scan back over a field's class bytes for a chain of class runs | Finds the last field of a line (`\w+=\S+$`, `[^ ]+$`) by scanning back over the bytes of its class with a table, then reads the chain forward from where that run starts. A byte past ASCII that the class holds goes to the regex engine. | `strmatch/strmatch/endrun.rs` | `\w+=\S+$` under Java's `$`: 633.6 to 433.0 instructions a line (-31.7%), 31.9% under the regex arm. `[^ ]+$` under Java's and PCRE's `$`: 1,099.0 to 371.0 (-66.2%), 65.4% under the regex arm on the stripped line | A reverse regex search for a field whose bytes all share one class |
 | Read a found string once | Takes a string's end, its control bytes and its escapes from one scan, and turns text that is all ASCII into a `&str` with no UTF-8 check. `from_utf8` runs only where a byte has its high bit set. | `json/json/paths.rs`, `kernel/kernel/quoted.rs` (`text`) and `record/record/json/keyed.rs` | `Paths` small `get4` 4,608 to 3,196 instructions (-30.6%), `get1f` 2,222 to 1,144 (-48.5%), `first4` -29.8%, `last4` -29.5%. Record-side JSON filters in the W1 to W7 suite -1.7% to -16.4%, no arm up more than 0.30% | A found string scanned for its end, again for its escapes and again for its UTF-8 |
+| Match a member's key on its quoted bytes | Compares a key with the record's quoted bytes, closing quote first, a word at a time, where a node holds up to 8 plain keys. A byte table ends numbers and literals, and the string scan says whether every escape is plain. The string scan is inlined into the walk and the ASCII test steps 32 bytes. | `json/json/paths.rs`, `kernel/kernel/quoted.rs` (`string_end`, `text`) and `core/path.rs` (`same_bytes`, `escapes_ok`) | `Paths` small `get4` 3,196 to 2,261 instructions (-29.3%), `get1f` 1,144 to 893 (-21.9%), wide `get4` 7,884 to 6,776 (-14.1%). Every row of `instr_paths_small` at or under its best checked sonic-rs row. Record-side JSON filters in the W1 to W7 suite -2.1% to -17.8% against the build before both changes, worst rise +0.19% | A key found by binary search on every member, and a found string's escapes decoded to be checked |
 
 One technique has a decision and no measured win yet: nominating a dialect by its literal key. It moves into the table when a bench shows a gain.
 
@@ -617,34 +618,38 @@ The check costs 13 to 16 instructions on a line that parses. `depth_within` coun
 
 ## JSON fields from small records
 
-`json::Paths` reads a few named fields from a record, which sonic-rs does with `get`, `get_many`, or a `Value` of the whole record and then a get. `crates/grippo/examples/instr_paths_small.rs` runs all of them on the corpus's JSON records, in instructions an iteration (build host, 12 Dec 2026, pinned core, 3 repeats, spread under 0.4%). `json-small` is records of 3 to 11 fields (about 270 bytes), `mid` 12 to 18 and `wide` 100 or more. `get4` reads the last four fields that hold a string or a number, `first4` and `last4` the first and last four members, `get1f` and `get1l` the first and last member, and `get0` a key no record has. The sonic rows are the checked calls, because `Paths` checks every value it returns.
+`json::Paths` reads a few named fields from a record, which sonic-rs does with `get`, `get_many`, or a `Value` of the whole record and then a get. `crates/grippo/examples/instr_paths_small.rs` runs all of them on the corpus's JSON records, in instructions an iteration (build host, 12 Dec 2026, pinned core, 2 to 3 repeats, spread under 0.4%). `json-small` is records of 3 to 11 fields (about 270 bytes), `mid` 12 to 18 and `wide` 100 or more. `get4` reads the last four fields that hold a string or a number, `first4` and `last4` the first and last four members, `get1f` and `get1l` the first and last member, and `get0` a key no record has. The sonic rows are the checked calls, because `Paths` checks every value it returns. The unchecked calls are in the example as the floor.
 
-| Set | Pick | sonic get | sonic get_many | sonic Value | Before | After |
-| --- | --- | --- | --- | --- | --- | --- |
-| small | get4 | 4,702 | 3,667 | 3,214 | 4,608 | 3,196 |
-| small | first4 | 5,923 | 3,897 | 3,356 | 4,976 | 3,493 |
-| small | last4 | 6,089 | 3,968 | 3,371 | 5,008 | 3,529 |
-| small | get1f | 920 | 1,413 | 2,764 | 2,222 | 1,144 |
-| small | get1l | 2,297 | 3,318 | 2,900 | 2,302 | 2,218 |
-| small | get0 | 4,572 | 3,144 | 2,838 | 1,889 | 1,890 |
-| mid | get4 | 5,422 | 6,030 | 6,983 | 4,043 | 2,907 |
-| mid | first4 | 7,852 | 5,137 | 7,245 | 3,875 | 3,151 |
-| mid | last4 | 19,894 | 9,012 | 7,853 | 5,524 | 4,921 |
-| mid | get1f | 767 | 1,282 | 6,677 | 1,044 | 736 |
-| mid | get1l | 6,472 | 8,358 | 6,936 | 3,559 | 3,396 |
-| mid | get0 | 10,258 | 8,190 | 6,880 | 3,135 | 3,136 |
-| wide | get4 | 28,116 | 12,759 | 62,848 | 8,010 | 7,884 |
-| wide | first4 | 39,306 | 39,683 | 59,738 | 9,228 | 7,689 |
-| wide | last4 | 66,953 | 52,009 | 62,913 | 16,748 | 15,206 |
-| wide | get1f | 38,889 | 39,430 | 59,667 | 8,959 | 7,479 |
-| wide | get1l | 45,894 | 51,912 | 60,545 | 15,734 | 14,283 |
-| wide | get0 | 69,949 | 51,747 | 60,564 | 13,230 | 13,231 |
+| Set | Pick | sonic get | sonic get_many | sonic Value | Before | String once | Member loop |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| small | get4 | 4,702 | 3,667 | 3,214 | 4,608 | 3,196 | 2,261 |
+| small | first4 | 5,923 | 3,897 | 3,356 | 4,976 | 3,493 | 2,448 |
+| small | last4 | 6,089 | 3,968 | 3,371 | 5,008 | 3,529 | 2,480 |
+| small | get1f | 920 | 1,413 | 2,764 | 2,222 | 1,144 | 893 |
+| small | get1l | 2,297 | 3,318 | 2,900 | 2,302 | 2,218 | 1,762 |
+| small | get0 | 4,572 | 3,144 | 2,838 | 1,889 | 1,890 | 1,553 |
+| mid | get4 | 5,422 | 6,030 | 6,983 | 4,043 | 2,907 | 2,475 |
+| mid | first4 | 7,852 | 5,137 | 7,245 | 3,875 | 3,151 | 2,338 |
+| mid | last4 | 19,894 | 9,012 | 7,853 | 5,524 | 4,921 | 3,888 |
+| mid | get1f | 767 | 1,282 | 6,677 | 1,044 | 736 | 639 |
+| mid | get1l | 6,472 | 8,358 | 6,936 | 3,559 | 3,396 | 3,096 |
+| mid | get0 | 10,258 | 8,190 | 6,880 | 3,135 | 3,136 | 3,011 |
+| wide | get4 | 28,116 | 12,759 | 62,848 | 8,010 | 7,884 | 6,776 |
+| wide | first4 | 39,306 | 39,683 | 59,738 | 9,228 | 7,689 | 6,807 |
+| wide | last4 | 66,953 | 52,009 | 62,913 | 16,748 | 15,206 | 13,264 |
+| wide | get1f | 38,889 | 39,430 | 59,667 | 8,959 | 7,479 | 6,648 |
+| wide | get1l | 45,894 | 51,912 | 60,545 | 15,734 | 14,283 | 12,356 |
+| wide | get0 | 69,949 | 51,747 | 60,564 | 13,230 | 13,231 | 12,101 |
 
-A found string was scanned for its end, again for its escapes and control bytes, and again for its UTF-8. It is now scanned once and the walk keeps the answer. `quoted::text` turns bytes that are all ASCII into a `&str` with no UTF-8 check, and the walk's string scan stops at a control byte as it goes. Small `get4` falls 30.6% and goes under all three sonic rows. Small `first4` and `last4` are still 4% to 5% over the `Value` row, and small `get1f` 24% over `get`.
+Every row is at or under the best checked sonic-rs row. Small `get1f` is 893 against `get`'s 920, small `get4` 2,261 against 3,214 for the `Value` row, and the wide rows are 2 to 6 times under.
 
-The same check serves the keyed record reader, so the JSON filter arms of the W1 to W7 suite fall 1.7% to 16.4%. Of the 78 arms, the worst rise is 0.30% (`transform::convert`, spread 0.12%).
+Two changes got there. A found string was scanned for its end, again for its escapes and control bytes, and again for its UTF-8. It is now scanned once and the walk keeps the answer, and `quoted::text` turns bytes that are all ASCII into a `&str` with no UTF-8 check. That took small `get4` from 4,608 to 3,196 instructions (-30.6%).
 
-Bad strings are in the same tables as good ones. A control byte, a bad escape, a lone surrogate and a byte that isn't UTF-8 are put at each place of strings from 0 to 300 bytes in `paths/tests.rs`, and `Paths` must say `Malformed` where `serde_json` refuses the string.
+The member loop came next. A node with up to 8 plain keys is matched on the record's quoted bytes, closing quote first, so a key of another length is turned away in one compare. A byte table ends numbers and literals. The string scan says whether every escape is a plain one, so a found string is checked again only when it holds another kind. Small `get4` went on to 2,261 (-29.3%) and small `get1f` from 1,144 to 893 (-21.9%). Inlining the string scan into the walk and `get` into its caller, with the ASCII test 32 bytes a step, took a further 6.6% off small `get4` and 7.2% off small `get1f`.
+
+The same code serves the keyed record reader, so the JSON filter arms of the W1 to W7 suite fall 2.1% to 17.8% against the build before both changes. Of the 78 arms the worst rise is 0.19% (`compile::compile_routing`, spread 0.04%).
+
+Bad strings are in the same tables as good ones. A control byte, a bad escape, a lone surrogate and a byte that isn't UTF-8 are put at each place of strings from 0 to 300 bytes in `paths/tests.rs`, and `Paths` must say `Malformed` where `serde_json` refuses the string. The plain-escape scan is held to a byte loop on every byte value at every place of a string, and a table adds `\u` with a surrogate digit, a bad escape and a string cut inside an escape.
 
 ## XML, read once
 
