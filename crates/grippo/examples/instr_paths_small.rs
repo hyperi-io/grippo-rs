@@ -19,6 +19,12 @@
 //! - `many`: `sonic_rs::get_many`, checked. `many-u` is `get_many_unchecked`.
 //! - `value`: `sonic_rs::Value` of the record, then a get a field.
 //!
+//! Three more picks go below the top level, on the records that have the shape: `nest` reads a
+//! member of a member (up to three keys deep), `idx` the first element of an array member, and
+//! `mask` the first and third of three elements, with the second slot of the set unwanted so the
+//! array walk skips a child that sits between two it reads. They run `sonic`, `many`, `value`
+//! (a pointer into the `Value`), `paths` and `walk`.
+//!
 //! The sonic rows pay for the checks the grippo rows do (`get` and `get_many` validate what they
 //! return, `Value` the whole record), so the unchecked rows are the floor and not the rival.
 //!
@@ -44,13 +50,13 @@ use std::ops::RangeInclusive;
 use std::process::ExitCode;
 
 use grippo::format::ndjson::Ndjson;
-use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots};
+use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots, Values, Wanted};
 use grippo::number::NumberReading::Exact;
 use grippo::parse::{FieldBuffers, Parser};
 use grippo::record::{Found, Json, Reads, Slot as ReadSlot};
 use instr::{Arm, Iteration};
 use serde::de::IgnoredAny;
-use sonic_rs::{JsonValueTrait, PointerTree};
+use sonic_rs::{JsonValueTrait, PointerNode, PointerTree};
 
 /// A set of records: those that hold this many fields.
 #[derive(Clone)]
@@ -274,6 +280,23 @@ fn digest(set: &Set) {
             inputs.len()
         );
     }
+    for (pick, shape) in SHAPES {
+        let prepared = prepare(&deep(set, shape), shape);
+        let (mut hash, mut found) = (OFFSET_BASIS, 0_usize);
+        for p in &prepared {
+            let values = read(p, &mut slots);
+            for &k in &p.slots {
+                let slot = values.get(k).unwrap();
+                found += usize::from(slot.found().is_some());
+                hash = fold(hash, format!("{slot:?}").as_bytes());
+            }
+        }
+        eprintln!(
+            "PATHS-DIGEST {} {pick} records={} found={found} hash={hash:016x}",
+            set.name,
+            prepared.len()
+        );
+    }
     let (mut hash, mut asked) = (OFFSET_BASIS, 0_usize);
     let mut counts = [0_usize; 5];
     for input in &inputs {
@@ -451,6 +474,239 @@ fn find(inputs: &[&'static [u8]], keys_of: Keys, fill: bool) -> Iteration {
     })
 }
 
+/// A step of a path into a record.
+#[derive(Clone)]
+enum Seg {
+    Key(String),
+    Index(usize),
+}
+
+/// What a deep pick reads from a record.
+#[derive(Clone, Copy)]
+enum Shape {
+    /// A member of an object member, then one more level where there is one.
+    Nested,
+    /// The first element of an array member.
+    Indexed,
+    /// Three elements of an array member, of which the first and third are wanted.
+    Masked,
+}
+
+const SHAPES: [(&str, Shape); 3] = [
+    ("nest", Shape::Nested),
+    ("idx", Shape::Indexed),
+    ("mask", Shape::Masked),
+];
+
+/// A record and every path a deep pick has for it, in slot order.
+type Deep = Vec<(&'static [u8], Vec<Vec<Seg>>)>;
+
+/// A key the paths here can spell without quoting.
+fn plain(key: &str) -> bool {
+    !key.is_empty()
+        && !grippo::path::needs_quotes(key)
+        && !key.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20)
+}
+
+/// The paths `shape` reads in `v`, where `v` has the shape.
+fn shape_paths(v: &serde_json::Value, shape: Shape) -> Option<Vec<Vec<Seg>>> {
+    let serde_json::Value::Object(map) = v else {
+        return None;
+    };
+    match shape {
+        Shape::Nested => map.iter().filter(|(k, _)| plain(k)).find_map(|(k, child)| {
+            let mut path = vec![Seg::Key(k.clone())];
+            let mut at = child;
+            while path.len() < 3 {
+                let serde_json::Value::Object(inner) = at else {
+                    break;
+                };
+                let Some((k, next)) = inner.iter().find(|(k, _)| plain(k)) else {
+                    break;
+                };
+                path.push(Seg::Key(k.clone()));
+                at = next;
+            }
+            (path.len() >= 2).then(|| vec![path])
+        }),
+        Shape::Indexed | Shape::Masked => {
+            let need = if matches!(shape, Shape::Masked) { 3 } else { 1 };
+            map.iter().filter(|(k, _)| plain(k)).find_map(|(k, child)| {
+                let serde_json::Value::Array(items) = child else {
+                    return None;
+                };
+                (items.len() >= need).then(|| {
+                    (0..need)
+                        .map(|i| vec![Seg::Key(k.clone()), Seg::Index(i)])
+                        .collect()
+                })
+            })
+        }
+    }
+}
+
+/// Up to 64 records of the set that have the shape.
+fn deep(set: &Set, shape: Shape) -> Deep {
+    let ndjson = Ndjson::new();
+    let mut all: Deep = Vec::new();
+    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        if all.len() >= 64 {
+            return;
+        }
+        let mut fields = FieldBuffers::new().open(r.bytes);
+        if ndjson.parse(r.bytes, &mut fields).is_ok()
+            && set.range.contains(&fields.len())
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(r.bytes)
+            && let Some(paths) = shape_paths(&v, shape)
+        {
+            all.push((Box::leak(r.bytes.to_vec().into_boxed_slice()), paths));
+        }
+    });
+    all
+}
+
+/// The slots of a record's paths a read asks for.
+fn wanted_of(shape: Shape, n: usize) -> Vec<usize> {
+    if matches!(shape, Shape::Masked) {
+        vec![0, 2]
+    } else {
+        (0..n).collect()
+    }
+}
+
+fn pointer_of(path: &[Seg]) -> String {
+    let mut out = String::new();
+    for seg in path {
+        out.push('/');
+        match seg {
+            Seg::Key(k) => out.push_str(&k.replace('~', "~0").replace('/', "~1")),
+            Seg::Index(i) => out.push_str(&i.to_string()),
+        }
+    }
+    out
+}
+
+fn nodes(path: &[Seg]) -> Vec<PointerNode> {
+    path.iter()
+        .map(|seg| match seg {
+            Seg::Key(k) => PointerNode::from(k.as_str()),
+            Seg::Index(i) => PointerNode::from(*i),
+        })
+        .collect()
+}
+
+/// One record with each reader's form of the paths it reads.
+struct Prepared {
+    input: &'static [u8],
+    sonic: Vec<Vec<PointerNode>>,
+    tree: PointerTree,
+    paths: Paths,
+    wanted: Wanted,
+    slots: Vec<usize>,
+    masked: bool,
+}
+
+fn prepare(data: &Deep, shape: Shape) -> Vec<Prepared> {
+    data.iter()
+        .map(|(input, paths)| {
+            let slots = wanted_of(shape, paths.len());
+            let mut tree = PointerTree::new();
+            let mut sonic = Vec::new();
+            let mut wanted = Wanted::default();
+            for &slot in &slots {
+                let steps = nodes(&paths[slot]);
+                tree.add_path(&steps);
+                sonic.push(steps);
+                wanted.insert(slot);
+            }
+            Prepared {
+                input,
+                sonic,
+                tree,
+                paths: Paths::new(
+                    paths
+                        .iter()
+                        .map(|p| Path::from_pointer(&pointer_of(p)).unwrap()),
+                ),
+                wanted,
+                slots,
+                masked: matches!(shape, Shape::Masked),
+            }
+        })
+        .collect()
+}
+
+fn read<'s>(p: &'s Prepared, scratch: &'s mut Slots) -> Values<'s, 'static> {
+    if p.masked {
+        p.paths.read_some_with(p.input, scratch, &p.wanted)
+    } else {
+        p.paths.read_with(p.input, scratch)
+    }
+}
+
+/// The arms of one deep pick, which a set may have no records for.
+fn deep_arms(set: &Set, pick: &'static str, shape: Shape, arms: &mut Vec<Arm>) {
+    let arm = |how: &str, make: fn(Vec<Prepared>) -> Iteration| {
+        let name = format!("{}-{pick}-{how}", set.name);
+        let set = set.clone();
+        Arm::new(name, move || {
+            let prepared = prepare(&deep(&set, shape), shape);
+            if prepared.is_empty() {
+                return Box::new(|_: usize| 0_u64);
+            }
+            make(prepared)
+        })
+    };
+    arms.push(arm("sonic", |prepared| {
+        Box::new(move |i: usize| {
+            let p = &prepared[i % prepared.len()];
+            p.sonic
+                .iter()
+                .filter_map(|steps| sonic_rs::get(p.input, steps).ok())
+                .map(|v| v.as_raw_str().len() as u64)
+                .sum()
+        })
+    }));
+    arms.push(arm("many", |prepared| {
+        Box::new(move |i: usize| {
+            let p = &prepared[i % prepared.len()];
+            sonic_rs::get_many(p.input, &p.tree).map_or(0, |found| {
+                found
+                    .iter()
+                    .flatten()
+                    .map(|v| v.as_raw_str().len() as u64)
+                    .sum()
+            })
+        })
+    }));
+    arms.push(arm("value", |prepared| {
+        Box::new(move |i: usize| {
+            let p = &prepared[i % prepared.len()];
+            let tree: sonic_rs::Value = sonic_rs::from_slice(p.input).unwrap();
+            p.sonic
+                .iter()
+                .map(|steps| u64::from(tree.pointer(steps).is_some()))
+                .sum()
+        })
+    }));
+    arms.push(arm("paths", |prepared| {
+        let mut scratch = Slots::new();
+        Box::new(move |i: usize| {
+            let p = &prepared[i % prepared.len()];
+            let values = read(p, &mut scratch);
+            p.slots
+                .iter()
+                .filter_map(|&k| values.get(k).and_then(Slot::found))
+                .map(|raw| raw.text().len() as u64)
+                .sum()
+        })
+    }));
+    arms.push(arm("walk", |prepared| {
+        let mut scratch = Slots::new();
+        Box::new(move |i: usize| read(&prepared[i % prepared.len()], &mut scratch).len() as u64)
+    }));
+}
+
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     for set in sets() {
@@ -503,6 +759,9 @@ fn main() -> ExitCode {
         }));
         for (pick, keys_of) in PICKS {
             pick_arms(&set, pick, keys_of, &mut arms);
+        }
+        for (pick, shape) in SHAPES {
+            deep_arms(&set, pick, shape, &mut arms);
         }
     }
     instr::run("instr_paths_small", &arms)
