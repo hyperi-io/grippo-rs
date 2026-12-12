@@ -26,6 +26,12 @@
 //! and in turn (`rows5`), and one `==` lowered (`eq/lowered`) against a
 //! sonic-rs read and a compare (`eq/hand`).
 //!
+//! And the cold arms, each a build from the catalogue's text and one lookup on the
+//! first record, as a short-lived job runs it: `cold-set-986` is `ProgramSet::compile`
+//! then `first`, and `cold-set-986-hand` the two std `HashMap`s built from the
+//! literals then the two reads and lookups of `hand`. `cold-*-first` is the first
+//! call of a fresh process: read it at `N` of 1.
+//!
 //! Run `scripts/bench_optimised.py --instructions instr_set --features expr`.
 
 #![allow(
@@ -34,6 +40,8 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -381,11 +389,45 @@ fn one_arms(arms: &mut Vec<Arm>) {
     }));
 }
 
+/// The `cold-set-*` arms: the catalogue built and asked about the first record once.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    let json = RECORDS[0].1;
+    cold::push_with(arms, "cold-set-986", Some(0), move || {
+        let rows = catalogue();
+        Box::new(move || {
+            let set = ProgramSet::compile(&rows, &Options::default()).expect("lowers");
+            id(set.first(black_box(json)))
+        })
+    });
+    cold::push_with(arms, "cold-set-986-hand", Some(0), move || {
+        let rows: &'static [(&'static str, String)] = Vec::leak(literals());
+        Box::new(move || {
+            let mut dataset: HashMap<&str, usize> = HashMap::new();
+            let mut source: HashMap<&str, usize> = HashMap::new();
+            for (i, (path, want)) in rows.iter().enumerate() {
+                let map = if *path == "_source" {
+                    &mut source
+                } else {
+                    &mut dataset
+                };
+                map.entry(want.as_str()).or_insert(i);
+            }
+            let json = black_box(json);
+            let a = read(json, &["data_stream", "dataset"])
+                .and_then(|v| v.as_str().and_then(|s| dataset.get(s).copied()));
+            let b = read(json, &["_source"])
+                .and_then(|v| v.as_str().and_then(|s| source.get(s).copied()));
+            id(min_of(a, b))
+        })
+    });
+}
+
 fn main() -> ExitCode {
     let mut arms = Vec::new();
     set_arms(&mut arms);
     five_arms(&mut arms);
     eq_arms(&mut arms);
     one_arms(&mut arms);
+    cold_arms(&mut arms);
     instr::run("instr_set", &arms)
 }

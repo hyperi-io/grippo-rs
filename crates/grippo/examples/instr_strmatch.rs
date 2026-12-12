@@ -61,6 +61,13 @@
 //!   heads searched, beside the same by the regex crate and aho-corasick.
 //! - `cold-early-32`, `-64`: the sshd words built, then one `find` over 2 MiB
 //!   of sshd heads, which hits in its first line.
+//! - `cold-line-17` to `-256`: the sshd words (256 firewall and named-log words
+//!   for `-256`) built, then one `find` on one sshd line, beside the same by the
+//!   regex crate (`-regex`) and aho-corasick under both kinds (`-ac`, `-ac-lf`).
+//! - `cold-pcre-kv`, `cold-pcre-list`: the PCRE kv and comma-list patterns built,
+//!   then one `captures` on the firewall line, beside the regex crate (`-regex`).
+//! - `cold-*-first`: a `cold-*` arm with no run in setup. Read at `N` of 1 it is
+//!   the first call of a fresh process, a static's one-time init included.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -125,6 +132,8 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -1023,6 +1032,7 @@ fn push_planner_arms(arms: &mut Vec<Arm>) {
         Op::FindIter,
     ));
     push_build_arms(arms);
+    push_cold_arms(arms);
 }
 
 /// 256 words of the firewall log and a named log, past Teddy's 64.
@@ -1136,6 +1146,63 @@ fn push_build_arms(arms: &mut Vec<Arm>) {
     }
 }
 
+/// The `cold-line-*` and `cold-pcre-*` arms: a matcher built from its source text and one
+/// `find` on the sshd line, or one `captures` on the firewall line, each beside the regex
+/// crate and, for the word sets, aho-corasick at both match kinds.
+fn push_cold_arms(arms: &mut Vec<Arm>) {
+    let line = sshd_line();
+    let end = |f: Option<usize>| f.map_or(0, |e| e as u64);
+    for n in [17, 32, 64, 256] {
+        let words = if n == 256 {
+            wide_words()
+        } else {
+            sshd_words(n)
+        };
+        let pattern: &'static str = String::leak(words.join("|"));
+        let name = format!("cold-line-{n}");
+        let agree = end(StrMatcher::new(pattern).unwrap().find(line).map(|f| f.end));
+        cold::push(arms, &name, Some(agree), move || {
+            end(StrMatcher::new(pattern).unwrap().find(line).map(|f| f.end))
+        });
+        cold::push(arms, &format!("{name}-regex"), Some(agree), move || {
+            end(regex::bytes::Regex::new(pattern)
+                .unwrap()
+                .find(line)
+                .map(|f| f.end()))
+        });
+        for (tag, kind) in AC_KINDS {
+            let words = words.clone();
+            let agree = (kind == aho_corasick::MatchKind::LeftmostFirst).then_some(agree);
+            cold::push(arms, &format!("{name}-{tag}"), agree, move || {
+                end(ac_of(&words, kind).find(line).map(|f| f.end()))
+            });
+        }
+    }
+    let list = r"^[^,]+(?:,[^,]+)*$";
+    for (tag, pattern) in [("kv", PCRE_KV), ("list", list)] {
+        let hay = long_line_nl();
+        let name = format!("cold-pcre-{tag}");
+        let ours = move || {
+            let m = StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(pattern)
+                .unwrap();
+            m.captures(hay)
+                .and_then(|c| c.get(0))
+                .map_or(0, |g| g.end as u64)
+        };
+        let agree = ours();
+        cold::push(arms, &name, Some(agree), ours);
+        // PCRE2's `[^;]+` takes the final `\n` and the regex crate's line has none.
+        cold::push(arms, &format!("{name}-regex"), Some(agree - 1), move || {
+            let re = regex::bytes::Regex::new(pattern).unwrap();
+            re.captures(strip_terminator(hay))
+                .and_then(|c| c.get(0))
+                .map_or(0, |g| g.end() as u64)
+        });
+    }
+}
+
 /// Every match of `pattern` built with ASCII case folding.
 fn ours_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
     Arm::new(name, move || -> Iteration {
@@ -1221,7 +1288,7 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
         long_line_nl,
     ));
     for (name, pattern) in [
-        ("x-pcre-line-end-kv-for", r"([^=]+)=([^;]+)(;|$)"),
+        ("x-pcre-line-end-kv-for", PCRE_KV),
         ("x-pcre-line-end-list-for", r"^[^,]+(?:,[^,]+)*$"),
     ] {
         arms.push(ours_pcre(name, pattern, long_line_nl));
@@ -1233,7 +1300,7 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             long_line_nl,
         ));
     }
-    let kv = r"([^=]+)=([^;]+)(;|$)";
+    let kv = PCRE_KV;
     arms.push(Arm::new("x-pcre-line-end-kv-caps", move || -> Iteration {
         let m = StrMatcher::builder()
             .dialect(Dialect::Pcre)
@@ -1282,6 +1349,9 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
         long_line_nl,
     ));
 }
+
+/// A key, `=` and a value ended by `;` or `$`, built in the PCRE dialect.
+const PCRE_KV: &str = r"([^=]+)=([^;]+)(;|$)";
 
 /// The kv pattern through the regex crate's own settings, to find what its
 /// cost on a long line depends on.

@@ -22,6 +22,12 @@
 //! finds each slot asked for (lazy, as raw JSON does). The K asked are root
 //! keys the record holds and the rest are keys no record holds. `build-{N}`
 //! builds a set of N distinct root keys.
+//!
+//! `cold-reads-{N}` registers N root paths, 8 of them keys of one 2 to 4 KiB corpus
+//! record, builds the set and reads those 8 through a stage that calls `fill` first,
+//! as a short-lived job does. `-sonic` reads the same 8 with a sonic-rs `get` each,
+//! which has nothing to build. `cold-*-first` is the first call of a fresh process, a
+//! static's one-time init included: read it at `N` of 1.
 
 #![allow(
     clippy::unwrap_used,
@@ -30,6 +36,8 @@
 )]
 
 use grippo_testkit::corpus;
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -285,6 +293,53 @@ fn build(name: String, n: usize) -> Arm {
     })
 }
 
+/// The first corpus record of 2 to 4 KiB, leaked, and 8 of its root keys.
+fn cold_record() -> (&'static [u8], Vec<&'static str>) {
+    let (bytes, .., roots) = sized(&(2048..4096))
+        .into_iter()
+        .next()
+        .expect("no corpus record of 2 to 4 KiB");
+    let roots: &'static [String] = Vec::leak(roots);
+    (Vec::leak(bytes), spread(roots, MOST))
+}
+
+/// The `cold-reads-*` arms: a set of `n` root paths built and one record read through it,
+/// beside a sonic-rs `get` for each of the 8 keys it asks.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    for n in [250, 1000] {
+        let name = format!("cold-reads-{n}");
+        cold::push_with(arms, &name, Some(MOST as u64), move || {
+            let (bytes, keys) = cold_record();
+            let absent: Vec<String> = (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect();
+            Box::new(move || {
+                let mut builder = Reads::builder();
+                let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
+                for key in &absent {
+                    builder.path(&[key.as_str()]);
+                }
+                let reads = builder.build();
+                let mut frame: Vec<Found<&str>> = vec![None; n];
+                let mut stage = reads.stage(Json::new(bytes), &mut frame);
+                stage.fill();
+                slots.iter().map(|s| u64::from(stage.at(*s).is_ok())).sum()
+            })
+        });
+        cold::push_with(
+            arms,
+            &format!("{name}-sonic"),
+            Some(MOST as u64),
+            move || {
+                let (bytes, keys) = cold_record();
+                Box::new(move || {
+                    keys.iter()
+                        .map(|k| u64::from(sonic_rs::get_from_slice(bytes, &[*k]).is_ok()))
+                        .sum()
+                })
+            },
+        );
+    }
+}
+
 fn main() -> ExitCode {
     instr::run_lazy("instr_find_agree", arms)
 }
@@ -359,5 +414,6 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
     for n in [250, 1000, 4000] {
         arms.push(build(format!("build-{n}"), n));
     }
+    cold_arms(&mut arms);
     arms
 }

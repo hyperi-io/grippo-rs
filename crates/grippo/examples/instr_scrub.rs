@@ -35,6 +35,20 @@
 //! - `logfp-numbers`: `scrub_text_with` on the corpus lines that hold a bare
 //!   number of 8 to 19 digits, the epochs, dates and ids a `LogFP` member reads.
 //!
+//! And the cold arms, each a build and one scrub of a 256 B line that holds a token:
+//!
+//! - `cold-scrub`: `Scrubber::bundled()` built from the rule config's text, then
+//!   `scrub_text_with`.
+//! - `cold-scrub-hand`: a `RegexSet` over the bundled rules' regexes and one more for a
+//!   list of credential key names, then a `Regex` built for each pattern that fires
+//!   and replacing what it finds. The set needs a size limit of 2 GiB to build. Setup
+//!   holds its output to the scrubber's.
+//! - `cold-scrub-gated`: the same rules as gitleaks reads them, an aho-corasick scan of
+//!   every rule's literals and then a `Regex` built for each rule whose literal is in
+//!   the line.
+//! - `cold-*-first`: the first call of a fresh process, a static's one-time init
+//!   included: read it at `N` of 1.
+//!
 //! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
 //! `perf stat -e instructions:u`, or `scripts/bench_optimised.py instr_scrub
@@ -46,14 +60,19 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
+use aho_corasick::AhoCorasick;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
-use grippo::scrub::{JsonBytes, Scrubber};
+use grippo::scrub::{JsonBytes, RuleConfig, Scrubber};
 use instr::{Arm, Iteration};
+use regex::bytes::{NoExpand, Regex, RegexSetBuilder};
 
 /// A token the gitleaks rules mask, made at run time so the source holds nothing
 /// a scanner would flag.
@@ -387,6 +406,126 @@ fn arms() -> Vec<Arm> {
     ]
 }
 
+/// The credential key names a developer lists.
+const CREDENTIAL_KEYS: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+];
+
+/// A rule as a developer holds it: its regex, the token a hit becomes and the literals
+/// one of which the text must hold.
+struct HandRule {
+    pattern: String,
+    token: String,
+    keywords: Vec<String>,
+}
+
+/// The bundled rules whose regex the regex crate builds, then a rule for the credential
+/// key names.
+fn hand_rules() -> Vec<HandRule> {
+    let mut rules: Vec<HandRule> = RuleConfig::bundled()
+        .unwrap()
+        .rules
+        .iter()
+        .filter_map(|rule| {
+            let pattern = rule.regex.as_deref().filter(|r| Regex::new(r).is_ok())?;
+            Some(HandRule {
+                pattern: pattern.to_owned(),
+                token: format!("[{}_REDACTED]", rule.id.to_uppercase().replace('-', "_")),
+                keywords: rule.keywords.clone(),
+            })
+        })
+        .collect();
+    rules.push(HandRule {
+        pattern: format!(r"(?i)\b(?:{})\s*[=:]\s*\S+", CREDENTIAL_KEYS.join("|")),
+        token: "[CREDENTIAL_REDACTED]".to_owned(),
+        keywords: CREDENTIAL_KEYS.map(str::to_owned).to_vec(),
+    });
+    rules
+}
+
+/// `text` with each rule of `hits` built and applied in turn.
+fn hand_apply(rules: &[HandRule], hits: impl IntoIterator<Item = usize>, text: &[u8]) -> Vec<u8> {
+    let mut out = text.to_vec();
+    for at in hits {
+        let found = Regex::new(&rules[at].pattern).unwrap();
+        out = found
+            .replace_all(&out, NoExpand(rules[at].token.as_bytes()))
+            .into_owned();
+    }
+    out
+}
+
+/// `text` scrubbed by a `RegexSet` over every rule's regex, which needs a size limit past the
+/// regex crate's 10 MB default that the rules together exceed.
+fn hand_set_scrub(rules: &[HandRule], text: &[u8]) -> Vec<u8> {
+    let set = RegexSetBuilder::new(rules.iter().map(|r| r.pattern.as_str()))
+        .size_limit(2 << 30)
+        .build()
+        .unwrap();
+    hand_apply(rules, set.matches(text).iter(), text)
+}
+
+/// `text` scrubbed as gitleaks reads it: an aho-corasick scan of every rule's literals, then
+/// only the rules whose literal is in the text built and applied.
+fn hand_gated_scrub(rules: &[HandRule], text: &[u8]) -> Vec<u8> {
+    let (mut words, mut owners) = (Vec::new(), Vec::new());
+    for (at, rule) in rules.iter().enumerate() {
+        for word in &rule.keywords {
+            words.push(word.as_str());
+            owners.push(at);
+        }
+    }
+    let scan = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(&words)
+        .unwrap();
+    let mut hits: BTreeSet<usize> = scan
+        .find_overlapping_iter(text)
+        .map(|found| owners[found.pattern().as_usize()])
+        .collect();
+    hits.extend((0..rules.len()).filter(|&at| rules[at].keywords.is_empty()));
+    hand_apply(rules, hits, text)
+}
+
+/// The `cold-scrub` arms.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    let text: &'static [u8] =
+        Vec::leak(line(7, &format!("auth failed token {}", token())).into_bytes());
+    cold::push(arms, "cold-scrub", None, move || {
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        scrubber
+            .scrub_text_with(text, &mut scratch, &mut report)
+            .map_or(0, |v| v.len() as u64)
+    });
+    for (name, scrub) in [
+        (
+            "cold-scrub-hand",
+            hand_set_scrub as fn(&[HandRule], &[u8]) -> Vec<u8>,
+        ),
+        ("cold-scrub-gated", hand_gated_scrub),
+    ] {
+        cold::push_with(arms, name, None, move || {
+            let rules = hand_rules();
+            let ours = Scrubber::bundled().unwrap().scrub_text(text).unwrap();
+            assert_eq!(
+                scrub(&rules, text),
+                ours,
+                "{name} and the scrubber differ on the line"
+            );
+            Box::new(move || scrub(&rules, text).len() as u64)
+        });
+    }
+}
+
 fn main() -> ExitCode {
-    instr::run("instr_scrub", &arms())
+    let mut arms = arms();
+    cold_arms(&mut arms);
+    instr::run("instr_scrub", &arms)
 }
