@@ -342,6 +342,11 @@ def test_a_record_that_is_no_object_has_no_fields(record: str) -> None:
         ('{"a":1,"\\u0061":2}', ["a"], "a"),
         ('{"a":{"b":1,"b":2,"c":3}}', ["a", "b"], "a.b"),
         ('{"x":{"y":{"z":1,"z":2}}}', ["x", "y", "z"], "x.y.z"),
+        # The key's text in a value, an escape elsewhere and a key needing an escape
+        # each send the level to the index, which still finds the repeat.
+        ('{"a":"a","a":2}', ["a"], "a"),
+        ('{"a":1,"b":"x\\ny","a":2}', ["a"], "a"),
+        ('{"a\\"b":1,"a\\"b":2}', ['a"b'], 'a"b'),
     ],
 )
 def test_a_key_on_the_path_an_object_repeats_is_refused(
@@ -364,6 +369,12 @@ def test_a_key_on_the_path_an_object_repeats_is_refused(
         ('{"a":{"b":1,"c":{"d":1,"d":2}}}', ["a", "b"], "1"),
         # One key in two objects is no repeat.
         ('{"a":{"a":1},"b":{"a":2}}', ["a", "a"], "1"),
+        # The key's text twice, in a key and a value or in two levels, is no repeat.
+        ('{"a":"a","b":1}', ["a"], "a"),
+        ('{"k":{"k":1}}', ["k", "k"], "1"),
+        # An escape elsewhere in the level, and a key that needs one.
+        ('{"a":1,"b":"x\\ny"}', ["a"], "1"),
+        ('{"a\\"b":1,"c":2}', ['a"b'], "1"),
         ('{"x":1,"x":2}', ["d"], MISSING),
         ('{"a":1,"a":2}', ["b", "c"], MISSING),
         ('{"a":"s"}', ["a", "b", "c"], MISSING),

@@ -14,6 +14,7 @@ use std::borrow::Cow;
 
 use grippo::json::{MAX_DEPTH, depth_within, number_form, read_keys};
 use grippo::record::{Json, Kind, Miss, Record};
+use memchr::{memchr, memmem};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyTuple};
@@ -63,20 +64,49 @@ impl Fault {
     }
 }
 
+/// Whether the object text `level` may hold `key` twice.
+///
+/// Two members repeat a key when their spellings decode alike. With no backslash in the text
+/// and none needed to spell the key, each spelling is the quoted key's own bytes, so the
+/// quoted key found at most once rules a repeat out. Anything else may repeat.
+fn may_repeat(level: &[u8], key: &str) -> bool {
+    memchr(b'\\', level).is_some() || spelled_twice(level, key)
+}
+
+/// Whether `key` needs an escape to spell, or its quoted spelling is in `text` twice.
+fn spelled_twice(text: &[u8], key: &str) -> bool {
+    let needs_escape = |byte: u8| byte == b'"' || byte == b'\\' || byte < 0x20;
+    if key.bytes().any(needs_escape) {
+        return true;
+    }
+    let mut quoted = Vec::with_capacity(key.len() + 2);
+    quoted.push(b'"');
+    quoted.extend_from_slice(key.as_bytes());
+    quoted.push(b'"');
+    memmem::find_iter(text, &quoted).nth(1).is_some()
+}
+
 /// The index in `segments` of the first key its object holds more than once, among the
 /// levels the path reaches.
 ///
-/// Each level is read by grippo's `KeyIndex`, and a key repeats where it counts more than
-/// one. A level the path doesn't reach, a value that is no object or an object that
-/// doesn't read is left to the read of the path, which says what it finds.
+/// A level that [`may_repeat`] is read by grippo's `KeyIndex`, and a key repeats where it
+/// counts more than one. A level the path doesn't reach, a value that is no object or an
+/// object that doesn't read is left to the read of the path, which says what it finds.
 fn repeated<'a>(json: Json<'a>, bytes: &'a [u8], segments: &[String]) -> Option<usize> {
+    // A level's text is part of the record's, so a key spelled once in the record with no
+    // backslash anywhere repeats at no level, and none is read.
+    if memchr(b'\\', bytes).is_none() && !segments.iter().any(|key| spelled_twice(bytes, key)) {
+        return None;
+    }
     let mut level = bytes;
     let mut below: Option<&'a str> = None;
     for (i, key) in segments.iter().enumerate() {
-        match read_keys(level, |members| members.count(key)) {
-            Ok(count) if count > 1 => return Some(i),
-            Ok(_) => {}
-            Err(_) => return None,
+        if may_repeat(level, key) {
+            match read_keys(level, |members| members.count(key)) {
+                Ok(count) if count > 1 => return Some(i),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
         }
         if i + 1 == segments.len() {
             break;

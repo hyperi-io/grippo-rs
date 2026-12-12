@@ -31,6 +31,8 @@ serde_json = { version = ">=1.0.157, <2", features = ["preserve_order"] }
 # Reads a value's JSON into Python objects, the first of two equal keys kept.
 serde = ">=1.0.229, <2"
 aho-corasick = ">=1.1.5, <2"
+# Rules a level out of holding a repeated key before `read_path` indexes it.
+memchr = ">=2.8.3, <3"
 regex-automata = ">=0.4.19, <0.5"
 # Runs a deep scrub on a grown stack: Windows gives a thread 1 MB.
 stacker = ">=0.1.25, <0.2"
