@@ -14,8 +14,6 @@
 //! [`JsonBytes`], `XmlBytes` and [`LayeredBytes`] name raw bytes' format for
 //! [`Scrubber::scrub_in_place_with`] and [`Scrubber::scrub_with`].
 
-#[cfg(feature = "parse")]
-use std::borrow::Cow;
 use std::cell::RefCell;
 #[cfg(feature = "parse")]
 use std::collections::HashMap;
@@ -26,10 +24,10 @@ use crate::sub::scrub::parse::{Fields, Hint};
 #[cfg(feature = "parse")]
 use crate::sub::scrub::path::keys;
 #[cfg(feature = "parse")]
-use crate::sub::scrub::record::Spot;
-#[cfg(feature = "parse")]
 use crate::sub::scrub::record::{FirstRead, LayerCache, LayerPlan};
 use crate::sub::scrub::record::{Json, KeyVisit, Kind, Miss, Name, NameKeys, Walk, Walked};
+#[cfg(feature = "parse")]
+use crate::sub::scrub::record::{NamesAfter, Spot};
 #[cfg(feature = "xml")]
 use crate::sub::scrub::record::{Xml, XmlAt};
 
@@ -109,20 +107,29 @@ impl Scrubber {
         report: &mut Report,
         masked: impl FnMut(R::At, Vec<u8>),
     ) -> Result<(), Miss> {
-        self.scrub_walked(record, Fixed::Refuse, scratch, report, masked)
+        self.scrub_walked(
+            record,
+            Fixed::Refuse,
+            &mut Vec::new(),
+            scratch,
+            report,
+            masked,
+        )
     }
 
     /// [`Scrubber::scrub_record_with`], with what `fixed` says of a name no
-    /// write-back can hold text in that the text or PII layers change.
+    /// write-back can hold text in that the text or PII layers change, and
+    /// the buffer `events` the walk fills.
     fn scrub_walked<'a, R: Walk<'a>>(
         &self,
         record: R,
         fixed: Fixed,
+        events: &mut Vec<Event<'a, R::At>>,
         scratch: &mut ScrubScratch,
         report: &mut Report,
         mut masked: impl FnMut(R::At, Vec<u8>),
     ) -> Result<(), Miss> {
-        let (mut events, mut mixed, mut valued) = (Vec::new(), false, false);
+        let (mut mixed, mut valued) = (false, false);
         let names = RefCell::new(self.take_names(scratch));
         let mut unit = std::mem::take(&mut scratch.unit_names);
         unit.clear();
@@ -157,7 +164,7 @@ impl Scrubber {
             }
         };
         walked?;
-        let secret_key = (valued && self.key_holds_secret(&events, scratch))
+        let secret_key = (valued && self.key_holds_secret(events, scratch))
             || self.passed_key_holds_secret(record, scratch);
         if held || secret_key || !record.read_whole() {
             return Err(Miss::Malformed);
@@ -166,7 +173,7 @@ impl Scrubber {
         // the scratch holds none between calls.
         scratch.unit_names = unit;
         let done = if mixed {
-            let events = events.into_iter().enumerate();
+            let events = std::mem::take(events).into_iter().enumerate();
             let events = events.map(|(i, e)| e.indexed(i)).collect();
             self.scrub_joined_record(record, events, fixed, scratch, report, masked)
         } else {
@@ -175,7 +182,7 @@ impl Scrubber {
                     return Err(Miss::Malformed);
                 }
                 let read = RecordValues(record);
-                self.scrub_events(&mut events, &read, scratch, report, |at, out, _| {
+                self.scrub_events(events, &read, scratch, report, |at, out, _| {
                     masked(at, out);
                 })
                 .map_err(|Malformed| Miss::Malformed)
@@ -634,7 +641,7 @@ impl Scrubber {
         if self.names_scoped() {
             self.keep_scoped_paths(&mut held, &names, &mut scratch.keys);
         } else {
-            for name in &names {
+            for name in names.iter() {
                 self.keep_fixed(
                     &mut held,
                     Name::Path(name.as_bytes()),
@@ -657,10 +664,10 @@ impl Scrubber {
     fn keep_scoped_paths(
         &self,
         held: &mut Names,
-        names: &[Cow<'_, str>],
+        names: &NamesAfter<'_>,
         memo: &mut super::KeyMemo,
     ) {
-        for name in names {
+        for name in names.iter() {
             let path = |visit: KeyVisit<'_>| keys(name).try_for_each(|key| visit(&key));
             self.keep_fixed(held, Name::Path(name.as_bytes()), Some(&path), memo);
         }
@@ -723,7 +730,7 @@ impl Scrubber {
     #[cfg(feature = "parse")]
     fn counted_renames(
         &self,
-        names: &[Cow<'_, str>],
+        names: &NamesAfter<'_>,
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Result<bool, Miss> {
@@ -736,17 +743,15 @@ impl Scrubber {
         if renamed.is_empty() {
             return Ok(false);
         }
-        let after = |j: usize| {
-            let new = renamed.binary_search_by_key(&j, |(k, _)| *k);
-            new.map_or(&*names[j], |n| renamed[n].1.as_str())
-        };
         // Each path a name passes through, as its parent's id and its last
         // key: as it was, to its id, and renamed, to its id and the id it was.
         let mut was: HashMap<(usize, String), usize> = HashMap::new();
         let mut now: HashMap<(usize, String), (usize, usize)> = HashMap::new();
         for (j, name) in names.iter().enumerate() {
+            let new = renamed.binary_search_by_key(&j, |(k, _)| *k);
+            let after = new.map_or(name, |n| renamed[n].1.as_str());
             let (mut before, mut renamed) = (0, 0);
-            for (old, new) in keys(name).zip(keys(after(j))) {
+            for (old, new) in keys(name).zip(keys(after)) {
                 let id = was.len() + 1;
                 before = *was.entry((before, old.into_owned())).or_insert(id);
                 let id = now.len() + 1;
@@ -782,9 +787,19 @@ impl Scrubber {
         report: &mut Report,
     ) -> Result<Vec<(Spot, Vec<u8>)>, Miss> {
         let mut edits = Vec::new();
-        self.scrub_walked(fields, Fixed::Renamed, scratch, report, |at, out| {
-            edits.push((at, out));
-        })?;
+        let mut events = recycle(std::mem::take(&mut scratch.fields_events));
+        let walked = self.scrub_walked(
+            fields,
+            Fixed::Renamed,
+            &mut events,
+            scratch,
+            report,
+            |at, out| {
+                edits.push((at, out));
+            },
+        );
+        scratch.fields_events = recycle(events);
+        walked?;
         edits
             .into_iter()
             .map(|(at, out)| crate::sub::scrub::record::spot(fields, at).map(|s| (s, out)))
