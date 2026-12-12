@@ -38,7 +38,7 @@ pub const CORPUS_VAR: &str = "BENCH_CORPUS";
 
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
-const INVENTORY: &str = "instr-inventory.jsonl";
+const INVENTORY: &str = "instr-inventory";
 
 /// One record or prepare iteration: the work, and a sum of what it made.
 pub type Iteration = Box<dyn FnMut(usize) -> u64>;
@@ -225,17 +225,20 @@ pub fn select_all<T: AsRef<[u8]>>(records: impl IntoIterator<Item = T>) {
 
 /// The config every group's `main!` takes.
 ///
-/// It runs in the parent process only, so it also writes `instr-inventory.jsonl`, one `BENCH_ROW ` line
-/// an arm of `workloads` (a label such as `W1`, and its arms), into the run's output directory. That is
-/// Gungraun's home, which a saved executable run outside cargo must be given with `--home`.
+/// It runs in the parent process only, so it also writes `instr-inventory-<executable>.jsonl`, one
+/// `BENCH_ROW ` line an arm of `workloads` (a label such as `W1`, and its arms), into the run's output
+/// directory. That is Gungraun's home, which a saved executable run outside cargo must be given with
+/// `--home`. Each bench executable has its own file, written whole by a rename, so executables
+/// sharing a home never read or clobber each other's inventory.
 ///
 /// # Panics
 ///
-/// When a workload doesn't have exactly one control arm, no home can be found, or the output directory
-/// or the inventory can't be written, so no run starts without a complete inventory.
+/// When a workload doesn't have exactly one control arm, two of its arms share a row id, no home or
+/// executable name can be found, or the output directory or the inventory can't be written, so no
+/// run starts without a complete inventory.
 #[must_use]
 pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBenchmarkConfig {
-    if let Err(why) = controls(workloads) {
+    if let Err(why) = declared(workloads) {
         panic!("{why}");
     }
     let class = std::env::var(CLASS_VAR).unwrap_or_else(|_| "bench".into());
@@ -247,28 +250,50 @@ pub fn config(allocator: Allocator, workloads: &[(&str, Vec<Arm>)]) -> LibraryBe
     }
     config.pass_through_env(CORPUS_VAR);
     let args: Vec<String> = std::env::args().collect();
-    let path = home(&args).join(INVENTORY);
-    let dir = path.parent().expect("a home directory");
-    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-    std::fs::write(&path, inventory(&class, workloads))
+    let exe = std::env::current_exe().unwrap_or_else(|e| panic!("the bench executable: {e}"));
+    let stem = exe
+        .file_stem()
+        .expect("an executable name")
+        .to_string_lossy();
+    let dir = home(&args);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let path = dir.join(format!("{INVENTORY}-{stem}.jsonl"));
+    let part = path.with_extension("jsonl.part");
+    std::fs::write(&part, inventory(&class, workloads))
+        .and_then(|()| std::fs::rename(&part, &path))
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     config
 }
 
-/// Each workload carries one control arm, the drift check every comparison is read against.
-fn controls(workloads: &[(&str, Vec<Arm>)]) -> Result<(), String> {
+/// Each workload carries one control arm, the drift check every comparison is read against, and no
+/// two arms with the same row id.
+fn declared(workloads: &[(&str, Vec<Arm>)]) -> Result<(), String> {
     for (label, arms) in workloads {
         let n = arms.iter().filter(|arm| arm.meta.control).count();
         if n != 1 {
             return Err(format!("workload {label} has {n} control arms, needs one"));
         }
+        let mut ids = BTreeMap::new();
+        for arm in arms {
+            if let Some(other) = ids.insert(row_id(label, &arm.meta.name), &arm.meta.name) {
+                return Err(format!(
+                    "workload {label}: arms {other} and {} share a row id",
+                    arm.meta.name
+                ));
+            }
+        }
     }
     Ok(())
 }
 
+/// The id a row of `arm` in `workload` is keyed by.
+fn row_id(workload: &str, arm: &str) -> String {
+    format!("{workload}/{}", arm.replace('-', "_"))
+}
+
 /// One `BENCH_ROW ` line in hyperi-ci's shape, `record` naming its kind and `extra` its own fields.
 fn line(m: &Meta, workload: &str, class: &str, record: &str, extra: Value) -> String {
-    let id = format!("{workload}/{}", m.name.replace('-', "_"));
+    let id = row_id(workload, &m.name);
     let unit = format!("{:?}", m.unit).to_lowercase();
     let mut row = json!({
         "record": record, "id": id, "kind": "w", "tool": "gungraun", "build_class": class,
@@ -667,12 +692,19 @@ mod tests {
     }
 
     #[test]
-    fn a_workload_needs_exactly_one_control() {
-        let plain = || Arm::new("plain", 1, || Box::new(|_| 0));
-        assert!(controls(&[("W1", arms())]).is_ok());
-        for have in [vec![plain()], vec![plain().control(), plain().control()]] {
-            let why = controls(&[("W2", have)]).expect_err("not one control");
-            assert!(why.contains("W2") && why.contains("needs one"), "{why}");
+    fn a_workload_needs_one_control_and_distinct_row_ids() {
+        let arm = |name: &'static str| Arm::new(name, 1, || Box::new(|_| 0));
+        assert!(declared(&[("W1", arms())]).is_ok());
+        for (have, why) in [
+            (vec![arm("plain")], "needs one"),
+            (vec![arm("a").control(), arm("b").control()], "needs one"),
+            (
+                vec![arm("foo-bar").control(), arm("foo_bar")],
+                "share a row id",
+            ),
+        ] {
+            let got = declared(&[("W2", have)]).expect_err("an undeclarable workload");
+            assert!(got.contains("W2") && got.contains(why), "{got}");
         }
     }
 
