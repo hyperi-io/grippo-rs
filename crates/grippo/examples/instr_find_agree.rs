@@ -379,11 +379,14 @@ const PICKS: [Pick; 7] = [
     },
 ];
 
-/// Up to `n` distinct root keys with no quote, escape or control byte, from the front or the back.
+/// Up to `n` distinct root keys the lone read takes, from the front or the back: not empty, with no quote, slash, escape or control byte.
 fn root_keys(roots: &[String], back: bool, n: usize) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for key in roots {
-        let plain = !key.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20);
+        let plain = !key.is_empty()
+            && !key
+                .bytes()
+                .any(|b| matches!(b, b'"' | b'\\' | b'/') || b < 0x20);
         if plain && !keys.contains(key) {
             keys.push(key.clone());
         }
