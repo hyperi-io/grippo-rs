@@ -162,7 +162,11 @@ fn trimmed(value: FieldValue<'_>) -> FieldValue<'_> {
     }
     match value.bytes {
         Cow::Borrowed(b) => FieldValue::borrowed(&b[from..to], value.hint),
-        Cow::Owned(b) => FieldValue::owned(b[from..to].to_vec(), value.hint),
+        Cow::Owned(mut b) => {
+            b.truncate(to);
+            b.drain(..from);
+            FieldValue::owned(b, value.hint)
+        }
     }
 }
 
@@ -493,7 +497,7 @@ impl Csv {
         let read = if self.strip_nul && memchr::memchr(0, input).is_some() {
             let kept: Vec<u8> = input.iter().copied().filter(|&b| b != 0).collect();
             self.fields_as::<SKIP_SPACE>(&kept, take, |name, value| {
-                out.field(name, value.into_owned());
+                out.field_copy(name, &value.bytes, value.hint);
             })
             .map_err(|e| e.moved(|at| nul_offset(input, at)))
         } else {

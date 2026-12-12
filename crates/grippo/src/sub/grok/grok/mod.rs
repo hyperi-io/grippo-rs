@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use thiserror::Error;
 
 use crate::sub::grok::field::{Edge, FIELDS};
-use crate::sub::grok::parse::Hint;
+use crate::sub::grok::parse::{FieldSink, FieldValue, Hint};
 use crate::sub::grok::path::push_key;
 use crate::sub::grok::strmatch::ascii_set;
 
@@ -198,14 +198,34 @@ impl Capture {
     /// The value to write for `bytes`, after the filter. `None` when the
     /// filter drops it.
     #[must_use]
-    pub fn value<'a>(&self, bytes: &'a [u8]) -> Option<crate::sub::grok::parse::FieldValue<'a>> {
-        use crate::sub::grok::parse::FieldValue;
+    pub fn value<'a>(&self, bytes: &'a [u8]) -> Option<FieldValue<'a>> {
         Some(match &self.filter {
             Some(Filter::NullIf(v)) if bytes == v.as_bytes() => return None,
             None | Some(Filter::NullIf(_)) => FieldValue::borrowed(bytes, self.hint),
             Some(Filter::Lowercase) => FieldValue::owned(bytes.to_ascii_lowercase(), self.hint),
             Some(Filter::Uppercase) => FieldValue::owned(bytes.to_ascii_uppercase(), self.hint),
         })
+    }
+
+    /// Write the field [`Self::value`] gives for `bytes`, a case change built
+    /// in the sink's own buffer.
+    pub(super) fn write<'a>(&self, bytes: &'a [u8], out: &mut dyn FieldSink<'a>) {
+        let upper = match &self.filter {
+            Some(Filter::NullIf(v)) if bytes == v.as_bytes() => return,
+            Some(Filter::Lowercase) => false,
+            Some(Filter::Uppercase) => true,
+            _ => return out.field(&self.field, FieldValue::borrowed(bytes, self.hint)),
+        };
+        out.field_with(&self.field, self.hint, bytes.len(), &mut |buf| {
+            let start = buf.len();
+            buf.extend_from_slice(bytes);
+            let text = &mut buf[start..];
+            if upper {
+                text.make_ascii_uppercase();
+            } else {
+                text.make_ascii_lowercase();
+            }
+        });
     }
 }
 
