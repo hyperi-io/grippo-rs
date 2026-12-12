@@ -1012,6 +1012,13 @@ fn fixtures_from(
 }
 
 /// Whether cargo is this process's parent, as it is for a bench `cargo bench` runs.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "off Linux the body is `false`, and on Linux it reads /proc"
+    )
+)]
 fn started_by_cargo() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -1024,6 +1031,7 @@ fn started_by_cargo() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn is_cargo(comm: &str) -> bool {
     comm.trim_end() == "cargo"
 }
@@ -2634,11 +2642,14 @@ mod tests {
             let why = corpus_dir(Path::new(bad)).expect_err(bad);
             assert!(why.contains(CORPUS_VAR) && why.contains(bad), "{why}");
         }
-        assert!(is_cargo("cargo\n") && is_cargo("cargo"));
         assert_eq!(inventory_name("instr::app"), "instr-inventory.jsonl");
         assert_eq!(inventory_name("proof::proof"), "proof-inventory.jsonl");
-        for comm in ["cargo-nextest\n", "gungraun-runner\n", "bash\n", ""] {
-            assert!(!is_cargo(comm), "{comm:?}");
+        #[cfg(target_os = "linux")]
+        {
+            assert!(is_cargo("cargo\n") && is_cargo("cargo"));
+            for comm in ["cargo-nextest\n", "gungraun-runner\n", "bash\n", ""] {
+                assert!(!is_cargo(comm), "{comm:?}");
+            }
         }
     }
 
