@@ -306,7 +306,7 @@ const COLD_RECORD: (&str, &str) = (
 );
 
 /// The keys of the root object of `json` in order, from a scan of its strings and nesting.
-fn root_keys(json: &[u8]) -> Vec<String> {
+fn scan_root_keys(json: &[u8]) -> Vec<String> {
     let (mut keys, mut depth, mut i) = (Vec::new(), 0_usize, 0);
     while i < json.len() {
         match json[i] {
@@ -337,7 +337,7 @@ fn root_keys(json: &[u8]) -> Vec<String> {
 /// call is the first grippo code its process runs.
 fn cold_record() -> (&'static [u8], Vec<&'static str>) {
     let bytes: &'static [u8] = Vec::leak(corpus::file_bytes(COLD_RECORD.0, COLD_RECORD.1));
-    let roots: &'static [String] = Vec::leak(root_keys(bytes));
+    let roots: &'static [String] = Vec::leak(scan_root_keys(bytes));
     assert!(
         roots.len() >= MOST,
         "{COLD_RECORD:?} has fewer than {MOST} root keys"
