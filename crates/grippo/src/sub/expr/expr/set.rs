@@ -463,19 +463,26 @@ impl ProgramSet {
     }
 
     /// Each filter again as its text gives it alone, [`Program::eval_record`]'s
-    /// own read of its own paths, for a filter the set runs.
+    /// own read of its own paths, for a filter the set runs. Each is built
+    /// with the set's room for paths, as a text past `MAX_FIELDS` needs. A
+    /// text the set took in lowers alone, so [`EvalError::Other`] is for a
+    /// program that doesn't build, never a stale outcome.
     fn fill_alone<'a, R: Record<'a>>(&self, record: R, out: &mut [Option<Outcome>]) {
         let alone = self.alone.get_or_init(|| {
             let texts = self.texts.iter();
             texts
-                .map(|t| Program::compile_with(t, &self.options).ok())
+                .map(|t| Program::compile_capped(t, &self.options, MAX_SET_FIELDS).ok())
                 .collect()
         });
         for (slot, program) in out.iter_mut().zip(alone) {
-            if slot.is_some()
-                && let Some(program) = program
-            {
-                *slot = Some(program.eval_record(record));
+            if slot.is_some() {
+                *slot = Some(
+                    program
+                        .as_ref()
+                        .map_or(Outcome::Error(EvalError::Other), |program| {
+                            program.eval_record(record)
+                        }),
+                );
             }
         }
     }

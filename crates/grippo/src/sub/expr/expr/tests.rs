@@ -1051,3 +1051,80 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
         }
     }
 }
+
+/// A set takes in a filter past `MAX_FIELDS` paths, which `Program::compile_with`
+/// refuses, and gives its outcome alone as it does one at `MAX_FIELDS`. Both
+/// hold on a record with a fault inside and under a plan with no probe left.
+#[test]
+fn a_set_runs_a_filter_past_the_public_cap_alone() {
+    use super::{EvalError, MAX_FIELDS, MAX_SET_FIELDS, Options, Outcome, Program, ProgramSet};
+
+    // `b.x` leads, so a record where it isn't "q" is false there and read alone
+    // never gets to the fields after it.
+    let text = |slots: usize| {
+        let fields: Vec<String> = (0..slots - 2).map(|i| format!(r#"f{i} == "q""#)).collect();
+        format!(r#"b.x == "q" && {}"#, fields.join(" && "))
+    };
+    let record = |x: &str, quote: &str| {
+        let fields: Vec<String> = (0..MAX_FIELDS).map(|i| format!(r#""f{i}":"q""#)).collect();
+        format!(r#"{{"b":{{"x":"{x}",{quote}y":""}},{}}}"#, fields.join(","))
+    };
+    let options = Options::default()
+        .root_presence(true)
+        .dotted_root_keys(true);
+    let (small, past) = (text(MAX_FIELDS), text(MAX_FIELDS + 1));
+    // Reads all of `b`, so a fault inside it is a fault in the shared read.
+    let whole_b = r#"b == "q""#;
+    let public = Program::compile_with(&small, &options).expect("a filter at MAX_FIELDS");
+    assert!(Program::compile_with(&past, &options).is_err());
+
+    let malformed = Outcome::Error(EvalError::Malformed);
+    let rows = [
+        ("q", "\"", [Outcome::True; 2]),
+        ("", "\"", [Outcome::False; 2]),
+        ("", "#", [Outcome::False; 2]),
+        ("q", "#", [malformed; 2]),
+    ];
+    let pads: Vec<String> = (0..MAX_SET_FIELDS).map(|i| format!("has(p{i})")).collect();
+    // Without the pads a record's fault sends the set to each filter alone,
+    // and with them `b.x` has no probe, so every record does.
+    for lead in [0, MAX_SET_FIELDS] {
+        let texts: Vec<&str> = pads[..lead]
+            .iter()
+            .map(String::as_str)
+            .chain([small.as_str(), past.as_str(), whole_b])
+            .collect();
+        let set = ProgramSet::compile(&texts, &options).expect("the set compiles");
+        assert_eq!(set.refused().len(), 0);
+        let alone: Vec<Program> = texts
+            .iter()
+            .map(|t| Program::compile_capped(t, &options, MAX_SET_FIELDS).expect(t))
+            .collect();
+        let mut out = Vec::new();
+        for (x, quote, want) in rows {
+            let json = record(x, quote);
+            set.outcomes(json.as_bytes(), &mut out);
+            assert_eq!(
+                out[lead..lead + 2],
+                want.map(Some),
+                "{lead} probes on {json}"
+            );
+        }
+        // Every record one byte changed from a whole one.
+        for x in ["q", ""] {
+            let whole = record(x, "\"").into_bytes();
+            for at in 0..whole.len() {
+                for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+                    let mut json = whole.clone();
+                    json[at] ^= change;
+                    set.outcomes(&json, &mut out);
+                    let each: Vec<Option<Outcome>> =
+                        alone.iter().map(|p| Some(p.eval(&json))).collect();
+                    let on = String::from_utf8_lossy(&json);
+                    assert_eq!(out, each, "{lead} probes on {on}");
+                    assert_eq!(out[lead], Some(public.eval(&json)), "{lead} probes on {on}");
+                }
+            }
+        }
+    }
+}
