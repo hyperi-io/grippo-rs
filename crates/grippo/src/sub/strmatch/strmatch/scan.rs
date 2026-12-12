@@ -13,9 +13,12 @@
 //! takes the first rule that holds, and each caller keeps the match kind and
 //! automaton it asked for.
 
+use std::ops::{ControlFlow, Range};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
+use aho_corasick::automaton::{Automaton as _, StateID};
+use aho_corasick::dfa::DFA;
 use aho_corasick::packed;
 use aho_corasick::{
     AhoCorasick, AhoCorasickKind, Anchored, BuildError, FindOverlappingIter, Input, Match,
@@ -53,6 +56,8 @@ pub(crate) struct Window {
     /// Teddy over every ASCII case of each literal's window.
     teddy: Tuned,
     literals: Box<[Box<[u8]>]>,
+    /// The folded walk over `literals`.
+    walks: Walks,
 }
 
 /// The folded literal behind a [`LiteralScan::Rare`].
@@ -157,6 +162,272 @@ const PROBE: usize = 4 * 1024;
 /// A set this small takes a bucket a pattern, so no order beats the caller's.
 const UNPLANNED: usize = 8;
 
+/// When a [`ScanIter`] leaves Teddy for its scan's [`Walker`] and when it
+/// hands back, in bytes.
+///
+/// On Teddy, a match starting `g < gap` bytes into its search adds `gap - g`
+/// to a fill that a match further in empties, and the scan walks once the
+/// fill reaches `fill`. The walk hands back at the first start-state byte
+/// past a deadline: `trial` bytes after its last match, `step` more for each
+/// match it has found, up to `quiet`. A walk that finds nothing doubles the
+/// fill the iterator needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Density {
+    pub(crate) gap: u32,
+    pub(crate) fill: u32,
+    pub(crate) trial: u32,
+    pub(crate) step: u32,
+    pub(crate) quiet: u32,
+}
+
+/// `gap` is where a walk to a 5-byte literal breaks even with a Teddy find
+/// on 17 words, and `quiet` where a walk that finds nothing has cost one.
+pub(crate) const DENSITY: Density = Density {
+    gap: 16,
+    fill: 24,
+    trial: 4,
+    step: 4,
+    quiet: 32,
+};
+
+/// Fills a scan counts before it builds its [`Walker`]: the DFA's build
+/// over what the 3 or so matches a fill walks save, so a one-off dense
+/// search doesn't pay for a walker.
+pub(crate) const WALK_AFTER: u32 = 1024;
+
+/// A [`ScanIter`]'s `need` once its scan can't walk, which stops its count.
+const NEVER: u32 = u32::MAX;
+
+/// The most Teddy patterns a scan searches without walking: 8 or fewer take
+/// a bucket each and raise no false candidates, and 12 sshd words took 8.4%
+/// more instructions walked than on Teddy.
+const WALK_PATTERNS: usize = 16;
+
+/// The most bytes [`dfa_bytes`] lets a scan's walk take, past which a scan
+/// stays on Teddy: 64 hostile literals of 4 KiB would take 128 MiB.
+const WALK_BUDGET: usize = 1 << 20;
+
+/// An estimate, from above, of the bytes aho-corasick's DFA over `literals`
+/// takes: a state a literal byte, each a row of 4-byte ids as wide as the
+/// literals' byte classes rounded up to a power of 2, a match list and
+/// length a literal, and 1 KiB of fixed tables.
+pub(crate) fn dfa_bytes<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> usize {
+    let mut seen = [false; 256];
+    let mut states = 3_usize;
+    for l in literals {
+        let l = l.as_ref();
+        states = states.saturating_add(l.len());
+        for &b in l {
+            seen[usize::from(b)] = true;
+            if fold {
+                seen[usize::from(b.to_ascii_lowercase())] = true;
+                seen[usize::from(b.to_ascii_uppercase())] = true;
+            }
+        }
+    }
+    let classes = (2 * seen.iter().filter(|&&s| s).count() + 1)
+        .min(256)
+        .next_power_of_two();
+    states
+        .saturating_mul(classes * size_of::<StateID>())
+        .saturating_add(literals.len() * 64 + 1024)
+}
+
+/// aho-corasick's DFA over a set's literals in the caller's order, walked a
+/// byte at a time where a search's set-up costs more than the text it
+/// covers: where matches come too dense for Teddy to skip text, and over
+/// text too short for a search to pay off.
+#[derive(Clone)]
+pub(crate) struct Walker {
+    dfa: DFA,
+    start: StateID,
+    /// The caller's label of each DFA pattern id.
+    owner: Box<[PatternID]>,
+}
+
+/// How one [`Walker::walk`] ended.
+enum Walk {
+    Found(Match),
+    /// No match, and the DFA sat in its start state at this byte.
+    Quiet(usize),
+    Done,
+}
+
+impl std::fmt::Debug for Walker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Walker").finish_non_exhaustive()
+    }
+}
+
+impl Walker {
+    /// The walk over `literals` under `kind`, `None` when the DFA refuses them.
+    fn new<P: AsRef<[u8]>>(
+        literals: impl IntoIterator<Item = P>,
+        owner: Box<[PatternID]>,
+        kind: MatchKind,
+        fold: bool,
+    ) -> Option<Self> {
+        let dfa = DFA::builder()
+            .match_kind(kind)
+            .ascii_case_insensitive(fold)
+            .prefilter(false)
+            .build(literals)
+            .ok()?;
+        let start = dfa.start_state(Anchored::No).ok()?;
+        Some(Self { dfa, start, owner })
+    }
+
+    /// [`Self::new`] for a scan, `None` past [`WALK_BUDGET`].
+    fn bounded<P: AsRef<[u8]>>(
+        literals: &[P],
+        owner: Box<[PatternID]>,
+        kind: MatchKind,
+        fold: bool,
+    ) -> Option<Self> {
+        if dfa_bytes(literals, fold) > WALK_BUDGET {
+            return None;
+        }
+        Self::new(literals, owner, kind, fold)
+    }
+
+    /// Every match of `words` in any ASCII case, overlapping ones included,
+    /// for [`Self::each_overlapping`], which reads no owner. `None` when the
+    /// DFA refuses them.
+    pub(crate) fn words<P: AsRef<[u8]>>(words: impl IntoIterator<Item = P>) -> Option<Self> {
+        Self::new(words, Box::default(), MatchKind::Standard, true)
+    }
+
+    /// Calls `on` with each word in `text`, overlapping ones included, as
+    /// its index and span, by end, until `on` returns `false`. The walker
+    /// has to come from [`Self::words`].
+    pub(crate) fn each_overlapping(
+        &self,
+        text: &[u8],
+        mut on: impl FnMut(usize, Range<usize>) -> bool,
+    ) {
+        let mut sid = self.start;
+        let mut end = 0;
+        loop {
+            if self.dfa.is_special(sid) && self.dfa.is_match(sid) {
+                for i in 0..self.dfa.match_len(sid) {
+                    let word = self.dfa.match_pattern(sid, i);
+                    if !on(word.as_usize(), end - self.dfa.pattern_len(word)..end) {
+                        return;
+                    }
+                }
+            }
+            let Some(&b) = text.get(end) else {
+                return;
+            };
+            sid = self.dfa.next_state(Anchored::No, sid, b);
+            end += 1;
+        }
+    }
+
+    /// Whether `text` holds a word of a walker from [`Self::words`].
+    pub(crate) fn any_in(&self, text: &[u8]) -> bool {
+        let mut found = false;
+        self.each_overlapping(text, |_, _| {
+            found = true;
+            false
+        });
+        found
+    }
+
+    /// The first match lying wholly inside `hay[from..to]`.
+    #[cfg(test)]
+    pub(crate) fn find_in(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        if from > to {
+            return None;
+        }
+        match self.walk::<true>(hay, from, to, usize::MAX) {
+            Walk::Found(m) => Some(m),
+            Walk::Quiet(_) | Walk::Done => None,
+        }
+    }
+
+    /// The first match inside `hay[from..to]`, or the first byte `near` or
+    /// more past `from` where the DFA is in its start state with none found.
+    /// The start state holds no part of a literal, so a search resumed there
+    /// finds what the walk would.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "a call a match cost 81 instructions over the walk's loop on find-iter-set-32-hit"
+    )]
+    fn walk<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize, near: usize) -> Walk {
+        let mut sid = self.start;
+        let mut found: Option<(StateID, usize)> = None;
+        let split = from.saturating_add(near).min(to);
+        for (at, &b) in (from..).zip(&hay[from..split]) {
+            sid = self.dfa.next_state(Anchored::No, sid, b);
+            if self.dfa.is_special(sid) {
+                if self.dfa.is_dead(sid) {
+                    return self.found::<IDS>(found);
+                }
+                if self.dfa.is_match(sid) {
+                    found = Some((sid, at + 1));
+                }
+            }
+        }
+        for (at, &b) in (split..).zip(&hay[split..to]) {
+            sid = self.dfa.next_state(Anchored::No, sid, b);
+            if self.dfa.is_special(sid) {
+                if self.dfa.is_dead(sid) {
+                    return self.found::<IDS>(found);
+                }
+                if self.dfa.is_match(sid) {
+                    found = Some((sid, at + 1));
+                }
+            } else if sid == self.start && found.is_none() {
+                return Walk::Quiet(at + 1);
+            }
+        }
+        self.found::<IDS>(found)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "as for walk")]
+    fn found<const IDS: bool>(&self, found: Option<(StateID, usize)>) -> Walk {
+        let Some((sid, end)) = found else {
+            return Walk::Done;
+        };
+        let pid = self.dfa.match_pattern(sid, 0);
+        let id = if IDS { self.owner[pid.as_usize()] } else { pid };
+        Walk::Found(Match::new(id, end - self.dfa.pattern_len(pid)..end))
+    }
+
+    /// The heap the walker holds.
+    pub(crate) fn memory_usage(&self) -> usize {
+        self.dfa.memory_usage() + size_of_val::<[PatternID]>(&self.owner)
+    }
+
+    /// Every byte past a match's end where [`Self::walk`] could hand back,
+    /// each walk starting at the last match's end as the iterator's does.
+    #[cfg(test)]
+    pub(crate) fn start_states(&self, hay: &[u8]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut from = 0;
+        while from < hay.len() {
+            let mut sid = self.start;
+            for (at, &b) in (from..).zip(&hay[from..]) {
+                sid = self.dfa.next_state(Anchored::No, sid, b);
+                if self.dfa.is_special(sid) {
+                    break;
+                }
+                if sid == self.start {
+                    out.push(at + 1);
+                }
+            }
+            match self.find_in(hay, from, hay.len()) {
+                Some(m) => from = m.end(),
+                None => break,
+            }
+        }
+        out
+    }
+}
+
 /// Packed Teddy over whole literals or their cases, built in the caller's
 /// order. Each [`RUNGS`] entry replans it once the bytes searched pay for
 /// the plan. One thread plans, and the rest search on the engine in place.
@@ -177,6 +448,7 @@ pub(crate) struct Tuned {
     /// The longest literal's length.
     longest: usize,
     prefer: Prefer,
+    walks: Walks,
 }
 
 /// A packed Teddy and the caller's label of each of its patterns.
@@ -255,6 +527,7 @@ impl Tuned {
             ends: ends.into(),
             longest,
             prefer,
+            walks: Walks::default(),
         };
         if tuned.ends.len() <= UNPLANNED {
             for rung in &tuned.rungs {
@@ -340,6 +613,22 @@ impl Tuned {
             .collect()
     }
 
+    /// The walk over the literals in the caller's order, labelled as Teddy's
+    /// matches are.
+    fn build_walker(&self) -> Option<Walker> {
+        let kind = match self.prefer {
+            Prefer::First => MatchKind::LeftmostFirst,
+            Prefer::Longest => MatchKind::LeftmostLongest,
+        };
+        Walker::bounded(&self.literals(), self.given.owner.clone(), kind, false)
+    }
+
+    /// Whether a [`ScanIter`] can walk the scan: more than
+    /// [`WALK_PATTERNS`] patterns.
+    const fn dense(&self) -> bool {
+        self.ends.len() > WALK_PATTERNS
+    }
+
     /// The highest rung set, else the caller's order.
     fn current(&self) -> &Planned {
         self.rungs
@@ -368,6 +657,7 @@ impl Tuned {
                 .sum::<usize>()
             + self.bytes.len()
             + size_of_val::<[usize]>(&self.ends)
+            + self.walks.memory_usage()
     }
 }
 
@@ -382,7 +672,108 @@ impl Clone for Tuned {
             ends: self.ends.clone(),
             longest: self.longest,
             prefer: self.prefer,
+            walks: self.walks.clone(),
         }
+    }
+}
+
+/// A scan's [`Walker`], built once its iterators have filled [`WALK_AFTER`]
+/// times.
+#[derive(Debug, Default)]
+struct Walks {
+    /// Fills counted, not written once `walker` is set.
+    fills: AtomicU32,
+    walker: OnceLock<Option<Walker>>,
+}
+
+/// What a fill finds of its scan's walker.
+enum Ready<'w> {
+    Walk(&'w Walker),
+    /// Not built yet.
+    Wait,
+    /// The DFA refused the literals, or they pass [`WALK_BUDGET`].
+    Never,
+}
+
+impl Walks {
+    /// Counts a fill, and builds the walker on the one fill that reaches
+    /// [`WALK_AFTER`]. Fills past it while the build runs stay on Teddy.
+    #[cold]
+    #[inline(never)]
+    fn ready(&self, build: impl FnOnce() -> Option<Walker>) -> Ready<'_> {
+        if self.walker.get().is_none()
+            && self.fills.fetch_add(1, Ordering::Relaxed) + 1 == WALK_AFTER
+        {
+            let _ = self.walker.set(build());
+        }
+        match self.walker.get() {
+            None => Ready::Wait,
+            Some(None) => Ready::Never,
+            Some(Some(w)) => Ready::Walk(w),
+        }
+    }
+
+    /// The walker, built now if it isn't.
+    #[cfg(test)]
+    fn built(&self, build: impl FnOnce() -> Option<Walker>) -> Option<&Walker> {
+        self.walker.get_or_init(build).as_ref()
+    }
+
+    /// The heap a built walker holds.
+    fn memory_usage(&self) -> usize {
+        self.walker
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(0, Walker::memory_usage)
+    }
+}
+
+impl Clone for Walks {
+    /// A clone taken while another thread builds the walker keeps a fill
+    /// short of [`WALK_AFTER`], so its next fill builds its own.
+    fn clone(&self) -> Self {
+        let walker = self.walker.clone();
+        let mut fills = self.fills.load(Ordering::Relaxed);
+        if walker.get().is_none() {
+            fills = fills.min(WALK_AFTER - 1);
+        }
+        Self {
+            fills: AtomicU32::new(fills),
+            walker,
+        }
+    }
+}
+
+/// A Teddy scan a [`ScanIter`] can hand to its [`Walker`].
+trait Skip {
+    /// The first match lying wholly inside `hay[from..to]`, with `from <= to`.
+    fn skip<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match>;
+
+    /// [`Walks::ready`] for the scan's walker.
+    fn ready(&self) -> Ready<'_>;
+}
+
+impl Skip for Tuned {
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "a call to a call")]
+    fn skip<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        self.find_in::<IDS>(hay, from, to)
+    }
+
+    fn ready(&self) -> Ready<'_> {
+        self.walks.ready(|| self.build_walker())
+    }
+}
+
+impl Skip for Window {
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "a call to a call")]
+    fn skip<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        self.find_in(hay, from, to)
+    }
+
+    fn ready(&self) -> Ready<'_> {
+        self.walks.ready(|| self.build_walker())
     }
 }
 
@@ -1033,6 +1424,7 @@ impl Window {
         Some(LiteralScan::Window(Box::new(Self {
             teddy,
             literals: literals.iter().map(|l| l.as_ref().into()).collect(),
+            walks: Walks::default(),
         })))
     }
 
@@ -1055,6 +1447,12 @@ impl Window {
         }
     }
 
+    /// The walk over the whole literals, ASCII case folded.
+    fn build_walker(&self) -> Option<Walker> {
+        let owner = (0..self.literals.len()).map(PatternID::must).collect();
+        Walker::bounded(&self.literals, owner, MatchKind::LeftmostFirst, true)
+    }
+
     fn memory_usage(&self) -> usize {
         self.teddy.memory_usage()
             + self
@@ -1062,6 +1460,7 @@ impl Window {
                 .iter()
                 .map(|l| l.len() + size_of::<Box<[u8]>>())
                 .sum::<usize>()
+            + self.walks.memory_usage()
     }
 }
 
@@ -1255,6 +1654,29 @@ impl LiteralScan {
         }
     }
 
+    /// The walk a [`ScanIter`] switches to, built now. `None` for a scan
+    /// that doesn't switch or a set the DFA refuses.
+    #[cfg(test)]
+    pub(crate) fn walker(&self) -> Option<&Walker> {
+        match self {
+            Self::Whole(tuned) if tuned.dense() => tuned.walks.built(|| tuned.build_walker()),
+            Self::Window(window) if window.teddy.dense() => {
+                window.walks.built(|| window.build_walker())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the scan has built its walker.
+    #[cfg(test)]
+    pub(crate) fn walker_built(&self) -> bool {
+        match self {
+            Self::Whole(tuned) => tuned.walks.walker.get().is_some(),
+            Self::Window(window) => window.walks.walker.get().is_some(),
+            Self::One(_) | Self::Rare(_) | Self::Automaton(_) => false,
+        }
+    }
+
     /// Plans every rung of the scan's Teddy up to `rung` now.
     #[cfg(test)]
     pub(crate) fn force_rungs(&self, rung: usize) {
@@ -1290,11 +1712,39 @@ impl LiteralScan {
 /// last match's end. An empty match where the last one ended doesn't count,
 /// and the search runs again a byte on, as aho-corasick's own iterator does.
 /// Yields each [`Match`] when `IDS`, else each [`Span`].
+///
+/// A Teddy scan moves to its [`Walker`] and back by [`DENSITY`], where it
+/// has more than [`WALK_PATTERNS`] patterns. Its literals are never empty, so it
+/// skips the empty-match test.
 pub(crate) struct ScanIter<'m, 'h, const IDS: bool = true> {
     scan: &'m LiteralScan,
     hay: &'h [u8],
     at: usize,
-    last: Option<usize>,
+    /// The last match's end, `usize::MAX` before the first, read where a
+    /// match can be empty.
+    last: usize,
+    /// The walk while matches come dense, else `None`.
+    walker: Option<&'m Walker>,
+    /// The fill on Teddy, the quiet deadline on the walk.
+    count: u32,
+    /// The fill at which Teddy hands to the walk, [`NEVER`] once it can't.
+    need: u32,
+    #[cfg(test)]
+    rule: Density,
+    #[cfg(test)]
+    trace: Trace,
+}
+
+/// What a [`ScanIter`] has done, for tests.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trace {
+    /// Times Teddy handed to the walk.
+    pub(crate) switches: usize,
+    /// Walks that handed back having found no match.
+    pub(crate) failed: usize,
+    /// Matches the walk found.
+    pub(crate) walked: usize,
 }
 
 impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
@@ -1303,21 +1753,240 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
             scan,
             hay,
             at: 0,
-            last: None,
+            last: usize::MAX,
+            walker: None,
+            count: 0,
+            need: DENSITY.fill,
+            #[cfg(test)]
+            rule: DENSITY,
+            #[cfg(test)]
+            trace: Trace {
+                switches: 0,
+                failed: 0,
+                walked: 0,
+            },
         }
     }
 
-    #[inline]
-    fn step(&mut self) -> Option<Match> {
-        let len = self.hay.len();
-        let mut m = self.scan.search::<IDS>(self.hay, self.at, len)?;
-        if m.is_empty() && self.last == Some(m.end()) {
-            self.at = m.end() + 1;
-            m = self.scan.search::<IDS>(self.hay, self.at, len)?;
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self, reason = "tests set the rule on the iterator")]
+    const fn rule(&self) -> Density {
+        DENSITY
+    }
+
+    #[cfg(test)]
+    const fn rule(&self) -> Density {
+        self.rule
+    }
+
+    /// Runs `f` on each match from here until it breaks: the one loop
+    /// `next`, `fold` and [`Self::each`] share.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "each caller's closure has to land in the loop, or a match costs a call"
+    )]
+    fn drive<B>(&mut self, acc: B, f: impl FnMut(B, Match) -> ControlFlow<B, B>) -> B {
+        match self.scan {
+            LiteralScan::Whole(tuned) if tuned.dense() => self.walking(&**tuned, acc, f),
+            LiteralScan::Window(window) if window.teddy.dense() => self.walking(&**window, acc, f),
+            scan => self.plain(scan, acc, f),
         }
-        self.at = m.end();
-        self.last = Some(m.end());
-        Some(m)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "as for drive")]
+    fn plain<B>(
+        &mut self,
+        scan: &LiteralScan,
+        mut acc: B,
+        mut f: impl FnMut(B, Match) -> ControlFlow<B, B>,
+    ) -> B {
+        let len = self.hay.len();
+        loop {
+            let Some(mut m) = scan.search::<IDS>(self.hay, self.at, len) else {
+                return acc;
+            };
+            if m.is_empty() && self.last == m.end() {
+                self.at = m.end() + 1;
+                let Some(next) = scan.search::<IDS>(self.hay, self.at, len) else {
+                    return acc;
+                };
+                m = next;
+            }
+            self.at = m.end();
+            self.last = m.end();
+            match f(acc, m) {
+                ControlFlow::Continue(a) => acc = a,
+                ControlFlow::Break(a) => return a,
+            }
+        }
+    }
+
+    /// [`Self::drive`] on Teddy and the walk, each handing to the other.
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "as for drive")]
+    fn walking<S: Skip, B>(
+        &mut self,
+        s: &'m S,
+        mut acc: B,
+        mut f: impl FnMut(B, Match) -> ControlFlow<B, B>,
+    ) -> B {
+        let rule = self.rule();
+        let (hay, len) = (self.hay, self.hay.len());
+        loop {
+            if let Some(w) = self.walker {
+                match self.walk_on(w, acc, &mut f) {
+                    ControlFlow::Continue(a) => acc = a,
+                    ControlFlow::Break(a) => return a,
+                }
+            }
+            let mut at = self.at;
+            loop {
+                let Some(m) = s.skip::<IDS>(hay, at, len) else {
+                    self.at = len;
+                    return acc;
+                };
+                let gap = m.start() - at;
+                at = m.end();
+                if gap >= rule.gap as usize {
+                    self.count = 0;
+                    match f(acc, m) {
+                        ControlFlow::Continue(a) => acc = a,
+                        ControlFlow::Break(a) => {
+                            self.at = at;
+                            return a;
+                        }
+                    }
+                    continue;
+                }
+                std::hint::cold_path();
+                if self.need != NEVER {
+                    self.count = self
+                        .count
+                        .saturating_add(rule.gap - u32::try_from(gap).unwrap_or(0));
+                }
+                if self.count >= self.need {
+                    self.count = 0;
+                    match s.ready() {
+                        Ready::Walk(w) => {
+                            (self.walker, self.count) = (Some(w), rule.trial);
+                            #[cfg(test)]
+                            {
+                                self.trace.switches += 1;
+                            }
+                        }
+                        Ready::Wait => {}
+                        Ready::Never => self.need = NEVER,
+                    }
+                }
+                self.at = at;
+                match f(acc, m) {
+                    ControlFlow::Continue(a) => acc = a,
+                    ControlFlow::Break(a) => return a,
+                }
+                if self.walker.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// The walk from `self.at` until it hands back to Teddy (`Continue`),
+    /// `f` breaks, or the text ends. One call runs every match of a dense
+    /// run, and a scan that never walks keeps the walk's registers out of
+    /// its loop.
+    #[inline(never)]
+    fn walk_on<B>(
+        &mut self,
+        w: &Walker,
+        mut acc: B,
+        f: &mut impl FnMut(B, Match) -> ControlFlow<B, B>,
+    ) -> ControlFlow<B, B> {
+        let rule = self.rule();
+        let (hay, len) = (self.hay, self.hay.len());
+        let (mut at, mut deadline) = (self.at, self.count);
+        loop {
+            match w.walk::<IDS>(hay, at, len, deadline as usize) {
+                Walk::Found(m) => {
+                    at = m.end();
+                    deadline = (deadline + rule.step).min(rule.quiet);
+                    #[cfg(test)]
+                    {
+                        self.trace.walked += 1;
+                    }
+                    match f(acc, m) {
+                        ControlFlow::Continue(a) => acc = a,
+                        ControlFlow::Break(a) => {
+                            (self.at, self.count) = (at, deadline);
+                            return ControlFlow::Break(a);
+                        }
+                    }
+                }
+                Walk::Quiet(quiet) => {
+                    if deadline == rule.trial {
+                        self.need = self.need.saturating_mul(2);
+                        #[cfg(test)]
+                        {
+                            self.trace.failed += 1;
+                        }
+                    }
+                    (self.at, self.count, self.walker) = (quiet, 0, None);
+                    return ControlFlow::Continue(acc);
+                }
+                Walk::Done => {
+                    self.at = len;
+                    return ControlFlow::Break(acc);
+                }
+            }
+        }
+    }
+
+    /// Runs `f` on each match until it returns `false`.
+    #[inline]
+    pub(crate) fn each(&mut self, mut f: impl FnMut(Match) -> bool) {
+        self.drive((), |(), m| {
+            if f(m) {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
+    }
+
+    /// [`Iterator::fold`] through a borrow.
+    #[inline]
+    pub(crate) fn fold_on<B>(&mut self, init: B, mut f: impl FnMut(B, Match) -> B) -> B {
+        self.drive(init, |acc, m| ControlFlow::Continue(f(acc, m)))
+    }
+
+    /// Walks from here on, where the scan has a walker.
+    #[cfg(test)]
+    pub(crate) fn switch(&mut self) {
+        self.walker = self.scan.walker();
+        self.count = self.rule.trial;
+    }
+
+    /// Searches from `at` on with Teddy. `at` has to be a byte no match
+    /// crosses and none starts before.
+    #[cfg(test)]
+    pub(crate) const fn hand_back(&mut self, at: usize) {
+        self.at = at;
+        self.walker = None;
+        self.count = 0;
+    }
+
+    /// The iterator on `rule` in place of [`DENSITY`].
+    #[cfg(test)]
+    pub(crate) const fn with_rule(mut self, rule: Density) -> Self {
+        self.rule = rule;
+        self.need = rule.fill;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn trace(&self) -> Trace {
+        self.trace
     }
 }
 
@@ -1326,7 +1995,12 @@ impl Iterator for ScanIter<'_, '_> {
 
     #[inline]
     fn next(&mut self) -> Option<Match> {
-        self.step()
+        self.drive(None, |_, m| ControlFlow::Break(Some(m)))
+    }
+
+    #[inline]
+    fn fold<B, F: FnMut(B, Match) -> B>(mut self, init: B, f: F) -> B {
+        self.fold_on(init, f)
     }
 }
 
@@ -1335,7 +2009,12 @@ impl Iterator for ScanIter<'_, '_, false> {
 
     #[inline]
     fn next(&mut self) -> Option<Span> {
-        self.step().map(|m| m.span())
+        self.drive(None, |_, m| ControlFlow::Break(Some(m.span())))
+    }
+
+    #[inline]
+    fn fold<B, F: FnMut(B, Span) -> B>(mut self, init: B, mut f: F) -> B {
+        self.fold_on(init, |acc, m| f(acc, m.span()))
     }
 }
 
@@ -1642,6 +2321,25 @@ mod tests {
         }
     }
 
+    /// A clone taken past [`WALK_AFTER`] fills with no walker set, as one
+    /// is while another thread builds it, builds its own on its next fill.
+    #[test]
+    fn a_clone_mid_build_builds_its_own_walker() {
+        let make = || Walker::words(["ab", "cd"]);
+        for fills in [WALK_AFTER - 1, WALK_AFTER, WALK_AFTER + 5] {
+            let source = Walks::default();
+            source.fills.store(fills, Ordering::Relaxed);
+            let copy = source.clone();
+            assert!(matches!(copy.ready(make), Ready::Walk(_)), "{fills}");
+            assert!(source.walker.get().is_none(), "{fills}");
+        }
+        let source = Walks::default();
+        let _ = source.built(make);
+        let copy = source.clone();
+        assert!(matches!(copy.ready(make), Ready::Walk(_)));
+        assert!(source.walker.get().is_some());
+    }
+
     /// 8 threads search one matcher past both rungs' byte counts and each
     /// finds the regex crate's matches on every pass, cold, mid-plan and
     /// planned.
@@ -1665,10 +2363,15 @@ mod tests {
                 });
             }
         });
+        // Walked bytes don't count toward a rung, so these passes stay on Teddy.
         let scan = LiteralScan::new(&words(&log, 32), false).unwrap();
+        let teddy = Density {
+            fill: u32::MAX,
+            ..DENSITY
+        };
         assert_eq!(scan.rungs_planned(), Some(0));
         for _ in 0..passes * 8 {
-            assert_eq!(scan.find_iter(&log).count(), want.len());
+            assert_eq!(scan.find_iter(&log).with_rule(teddy).count(), want.len());
         }
         assert_eq!(scan.rungs_planned(), Some(RUNGS.len()));
     }

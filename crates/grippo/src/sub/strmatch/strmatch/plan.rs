@@ -1141,16 +1141,15 @@ impl Iterator for Matches<'_, '_> {
             return acc;
         }
         if let Kind::Scan(hits) = &mut self.kind {
-            for m in hits {
-                acc = f(
+            return hits.fold_on(acc, |acc, m| {
+                f(
                     acc,
                     Match {
-                        start: m.start,
-                        end: m.end,
+                        start: m.start(),
+                        end: m.end(),
                     },
-                );
-            }
-            return acc;
+                )
+            });
         }
         for m in self {
             acc = f(acc, m);
@@ -1546,15 +1545,13 @@ fn match_shape_find(op: &ShapeOp, hay: &[u8]) -> Option<Match> {
 // ---------------------------------------------------------------------------
 
 /// Every non-overlapping leftmost-first hit of an unanchored set.
-fn each_set(hits: ScanIter<'_, '_, false>, f: &mut impl FnMut(Match) -> bool) {
-    for m in hits {
-        if !f(Match {
-            start: m.start,
-            end: m.end,
-        }) {
-            break;
-        }
-    }
+fn each_set(mut hits: ScanIter<'_, '_, false>, f: &mut impl FnMut(Match) -> bool) {
+    hits.each(|m| {
+        f(Match {
+            start: m.start(),
+            end: m.end(),
+        })
+    });
 }
 
 fn each_byte(hits: impl Iterator<Item = usize>, f: &mut impl FnMut(Match) -> bool) {
