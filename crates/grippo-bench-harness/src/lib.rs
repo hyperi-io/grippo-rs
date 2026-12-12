@@ -12,7 +12,8 @@
 //! neither building nor freeing the setup reaches the count. [`teardown`] runs
 //! after counting stops: it checks the completion count, the result digest and
 //! the thread set, then appends one `BENCH_ROW ` JSON line to `BENCH_ROWS_FILE` when the run sets
-//! one. Stdout carries no row.
+//! one. Stdout carries no row. The row has the `/proc/stat` ticks of the pinned CPU and its SMT
+//! sibling between setup and teardown, the counted run's noise.
 
 #![allow(
     clippy::panic,
@@ -45,6 +46,9 @@ const ROWS_VAR: &str = "BENCH_ROWS_FILE";
 
 /// Says once a process that a plain `cargo bench` (no rows file, or an empty one) records no rows.
 static ROWS_UNSET: Once = Once::new();
+
+/// Says once a process that a run with no rows file counts unpinned, with no noise fields.
+static UNPINNED: Once = Once::new();
 
 const ALLOCATOR_VAR: &str = "BENCH_ALLOCATOR";
 const CLASS_VAR: &str = "BENCH_BUILD_CLASS";
@@ -205,6 +209,118 @@ pub struct Case {
     class: String,
     fingerprint: u64,
     tasks: BTreeMap<u32, String>,
+    noise: Option<Ticks>,
+}
+
+/// The CPU a pinned run counts on, its SMT sibling, and their `/proc/stat` ticks at one moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ticks {
+    cpu: usize,
+    sibling: Option<usize>,
+    /// The CPU's busy and idle ticks, guest time left out because user time holds it.
+    total: u64,
+    /// The sibling's ticks outside idle and iowait, 0 without a sibling.
+    sibling_busy: u64,
+}
+
+/// A kernel CPU list such as `3`, `3,11` or `3-4`, as `Cpus_allowed_list` and
+/// `thread_siblings_list` write it.
+fn cpu_list(text: &str) -> Option<Vec<usize>> {
+    let mut cpus = Vec::new();
+    for item in text.trim().split(',') {
+        let (from, to) = item.split_once('-').unwrap_or((item, item));
+        let (from, to): (usize, usize) = (from.parse().ok()?, to.parse().ok()?);
+        cpus.extend(from..=to);
+    }
+    Some(cpus).filter(|cpus| !cpus.is_empty())
+}
+
+fn read_cpu_list(path: &Path) -> Option<Vec<usize>> {
+    cpu_list(&std::fs::read_to_string(path).ok()?)
+}
+
+/// The one CPU this process may run on, or `None` when it may run on more.
+fn pinned_cpu() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let list = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
+    match cpu_list(list)?.as_slice() {
+        &[cpu] => Some(cpu),
+        _ => None,
+    }
+}
+
+/// `cpu`'s SMT sibling, `None` without SMT.
+fn sibling_of(cpu: usize) -> Option<usize> {
+    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
+    read_cpu_list(Path::new(&path))?
+        .into_iter()
+        .find(|&other| other != cpu)
+}
+
+/// `cpu`'s total and busy ticks in a `/proc/stat` text: user, nice, system, idle, iowait, irq,
+/// softirq and steal, busy being all but idle and iowait.
+fn stat_ticks(stat: &str, cpu: usize) -> Option<(u64, u64)> {
+    let name = format!("cpu{cpu}");
+    let line = stat
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(name.as_str()))?;
+    let ticks: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let [user, nice, system, idle, iowait, irq, softirq, steal] = ticks[..] else {
+        return None;
+    };
+    let busy = user + nice + system + irq + softirq + steal;
+    Some((busy + idle + iowait, busy))
+}
+
+/// The ticks of `cpu` and `sibling` now, `None` when `/proc/stat` can't be read.
+fn sample(cpu: usize, sibling: Option<usize>) -> Option<Ticks> {
+    let stat = std::fs::read_to_string("/proc/stat").ok()?;
+    let (total, _) = stat_ticks(&stat, cpu)?;
+    let sibling_busy = match sibling {
+        Some(other) => stat_ticks(&stat, other)?.1,
+        None => 0,
+    };
+    Some(Ticks {
+        cpu,
+        sibling,
+        total,
+        sibling_busy,
+    })
+}
+
+/// The ticks at the end of setup. A run that records rows must be pinned to one CPU and read
+/// `/proc/stat`, and any other run goes ahead with no noise fields and says so once.
+fn noise_start(records_rows: bool) -> Option<Ticks> {
+    let start = pinned_cpu().and_then(|cpu| sample(cpu, sibling_of(cpu)));
+    if start.is_none() {
+        assert!(
+            !records_rows,
+            "{ROWS_VAR} is set, so the run must be pinned to one CPU and read /proc/stat"
+        );
+        UNPINNED.call_once(|| eprintln!("unpinned: rows carry no noise fields"));
+    }
+    start
+}
+
+/// The row's noise fields from the setup and teardown samples, null where a sample is missing.
+fn noise_fields(start: Option<Ticks>, end: Option<Ticks>) -> Value {
+    let pair = start.zip(end);
+    json!({
+        "interval_ticks": pair.map(|(s, e)| e.total.saturating_sub(s.total)),
+        "sibling_busy_ticks": pair
+            .filter(|(s, _)| s.sibling.is_some())
+            .map(|(s, e)| e.sibling_busy.saturating_sub(s.sibling_busy)),
+        "cpu": start.map(|s| s.cpu),
+        "sibling_cpu": start.and_then(|s| s.sibling),
+    })
 }
 
 /// What the counted call returns: Gungraun drops it after counting stops, in [`teardown`].
@@ -506,18 +622,21 @@ fn tasks() -> BTreeMap<u32, String> {
 ///
 /// When `arms` has no arm `name`, its setup [`select`]s no record, the run's config didn't set the
 /// allocator, or under glibc malloc the run's `GLIBC_TUNABLES` lacks [`TCACHE`], so no count is
-/// taken without them.
+/// taken without them. With `BENCH_ROWS_FILE` set, also when the process isn't pinned to one CPU
+/// or `/proc/stat` can't be read.
 #[must_use]
 #[track_caller]
 pub fn case(workload: &str, arms: &[Arm], name: &str) -> Case {
     let var = |name| std::env::var(name).unwrap_or_default();
     let (allocator, class) = (var(ALLOCATOR_VAR), var(CLASS_VAR));
-    build_case(
+    let mut case = build_case(
         workload,
         arms,
         name,
         [&allocator, &class, &var("GLIBC_TUNABLES")],
-    )
+    );
+    case.noise = noise_start(std::env::var_os(ROWS_VAR).is_some_and(|rows| !rows.is_empty()));
+    case
 }
 
 #[track_caller]
@@ -547,6 +666,7 @@ fn build_case(workload: &str, arms: &[Arm], name: &str, env: [&str; 3]) -> Case 
         class: class.to_owned(),
         fingerprint,
         tasks: tasks(),
+        noise: None,
     }
 }
 
@@ -582,7 +702,7 @@ pub fn run(mut case: Case) -> Done {
     }
 }
 
-fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
+fn verify(done: &Done, now: &BTreeMap<u32, String>, end: Option<Ticks>) -> Result<String, String> {
     let Done {
         case,
         sum,
@@ -616,18 +736,26 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
             m.name
         ));
     }
-    let extra = json!({
+    if case.noise.is_some() && end.is_none() {
+        return Err(format!("{}: /proc/stat unreadable at teardown", m.name));
+    }
+    let mut extra = json!({
         "fingerprint": case.fingerprint, "count": completed, "digest": sum,
         "digest_checked": m.expect.is_some(), "allocator": case.allocator, "threads": threads,
         "view_id": "none",
     });
+    if let (Some(extra), Value::Object(noise)) =
+        (extra.as_object_mut(), noise_fields(case.noise, end))
+    {
+        extra.extend(noise);
+    }
     Ok(line(m, &case.workload, &case.class, "observed", extra))
 }
 
 /// A bench's `teardown`, run after counting stops.
 ///
-/// It checks the completion count against N x B, the digest against the fixture's, and the thread set
-/// against setup's and the arm's declared names, then appends the arm's observed `BENCH_ROW ` line
+/// It reads `/proc/stat` first, then checks the completion count against N x B, the digest against
+/// the fixture's, and the thread set against setup's and the arm's declared names, then appends the arm's observed `BENCH_ROW ` line
 /// to `BENCH_ROWS_FILE`, because Gungraun captures a perf run's stdout. Stdout carries no row, so
 /// a run with that variable unset or empty records none and says so once in each process.
 ///
@@ -639,7 +767,8 @@ fn verify(done: &Done, now: &BTreeMap<u32, String>) -> Result<String, String> {
     reason = "Gungraun passes the bench's result by value"
 )]
 pub fn teardown(done: Done) {
-    match verify(&done, &tasks()) {
+    let end = done.case.noise.and_then(|s| sample(s.cpu, s.sibling));
+    match verify(&done, &tasks(), end) {
         Ok(row) => match std::env::var_os(ROWS_VAR).filter(|path| !path.is_empty()) {
             Some(path) => OpenOptions::new()
                 .create(true)
@@ -707,7 +836,7 @@ mod tests {
 
     fn observed(name: &str, pool: &[&str]) -> Result<Value, String> {
         let done = run(built(name, pool));
-        let row = verify(&done, &done.case.tasks)?;
+        let row = verify(&done, &done.case.tasks, None)?;
         Ok(
             serde_json::from_str(row.strip_prefix("BENCH_ROW ").expect("the prefix"))
                 .expect("JSON"),
@@ -762,14 +891,16 @@ mod tests {
             (std::process::id(), "main".to_owned()),
             (1, "late".to_owned()),
         ]);
-        assert!(verify(&done, &now).is_err_and(|e| e.contains("at teardown")));
+        assert!(verify(&done, &now, None).is_err_and(|e| e.contains("at teardown")));
         let mut done = run(built("short", &[]));
         done.completed -= 1;
-        assert!(verify(&done, &done.case.tasks).is_err_and(|e| e.contains("expected N x B = 3")));
+        assert!(
+            verify(&done, &done.case.tasks, None).is_err_and(|e| e.contains("expected N x B = 3"))
+        );
         let mut rows_file: Vec<u8> = Vec::new();
         for name in ["tens", "pairs"] {
             let done = run(built(name, &[]));
-            let row = verify(&done, &done.case.tasks).expect("a clean arm");
+            let row = verify(&done, &done.case.tasks, None).expect("a clean arm");
             append_row(&mut rows_file, &row).expect("an in-memory write");
         }
         let text = String::from_utf8(rows_file).expect("UTF-8 rows");
@@ -786,6 +917,62 @@ mod tests {
             text.ends_with('\n') && ids == ["W1/tens", "W1/pairs"],
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_cpu_list_reads_each_kernel_form() {
+        for (text, want) in [
+            ("3", Some(vec![3])),
+            ("3,11\n", Some(vec![3, 11])),
+            ("3-4", Some(vec![3, 4])),
+            ("0-1,8-9", Some(vec![0, 1, 8, 9])),
+            ("", None),
+            ("3-x", None),
+        ] {
+            assert_eq!(cpu_list(text), want, "{text:?}");
+        }
+        let unreadable = std::env::temp_dir().join("grippo-no-such-cpu-list");
+        assert_eq!(read_cpu_list(&unreadable), None);
+    }
+
+    #[test]
+    fn the_noise_fields_are_the_tick_deltas_and_null_without_a_sample() {
+        let stat = "cpu  9 9 9 9 9 9 9 9 0 0\ncpu3 100 5 50 1000 20 3 2 1 7 0\ncpu11 10 0 5 400 4 1 0 0 0 0\n";
+        assert_eq!(stat_ticks(stat, 3), Some((1181, 161)));
+        assert_eq!(stat_ticks(stat, 11), Some((420, 16)));
+        assert_eq!(stat_ticks(stat, 4), None);
+        assert_eq!(stat_ticks("cpu3 1 2\n", 3), None);
+        let at = |total, sibling_busy, sibling| Ticks {
+            cpu: 3,
+            sibling,
+            total,
+            sibling_busy,
+        };
+        let fields = noise_fields(Some(at(1000, 50, Some(11))), Some(at(1400, 80, Some(11))));
+        assert_eq!(
+            fields,
+            json!({"interval_ticks": 400, "sibling_busy_ticks": 30, "cpu": 3, "sibling_cpu": 11})
+        );
+        let alone = noise_fields(Some(at(1000, 0, None)), Some(at(1200, 0, None)));
+        assert_eq!(
+            (&alone["interval_ticks"], &alone["sibling_busy_ticks"]),
+            (&json!(200), &Value::Null)
+        );
+        let none = noise_fields(None, None);
+        assert!(
+            ["interval_ticks", "sibling_busy_ticks", "cpu", "sibling_cpu"]
+                .iter()
+                .all(|f| none[*f].is_null())
+        );
+        assert_eq!(
+            observed("tens", &[]).expect("a clean arm")["cpu"],
+            Value::Null
+        );
+        let mut case = built("tens", &[]);
+        case.noise = Some(at(1000, 0, None));
+        let done = run(case);
+        let why = verify(&done, &done.case.tasks, None).expect_err("no teardown sample");
+        assert!(why.contains("/proc/stat"), "{why}");
     }
 
     #[test]
