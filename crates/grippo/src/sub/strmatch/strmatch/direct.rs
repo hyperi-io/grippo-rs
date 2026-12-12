@@ -21,7 +21,6 @@
 //! for `%{SYSLOGLINE}`, and a DFA cache a pool slot. Build one only once a
 //! caller needs it.
 
-use super::scan::{Prefer, teddy_order};
 use crate::sub::kernel::kernel::pool::Pool;
 use regex_automata::nfa::thompson::{self, WhichCaptures};
 use regex_automata::util::look::LookMatcher;
@@ -154,16 +153,9 @@ impl DirectPlan {
             if literals_alone(&hirs, &prefixes) {
                 return None;
             }
-            prefixes.literals().and_then(|lits| {
-                teddy_order(lits, Prefer::First).map_or_else(
-                    || Prefilter::new(MatchKind::LeftmostFirst, lits),
-                    |order| {
-                        let planned: Vec<&[u8]> =
-                            order.iter().map(|&i| lits[i].as_bytes()).collect();
-                        Prefilter::new(MatchKind::LeftmostFirst, &planned)
-                    },
-                )
-            })
+            prefixes
+                .literals()
+                .and_then(|lits| Prefilter::new(MatchKind::LeftmostFirst, lits))
         } else {
             None
         };

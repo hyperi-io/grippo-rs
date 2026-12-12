@@ -690,9 +690,9 @@ The set now beats the hand-written loop: `matching` takes 0.90 to 0.94 times its
 
 ## A literal set in any order
 
-aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead. Patterns that can match at one start keep their order, so matches don't change.
+aho-corasick's Teddy puts each pattern in a bucket by the order it was added, so the order a caller writes `a|b|c` in decided how many false candidates a scan raised. grippo picks the order instead, once a set has searched enough bytes to pay for the plan: a greedy order after 32 KiB and two passes of moves and swaps after 1 MiB. Until then it searches in the caller's order, and a search asked to cover a threshold plans first. Patterns that can match at one start keep their order, so matches don't change.
 
-Words from a web firewall log (miss) and from an sshd log (hit), searched in the first lines of the sshd log, in instructions an iteration over six orders: given, reversed, sorted and three fixed shuffles (`scripts/bench_optimised.py instr_strmatch --instructions --base`, build host, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
+Words from a web firewall log (miss) and from an sshd log (hit), searched in the first lines of the sshd log, in instructions an iteration over six orders: given, reversed, sorted and three fixed shuffles. Each row searches 2 MiB first, so it reads the two-pass order (`scripts/bench_optimised.py instr_strmatch --instructions --base`, build host, 12 Dec 2026, 20,000 iterations, 3 repeats, spread at most 0.01%):
 
 | Set | Before | After | regex crate |
 | --- | --- | --- | --- |
@@ -710,19 +710,20 @@ Words from a web firewall log (miss) and from an sshd log (hit), searched in the
 - A miss costs the same in every order and a hit varies by under 1%.
 - The 17-word hit costs 7.5% more than its best order did and 4.6% less than its worst.
 - The 17-word miss on the nginx log rose 2.5%, to 8,631, and still takes half regex's instructions.
-- Building costs more: `StrMatcher::new` of 17, 32 and 64 words takes 441K, 1.12M and 3.74M instructions, against 184K, 352K and 636K. Two passes of moves and swaps cap it. Eight cost 6.6M at 64 words for no cheaper scan overall.
+- Checking whether a set has planned costs 4-5 instructions a single `find` and 0.9-1.4% of a hit row.
 
-The build against what a developer would otherwise call on the same words: `regex::Regex::new` on the alternation and `AhoCorasick::new` at its defaults (same harness and day). Break-even is the lines grippo scans before its cheaper scan pays back a dearer build: the build gap over the saving on one scan of the 35-line sshd head.
+Against what a developer would otherwise call on the same words: `regex::Regex::new` on the alternation, and `AhoCorasick` at its defaults and built leftmost-first, the kind grippo matches. The cold job builds, then searches 256 KiB of sshd heads once. In instructions (perf stat, 2,000 iterations less none, pinned, build host, 12 Dec 2026):
 
-| Words | grippo | regex | aho-corasick | Break-even against regex (miss / hit) | Against aho-corasick (miss / hit) |
-| --- | --- | --- | --- | --- | --- |
-| 17 | 440K | 773K | 482K | builds cheaper | builds cheaper |
-| 32 | 1.12M | 1.27M | 884K | builds cheaper | 164 lines / never |
-| 64 | 3.74M | 2.22M | 1.73M | 494 lines / 248 lines | 1,696 lines / never |
-| 256 | 4.20M | 5.03M | 1.57M | builds cheaper | no scan row |
+| Words | Build: grippo | regex | aho-corasick | leftmost-first | Cold job: grippo | regex | aho-corasick | leftmost-first |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 17 | 254K | 962K | 486K | 525K | 659K | 1.68M | 4.37M | 1.21M |
+| 32 | 492K | 1.69M | 892K | 955K | 1.91M | 4.26M | 4.78M | 3.58M |
+| 64 | 909K | 3.04M | 1.75M | 1.79M | 3.43M | 11.16M | 5.63M | 6.69M |
+| 256 | 4.49M | 7.06M | 1.60M | 1.59M | | | | |
 
-- "never": aho-corasick's default scan beats grippo on the hit rows at 32 and 64 words, 109,879 against 163,294 and 112,921 against 208,993 instructions. At 17 words they tie (100,636 against 98,321). Its default reports matches by the standard kind, not leftmost-first.
-- 256 words skip the planner, since Teddy takes 64 patterns at most.
+- The build costs 2.6-4.6% more than with no planner, which built 17, 32 and 64 words in 243K, 472K and 886K. The plan itself costs 0.54M greedy and 3.1M with two passes at 64 words.
+- aho-corasick's default scan beats grippo on the hit rows, 119,511 against 164,973 instructions at 32 words. It reports matches by the standard kind, not leftmost-first. Built leftmost-first it takes 232,937.
+- At 256 words aho-corasick builds in a third of grippo's instructions. regex-syntax's parse of the alternation alone takes 2.54M. 256 words skip the planner, since Teddy takes 64 patterns at most.
 
 ## The driver
 

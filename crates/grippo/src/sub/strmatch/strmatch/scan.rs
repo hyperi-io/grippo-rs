@@ -13,40 +13,46 @@
 //! takes the first rule that holds, and each caller keeps the match kind and
 //! automaton it asked for.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
 use aho_corasick::packed;
 use aho_corasick::{
     AhoCorasick, AhoCorasickKind, Anchored, BuildError, FindOverlappingIter, Input, Match,
-    MatchKind, Span, StartKind,
+    MatchKind, PatternID, Span, StartKind,
 };
 
 /// A set of literals, searched the way [`Rule`] picked for it.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "memmem's finder stays inline, so one literal's search reads no pointer first"
+)]
 pub(crate) enum LiteralScan {
     /// One literal matched as written, on memmem.
     One(memchr::memmem::Finder<'static>),
-    /// Teddy over the whole literals, leftmost-first: a hit is the match.
-    /// Pattern ids are [`teddy_order`]'s, not the caller's.
-    Whole(packed::Searcher),
+    /// Teddy over the whole literals, or every ASCII case of folded literals
+    /// that fit their window, leftmost-first, or leftmost-longest for a
+    /// merged set: a hit is the match.
+    Whole(Box<Tuned>),
     /// One folded literal: memchr for both cases of its rarest byte, then a
     /// compare.
     Rare(Box<Rare>),
     /// Teddy over every ASCII case of each literal's first bytes, a hit
     /// checked against the literals in order.
     Window(Box<Window>),
-    /// aho-corasick with the prefilter it picks. Built by [`Self::new`],
-    /// pattern ids are [`teddy_order`]'s, not the caller's.
+    /// aho-corasick with the prefilter it picks. Built by [`Self::new`] for
+    /// literals as written, pattern ids are [`teddy_order`]'s, not the
+    /// caller's.
     Automaton(AhoCorasick),
 }
 
 /// The folded literals behind a [`LiteralScan::Window`].
 #[derive(Debug, Clone)]
 pub(crate) struct Window {
-    teddy: packed::Searcher,
-    /// The literal each Teddy pattern is a case of.
-    owner: Box<[usize]>,
+    /// Teddy over every ASCII case of each literal's window.
+    teddy: Tuned,
     literals: Box<[Box<[u8]>]>,
-    /// Each window is its whole literal, so a hit is the match.
-    whole: bool,
 }
 
 /// The folded literal behind a [`LiteralScan::Rare`].
@@ -95,7 +101,13 @@ pub(super) enum Prefer {
 /// (`src/fdr/teddy_compile.cpp` `pack`) over byte frequencies, each bucket
 /// holding as many patterns' first ids as its ids allow. `None` keeps the
 /// caller's order: Teddy can't take the set, or the plan scores no better.
-pub(super) fn teddy_order<P: AsRef<[u8]>>(patterns: &[P], prefer: Prefer) -> Option<Vec<usize>> {
+/// `passes` is how many passes of moves and swaps follow the greedy
+/// placement.
+pub(super) fn teddy_order<P: AsRef<[u8]>>(
+    patterns: &[P],
+    prefer: Prefer,
+    passes: usize,
+) -> Option<Vec<usize>> {
     if !(2..=TEDDY_PATTERNS).contains(&patterns.len()) {
         return None;
     }
@@ -105,7 +117,7 @@ pub(super) fn teddy_order<P: AsRef<[u8]>>(patterns: &[P], prefer: Prefer) -> Opt
     }
     let pats: Vec<&[u8]> = patterns.iter().map(AsRef::as_ref).collect();
     let buckets = teddy_buckets(pats.len());
-    let planned = TeddyPlan::new(&pats, mask, buckets, prefer).order()?;
+    let planned = TeddyPlan::new(&pats, mask, buckets, prefer, passes).order()?;
     let given: Vec<usize> = (0..pats.len()).collect();
     let cost = |order: &[usize]| -> f64 {
         let ids = bucket_ids(&pats, order, mask, buckets, prefer);
@@ -119,13 +131,213 @@ pub(super) fn teddy_order<P: AsRef<[u8]>>(patterns: &[P], prefer: Prefer) -> Opt
     (cost(&planned) < cost(&given)).then_some(planned)
 }
 
-/// Puts `items` in `order`, `order[id]` naming the item that goes `id`-th.
-pub(super) fn reorder<T: Default>(items: &mut Vec<T>, order: &[usize]) {
-    let moved: Vec<T> = order
-        .iter()
-        .map(|&i| std::mem::take(&mut items[i]))
-        .collect();
-    *items = moved;
+/// When a [`Tuned`] plans its Teddy order: once `after` bytes are searched
+/// or asked for, with `passes` passes of moves and swaps. Each `after` is the plan's build
+/// cost over the instructions a byte it saves on a 64-word miss.
+struct Rung {
+    after: usize,
+    passes: usize,
+}
+
+const RUNGS: [Rung; 2] = [
+    Rung {
+        after: 32 * 1024,
+        passes: 0,
+    },
+    Rung {
+        after: 1024 * 1024,
+        passes: 2,
+    },
+];
+
+/// A set this small takes a bucket a pattern, so no order beats the caller's.
+const UNPLANNED: usize = 8;
+
+/// Packed Teddy over whole literals or their cases, built in the caller's
+/// order. Each [`RUNGS`] entry replans it once the bytes searched pay for
+/// the plan. One thread plans, and the rest search on the engine in place.
+#[derive(Debug)]
+pub(crate) struct Tuned {
+    given: Planned,
+    /// Each rung's engine, set once the bytes searched pass its `after`.
+    rungs: [OnceLock<Planned>; RUNGS.len()],
+    /// Bytes searched, not written once the last rung is set.
+    searched: AtomicUsize,
+    /// A bit a rung, set by the one thread that plans it.
+    claimed: AtomicU8,
+    literals: Box<[Box<[u8]>]>,
+    prefer: Prefer,
+}
+
+/// A packed Teddy and the caller's label of each of its patterns.
+#[derive(Debug, Clone)]
+struct Planned {
+    teddy: packed::Searcher,
+    /// The caller's label of each engine pattern id.
+    owner: Box<[PatternID]>,
+}
+
+impl Planned {
+    /// Teddy over `literals` added in `order`, `order[id]` the caller's index
+    /// of the pattern added `id`-th, reported by `labels` of that index.
+    /// `None` when packed can't build them.
+    fn new(
+        literals: &[Box<[u8]>],
+        order: &[usize],
+        labels: &[PatternID],
+        prefer: Prefer,
+    ) -> Option<Self> {
+        let kind = match prefer {
+            Prefer::First => packed::MatchKind::LeftmostFirst,
+            Prefer::Longest => packed::MatchKind::LeftmostLongest,
+        };
+        let teddy = packed::Config::new()
+            .match_kind(kind)
+            .builder()
+            .extend(order.iter().map(|&i| &literals[i]))
+            .build()?;
+        let owner = order.iter().map(|&i| labels[i]).collect();
+        Some(Self { teddy, owner })
+    }
+
+    /// The first match inside `hay[from..to]`, by the caller's label when
+    /// `IDS`, else by the engine's pattern id, which costs nothing to return.
+    #[inline]
+    fn find_in<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        let span = Span {
+            start: from,
+            end: to,
+        };
+        if !IDS {
+            return self.teddy.find_in(hay, span);
+        }
+        let m = self.teddy.find_in(hay, span)?;
+        Some(Match::new(self.owner[m.pattern().as_usize()], m.span()))
+    }
+}
+
+impl Tuned {
+    /// Teddy over `literals` in their order, `None` when packed can't build
+    /// them.
+    fn new<P: AsRef<[u8]>>(literals: &[P], prefer: Prefer) -> Option<Self> {
+        let labels: Vec<PatternID> = (0..literals.len()).map(PatternID::must).collect();
+        Self::labelled(literals, &labels, prefer)
+    }
+
+    /// [`Self::new`], each match reported by `labels` of its literal's index.
+    fn labelled<P: AsRef<[u8]>>(
+        literals: &[P],
+        labels: &[PatternID],
+        prefer: Prefer,
+    ) -> Option<Self> {
+        let literals: Box<[Box<[u8]>]> = literals.iter().map(|l| l.as_ref().into()).collect();
+        let order: Vec<usize> = (0..literals.len()).collect();
+        let given = Planned::new(&literals, &order, labels, prefer)?;
+        let tuned = Self {
+            rungs: Default::default(),
+            searched: AtomicUsize::new(0),
+            claimed: AtomicU8::new(0),
+            given,
+            literals,
+            prefer,
+        };
+        if tuned.literals.len() <= UNPLANNED {
+            for rung in &tuned.rungs {
+                let _ = rung.set(tuned.given.clone());
+            }
+        }
+        Some(tuned)
+    }
+
+    /// The first match lying wholly inside `hay[from..to]`, with `from <= to`,
+    /// as [`Planned::find_in`] gives it.
+    // Out of line costs a find 1 instruction and saves plan.rs's dispatch 6 on x-byte-count.
+    #[inline(never)]
+    fn find_in<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        self.rungs[RUNGS.len() - 1].get().map_or_else(
+            || self.find_counted::<IDS>(hay, from, to),
+            |last| last.find_in::<IDS>(hay, from, to),
+        )
+    }
+
+    /// [`Self::find_in`] before the last rung. It first plans the highest
+    /// rung whose `after` the bytes searched and the span asked for reach, so
+    /// one long search runs on the plan it pays for, then counts the bytes
+    /// searched.
+    #[inline(never)]
+    fn find_counted<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        let ahead = self.searched.load(Ordering::Relaxed) + (to - from);
+        if let Some((i, (rung, at))) = RUNGS
+            .iter()
+            .zip(&self.rungs)
+            .enumerate()
+            .rev()
+            .find(|(_, (rung, at))| ahead >= rung.after && at.get().is_none())
+            && self.claimed.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0
+        {
+            self.plan(rung, at);
+        }
+        let found = self.current().find_in::<IDS>(hay, from, to);
+        let bytes = found.map_or(to, |m| m.end()) - from;
+        self.searched.fetch_add(bytes, Ordering::Relaxed);
+        found
+    }
+
+    /// Sets `at` to the plan `rung` makes, or the best engine below it when
+    /// the plan scores no better than the caller's order.
+    #[cold]
+    #[inline(never)]
+    fn plan(&self, rung: &Rung, at: &OnceLock<Planned>) {
+        let planned = teddy_order(&self.literals, self.prefer, rung.passes)
+            .and_then(|order| Planned::new(&self.literals, &order, &self.given.owner, self.prefer));
+        let _ = at.set(planned.unwrap_or_else(|| self.current().clone()));
+    }
+
+    /// The highest rung set, else the caller's order.
+    fn current(&self) -> &Planned {
+        self.rungs
+            .iter()
+            .rev()
+            .find_map(OnceLock::get)
+            .unwrap_or(&self.given)
+    }
+
+    /// Plans every rung up to `rung` now, as if the bytes had been searched.
+    #[cfg(test)]
+    pub(crate) fn force(&self, rung: usize) {
+        for (r, at) in RUNGS.iter().zip(&self.rungs).take(rung) {
+            self.plan(r, at);
+        }
+    }
+
+    fn memory_usage(&self) -> usize {
+        let planned = |p: &Planned| p.teddy.memory_usage() + size_of_val::<[PatternID]>(&p.owner);
+        planned(&self.given)
+            + self
+                .rungs
+                .iter()
+                .filter_map(OnceLock::get)
+                .map(planned)
+                .sum::<usize>()
+            + self
+                .literals
+                .iter()
+                .map(|l| l.len() + size_of::<Box<[u8]>>())
+                .sum::<usize>()
+    }
+}
+
+impl Clone for Tuned {
+    fn clone(&self) -> Self {
+        Self {
+            given: self.given.clone(),
+            rungs: self.rungs.clone(),
+            searched: AtomicUsize::new(self.searched.load(Ordering::Relaxed)),
+            claimed: AtomicU8::new(0),
+            literals: self.literals.clone(),
+            prefer: self.prefer,
+        }
+    }
 }
 
 /// Whether packed Teddy can run 16 buckets here: fat Teddy needs AVX2.
@@ -311,7 +523,7 @@ struct TeddyPlan {
 }
 
 impl TeddyPlan {
-    fn new(pats: &[&[u8]], mask: usize, buckets: usize, prefer: Prefer) -> Self {
+    fn new(pats: &[&[u8]], mask: usize, buckets: usize, prefer: Prefer, passes: usize) -> Self {
         let mut classes: Vec<Class> = Vec::new();
         let mut keys: Vec<[u8; 4]> = Vec::new();
         for (i, p) in pats.iter().enumerate() {
@@ -351,7 +563,7 @@ impl TeddyPlan {
             tried: vec![(u32::MAX, u32::MAX); classes.len() * buckets],
             classes,
         };
-        plan.assign();
+        plan.assign(passes);
         plan
     }
 
@@ -380,10 +592,10 @@ impl TeddyPlan {
     }
 
     /// Biggest class first into the group its cost rises least in, then up
-    /// to two passes of moves and swaps that lower the total. Eight passes
-    /// build a 64-word set at 1.8 times the cost, for scans no cheaper
-    /// overall (`docs/performance.md`).
-    fn assign(&mut self) {
+    /// to `passes` passes of moves and swaps that lower the total. Eight
+    /// passes build a 64-word set at 1.8 times the cost of two, for scans no
+    /// cheaper overall (`docs/performance.md`).
+    fn assign(&mut self, passes: usize) {
         let mut by_size: Vec<usize> = (0..self.classes.len()).collect();
         by_size.sort_by_key(|&c| std::cmp::Reverse(self.classes[c].members.len()));
         self.group = vec![usize::MAX; self.classes.len()];
@@ -397,7 +609,7 @@ impl TeddyPlan {
             };
             self.place(c, g);
         }
-        for _ in 0..2 {
+        for _ in 0..passes {
             if !self.improve() {
                 break;
             }
@@ -559,24 +771,43 @@ pub(super) fn rule<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Rule {
 /// `literals` less each that starts with an earlier one, ASCII case aside
 /// when `fold`. Leftmost-first takes the earlier at any start both match, so
 /// the later never matches.
+///
+/// Sorted, the literals a literal starts follow it, so a walk keeps a stack
+/// of the literals that start the current one. Each entry holds the lowest
+/// index in the stack up to it, and a literal is dominated when that index is
+/// lower than its own.
 pub(super) fn undominated<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u8]> {
-    let mut kept: Vec<&[u8]> = Vec::with_capacity(literals.len());
-    for l in literals {
-        let l = l.as_ref();
-        let dominated = kept.iter().any(|k| {
-            l.get(..k.len()).is_some_and(|head| {
-                if fold {
-                    head.eq_ignore_ascii_case(k)
-                } else {
-                    head == *k
-                }
-            })
-        });
-        if !dominated {
-            kept.push(l);
+    let key = |i: usize| -> &[u8] { literals[i].as_ref() };
+    let fold_byte = |b: &u8| if fold { b.to_ascii_lowercase() } else { *b };
+    let starts = |head: &[u8], l: &[u8]| {
+        l.get(..head.len())
+            .is_some_and(|l| l.iter().map(fold_byte).eq(head.iter().map(fold_byte)))
+    };
+    let mut sorted: Vec<usize> = (0..literals.len()).collect();
+    sorted.sort_by(|&a, &b| {
+        key(a)
+            .iter()
+            .map(fold_byte)
+            .cmp(key(b).iter().map(fold_byte))
+            .then(a.cmp(&b))
+    });
+    let mut dominated = vec![false; literals.len()];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for i in sorted {
+        while stack
+            .last()
+            .is_some_and(|&(top, _)| !starts(key(top), key(i)))
+        {
+            stack.pop();
         }
+        let lowest = stack.last().map_or(i, |&(_, low)| low.min(i));
+        dominated[i] = lowest < i;
+        stack.push((i, lowest));
     }
-    kept
+    (0..literals.len())
+        .filter(|&i| !dominated[i])
+        .map(key)
+        .collect()
 }
 
 /// The position of `needle`'s rarest byte, counting the commoner of its two
@@ -662,19 +893,6 @@ fn one_find(
     })
 }
 
-/// Rule 0's search, out of line so [`LiteralScan::find_in`] stays small
-/// enough to inline.
-#[inline(never)]
-fn whole_find(teddy: &packed::Searcher, hay: &[u8], from: usize, to: usize) -> Option<Match> {
-    teddy.find_in(
-        hay,
-        Span {
-            start: from,
-            end: to,
-        },
-    )
-}
-
 /// Every ASCII case of `bytes`.
 fn cases_of(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = vec![Vec::with_capacity(bytes.len())];
@@ -703,35 +921,29 @@ fn cases_of(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 impl Window {
     /// Rule 2's scan for `literals`, `None` when it doesn't hold or Teddy
-    /// can't run.
-    fn new<P: AsRef<[u8]>>(literals: &[P]) -> Option<Self> {
+    /// can't run. Where every literal fits its window, a case hit is the
+    /// match, so the scan is [`LiteralScan::Whole`] over the cases.
+    fn scan<P: AsRef<[u8]>>(literals: &[P]) -> Option<LiteralScan> {
         let width = window_width(literals)?;
         let mut patterns: Vec<Vec<u8>> = Vec::new();
-        let mut owner: Vec<usize> = Vec::new();
+        let mut owner: Vec<PatternID> = Vec::new();
         for (i, l) in literals.iter().enumerate() {
             let l = l.as_ref();
             for case in cases_of(&l[..width.min(l.len())]) {
                 if !patterns.contains(&case) {
                     patterns.push(case);
-                    owner.push(i);
+                    owner.push(PatternID::must(i));
                 }
             }
         }
-        if let Some(order) = teddy_order(&patterns, Prefer::First) {
-            reorder(&mut patterns, &order);
-            reorder(&mut owner, &order);
+        let teddy = Tuned::labelled(&patterns, &owner, Prefer::First)?;
+        if literals.iter().all(|l| l.as_ref().len() <= width) {
+            return Some(LiteralScan::Whole(Box::new(teddy)));
         }
-        let teddy = packed::Config::new()
-            .match_kind(packed::MatchKind::LeftmostFirst)
-            .builder()
-            .extend(&patterns)
-            .build()?;
-        Some(Self {
+        Some(LiteralScan::Window(Box::new(Self {
             teddy,
-            owner: owner.into(),
             literals: literals.iter().map(|l| l.as_ref().into()).collect(),
-            whole: literals.iter().all(|l| l.as_ref().len() <= width),
-        })
+        })))
     }
 
     /// The leftmost-first match lying wholly inside `hay[from..to]`, with
@@ -742,14 +954,7 @@ impl Window {
     fn find_in(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
         let mut at = from;
         loop {
-            let hit = self.teddy.find_in(hay, Span { start: at, end: to })?;
-            let start = hit.start();
-            if self.whole {
-                return Some(Match::must(
-                    self.owner[hit.pattern().as_usize()],
-                    hit.span(),
-                ));
-            }
+            let start = self.teddy.find_in::<false>(hay, at, to)?.start();
             for (i, l) in self.literals.iter().enumerate() {
                 let end = start + l.len();
                 if end <= to && hay[start..end].eq_ignore_ascii_case(l) {
@@ -762,7 +967,6 @@ impl Window {
 
     fn memory_usage(&self) -> usize {
         self.teddy.memory_usage()
-            + size_of_val::<[usize]>(&self.owner)
             + self
                 .literals
                 .iter()
@@ -783,15 +987,8 @@ impl LiteralScan {
                 }
             }
             Rule::Whole => {
-                let mut builder = packed::Config::new()
-                    .match_kind(packed::MatchKind::LeftmostFirst)
-                    .builder();
-                match teddy_order(literals, Prefer::First) {
-                    Some(order) => builder.extend(order.iter().map(|&i| &literals[i])),
-                    None => builder.extend(literals),
-                };
-                if let Some(teddy) = builder.build() {
-                    return Some(Self::Whole(teddy));
+                if let Some(tuned) = Tuned::new(literals, Prefer::First) {
+                    return Some(Self::Whole(Box::new(tuned)));
                 }
             }
             Rule::Rare => {
@@ -802,8 +999,8 @@ impl LiteralScan {
                 }
             }
             Rule::Window => {
-                if let Some(window) = Window::new(literals) {
-                    return Some(Self::Window(Box::new(window)));
+                if let Some(scan) = Window::scan(literals) {
+                    return Some(scan);
                 }
             }
             Rule::Exact | Rule::Folded => {}
@@ -812,11 +1009,27 @@ impl LiteralScan {
             return Self::with_kind(literals, fold, MatchKind::LeftmostFirst, None).ok();
         }
         // aho-corasick may pick packed Teddy as its prefilter.
-        if let Some(order) = teddy_order(literals, Prefer::First) {
+        if let Some(order) = teddy_order(literals, Prefer::First, RUNGS[RUNGS.len() - 1].passes) {
             let planned: Vec<&[u8]> = order.iter().map(|&i| literals[i].as_ref()).collect();
             return Self::with_kind(&planned, fold, MatchKind::LeftmostFirst, None).ok();
         }
         Self::with_kind(literals, fold, MatchKind::LeftmostFirst, None).ok()
+    }
+
+    /// The leftmost-longest scan for `literals`, matched without ASCII case
+    /// when `fold`, with the caller's pattern ids: Teddy where rule 0 holds,
+    /// else aho-corasick.
+    ///
+    /// # Errors
+    ///
+    /// The automaton refuses the literals.
+    pub(crate) fn longest<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Result<Self, BuildError> {
+        if rule(literals, fold) == Rule::Whole
+            && let Some(tuned) = Tuned::new(literals, Prefer::Longest)
+        {
+            return Ok(Self::Whole(Box::new(tuned)));
+        }
+        Self::with_kind(literals, fold, MatchKind::LeftmostLongest, None)
     }
 
     /// The leftmost-first scan for `literals` at the start of a haystack
@@ -873,12 +1086,27 @@ impl LiteralScan {
         reason = "left to the compiler it stays a call, 38 instructions a search on find-set-17"
     )]
     pub(crate) fn find_in(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        self.search::<true>(hay, from, to)
+    }
+
+    /// [`Self::find_in`]'s span, which skips mapping a planned Teddy's pattern
+    /// id back to the caller's.
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "as for find_in")]
+    pub(crate) fn find_span_in(&self, hay: &[u8], from: usize, to: usize) -> Option<Span> {
+        self.search::<false>(hay, from, to).map(|m| m.span())
+    }
+
+    /// [`Self::find_in`], with the pattern id the caller's only when `IDS`.
+    #[inline(always)]
+    #[allow(clippy::inline_always, reason = "as for find_in")]
+    fn search<const IDS: bool>(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
         if from > to {
             return None;
         }
         match self {
             Self::One(finder) => one_find(finder, hay, from, to),
-            Self::Whole(teddy) => whole_find(teddy, hay, from, to),
+            Self::Whole(tuned) => tuned.find_in::<IDS>(hay, from, to),
             Self::Rare(rare) => rare.find_in(hay, from, to),
             Self::Window(window) => window.find_in(hay, from, to),
             Self::Automaton(ac) => ac.find(Input::new(hay).span(from..to)),
@@ -888,19 +1116,19 @@ impl LiteralScan {
     /// Every non-overlapping match in `hay` in order, as [`Self::find_in`]
     /// finds each.
     pub(crate) const fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> ScanIter<'m, 'h> {
-        ScanIter {
-            scan: self,
-            hay,
-            at: 0,
-            last: None,
-        }
+        ScanIter::new(self, hay)
+    }
+
+    /// The span of every match [`Self::find_iter`] finds.
+    pub(crate) const fn spans<'m, 'h>(&'m self, hay: &'h [u8]) -> ScanIter<'m, 'h, false> {
+        ScanIter::new(self, hay)
     }
 
     /// Whether `hay` holds a match.
     pub(crate) fn is_match(&self, hay: &[u8]) -> bool {
         match self {
             Self::One(finder) => finder.find(hay).is_some(),
-            Self::Whole(teddy) => teddy.find(hay).is_some(),
+            Self::Whole(tuned) => tuned.find_in::<false>(hay, 0, hay.len()).is_some(),
             Self::Rare(rare) => rare.find_in(hay, 0, hay.len()).is_some(),
             Self::Window(window) => window.find_in(hay, 0, hay.len()).is_some(),
             Self::Automaton(ac) => ac.is_match(hay),
@@ -925,11 +1153,32 @@ impl LiteralScan {
     pub(crate) fn memory_usage(&self) -> usize {
         match self {
             Self::One(finder) => finder.needle().len(),
-            Self::Whole(teddy) => teddy.memory_usage(),
+            Self::Whole(tuned) => tuned.memory_usage(),
             Self::Rare(rare) => size_of::<Rare>() + rare.needle.len(),
             Self::Window(window) => window.memory_usage(),
             Self::Automaton(ac) => ac.memory_usage(),
         }
+    }
+
+    /// Plans every rung of the scan's Teddy up to `rung` now.
+    #[cfg(test)]
+    pub(crate) fn force_rungs(&self, rung: usize) {
+        match self {
+            Self::Whole(tuned) => tuned.force(rung),
+            Self::Window(window) => window.teddy.force(rung),
+            Self::One(_) | Self::Rare(_) | Self::Automaton(_) => {}
+        }
+    }
+
+    /// How many rungs of the scan's Teddy are planned, `None` without one.
+    #[cfg(test)]
+    pub(crate) fn rungs_planned(&self) -> Option<usize> {
+        let tuned = match self {
+            Self::Whole(tuned) => tuned,
+            Self::Window(window) => &window.teddy,
+            Self::One(_) | Self::Rare(_) | Self::Automaton(_) => return None,
+        };
+        Some(tuned.rungs.iter().filter(|r| r.get().is_some()).count())
     }
 
     /// The automaton aho-corasick built, `None` for Teddy.
@@ -945,11 +1194,36 @@ impl LiteralScan {
 /// Every non-overlapping match of a [`LiteralScan`], each search run from the
 /// last match's end. An empty match where the last one ended doesn't count,
 /// and the search runs again a byte on, as aho-corasick's own iterator does.
-pub(crate) struct ScanIter<'m, 'h> {
+/// Yields each [`Match`] when `IDS`, else each [`Span`].
+pub(crate) struct ScanIter<'m, 'h, const IDS: bool = true> {
     scan: &'m LiteralScan,
     hay: &'h [u8],
     at: usize,
     last: Option<usize>,
+}
+
+impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
+    const fn new(scan: &'m LiteralScan, hay: &'h [u8]) -> Self {
+        Self {
+            scan,
+            hay,
+            at: 0,
+            last: None,
+        }
+    }
+
+    #[inline]
+    fn step(&mut self) -> Option<Match> {
+        let len = self.hay.len();
+        let mut m = self.scan.search::<IDS>(self.hay, self.at, len)?;
+        if m.is_empty() && self.last == Some(m.end()) {
+            self.at = m.end() + 1;
+            m = self.scan.search::<IDS>(self.hay, self.at, len)?;
+        }
+        self.at = m.end();
+        self.last = Some(m.end());
+        Some(m)
+    }
 }
 
 impl Iterator for ScanIter<'_, '_> {
@@ -957,15 +1231,16 @@ impl Iterator for ScanIter<'_, '_> {
 
     #[inline]
     fn next(&mut self) -> Option<Match> {
-        let len = self.hay.len();
-        let mut m = self.scan.find_in(self.hay, self.at, len)?;
-        if m.is_empty() && self.last == Some(m.end()) {
-            self.at = m.end() + 1;
-            m = self.scan.find_in(self.hay, self.at, len)?;
-        }
-        self.at = m.end();
-        self.last = Some(m.end());
-        Some(m)
+        self.step()
+    }
+}
+
+impl Iterator for ScanIter<'_, '_, false> {
+    type Item = Span;
+
+    #[inline]
+    fn next(&mut self) -> Option<Span> {
+        self.step().map(|m| m.span())
     }
 }
 
@@ -1030,7 +1305,7 @@ mod tests {
                 Prefer::First => packed::MatchKind::LeftmostFirst,
                 Prefer::Longest => packed::MatchKind::LeftmostLongest,
             };
-            let planned = teddy_order(&pats, prefer).expect("a plan");
+            let planned = teddy_order(&pats, prefer, 2).expect("a plan");
             for order in [(0..n).collect::<Vec<usize>>(), planned] {
                 let searcher = packed::Config::new()
                     .match_kind(kind)
@@ -1105,11 +1380,223 @@ mod tests {
                 .find_iter(&hay)
                 .map(|m| (m.start(), m.end(), m.pattern().as_usize()))
                 .collect();
-            let set = StrMatcherSet::new(&words).unwrap();
-            let got: Vec<(usize, usize, usize)> =
-                set.find_iter(&hay).map(|m| (m.start, m.end, m.pattern_idx)).collect();
-            prop_assert_eq!(got, want);
+            for rung in 0..=RUNGS.len() {
+                let set = StrMatcherSet::new(&words).unwrap();
+                if let Some(merged) = &set.merged {
+                    merged.scan.force_rungs(rung);
+                }
+                let got: Vec<(usize, usize, usize)> =
+                    set.find_iter(&hay).map(|m| (m.start, m.end, m.pattern_idx)).collect();
+                prop_assert_eq!(&got, &want, "rung {}", rung);
+            }
         }
+
+        /// Teddy in the caller's order and at each rung finds what the
+        /// regex crate finds, with the pattern ids aho-corasick reports,
+        /// leftmost-first with and without ASCII case and leftmost-longest.
+        #[test]
+        fn every_rung_agrees_with_the_references(
+            words in prop::collection::vec(word(), 2..48),
+            picks in prop::collection::vec((0..48usize, prop::sample::select(vec!["", " ", "q", "A1"])), 0..40),
+            fold in any::<bool>(),
+        ) {
+            let mut hay: Vec<u8> = Vec::new();
+            for (i, filler) in picks {
+                hay.extend_from_slice(words[i % words.len()].as_bytes());
+                hay.extend_from_slice(filler.as_bytes());
+            }
+            for (kind, msg) in engines_agree(&words, fold, &hay) {
+                prop_assert!(kind, "{}", msg);
+            }
+        }
+
+        /// A match lies wholly inside the span searched, and is the one
+        /// aho-corasick finds there, at every rung.
+        #[test]
+        fn every_rung_keeps_inside_its_span(
+            words in prop::collection::vec(word(), 2..12),
+            picks in prop::collection::vec((0..12usize, prop::sample::select(vec!["", " ", "q"])), 0..8),
+        ) {
+            let mut hay: Vec<u8> = Vec::new();
+            for (i, filler) in picks {
+                hay.extend_from_slice(words[i % words.len()].as_bytes());
+                hay.extend_from_slice(filler.as_bytes());
+            }
+            let Some(scan) = LiteralScan::new(&words, false) else { return Ok(()) };
+            let ac = AhoCorasick::builder().match_kind(MatchKind::LeftmostFirst).build(&words).unwrap();
+            for rung in 0..=RUNGS.len() {
+                scan.force_rungs(rung);
+                for from in 0..=hay.len() {
+                    for to in from..=hay.len() {
+                        let got = scan.find_in(&hay, from, to).map(|m| (m.start(), m.end()));
+                        let want = ac.find(Input::new(&hay).span(from..to)).map(|m| (m.start(), m.end()));
+                        prop_assert_eq!(got, want, "rung {} {}..{}", rung, from, to);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each engine's matches against the references on `hay`, as a pass flag
+    /// and a message: Teddy cold and at each rung, leftmost-first under
+    /// `fold`, and leftmost-longest as a merged set builds it.
+    fn engines_agree(words: &[String], fold: bool, hay: &[u8]) -> Vec<(bool, String)> {
+        let spans = |it: &mut dyn Iterator<Item = Match>| -> Vec<(usize, usize, usize)> {
+            it.map(|m| (m.start(), m.end(), m.pattern().as_usize()))
+                .collect()
+        };
+        let re = regex::bytes::RegexBuilder::new(
+            &words
+                .iter()
+                .map(|w| regex::escape(w))
+                .collect::<Vec<_>>()
+                .join("|"),
+        )
+        .case_insensitive(fold)
+        .unicode(false)
+        .build()
+        .unwrap();
+        let first: Vec<(usize, usize)> = re.find_iter(hay).map(|g| (g.start(), g.end())).collect();
+        let first_ac = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostFirst)
+            .ascii_case_insensitive(fold)
+            .build(words)
+            .unwrap();
+        let first_ids = spans(&mut first_ac.find_iter(hay));
+        let longest_ac = AhoCorasick::builder()
+            .match_kind(MatchKind::LeftmostLongest)
+            .build(words)
+            .unwrap();
+        let longest_ids = spans(&mut longest_ac.find_iter(hay));
+        let mut out = Vec::new();
+        for rung in 0..=RUNGS.len() {
+            if let Some(scan) = LiteralScan::new(words, fold) {
+                scan.force_rungs(rung);
+                let got = spans(&mut scan.find_iter(hay));
+                let at: Vec<(usize, usize)> = got.iter().map(|&(s, e, _)| (s, e)).collect();
+                out.push((
+                    at == first,
+                    format!("first rung {rung} fold {fold}: {at:?} vs {first:?}"),
+                ));
+                let bare: Vec<(usize, usize)> = scan.spans(hay).map(|s| (s.start, s.end)).collect();
+                out.push((
+                    bare == first,
+                    format!("spans rung {rung} fold {fold}: {bare:?} vs {first:?}"),
+                ));
+                if matches!(scan, LiteralScan::Whole(_) | LiteralScan::Window(_)) {
+                    out.push((
+                        got == first_ids,
+                        format!("first ids rung {rung} fold {fold}: {got:?} vs {first_ids:?}"),
+                    ));
+                }
+            }
+            if !fold {
+                let scan = LiteralScan::longest(words, false).unwrap();
+                scan.force_rungs(rung);
+                let got = spans(&mut scan.find_iter(hay));
+                out.push((
+                    got == longest_ids,
+                    format!("longest rung {rung}: {got:?} vs {longest_ids:?}"),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The first 4 KiB of a corpus file, cut at a line end.
+    fn head(source: &str, path: &str) -> Vec<u8> {
+        let log = file_bytes(source, path);
+        let end = log[..log.len().min(4096)]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(log.len(), |i| i + 1);
+        log[..end].to_vec()
+    }
+
+    /// The real sshd, nginx and firewall heads, searched for words of each.
+    fn corpus_heads() -> Vec<(Vec<String>, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (source, path) in [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ] {
+            let log = file_bytes(source, path);
+            for n in [6, 17, 32, 64] {
+                let w = words(&log, n);
+                for (_, h) in [
+                    ("sshd", head("own-syslog", "3164/sshd.log")),
+                    ("own", head(source, path)),
+                ] {
+                    out.push((w.clone(), h));
+                }
+            }
+        }
+        out
+    }
+
+    /// [`every_rung_agrees_with_the_references`] on the real heads.
+    #[test]
+    fn every_rung_agrees_on_the_corpus_heads() {
+        for (words, hay) in corpus_heads() {
+            for fold in [false, true] {
+                for (ok, msg) in engines_agree(&words, fold, &hay) {
+                    assert!(ok, "{} words: {msg}", words.len());
+                }
+            }
+        }
+    }
+
+    /// 8 threads search one matcher past both rungs' byte counts and each
+    /// finds the regex crate's matches on every pass, cold, mid-plan and
+    /// planned.
+    #[test]
+    fn threads_search_one_matcher_across_the_rungs() {
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let pattern = words(&log, 32).join("|");
+        let re = regex::bytes::Regex::new(&pattern).unwrap();
+        let want: Vec<(usize, usize)> = re.find_iter(&log).map(|g| (g.start(), g.end())).collect();
+        assert_ne!(want, []);
+        let m = StrMatcher::new(&pattern).unwrap();
+        let passes = RUNGS[RUNGS.len() - 1].after / log.len() / 8 + 2;
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..passes {
+                        let got: Vec<(usize, usize)> =
+                            m.find_iter(&log).map(|g| (g.start, g.end)).collect();
+                        assert_eq!(got, want);
+                    }
+                });
+            }
+        });
+        let scan = LiteralScan::new(&words(&log, 32), false).unwrap();
+        assert_eq!(scan.rungs_planned(), Some(0));
+        for _ in 0..passes * 8 {
+            assert_eq!(scan.find_iter(&log).count(), want.len());
+        }
+        assert_eq!(scan.rungs_planned(), Some(RUNGS.len()));
+    }
+
+    /// A set of 8 or fewer starts planned, a bucket a pattern, and counts
+    /// no bytes.
+    #[test]
+    fn small_sets_start_planned() {
+        let scan = LiteralScan::new(&["alpha", "bravo", "charlie"], false).unwrap();
+        assert_eq!(scan.rungs_planned(), Some(RUNGS.len()));
+        let scan = LiteralScan::new(&firewall_words(17), false).unwrap();
+        assert_eq!(scan.rungs_planned(), Some(0));
+    }
+
+    /// A search asked to cover a rung's `after` plans that rung before it
+    /// starts.
+    #[test]
+    fn one_long_search_plans_first() {
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let hay = log.repeat(RUNGS[0].after / log.len() + 1);
+        let scan = LiteralScan::new(&firewall_words(32), false).unwrap();
+        let _ = scan.find_in(&hay, 0, hay.len());
+        assert_eq!(scan.rungs_planned(), Some(1));
     }
 
     /// A set past Teddy's 64 patterns keeps the caller's order, and a merged
@@ -1117,8 +1604,8 @@ mod tests {
     #[test]
     fn sets_past_teddy_keep_their_order() {
         let words = firewall_words(80);
-        assert_eq!(teddy_order(&words, Prefer::First), None);
-        assert_eq!(teddy_order(&words, Prefer::Longest), None);
+        assert_eq!(teddy_order(&words, Prefer::First, 2), None);
+        assert_eq!(teddy_order(&words, Prefer::Longest, 2), None);
         let hay = file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
         let reference = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)

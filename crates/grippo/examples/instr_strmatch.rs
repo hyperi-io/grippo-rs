@@ -31,7 +31,18 @@
 //!   firewall-log words that never hit. Each also runs `-reversed`, `-sorted`
 //!   and `-shuffle1` to `-shuffle3`: the same words in other orders, which
 //!   move only which words share a Teddy bucket. The given order also runs
-//!   aho-corasick at its defaults (`-ac`).
+//!   aho-corasick at its defaults (`-ac`) and leftmost-first (`-ac-lf`), each
+//!   checked in setup to find grippo's spans.
+//! - `find-iter-set-17-hit-lines` to `-64-hit-lines`, `-32-miss-lines`: the
+//!   same searched a line at a time.
+//! - `find-iter-set-32-sparse`, `-clustered`, and each `-lines`: 3 sshd words
+//!   that match about twice a line, or 4 that match in a run of 4 a line,
+//!   with firewall words to make 32.
+//! - `find-iter-set-32-hit-256k`: the 32 sshd words on 256 KiB whose matches
+//!   all sit in its first 4 KiB.
+//!
+//! Every arm of ours searches 2 MiB in setup, past the last rung at which a
+//! literal set's Teddy replans, so its row reads the steady state.
 //! - `find-iter-set-17-miss-nginx` to `-64-miss-fwline`: the firewall words on
 //!   the head of a real nginx access log and on the firewall line.
 //! - `find-iter-ci-set-*`: folded sets in `find_iter` on the sshd head.
@@ -43,8 +54,11 @@
 //!   bytes.
 //! - `build-set-17` to `-64`: `StrMatcher::new` of the firewall words, and
 //!   `build-set-256` of 256 words of the firewall and named logs, each with
-//!   `regex::Regex::new` of the same alternation (`-regex`) and
-//!   `AhoCorasick::new` of the words at its defaults (`-ac`).
+//!   `regex::Regex::new` of the same alternation (`-regex`) and aho-corasick
+//!   of the words under both kinds (`-ac`, `-ac-lf`). `build-set-256-parse`
+//!   is regex-syntax's parse of the 256 alone.
+//! - `cold-set-17` to `-64`: the firewall words built, then 256 KiB of sshd
+//!   heads searched, beside the same by the regex crate and aho-corasick.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -125,12 +139,24 @@ fn long_line() -> &'static [u8] {
     Vec::leak(line)
 }
 
+/// Bytes an arm of ours searches in setup, past the byte count at which a
+/// literal set's Teddy plans its last rung, so a row reads the steady state.
+const WARM_BYTES: usize = 2 << 20;
+
+/// Runs `pass`, a search of `hay_len` bytes, until [`WARM_BYTES`] are searched.
+fn warm(hay_len: usize, mut pass: impl FnMut() -> usize) {
+    for _ in 0..=WARM_BYTES / hay_len.max(1) {
+        std::hint::black_box(pass());
+    }
+}
+
 /// An arm's iteration. Each op is a closure of its own, so one op's stack
 /// frame doesn't size every other's.
 fn ours(name: &str, pattern: &'static str, line: fn() -> &'static [u8], op: Op) -> Arm {
     Arm::new(name, move || -> Iteration {
         let m = StrMatcher::new(pattern).unwrap();
         let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
         match op {
             Op::Split => Box::new(move |_| m.split(hay).count() as u64),
             Op::FindIter => Box::new(move |_| m.find_iter(hay).count() as u64),
@@ -183,6 +209,7 @@ fn ours_java(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> 
             .build(pattern)
             .unwrap();
         let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
         Box::new(move |_| {
             let mut sum = 0;
             for f in m.find_iter(hay) {
@@ -227,6 +254,7 @@ fn ours_pcre(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> 
             .build(pattern)
             .unwrap();
         let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
         Box::new(move |_| {
             let mut sum = 0;
             for f in m.find_iter(hay) {
@@ -246,6 +274,7 @@ fn ours_java_find(name: &str, pattern: &'static str, line: fn() -> &'static [u8]
             .build(pattern)
             .unwrap();
         let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
     })
 }
@@ -258,6 +287,7 @@ fn ours_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8])
             .build(pattern)
             .unwrap();
         let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
     })
 }
@@ -407,12 +437,85 @@ fn theirs_rewritten(name: &str, rewritten: &'static str, line: fn() -> &'static 
     })
 }
 
-/// Every match of `words` by aho-corasick at its defaults.
-fn theirs_ac(name: &str, words: Vec<String>, line: fn() -> &'static [u8]) -> Arm {
+/// aho-corasick at its defaults, `Standard`, or leftmost-first as grippo
+/// matches. Setup asserts it finds grippo's spans.
+fn ac_of(words: &[String], kind: aho_corasick::MatchKind) -> aho_corasick::AhoCorasick {
+    aho_corasick::AhoCorasick::builder()
+        .match_kind(kind)
+        .build(words)
+        .unwrap()
+}
+
+/// The `-ac` and `-ac-lf` names and match kinds.
+const AC_KINDS: [(&str, aho_corasick::MatchKind); 2] = [
+    ("ac", aho_corasick::MatchKind::Standard),
+    ("ac-lf", aho_corasick::MatchKind::LeftmostFirst),
+];
+
+/// Asserts aho-corasick finds on each of `hays` the spans grippo does for
+/// the alternation of `words`.
+fn same_as_ours(ac: &aho_corasick::AhoCorasick, words: &[String], hays: &[&[u8]]) {
+    let m = StrMatcher::new(&words.join("|")).unwrap();
+    for hay in hays {
+        let theirs: Vec<(usize, usize)> =
+            ac.find_iter(*hay).map(|f| (f.start(), f.end())).collect();
+        let ours: Vec<(usize, usize)> = m.find_iter(hay).map(|f| (f.start, f.end)).collect();
+        assert_eq!(theirs, ours, "{:?}", ac.match_kind());
+    }
+}
+
+/// Every match of `words` by aho-corasick under `kind`.
+fn theirs_ac(
+    name: &str,
+    words: Vec<String>,
+    line: fn() -> &'static [u8],
+    kind: aho_corasick::MatchKind,
+) -> Arm {
     Arm::new(name, move || -> Iteration {
-        let ac = aho_corasick::AhoCorasick::new(&words).unwrap();
+        let ac = ac_of(&words, kind);
         let hay = line();
+        same_as_ours(&ac, &words, &[hay]);
         Box::new(move |_| ac.find_iter(hay).count() as u64)
+    })
+}
+
+/// `hay`'s lines, without their `\n`.
+fn lines_of(hay: &'static [u8]) -> Vec<&'static [u8]> {
+    hay.split(|&b| b == b'\n').collect()
+}
+
+/// Every match of `pattern` on each line of `line()` in turn.
+fn ours_lines(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let m = StrMatcher::new(pattern).unwrap();
+        let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
+        let lines = lines_of(hay);
+        Box::new(move |_| lines.iter().map(|l| m.find_iter(l).count() as u64).sum())
+    })
+}
+
+/// [`ours_lines`] by the regex crate.
+fn theirs_lines(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let re = regex::bytes::Regex::new(pattern).unwrap();
+        let lines = lines_of(line());
+        Box::new(move |_| lines.iter().map(|l| re.find_iter(l).count() as u64).sum())
+    })
+}
+
+/// [`ours_lines`] by aho-corasick under `kind`.
+fn theirs_ac_lines(
+    name: &str,
+    words: Vec<String>,
+    line: fn() -> &'static [u8],
+    kind: aho_corasick::MatchKind,
+) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let ac = ac_of(&words, kind);
+        let lines = lines_of(line());
+        same_as_ours(&ac, &words, &lines);
+        Box::new(move |_| lines.iter().map(|l| ac.find_iter(*l).count() as u64).sum())
     })
 }
 
@@ -641,7 +744,10 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
                     Op::FindIter,
                 ));
                 if order == "given" {
-                    arms.push(theirs_ac(&format!("{name}-ac"), words, sshd_head));
+                    for (tag, kind) in AC_KINDS {
+                        let ac = format!("{name}-{tag}");
+                        arms.push(theirs_ac(&ac, words.clone(), sshd_head, kind));
+                    }
                 }
             }
         }
@@ -660,7 +766,139 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
             ));
         }
     }
+    push_line_arms(arms);
     push_planner_arms(arms);
+}
+
+/// An arm of ours, the regex crate's and aho-corasick's under both kinds,
+/// every match of `words` on `line()`, or on each of its lines when `lines`.
+fn push_four(
+    arms: &mut Vec<Arm>,
+    name: &str,
+    words: &[String],
+    line: fn() -> &'static [u8],
+    lines: bool,
+) {
+    let pattern: &'static str = String::leak(words.join("|"));
+    if lines {
+        arms.push(ours_lines(name, pattern, line));
+        arms.push(theirs_lines(&format!("{name}-regex"), pattern, line));
+    } else {
+        arms.push(ours(name, pattern, line, Op::FindIter));
+        arms.push(theirs(
+            &format!("{name}-regex"),
+            pattern,
+            line,
+            Op::FindIter,
+        ));
+    }
+    for (tag, kind) in AC_KINDS {
+        let ac = format!("{name}-{tag}");
+        arms.push(if lines {
+            theirs_ac_lines(&ac, words.to_vec(), line, kind)
+        } else {
+            theirs_ac(&ac, words.to_vec(), line, kind)
+        });
+    }
+}
+
+/// `hits`, then firewall words that neither start nor are started by one of
+/// them, `n` words in all: the set matches where `hits` do.
+fn with_misses(hits: &[&str], n: usize) -> Vec<String> {
+    let mut words: Vec<String> = hits.iter().map(|&w| w.to_owned()).collect();
+    for w in firewall_words(64) {
+        if words.len() == n {
+            break;
+        }
+        if !hits.iter().any(|h| h.starts_with(&*w) || w.starts_with(h)) {
+            words.push(w);
+        }
+    }
+    assert_eq!(words.len(), n);
+    words
+}
+
+/// The sshd head, then firewall-log lines with every match of `words`
+/// blanked to 256 KiB: dense for 4 KiB and quiet after.
+fn dense_then_quiet(words: &[String]) -> &'static [u8] {
+    let mut hay = sshd_head().to_vec();
+    let log = corpus::file_bytes("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log");
+    let filler: Vec<u8> = log
+        .iter()
+        .copied()
+        .cycle()
+        .take((256 << 10) - hay.len())
+        .collect();
+    let ac = ac_of(words, aho_corasick::MatchKind::Standard);
+    ac.replace_all_with_bytes(&filler, &mut hay, |m, _, dst| {
+        dst.extend(std::iter::repeat_n(b'_', m.len()));
+        true
+    });
+    let m = StrMatcher::new(&words.join("|")).unwrap();
+    assert!(
+        m.find_iter(&hay).all(|f| f.end <= sshd_head().len()),
+        "the filler holds a match"
+    );
+    Vec::leak(hay)
+}
+
+/// The sshd head 64 times, 256 KiB.
+fn sshd_head_256k() -> &'static [u8] {
+    Vec::leak(sshd_head().repeat(64))
+}
+
+/// Line-by-line rows, a sparse and a clustered set, and a long haystack
+/// whose matches all sit in its first 4 KiB.
+fn push_line_arms(arms: &mut Vec<Arm>) {
+    for n in [17, 32, 64] {
+        push_four(
+            arms,
+            &format!("find-iter-set-{n}-hit-lines"),
+            &sshd_words(n),
+            sshd_head,
+            true,
+        );
+    }
+    push_four(
+        arms,
+        "find-iter-set-32-miss-lines",
+        &firewall_words(32),
+        sshd_head,
+        true,
+    );
+    for (name, hits) in [
+        ("sparse", &["Dec", "port", "user"][..]),
+        ("clustered", &["mail", "example", "com", "sshd"]),
+    ] {
+        let words = with_misses(hits, 32);
+        push_four(
+            arms,
+            &format!("find-iter-set-32-{name}"),
+            &words,
+            sshd_head,
+            false,
+        );
+        push_four(
+            arms,
+            &format!("find-iter-set-32-{name}-lines"),
+            &words,
+            sshd_head,
+            true,
+        );
+    }
+    push_four(
+        arms,
+        "find-iter-set-32-hit-256k",
+        &sshd_words(32),
+        quiet_256k,
+        false,
+    );
+}
+
+/// [`dense_then_quiet`] for the 32 sshd words.
+fn quiet_256k() -> &'static [u8] {
+    static HAY: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+    HAY.get_or_init(|| dense_then_quiet(&sshd_words(32)))
 }
 
 /// Folded sets, a merged set, a Regex-tier set, a 2-byte literal and the
@@ -737,8 +975,10 @@ fn wide_words() -> Vec<String> {
     words
 }
 
-/// The `build-set-*` arms: grippo, the regex crate and aho-corasick at its
-/// defaults, each building the same set.
+/// The `build-set-*` arms: grippo, the regex crate and aho-corasick under
+/// both kinds, each building the same set, and the 256-word parse alone.
+/// The `cold-set-*` arms build the set and scan 256 KiB of sshd heads with
+/// it, the short job a rung's plan has to pay back in.
 fn push_build_arms(arms: &mut Vec<Arm>) {
     let sets = [17, 32, 64].map(|n| (n, firewall_words(n)));
     for (n, words) in sets.into_iter().chain([(256, wide_words())]) {
@@ -752,17 +992,55 @@ fn push_build_arms(arms: &mut Vec<Arm>) {
                 Box::new(move |_| regex::Regex::new(pattern).unwrap().as_str().len() as u64)
             },
         ));
-        arms.push(Arm::new(
-            format!("build-set-{n}-ac"),
-            move || -> Iteration {
-                let words = words.clone();
+        for (tag, kind) in AC_KINDS {
+            let words = words.clone();
+            arms.push(Arm::new(
+                format!("build-set-{n}-{tag}"),
+                move || -> Iteration {
+                    let words = words.clone();
+                    Box::new(move |_| ac_of(&words, kind).patterns_len() as u64)
+                },
+            ));
+        }
+        if n == 256 {
+            arms.push(Arm::new("build-set-256-parse", move || -> Iteration {
                 Box::new(move |_| {
-                    aho_corasick::AhoCorasick::new(&words)
+                    let hir = regex_syntax::Parser::new().parse(pattern).unwrap();
+                    u64::from(hir.properties().minimum_len().is_some())
+                })
+            }));
+        }
+    }
+    for n in [17, 32, 64] {
+        let words = firewall_words(n);
+        let pattern: &'static str = String::leak(words.join("|"));
+        arms.push(Arm::new(format!("cold-set-{n}"), move || -> Iteration {
+            let hay = sshd_head_256k();
+            Box::new(move |_| StrMatcher::new(pattern).unwrap().find_iter(hay).count() as u64)
+        }));
+        arms.push(Arm::new(
+            format!("cold-set-{n}-regex"),
+            move || -> Iteration {
+                let hay = sshd_head_256k();
+                Box::new(move |_| {
+                    regex::bytes::Regex::new(pattern)
                         .unwrap()
-                        .patterns_len() as u64
+                        .find_iter(hay)
+                        .count() as u64
                 })
             },
         ));
+        for (tag, kind) in AC_KINDS {
+            let words = words.clone();
+            arms.push(Arm::new(
+                format!("cold-set-{n}-{tag}"),
+                move || -> Iteration {
+                    let hay = sshd_head_256k();
+                    let words = words.clone();
+                    Box::new(move |_| ac_of(&words, kind).find_iter(hay).count() as u64)
+                },
+            ));
+        }
     }
 }
 
@@ -774,6 +1052,7 @@ fn ours_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) 
             .build(pattern)
             .unwrap();
         let hay = line();
+        warm(hay.len(), || m.find_iter(hay).count());
         Box::new(move |_| m.find_iter(hay).count() as u64)
     })
 }
@@ -796,6 +1075,7 @@ fn ours_set(name: &str, words: Vec<String>, line: fn() -> &'static [u8]) -> Arm 
     Arm::new(name, move || -> Iteration {
         let set = StrMatcherSet::new(&words).unwrap();
         let hay = line();
+        warm(hay.len(), || set.find_iter(hay).count());
         Box::new(move |_| set.find_iter(hay).count() as u64)
     })
 }
