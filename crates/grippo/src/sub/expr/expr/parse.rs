@@ -283,8 +283,23 @@ pub(super) fn is_name(tok: &Tok<'_>) -> bool {
     }
 }
 
+/// The code points a text may hold, cel-cpp's default: cel's parser
+/// allocates thousands of bytes a byte of deep text.
+pub(super) const MAX_CODE_POINTS: usize = 100_000;
+
+/// Whether `text` holds more than [`MAX_CODE_POINTS`].
+pub(super) fn too_long(text: &str) -> bool {
+    text.len() > MAX_CODE_POINTS && text.chars().count() > MAX_CODE_POINTS
+}
+
 /// A parser over `lexed`'s tokens, or cel's lex error.
 fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, Refusal> {
+    if too_long(lexed.text) {
+        return Err(limit(
+            0..lexed.text.len(),
+            "text longer than 100,000 code points",
+        ));
+    }
     let tokens = lexed
         .strict()
         .map_err(|e| Refusal::new(e.span.clone(), e.why.into(), ErrorClass::Malformed))?;

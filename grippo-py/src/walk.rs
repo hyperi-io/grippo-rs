@@ -791,7 +791,7 @@ impl<'py> Walk<'_, 'py> {
                 self.report,
             );
             let value = out.map_or(token.held, |out| {
-                Value::String(String::from_utf8_lossy(&out).into_owned())
+                Value::String(String::from_utf8_lossy_owned(out))
             });
             done.push((token.at, Some(value)));
         }

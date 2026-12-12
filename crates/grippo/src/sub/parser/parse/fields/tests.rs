@@ -25,15 +25,21 @@ fn a_value_is_kept_in_the_input_the_arena_or_as_a_far_borrow() {
     fields.field("near", FieldValue::borrowed(near, Hint::Text));
     fields.field("owned", FieldValue::owned(b"made".to_vec(), Hint::Text));
     fields.field_copy("copied", b"lent for a call", Hint::Text);
+    fields.field_with("built", Hint::Json, 4, &mut |arena| {
+        arena.extend_from_slice(b"[1,");
+        arena.extend_from_slice(b"2]");
+    });
     assert_eq!(fields.span_at(0), Some(5..10));
     assert_eq!(fields.span_at(1), None);
     assert!(std::ptr::eq(fields.bytes_at(1).unwrap(), far.as_slice()));
     assert!(std::ptr::eq(fields.bytes_at(2).unwrap(), near.as_slice()));
     let owned = fields.bytes_at(3).unwrap().as_ptr_range();
-    let copied = fields.bytes_at(4).unwrap().as_ptr();
-    assert_eq!(owned.end, copied, "both copies sit in the one arena");
+    let copied = fields.bytes_at(4).unwrap().as_ptr_range();
+    let built = fields.bytes_at(5).unwrap().as_ptr();
+    assert_eq!(owned.end, copied.start, "both copies sit in the one arena");
+    assert_eq!(copied.end, built, "a value built in place sits beside them");
     let lent: Vec<bool> = (0..fields.len()).map(|i| fields.lent_at(i)).collect();
-    assert_eq!(lent, [true, true, true, false, false]);
+    assert_eq!(lent, [true, true, true, false, false, false]);
     assert_eq!(
         rows(&fields),
         [
@@ -42,8 +48,36 @@ fn a_value_is_kept_in_the_input_the_arena_or_as_a_far_borrow() {
             ("near", &near[..], Hint::Text),
             ("owned", &b"made"[..], Hint::Text),
             ("copied", &b"lent for a call"[..], Hint::Text),
+            ("built", &b"[1,2]"[..], Hint::Json),
         ]
     );
+}
+
+/// A sink that only takes whole values gets a built one as an owned value.
+#[test]
+fn field_with_on_a_sink_that_keeps_owned_values_makes_one() {
+    struct Whole(Vec<(String, FieldValue<'static>)>);
+    impl FieldSink<'static> for Whole {
+        fn field(&mut self, name: &str, value: FieldValue<'static>) {
+            self.0.push((name.to_owned(), value));
+        }
+        fn push_prefix(&mut self, _: &str) {}
+        fn pop_prefix(&mut self) {}
+        fn mark(&self) -> SinkMark {
+            SinkMark(self.0.len())
+        }
+        fn rollback(&mut self, mark: SinkMark) {
+            self.0.truncate(mark.0);
+        }
+    }
+    let mut sink = Whole(Vec::new());
+    sink.field_with("built", Hint::Text, 3, &mut |bytes| {
+        bytes.extend_from_slice(b"abc");
+    });
+    sink.field_with("empty", Hint::Text, 0, &mut |_| {});
+    assert_eq!(sink.0[0].0, "built");
+    assert!(matches!(&sink.0[0].1.bytes, Cow::Owned(b) if b == b"abc"));
+    assert!(matches!(&sink.0[1].1.bytes, Cow::Owned(b) if b.is_empty()));
 }
 
 #[test]
@@ -386,6 +420,7 @@ enum Op {
     Input(usize, usize),
     Far(usize),
     Owned(usize),
+    Built(usize),
     Number(i64),
     Set(usize, usize),
     Retain(u64),
@@ -399,6 +434,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..48usize, 0..16usize).prop_map(|(s, l)| Op::Input(s, l)),
         2 => (0..64usize).prop_map(Op::Far),
         2 => (0..40usize).prop_map(Op::Owned),
+        2 => (0..40usize).prop_map(Op::Built),
         1 => any::<i64>().prop_map(Op::Number),
         3 => (any::<usize>(), 0..40usize).prop_map(|(i, l)| Op::Set(i, l)),
         1 => any::<u64>().prop_map(Op::Retain),
@@ -439,6 +475,12 @@ fn apply(
         Op::Owned(l) => {
             fields.field(&name, FieldValue::owned(vec![b'o'; l], Hint::Text));
             model.push((name, vec![b'o'; l]));
+        }
+        Op::Built(l) => {
+            fields.field_with(&name, Hint::Text, l, &mut |arena| {
+                arena.resize(arena.len() + l, b'b');
+            });
+            model.push((name, vec![b'b'; l]));
         }
         Op::Number(x) => {
             fields.number(&name, Number::Int(x));

@@ -1237,9 +1237,7 @@ fn node<'a>(depth: usize, key: Option<Key<'a>>, kind: Kind, at: &'a str) -> Node
 
 /// Where `at` sits in `bytes`, `None` when it isn't inside them.
 pub(super) fn span_in(bytes: &[u8], at: &str) -> Option<Range<usize>> {
-    let start = at.as_ptr().addr().checked_sub(bytes.as_ptr().addr())?;
-    let end = start.checked_add(at.len())?;
-    (end <= bytes.len()).then_some(start..end)
+    bytes.subslice_range(at.as_bytes()).map(Range::from)
 }
 
 /// Appends `value` as a JSON string, invalid UTF-8 as U+FFFD.
@@ -1573,13 +1571,15 @@ fn exact_text(raw: &str) -> Result<Cow<'_, str>, Miss> {
     {
         let mut lease = Lease::take(&WALK);
         values_in(raw, &mut lease, |_, _, kind, value| {
-            if kind == Kind::Number && !in_range(value.as_bytes()) {
-                let at = value.as_ptr().addr() - raw.as_ptr().addr();
-                out.push_str(&raw[from..at]);
+            if kind == Kind::Number
+                && !in_range(value.as_bytes())
+                && let Some(span) = raw.substr_range(value)
+            {
+                out.push_str(&raw[from..span.start]);
                 out.push('"');
                 out.push_str(value);
                 out.push('"');
-                from = at + value.len();
+                from = span.end;
             }
         })?;
     }

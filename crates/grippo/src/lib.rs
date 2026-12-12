@@ -325,11 +325,15 @@ pub mod expr {
         Call, Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Names, Options, Outcome,
         Program, ProgramSet, Refusal, SetError, Value, ValueProgram, names,
     };
+    #[cfg(feature = "expr-cel")]
+    pub use crate::sub::expr::expr::{Diag, Stats, check};
 }
 /// Raw JSON bytes read with no value tree: many field paths in one pass,
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
+    #[cfg(feature = "compare-number")]
+    pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
         Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
         Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,

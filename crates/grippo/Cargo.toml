@@ -324,6 +324,10 @@ name = "instr_json_frame"
 required-features = ["framing", "format-ndjson"]
 
 [[example]]
+name = "instr_hostile"
+required-features = ["framing", "format-kv", "record", "decode-snappy", "format-yaml"]
+
+[[example]]
 name = "instr_detect"
 required-features = [
     "format-syslog", "format-cef", "format-leef", "format-ndjson", "format-gelf", "format-xml",
@@ -621,6 +625,10 @@ required-features = ["scrub", "parse"]
 [[test]]
 name = "scrub_clean_allocs"
 required-features = ["scrub", "record"]
+
+[[test]]
+name = "sink_in_place_alloc"
+required-features = ["format-ndjson", "format-kv", "grok"]
 
 [[test]]
 name = "strmatch_alloc_free"

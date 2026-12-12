@@ -2,3 +2,5 @@
 * text=auto eol=lf
 # Real-world test data stays byte for byte as published, CRLF lines included.
 tests/corpus/** -text
+# Every perf PR appends a row to the techniques table, so a merge keeps both sides' lines.
+docs/performance.md merge=union

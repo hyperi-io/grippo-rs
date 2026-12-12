@@ -154,10 +154,8 @@ impl<'a> Hit<'_, 'a> {
     /// Write the match's fields to `out`.
     pub(super) fn write(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>) {
         for (i, capture) in self.groups.iter().enumerate() {
-            if let (Some(c), Some(m)) = (capture, self.captures.get(i))
-                && let Some(v) = c.value(&input[m.range()])
-            {
-                out.field(&c.field, v);
+            if let (Some(c), Some(m)) = (capture, self.captures.get(i)) {
+                c.write(&input[m.range()], out);
             }
         }
     }

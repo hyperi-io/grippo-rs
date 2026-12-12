@@ -507,7 +507,7 @@ impl<'de, 'py> Visitor<'de> for PyJson<'py> {
 }
 
 /// The record's bytes: `bytes` as given, a `str` as UTF-8.
-fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+pub fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
     if let Ok(bytes) = record.cast::<PyBytes>() {
         return Ok(Cow::Borrowed(bytes.as_bytes()));
     }
