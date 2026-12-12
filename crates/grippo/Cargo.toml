@@ -627,5 +627,9 @@ name = "scrub_clean_allocs"
 required-features = ["scrub", "record"]
 
 [[test]]
+name = "sink_in_place_alloc"
+required-features = ["format-ndjson", "format-kv", "grok"]
+
+[[test]]
 name = "strmatch_alloc_free"
 required-features = ["strmatch"]
