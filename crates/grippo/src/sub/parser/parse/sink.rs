@@ -10,7 +10,7 @@
 //! record type. Prefixes are a stack the driver pushes and pops, so a parser
 //! costs two calls rather than a string build per field.
 
-use super::{FieldValue, Hint};
+use super::{FieldValue, Fields, Hint};
 use crate::sub::parser::number::{Number, NumberText};
 
 /// A position in a sink's fields, to roll back to.
@@ -84,6 +84,19 @@ pub trait FieldSink<'a> {
     /// checked as before. The default does nothing.
     fn input_text(&mut self, text: &'a str) {
         let _ = text;
+    }
+
+    /// Internal fast path for [`Fields::write_to`] into an empty [`Fields`],
+    /// not part of the public API.
+    ///
+    /// Copies every field of `from` in one step, under its full name and with
+    /// its repeats, and returns `true`. A sink that can't do that exactly
+    /// writes nothing and returns `false`, and [`Fields::write_to`] then writes
+    /// field by field. A sink that rewrites what it receives keeps the default.
+    #[doc(hidden)]
+    fn copy_record(&mut self, from: &Fields<'a>) -> bool {
+        let _ = from;
+        false
     }
 
     /// The current position, for [`Self::rollback`].
