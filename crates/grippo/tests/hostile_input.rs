@@ -22,6 +22,38 @@
     clippy::literal_string_with_formatting_args,
     reason = "grok patterns are `%{NAME:field}`"
 )]
+#![cfg_attr(
+    not(all(
+        feature = "backtracking",
+        feature = "decode-base64",
+        feature = "decode-gzip",
+        feature = "expr",
+        feature = "format-access",
+        feature = "format-csv",
+        feature = "format-dissect",
+        feature = "format-gelf",
+        feature = "format-kv",
+        feature = "format-kv-patterns",
+        feature = "format-msgpack",
+        feature = "format-ndjson",
+        feature = "format-prometheus",
+        feature = "format-query",
+        feature = "format-toml",
+        feature = "format-uri",
+        feature = "format-w3c",
+        feature = "format-yaml",
+        feature = "framing",
+        feature = "glob",
+        feature = "grok",
+        feature = "parse",
+        feature = "record",
+        feature = "scrub-json"
+    )),
+    allow(
+        dead_code,
+        reason = "a helper's rows are gated on features this build leaves out"
+    )
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -116,7 +148,6 @@ fn try_on_worker<T: Send + 'static>(
         .map_err(|_| format!("{row}: panicked"))
 }
 
-#[cfg(all(feature = "format-ndjson", feature = "decode-base64"))]
 fn on_worker<T: Send + 'static>(
     row: &str,
     call: impl FnOnce() -> T + Send + 'static,
@@ -174,14 +205,6 @@ impl Row {
         Ok(out)
     }
 
-    #[cfg(any(
-        feature = "format-gelf",
-        feature = "grok",
-        all(feature = "format-ndjson", feature = "decode-base64"),
-        all(feature = "format-kv", feature = "record"),
-        feature = "framing",
-        feature = "format-yaml"
-    ))]
     fn run<T: Send + Debug + 'static>(&self, call: impl FnOnce(&[u8]) -> T + Send + 'static) -> T {
         self.try_run("", call)
             .unwrap_or_else(|broke| panic!("{broke}"))
@@ -216,7 +239,6 @@ fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(any(all(feature = "format-kv", feature = "record"), feature = "framing"))]
 fn grows_linearly(name: &str, work: impl Fn(usize), size: usize) {
     linear(name, work, size).unwrap_or_else(|broke| panic!("{broke}"));
 }
