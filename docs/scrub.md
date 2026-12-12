@@ -518,6 +518,8 @@ keywords = ["net"]
 - After any other `key:`, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz`, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
 - After a key holding an `auth` word and no other credential word, an outcome word (`SUCCEEDED`, `FAILED`, `denied`, `ok` and the like) stays, so `Authentication: FAILED` is left and `auth_password=FAILED` is masked.
 - `--password x` and `-api-key x` mask the next shell word, unless it is another flag, and so does `–Password x` with PowerShell's en dash, em dash or horizontal bar (U+2013, U+2014, U+2015): quoted and bare pieces with no blank between them are one word, so `--password "a""b"` and `--password a"b"` mask whole. Outside any string a `\"` followed by a letter or digit is a shell's escaped quote, so `--password a\"b` masks whole, and a `\"` followed by punctuation still ends the value, as an escaped-JSON string's close does. After `--authorization` or a scheme the credentials are masked too. Any other flag's argument is read as text, so `--cmd "--password x"` masks. `--password=` ending a line or JSON string stays.
+- On a cmdlet that also takes `-PassThru`, a bare `-Pass Foo` masks `Foo` as a password. It over-masks and never leaks, by design.
+- A `name=` naming a credential masks the `value=` right after it, as PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with blanks and at most one `;`, `,` or `&` between them.
 - A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. Inside `\"`, `\\\"` is part of the value.
 - A name holding `password`, `passwd`, `passphrase`, `pw`, `authorization` or `authorisation` as a whole word is a credential, `password_confirmation`, `user_pw_new` and `AuthorizationHeader` included, unless a later word says it is about the credential, as `PasswordLastSet`, `password_min_length` and `authorization_status` do. `authorized` holds no such word.
 - In plain text the layer reads no XML element, SQL `IDENTIFIED BY` or name/value object: `<password>x</password>`, `ALTER USER bob IDENTIFIED BY 'x'` and `{"name":"password","value":"x"}` pass through. The XML and JSON layers cover structured input.
@@ -528,7 +530,7 @@ These pass through the default policy. Issue [#21](https://github.com/hyperi-io/
 
 - A YAML block scalar after a credential key: `password: |` with the value on the next line, `>-`, `!!str x` or `&anchor x`.
 - A kind member naming the value, as in `{"type":"password","value":"x"}`, or a `values` list beside a credential name.
-- XML attribute pairs, `<add key="DbPassword" value="x"/>`, and text named by an attribute, `<Data Name="Password">x</Data>`.
+- Text named by an XML attribute, `<Data Name="Password">x</Data>`.
 - `curl -u user:pw` in an argv list or through `scrub_argument_with`. The text layer masks it.
 - Names that don't end in a credential term, such as `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID` and `SECRET_KEY_BASE`. Add the ones you see through `credential_terms`.
 - The short flags `-pX` and `-P X`, and the separators `%253D` and `::=`.

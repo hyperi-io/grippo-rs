@@ -17701,6 +17701,25 @@ unit = "line"
 keep = "extract lines grep /user:"
 
 [[source]]
+id = "otrf-empire"
+name = "OTRF Security Datasets, Empire NetSessionEnum host log"
+url = "https://github.com/OTRF/Security-Datasets"
+ref = "d9d40ef123d2c87d5d3df28c96bcab4f0faccc87"
+licence = "MIT"
+licence_read = "LICENSE (the README's licence heading says GPL-3.0, so the source stays local)"
+needs_notice = false
+mode = "local"
+fetch = "git"
+changes = "Local only. The host log unzipped, keeping the event records that hold PowerShell module logging's `ParameterBinding(`."
+
+[[source.file]]
+path = "datasets/atomic/windows/discovery/host/empire_getsession_dcerpc_smb_srvsvc_NetSessEnum.zip"
+sha256 = "43e39d48cbdd2c7c235240b19f7def568968a6abff0d8f355a76deedc7f75659"
+tags = ["json"]
+unit = "line"
+keep = "extract lines grep ParameterBinding("
+
+[[source]]
 id = "standardebooks-pride-and-prejudice"
 name = "Pride and Prejudice by Jane Austen, the Standard Ebooks edition"
 url = "https://github.com/standardebooks/jane-austen_pride-and-prejudice"
