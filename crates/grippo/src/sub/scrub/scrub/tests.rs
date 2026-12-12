@@ -5394,7 +5394,8 @@ fn keyword_starts_give_the_matches_the_whole_search_gives() {
     let (mut rules, mut matched) = (0, 0);
     for spec in &config.rules {
         let Some(re) = &spec.regex else { continue };
-        let Some(starts) = rule::KeywordStarts::new(re, &spec.keywords) else {
+        let Some(starts) = rule::KeywordStarts::new(rule::parse(re).as_ref(), &spec.keywords)
+        else {
             continue;
         };
         rules += 1;

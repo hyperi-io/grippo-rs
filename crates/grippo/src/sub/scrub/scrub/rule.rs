@@ -18,6 +18,7 @@ use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, PatternID};
+use regex_syntax::hir::Hir;
 
 use super::config::AllowlistConfig;
 
@@ -271,28 +272,27 @@ pub(super) fn from_re2(re: &str) -> String {
 /// half speed. Real lines grow it by about 2 MiB a thread at this ceiling.
 const DFA_CACHE: usize = 8 << 20;
 
-/// The fewest bytes a match of `re` takes, 0 when that can't be read.
-pub(super) fn shortest_match(re: &str) -> usize {
-    parse(re)
-        .and_then(|hir| hir.properties().minimum_len())
+/// The fewest bytes a match of `hir` takes, 0 when that can't be read.
+pub(super) fn shortest_match(hir: Option<&Hir>) -> usize {
+    hir.and_then(|hir| hir.properties().minimum_len())
         .unwrap_or(0)
 }
 
-/// Whether `re` holds `^`, `$`, `\A` or `\z` outside multi-line mode, which
+/// Whether `hir` holds `^`, `$`, `\A` or `\z` outside multi-line mode, which
 /// matches at the start or end of a text and nowhere else in it. `true`
 /// when it can't be read.
-pub(super) fn text_anchored(re: &str) -> bool {
+pub(super) fn text_anchored(hir: Option<&Hir>) -> bool {
     use regex_syntax::hir::Look;
-    parse(re).is_none_or(|hir| {
+    hir.is_none_or(|hir| {
         let looks = hir.properties().look_set();
         looks.contains(Look::Start) || looks.contains(Look::End)
     })
 }
 
-/// Whether a match of `re` can hold `=` or a blank, as a match that runs from
-/// a name into the value after it must. `true` when it can't be read.
-pub(super) fn crosses_a_gap(re: &str) -> bool {
-    use regex_syntax::hir::{Class, Hir, HirKind};
+/// Whether a match of `hir` can hold `=` or a blank, as a match that runs
+/// from a name into the value after it must. `true` when it can't be read.
+pub(super) fn crosses_a_gap(hir: Option<&Hir>) -> bool {
+    use regex_syntax::hir::{Class, HirKind};
     fn holds(hir: &Hir, b: u8) -> bool {
         match hir.kind() {
             HirKind::Empty | HirKind::Look(_) => false,
@@ -310,11 +310,11 @@ pub(super) fn crosses_a_gap(re: &str) -> bool {
             HirKind::Concat(all) | HirKind::Alternation(all) => all.iter().any(|h| holds(h, b)),
         }
     }
-    parse(re).is_none_or(|hir| holds(&hir, b'=') || holds(&hir, b' '))
+    hir.is_none_or(|hir| holds(hir, b'=') || holds(hir, b' '))
 }
 
 /// `re` as the syntax tree its rule compiles from.
-fn parse(re: &str) -> Option<regex_syntax::hir::Hir> {
+pub(super) fn parse(re: &str) -> Option<Hir> {
     regex_syntax::ParserBuilder::new()
         .unicode(false)
         .utf8(false)
@@ -323,12 +323,28 @@ fn parse(re: &str) -> Option<regex_syntax::hir::Hir> {
         .ok()
 }
 
-pub(super) fn compile(re: &str) -> Result<Regex, Box<regex_automata::meta::BuildError>> {
-    Regex::builder()
+fn builder() -> regex_automata::meta::Builder {
+    let mut builder = Regex::builder();
+    builder
         .configure(Regex::config().hybrid_cache_capacity(DFA_CACHE))
-        .syntax(syntax::Config::new().unicode(false).utf8(false))
-        .build(&from_re2(re))
-        .map_err(Box::new)
+        .syntax(syntax::Config::new().unicode(false).utf8(false));
+    builder
+}
+
+pub(super) fn compile(re: &str) -> Result<Regex, Box<regex_automata::meta::BuildError>> {
+    builder().build(&from_re2(re)).map_err(Box::new)
+}
+
+/// `re` built from `hir`, its tree from [`parse`], so a long regex is read
+/// once. A regex that didn't parse builds from its text for the error.
+pub(super) fn compile_parsed(
+    re: &str,
+    hir: Option<&Hir>,
+) -> Result<Regex, Box<regex_automata::meta::BuildError>> {
+    hir.map_or_else(
+        || compile(re),
+        |hir| builder().build_from_hir(hir).map_err(Box::new),
+    )
 }
 
 /// `cfg` compiled, or the failure's class and text.
@@ -492,15 +508,15 @@ pub(super) struct KeywordStarts {
 }
 
 impl KeywordStarts {
-    /// The starts for `re`, or `None` when `re` isn't a bounded run then
+    /// The starts for `hir`, or `None` when it isn't a bounded run then
     /// keyword-led text.
-    pub(super) fn new(re: &str, keywords: &[String]) -> Option<Self> {
+    pub(super) fn new(hir: Option<&Hir>, keywords: &[String]) -> Option<Self> {
         use regex_syntax::hir::literal::{ExtractKind, Extractor};
-        use regex_syntax::hir::{Class, Hir, HirKind};
+        use regex_syntax::hir::{Class, HirKind};
         if keywords.iter().any(String::is_empty) {
             return None;
         }
-        let hir = parse(re)?;
+        let hir = hir?;
         let HirKind::Concat(parts) = hir.kind() else {
             return None;
         };

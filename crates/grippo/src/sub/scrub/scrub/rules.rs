@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex_automata::PatternID;
+use regex_syntax::hir::Hir;
 
 use super::config::{GITLEAKS, RuleConfig, RuleSpec};
 use super::pii::{self, Pii};
@@ -335,8 +336,8 @@ impl ScrubRulesBuilder {
                 && self.keep.as_ref().is_none_or(|k| k(r))
         });
         for spec in kept {
-            let rule = match compile_rule(spec) {
-                Ok(rule) => rule,
+            let (rule, hir) = match compile_rule(spec) {
+                Ok(compiled) => compiled,
                 Err(reason)
                     if self.strictness == Strictness::Strict && reason != SkipReason::PathGated =>
                 {
@@ -355,10 +356,9 @@ impl ScrubRulesBuilder {
             };
             let i = rules.len();
             rules.push(rule);
-            let re = spec.regex.as_deref().unwrap_or_default();
-            shortest = shortest.min(rule::shortest_match(re));
-            anchored.push(rule::text_anchored(re));
-            crosses.push(rule::crosses_a_gap(re));
+            shortest = shortest.min(rule::shortest_match(hir.as_ref()));
+            anchored.push(rule::text_anchored(hir.as_ref()));
+            crosses.push(rule::crosses_a_gap(hir.as_ref()));
             meta.push(RuleMeta::new(&spec.id, Layer::Secret));
             let words: Vec<String> = spec
                 .keywords
@@ -428,7 +428,8 @@ impl ScrubRulesBuilder {
     }
 }
 
-fn compile_rule(spec: &RuleSpec) -> Result<Rule, SkipReason> {
+/// `spec` compiled, with the syntax tree its regex parsed to.
+fn compile_rule(spec: &RuleSpec) -> Result<(Rule, Option<Hir>), SkipReason> {
     if spec.path.is_some() {
         return Err(SkipReason::PathGated);
     }
@@ -436,15 +437,16 @@ fn compile_rule(spec: &RuleSpec) -> Result<Rule, SkipReason> {
     let bad = |e: Box<regex_automata::meta::BuildError>| {
         SkipReason::of(crate::sub::strmatch::regex_error_class(&*e), e.to_string())
     };
-    let regex = rule::compile(re).map_err(bad)?;
+    let hir = rule::parse(re);
+    let regex = rule::compile_parsed(re, hir.as_ref()).map_err(bad)?;
     let secret_group = spec.secret_group.filter(|&g| g > 0);
     let groups = regex.group_info().group_len(PatternID::ZERO) - 1;
     if let Some(group) = secret_group.filter(|&g| g > groups) {
         return Err(SkipReason::NoSecretGroup { group, groups });
     }
-    Ok(Rule {
+    let rule = Rule {
         regex,
-        starts: rule::KeywordStarts::new(re, &spec.keywords),
+        starts: rule::KeywordStarts::new(hir.as_ref(), &spec.keywords),
         secret_group,
         entropy: spec.entropy.filter(|&e| e != 0.0),
         log_fp_digest: spec.log_fp_digest,
@@ -454,5 +456,6 @@ fn compile_rule(spec: &RuleSpec) -> Result<Rule, SkipReason> {
             .map(rule::allow)
             .collect::<Result<_, _>>()
             .map_err(|(class, reason)| SkipReason::of(class, reason))?,
-    })
+    };
+    Ok((rule, hir))
 }
