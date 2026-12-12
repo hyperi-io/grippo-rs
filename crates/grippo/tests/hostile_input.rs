@@ -116,6 +116,7 @@ fn try_on_worker<T: Send + 'static>(
         .map_err(|_| format!("{row}: panicked"))
 }
 
+#[cfg(all(feature = "format-ndjson", feature = "decode-base64"))]
 fn on_worker<T: Send + 'static>(
     row: &str,
     call: impl FnOnce() -> T + Send + 'static,
@@ -173,6 +174,14 @@ impl Row {
         Ok(out)
     }
 
+    #[cfg(any(
+        feature = "format-gelf",
+        feature = "grok",
+        all(feature = "format-ndjson", feature = "decode-base64"),
+        all(feature = "format-kv", feature = "record"),
+        feature = "framing",
+        feature = "format-yaml"
+    ))]
     fn run<T: Send + Debug + 'static>(&self, call: impl FnOnce(&[u8]) -> T + Send + 'static) -> T {
         self.try_run("", call)
             .unwrap_or_else(|broke| panic!("{broke}"))
@@ -207,6 +216,7 @@ fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(all(feature = "format-kv", feature = "record"), feature = "framing"))]
 fn grows_linearly(name: &str, work: impl Fn(usize), size: usize) {
     linear(name, work, size).unwrap_or_else(|broke| panic!("{broke}"));
 }
@@ -587,7 +597,7 @@ fn xml_entity_bomb() -> Vec<u8> {
 fn hostile_data() -> Vec<Row> {
     let deep = |prefix: &str, n| [prefix.as_bytes(), &nested("[", n, "1", "]")[..]].concat();
     let then = |head: &[u8], byte, n| [head, &vec![byte; n][..]].concat();
-    let mut rows = vec![
+    vec![
         Row::new("1 MiB of [", vec![b'['; 1 << 20], 64),
         Row::new(
             "200,000 nested objects",
@@ -636,14 +646,11 @@ fn hostile_data() -> Vec<Row> {
         Row::new("1 MiB of backslashes", then(b"CEF:0|", b'\\', 1 << 20), 64),
         Row::new("64 KiB of 0xff", vec![0xff; 64 << 10], 64),
         Row::new("64 KiB of NUL", vec![0; 64 << 10], 64),
-    ];
-    #[cfg(feature = "format-kv")]
-    rows.push(Row::new("50,000 kv keys", many_keys(50_000), 64));
-    #[cfg(feature = "decode-gzip")]
-    rows.push(
+        #[cfg(feature = "format-kv")]
+        Row::new("50,000 kv keys", many_keys(50_000), 64),
+        #[cfg(feature = "decode-gzip")]
         Row::new("a gzip of 64 MiB of zeros", gzipped(&vec![0; 64 << 20]), 0).floor(64 << 20),
-    );
-    rows
+    ]
 }
 
 /// The committed suites (`JSONTestSuite`, yaml-test-suite, toml-test,
@@ -732,33 +739,30 @@ fn allowance(chain: &str, row: &Row) -> Row {
 
 /// The stock formats and the parsers a caller registers by hand.
 #[cfg(feature = "parse")]
-#[allow(
-    clippy::vec_init_then_push,
-    reason = "each push sits behind its own feature"
-)]
 fn all_formats() -> grippo::format::Formats {
     use grippo::parse::Parser;
 
-    let mut extra: Vec<Arc<dyn Parser>> = Vec::new();
-    #[cfg(feature = "format-yaml")]
-    extra.push(Arc::new(grippo::format::yaml::Yaml::new()));
-    #[cfg(feature = "format-toml")]
-    extra.push(Arc::new(grippo::format::toml::Toml::new()));
-    #[cfg(feature = "format-msgpack")]
-    extra.push(Arc::new(grippo::format::msgpack::Msgpack::new()));
-    #[cfg(feature = "format-uri")]
-    extra.push(Arc::new(grippo::format::uri::Uri::new()));
-    #[cfg(feature = "format-query")]
-    extra.push(Arc::new(grippo::format::query::Query::new()));
-    #[cfg(feature = "format-prometheus")]
-    extra.push(Arc::new(grippo::format::prometheus::Prometheus::new()));
-    #[cfg(feature = "format-access")]
-    extra.push(Arc::new(
-        grippo::format::access::nginx(
-            r#"$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent""#,
-        )
-        .unwrap(),
-    ));
+    let extra: Vec<Arc<dyn Parser>> = vec![
+        #[cfg(feature = "format-yaml")]
+        Arc::new(grippo::format::yaml::Yaml::new()),
+        #[cfg(feature = "format-toml")]
+        Arc::new(grippo::format::toml::Toml::new()),
+        #[cfg(feature = "format-msgpack")]
+        Arc::new(grippo::format::msgpack::Msgpack::new()),
+        #[cfg(feature = "format-uri")]
+        Arc::new(grippo::format::uri::Uri::new()),
+        #[cfg(feature = "format-query")]
+        Arc::new(grippo::format::query::Query::new()),
+        #[cfg(feature = "format-prometheus")]
+        Arc::new(grippo::format::prometheus::Prometheus::new()),
+        #[cfg(feature = "format-access")]
+        Arc::new(
+            grippo::format::access::nginx(
+                r#"$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent""#,
+            )
+            .unwrap(),
+        ),
+    ];
     let mut formats = grippo::format::Formats::stock();
     for parser in extra {
         formats.register(parser).unwrap();
@@ -858,17 +862,44 @@ fn a_yaml_alias_bomb_is_refused() {
 }
 
 /// `part` written `n` times, then `tail`.
+#[cfg(any(
+    feature = "expr",
+    all(feature = "backtracking", feature = "glob", feature = "grok")
+))]
 fn repeated(part: &str, n: usize, tail: &str) -> Vec<u8> {
     [part.repeat(n).as_bytes(), tail.as_bytes()].concat()
 }
 
 /// `n` terms of `term`, each with its own number, joined by `join`.
+#[cfg(any(
+    feature = "expr",
+    all(feature = "backtracking", feature = "glob", feature = "grok"),
+    all(
+        feature = "format-dissect",
+        feature = "format-csv",
+        feature = "format-kv-patterns",
+        feature = "format-w3c",
+        feature = "grok"
+    )
+))]
 fn terms(term: &str, n: usize, join: &str) -> String {
     let all: Vec<String> = (0..n).map(|k| term.replace('#', &k.to_string())).collect();
     all.join(join)
 }
 
 /// Fails with every broken row listed.
+#[cfg(any(
+    feature = "expr",
+    feature = "scrub-json",
+    all(feature = "backtracking", feature = "glob", feature = "grok"),
+    all(
+        feature = "format-dissect",
+        feature = "format-csv",
+        feature = "format-kv-patterns",
+        feature = "format-w3c",
+        feature = "grok"
+    )
+))]
 fn none_broke(broke: &[String]) {
     assert!(broke.is_empty(), "{broke:#?}");
 }
