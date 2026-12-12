@@ -319,11 +319,13 @@ const fn malformed(offset: usize, reason: &'static str) -> ParseError {
 }
 
 /// `piece` as a slice of `text`, when it is one.
+#[inline]
 fn within<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
     text.get(text.substr_range(piece)?)
 }
 
 /// `piece` borrowed from `text` when it lies in it, copied when it doesn't.
+#[inline]
 fn kept<'a>(text: &'a str, piece: &str) -> Cow<'a, str> {
     within(text, piece).map_or_else(|| Cow::Owned(piece.to_owned()), Cow::Borrowed)
 }

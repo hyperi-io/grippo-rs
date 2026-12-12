@@ -7,7 +7,7 @@ The default features are `strmatch` and `parse`, and they build for `wasm32-wasi
 | Feature | Default | Pulls in | Gives you |
 | --- | --- | --- | --- |
 | `strmatch` | yes | thiserror, regex-syntax, regex-automata, aho-corasick, memchr | [strmatch.md](strmatch.md): regexes run on the cheapest engine that gives the same answer, and signature sets |
-| `parse` | yes | strmatch, serde, serde_json | [parse.md](parse.md): the `Parser` trait, the chain driver, framing and the config types |
+| `parse` | yes | strmatch, ahash, hashbrown, serde, serde_json | [parse.md](parse.md): the `Parser` trait, the chain driver, framing and the config types |
 | `field` | no | memchr, regex-syntax | [field.md](field.md): `field::FIELDS`, the field scanners exact to their grok regex, and `field::Edge`, the lookarounds they check |
 | `schemars` | no | parse, schemars | JSON Schema for the parse config types |
 | `backtracking` | no | strmatch, fancy-regex | `StrMatcherBuilder::backtracking`: a plain regex the linear engine rejects, lookaround or a backreference, run on fancy-regex at the `Backtracking` tier. With `grok` it also adds `GrokBuilder::backtracking_pattern`. See [strmatch.md](strmatch.md#tiers) |

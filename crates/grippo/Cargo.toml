@@ -42,7 +42,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 # Feature tree and what each pulls in: docs/feature-flags.md.
 default = ["strmatch", "parse"]
 
-parse = ["strmatch", "dep:serde_json"]
+parse = ["strmatch", "dep:ahash", "dep:hashbrown", "dep:serde_json"]
 schemars = ["parse", "dep:schemars"]
 both-paths = ["parse"]
 glob = ["strmatch", "dep:globset"]

@@ -13,9 +13,8 @@
 //! that opens and closes the same buffers allocates nothing once they've grown.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt;
-use std::hash::{BuildHasher as _, BuildHasherDefault, Hasher, RandomState};
+use std::hash::{BuildHasher as _, BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::str::Utf8Error;
 
@@ -196,14 +195,14 @@ impl Hasher for KeyHash {
     fn write_usize(&mut self, _len: usize) {}
 }
 
-type Keyed<V> = HashMap<Key, V, BuildHasherDefault<KeyHash>>;
+type Keyed<V> = hashbrown::HashMap<Key, V, BuildHasherDefault<KeyHash>>;
 
 /// The repeat marks waiting for a field in their element. A name is known by
 /// its [`Key`], and a name's prefixes are hashed as one pass over its bytes
 /// reaches each, so finding every name above a field costs its length once.
 #[derive(Default)]
 struct Waiting {
-    seed: RandomState,
+    seed: ahash::RandomState,
     /// The mark each name waits on.
     open: Keyed<usize>,
     /// The marks waiting below each name, each with its own name's key.
@@ -221,7 +220,7 @@ impl Waiting {
 
     /// Calls `each` with the key of every prefix `ends` gives of `name`, up to
     /// `limit` bytes.
-    fn prefixes(seed: &RandomState, name: &str, limit: usize, mut each: impl FnMut(Key)) {
+    fn prefixes(seed: &ahash::RandomState, name: &str, limit: usize, mut each: impl FnMut(Key)) {
         let mut hash = seed.build_hasher();
         let mut from = 0;
         for end in ends(name).take_while(|&end| end <= limit) {
@@ -829,7 +828,8 @@ impl<'a> Fields<'a> {
     ) -> Vec<(usize, &'s str, bool)> {
         let mut starts = Vec::with_capacity(repeats.marks.len());
         let mut waiting: Option<Waiting> = None;
-        for i in 0..self.len() {
+        let mut i = 0;
+        while i < self.len() {
             while repeats.marks.get(starts.len()).is_some_and(|m| m.at <= i) {
                 let k = starts.len();
                 let Some((at, name)) = self.mark_of(repeats, k) else {
@@ -846,11 +846,17 @@ impl<'a> Fields<'a> {
                 }
             }
             let Some(waits) = waiting.as_mut().filter(|w| !w.is_empty()) else {
+                // Nothing waits, so no field before the next mark settles one.
+                match repeats.marks.get(starts.len()) {
+                    Some(next) => i = next.at,
+                    None => break,
+                }
                 continue;
             };
             if let Some(field) = self.name_at(i).filter(|_| kept(i)) {
                 waits.settle(field, |k| starts[k] = (i, starts[k].1, true));
             }
+            i += 1;
         }
         while let Some((at, name)) = self.mark_of(repeats, starts.len()) {
             starts.push((at, name, false));
