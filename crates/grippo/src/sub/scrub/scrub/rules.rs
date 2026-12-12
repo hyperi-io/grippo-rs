@@ -445,6 +445,7 @@ fn compile_rule(spec: &RuleSpec) -> Result<(Rule, Option<Hir>), SkipReason> {
         return Err(SkipReason::NoSecretGroup { group, groups });
     }
     let rule = Rule {
+        track: rule::tracker(&regex, hir.as_ref()),
         regex,
         starts: rule::KeywordStarts::new(hir.as_ref(), &spec.keywords),
         secret_group,

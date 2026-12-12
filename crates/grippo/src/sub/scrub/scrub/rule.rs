@@ -15,6 +15,8 @@ use std::ops::Range;
 use crate::sub::core::ErrorClass;
 use aho_corasick::AhoCorasick;
 use regex_automata::meta::Regex;
+use regex_automata::nfa::thompson::backtrack::{self, BoundedBacktracker};
+use regex_automata::nfa::thompson::{self, WhichCaptures};
 use regex_automata::util::captures::Captures;
 use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, PatternID};
@@ -60,6 +62,49 @@ pub(super) struct Rule {
     pub allow: Vec<Allow>,
     /// The config's `logFpDigest`: a find may be [`super::LogFp::Digest`].
     pub log_fp_digest: bool,
+    /// Reads the groups of a match too long for meta's own backtracker,
+    /// from [`tracker`].
+    pub track: Option<BoundedBacktracker>,
+}
+
+/// One thread's group search for a rule: its captures, and the cache of its
+/// [`Rule::track`] when it has one.
+#[derive(Debug, Clone)]
+pub(super) struct Groups {
+    caps: Captures,
+    track: Option<backtrack::Cache>,
+}
+
+/// The visited set a rule's own backtracker may fill: a match up to about
+/// 320 bytes long for a 52K-state rule.
+const TRACK_VISITED: usize = 2 << 20;
+
+/// The match length under which meta's backtracker, with its 256 KiB visited
+/// set, still reads a rule's groups.
+const META_REACH: usize = 64;
+
+/// A backtracker for the groups of a rule whose NFA is too large for meta's
+/// own to read a [`META_REACH`]-byte match, so its groups would fall to the
+/// slower `PikeVM`. `None` for any other rule.
+pub(super) fn tracker(regex: &Regex, hir: Option<&Hir>) -> Option<BoundedBacktracker> {
+    if regex.memory_usage() < 1 << 20 {
+        return None;
+    }
+    let nfa = thompson::Compiler::new()
+        .configure(
+            thompson::Config::new()
+                .utf8(false)
+                .which_captures(WhichCaptures::All),
+        )
+        .build_from_hir(hir?)
+        .ok()?;
+    if (256 << 10) * 8 / nfa.states().len().max(1) > META_REACH {
+        return None;
+    }
+    BoundedBacktracker::builder()
+        .configure(backtrack::Config::new().visited_capacity(TRACK_VISITED))
+        .build_from_nfa(nfa)
+        .ok()
 }
 
 /// `text` lower-cased into `out`: the one fold a rule's keywords and the text
@@ -632,6 +677,14 @@ fn next_char(text: &[u8], at: usize) -> usize {
 }
 
 impl Rule {
+    /// A thread's group search for this rule.
+    pub(super) fn groups(&self) -> Groups {
+        Groups {
+            caps: self.regex.create_captures(),
+            track: self.track.as_ref().map(BoundedBacktracker::create_cache),
+        }
+    }
+
     /// The first match in `text` from `at`, and the keyword start it came
     /// from for a rule that has [`KeywordStarts`], `hits` its keyword starts
     /// and those at or before `past` passed over.
@@ -678,7 +731,7 @@ impl Rule {
         text: &[u8],
         extra: Allows<'_>,
         honour_marker: bool,
-        caps: &mut Captures,
+        groups: &mut Groups,
         mut on: impl FnMut(Outcome) -> bool,
     ) {
         // The lines the last match spanned, and whether they hold the marker.
@@ -727,7 +780,7 @@ impl Rule {
                 continue;
             }
             let line = &text[span];
-            let Some((found, fallback)) = self.secret_in(text, matched.clone(), caps) else {
+            let Some((found, fallback)) = self.secret_in(text, matched.clone(), groups) else {
                 on(Outcome::Dropped);
                 continue;
             };
@@ -790,8 +843,9 @@ impl Rule {
         &self,
         text: &[u8],
         matched: Range<usize>,
-        caps: &mut Captures,
+        groups: &mut Groups,
     ) -> Option<(Range<usize>, bool)> {
+        let caps = &mut groups.caps;
         // A regex with no group of its own has nothing to pick from.
         if caps.group_info().group_len(PatternID::ZERO) < 2 {
             return Some((matched, false));
@@ -800,7 +854,15 @@ impl Rule {
         let input = Input::new(text)
             .range(matched.start..)
             .anchored(Anchored::Yes);
-        self.regex.search_captures(&input, caps);
+        let tracked = match (&self.track, &mut groups.track) {
+            (Some(track), Some(cache)) if matched.len() < track.max_haystack_len() => track
+                .try_search(cache, &input.clone().range(matched.clone()), caps)
+                .is_ok(),
+            _ => false,
+        };
+        if !tracked {
+            self.regex.search_captures(&input, caps);
+        }
         let groups = caps.group_len();
         if !caps.is_match() || groups < 2 {
             return Some((matched, self.secret_group.is_some()));

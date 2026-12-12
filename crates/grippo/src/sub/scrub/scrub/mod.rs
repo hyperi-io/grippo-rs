@@ -39,7 +39,6 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
-use regex_automata::util::captures::Captures;
 use thiserror::Error;
 
 pub use config::{AllowlistConfig, GITLEAKS, RuleConfig, RuleSpec};
@@ -548,7 +547,7 @@ pub struct ScrubScratch {
     run: Vec<usize>,
     /// The rules a value's name is read before it for, in rule order.
     named: Vec<usize>,
-    caps: Vec<Captures>,
+    groups: Vec<rule::Groups>,
     found: Vec<Hit>,
     number: String,
     spellings: field::Spellings,
@@ -578,7 +577,7 @@ impl std::fmt::Debug for ScrubScratch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScrubScratch")
             .field("lower_capacity", &self.lower.capacity())
-            .field("rules", &self.caps.len())
+            .field("rules", &self.groups.len())
             .finish_non_exhaustive()
     }
 }
@@ -592,7 +591,7 @@ impl ScrubScratch {
             hits: c.keywords.scratch(),
             run: Vec::with_capacity(c.rules.len()),
             named: Vec::new(),
-            caps: c.rules.iter().map(|r| r.regex.create_captures()).collect(),
+            groups: c.rules.iter().map(rule::Rule::groups).collect(),
             found: Vec::new(),
             number: String::new(),
             spellings: field::Spellings::default(),
@@ -2625,7 +2624,7 @@ impl Scrubber {
                     own: &self.rule_allow[i],
                 },
                 self.allow_marker == AllowMarker::Honour,
-                &mut scratch.caps[i],
+                &mut scratch.groups[i],
                 |o| on(i, o),
             );
         }

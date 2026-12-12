@@ -4193,6 +4193,25 @@ fn the_documented_net_use_rule_masks_values_at_break_characters() {
     }
 }
 
+/// Only a rule too large for meta's backtracker reads its groups with its own.
+#[test]
+fn only_the_net_use_rule_has_its_own_backtracker() {
+    let tracked = |re: &str| rule::tracker(&rule::compile(re).unwrap(), rule::parse(re).as_ref());
+    let net = RuleConfig::from_toml(&opt_in_snippet("windows-net-use-password")).unwrap();
+    let net = net.rules[0].regex.as_deref().unwrap();
+    assert!(tracked(net).is_some());
+    let user = RuleConfig::from_toml(&opt_in_snippet("windows-net-user-password")).unwrap();
+    let gitleaks = RuleConfig::from_toml(GITLEAKS).unwrap();
+    for spec in gitleaks.rules.iter().chain(&user.rules) {
+        let Some(re) = spec.regex.as_deref() else {
+            continue;
+        };
+        if rule::compile(re).is_ok() {
+            assert!(tracked(re).is_none(), "{}", spec.id);
+        }
+    }
+}
+
 /// The two opt-in `net` rules alone, on the secret layer: an uppercase command
 /// gets the rule's mask token and nothing else is found.
 #[test]
