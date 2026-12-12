@@ -7429,7 +7429,7 @@ mod walk {
     use aho_corasick::{AhoCorasick, Match, MatchKind};
     use proptest::prelude::*;
 
-    use super::scan::{Density, LiteralScan, Trace, WALK_AFTER, Walker};
+    use super::scan::{Density, LiteralScan, Trace, WALK_AFTER, Walker, dfa_bytes};
     use super::{StrMatcher, StrMatcherSet};
     use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
 
@@ -7928,6 +7928,56 @@ mod walk {
                 assert!(it.trace().failed <= 1, "{n} words {:?}", it.trace());
             }
         }
+    }
+
+    /// 64 literals of `len` bytes over the letters and digits, none a prefix
+    /// of another.
+    fn long_literals(len: usize) -> Vec<String> {
+        const SYMBOLS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let mut state = 0x9e37_79b9_u32;
+        (0..64)
+            .map(|i| {
+                let mut l = format!("{i:02}");
+                while l.len() < len {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    let at = usize::try_from(state).unwrap() % SYMBOLS.len();
+                    l.push(char::from(SYMBOLS[at]));
+                }
+                l
+            })
+            .collect()
+    }
+
+    /// Test 8: a walker's table stays inside [`dfa_bytes`], a set past the
+    /// budget stays on Teddy, and only a Teddy of more than 8 patterns
+    /// walks, a folded literal counting once a case.
+    #[test]
+    fn the_walk_keeps_inside_its_budget() {
+        let log = file_bytes("own-syslog", "3164/sshd.log");
+        let folded = ["password", "secret", "authorization"].map(str::to_owned);
+        let mut sets = vec![(folded.to_vec(), true), (firewall_words(64), false)];
+        sets.extend([17, 32, 64].map(|n| (words(&log, n), false)));
+        sets.push((long_literals(16), false));
+        for (set, fold) in &sets {
+            let scan = LiteralScan::new(set, *fold).unwrap();
+            let used = scan.walker().unwrap().memory_usage();
+            let estimate = dfa_bytes(set, *fold);
+            assert!(used <= estimate, "{} words: {used} > {estimate}", set.len());
+        }
+        let hostile = long_literals(4096);
+        assert!(dfa_bytes(&hostile, false) > 64 << 20);
+        assert!(
+            LiteralScan::new(&hostile, false)
+                .unwrap()
+                .walker()
+                .is_none()
+        );
+        let and_or = ["and ", "or "].map(str::to_owned);
+        assert!(LiteralScan::new(&and_or, true).unwrap().walker().is_some());
+        let eight = LiteralScan::new(&words(&log, 8), false).unwrap();
+        assert!(eight.walker().is_none());
     }
 
     /// Test 7: a set with an empty literal steps past an empty match where

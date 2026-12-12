@@ -193,6 +193,7 @@ impl ScrubRules {
             + c.global.iter().map(Allow::memory_usage).sum::<usize>()
             + c.pii.iter().map(Pii::memory_usage).sum::<usize>()
             + c.pii_gate.memory_usage()
+            + c.name_words.as_ref().map_or(0, Walker::memory_usage)
     }
 
     /// Buffers for one thread, good for every policy over these rules.

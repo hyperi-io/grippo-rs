@@ -42,6 +42,8 @@
 //!   same rows read in a `for` loop, which takes each match from `next`.
 //! - `find-iter-set-8-hit` and its `-proto-walk`: 8 sshd words, a set Teddy
 //!   searches a bucket a pattern.
+//! - `find-iter-set-12-hit` and `-12-hit-lines`: 12 sshd words, one of the
+//!   sets of 9 to 16 that walk.
 //! - `find-iter-set-32-hit-256k`: the 32 sshd words on 256 KiB whose matches
 //!   all sit in its first 4 KiB.
 //! - `find-iter-set-17-hit-proto-walk` to `-64-hit-lines-proto-walk`: the hit
@@ -962,6 +964,10 @@ fn push_walk_arms(arms: &mut Vec<Arm>) {
         sshd_head,
         false,
     );
+    for (suffix, lines) in [("hit", false), ("hit-lines", true)] {
+        let name = format!("find-iter-set-12-{suffix}");
+        push_four(arms, &name, &sshd_words(12), sshd_head, lines);
+    }
     arms.push(proto_walk(
         "find-iter-set-8-hit-proto-walk",
         sshd_words(8),

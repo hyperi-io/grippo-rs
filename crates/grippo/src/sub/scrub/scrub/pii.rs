@@ -677,7 +677,9 @@ impl Gate {
     }
 
     pub(super) fn memory_usage(&self) -> usize {
-        self.any.memory_usage() + self.loose.memory_usage()
+        self.any.memory_usage()
+            + self.loose.memory_usage()
+            + self.key_words.as_ref().map_or(0, Walker::memory_usage)
     }
 
     /// A set for [`Self::candidates`] to reuse.

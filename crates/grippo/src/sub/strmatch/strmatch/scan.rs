@@ -195,6 +195,39 @@ pub(crate) const DENSITY: Density = Density {
 /// search doesn't pay for a walker.
 pub(crate) const WALK_AFTER: u32 = 1024;
 
+/// A [`ScanIter`]'s `need` once its scan can't walk, which stops its count.
+const NEVER: u32 = u32::MAX;
+
+/// The most bytes [`dfa_bytes`] lets a scan's walk take, past which a scan
+/// stays on Teddy: 64 hostile literals of 4 KiB would take 128 MiB.
+const WALK_BUDGET: usize = 1 << 20;
+
+/// An estimate, from above, of the bytes aho-corasick's DFA over `literals`
+/// takes: a state a literal byte, each a row of 4-byte ids as wide as the
+/// literals' byte classes rounded up to a power of 2, and a match list and
+/// length a literal.
+pub(crate) fn dfa_bytes<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> usize {
+    let mut seen = [false; 256];
+    let mut states = 3_usize;
+    for l in literals {
+        let l = l.as_ref();
+        states = states.saturating_add(l.len());
+        for &b in l {
+            seen[usize::from(b)] = true;
+            if fold {
+                seen[usize::from(b.to_ascii_lowercase())] = true;
+                seen[usize::from(b.to_ascii_uppercase())] = true;
+            }
+        }
+    }
+    let classes = (2 * seen.iter().filter(|&&s| s).count() + 1)
+        .min(256)
+        .next_power_of_two();
+    states
+        .saturating_mul(classes * size_of::<StateID>())
+        .saturating_add(literals.len() * 64)
+}
+
 /// aho-corasick's DFA over a set's literals in the caller's order, walked a
 /// byte at a time where a search's set-up costs more than the text it
 /// covers: where matches come too dense for Teddy to skip text, and over
@@ -224,7 +257,7 @@ impl std::fmt::Debug for Walker {
 impl Walker {
     /// The walk over `literals` under `kind`, `None` when the DFA refuses them.
     fn new<P: AsRef<[u8]>>(
-        literals: &[P],
+        literals: impl IntoIterator<Item = P>,
         owner: Box<[PatternID]>,
         kind: MatchKind,
         fold: bool,
@@ -239,12 +272,24 @@ impl Walker {
         Some(Self { dfa, start, owner })
     }
 
+    /// [`Self::new`] for a scan, `None` past [`WALK_BUDGET`].
+    fn bounded<P: AsRef<[u8]>>(
+        literals: &[P],
+        owner: Box<[PatternID]>,
+        kind: MatchKind,
+        fold: bool,
+    ) -> Option<Self> {
+        if dfa_bytes(literals, fold) > WALK_BUDGET {
+            return None;
+        }
+        Self::new(literals, owner, kind, fold)
+    }
+
     /// Every match of `words` in any ASCII case, overlapping ones included,
-    /// for [`Self::each_overlapping`]. `None` when the DFA refuses them.
+    /// for [`Self::each_overlapping`], which reads no owner. `None` when the
+    /// DFA refuses them.
     pub(crate) fn words<P: AsRef<[u8]>>(words: impl IntoIterator<Item = P>) -> Option<Self> {
-        let words: Vec<P> = words.into_iter().collect();
-        let owner = (0..words.len()).map(PatternID::must).collect();
-        Self::new(&words, owner, MatchKind::Standard, true)
+        Self::new(words, Box::default(), MatchKind::Standard, true)
     }
 
     /// Calls `on` with each word in `text`, overlapping ones included, as
@@ -347,7 +392,8 @@ impl Walker {
         Walk::Found(Match::new(id, end - self.dfa.pattern_len(pid)..end))
     }
 
-    fn memory_usage(&self) -> usize {
+    /// The heap the walker holds.
+    pub(crate) fn memory_usage(&self) -> usize {
         self.dfa.memory_usage() + size_of_val::<[PatternID]>(&self.owner)
     }
 
@@ -569,7 +615,7 @@ impl Tuned {
             Prefer::First => MatchKind::LeftmostFirst,
             Prefer::Longest => MatchKind::LeftmostLongest,
         };
-        Walker::new(&self.literals(), self.given.owner.clone(), kind, false)
+        Walker::bounded(&self.literals(), self.given.owner.clone(), kind, false)
     }
 
     /// Whether a [`ScanIter`] can walk the scan: a Teddy of a bucket a
@@ -641,7 +687,7 @@ enum Ready<'w> {
     Walk(&'w Walker),
     /// Not built yet.
     Wait,
-    /// The DFA refused the literals.
+    /// The DFA refused the literals, or they pass [`WALK_BUDGET`].
     Never,
 }
 
@@ -679,10 +725,17 @@ impl Walks {
 }
 
 impl Clone for Walks {
+    /// A clone taken while another thread builds the walker keeps a fill
+    /// short of [`WALK_AFTER`], so its next fill builds its own.
     fn clone(&self) -> Self {
+        let walker = self.walker.clone();
+        let mut fills = self.fills.load(Ordering::Relaxed);
+        if walker.get().is_none() {
+            fills = fills.min(WALK_AFTER - 1);
+        }
         Self {
-            fills: AtomicU32::new(self.fills.load(Ordering::Relaxed)),
-            walker: self.walker.clone(),
+            fills: AtomicU32::new(fills),
+            walker,
         }
     }
 }
@@ -704,9 +757,6 @@ impl Skip for Tuned {
     }
 
     fn ready(&self) -> Ready<'_> {
-        if !self.dense() {
-            return Ready::Never;
-        }
         self.walks.ready(|| self.build_walker())
     }
 }
@@ -719,9 +769,6 @@ impl Skip for Window {
     }
 
     fn ready(&self) -> Ready<'_> {
-        if !self.teddy.dense() {
-            return Ready::Never;
-        }
         self.walks.ready(|| self.build_walker())
     }
 }
@@ -1399,7 +1446,7 @@ impl Window {
     /// The walk over the whole literals, ASCII case folded.
     fn build_walker(&self) -> Option<Walker> {
         let owner = (0..self.literals.len()).map(PatternID::must).collect();
-        Walker::new(&self.literals, owner, MatchKind::LeftmostFirst, true)
+        Walker::bounded(&self.literals, owner, MatchKind::LeftmostFirst, true)
     }
 
     fn memory_usage(&self) -> usize {
@@ -1676,7 +1723,7 @@ pub(crate) struct ScanIter<'m, 'h, const IDS: bool = true> {
     walker: Option<&'m Walker>,
     /// The fill on Teddy, the quiet deadline on the walk.
     count: u32,
-    /// The fill at which Teddy hands to the walk.
+    /// The fill at which Teddy hands to the walk, [`NEVER`] once it can't.
     need: u32,
     #[cfg(test)]
     rule: Density,
@@ -1737,8 +1784,8 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
     )]
     fn drive<B>(&mut self, acc: B, f: impl FnMut(B, Match) -> ControlFlow<B, B>) -> B {
         match self.scan {
-            LiteralScan::Whole(tuned) => self.walking(&**tuned, acc, f),
-            LiteralScan::Window(window) => self.walking(&**window, acc, f),
+            LiteralScan::Whole(tuned) if tuned.dense() => self.walking(&**tuned, acc, f),
+            LiteralScan::Window(window) if window.teddy.dense() => self.walking(&**window, acc, f),
             scan => self.plain(scan, acc, f),
         }
     }
@@ -1810,9 +1857,11 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
                     continue;
                 }
                 std::hint::cold_path();
-                self.count = self
-                    .count
-                    .saturating_add(rule.gap - u32::try_from(gap).unwrap_or(0));
+                if self.need != NEVER {
+                    self.count = self
+                        .count
+                        .saturating_add(rule.gap - u32::try_from(gap).unwrap_or(0));
+                }
                 if self.count >= self.need {
                     self.count = 0;
                     match s.ready() {
@@ -1824,7 +1873,7 @@ impl<'m, 'h, const IDS: bool> ScanIter<'m, 'h, IDS> {
                             }
                         }
                         Ready::Wait => {}
-                        Ready::Never => self.need = u32::MAX,
+                        Ready::Never => self.need = NEVER,
                     }
                 }
                 self.at = at;
@@ -2266,6 +2315,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A clone taken past [`WALK_AFTER`] fills with no walker set, as one
+    /// is while another thread builds it, builds its own on its next fill.
+    #[test]
+    fn a_clone_mid_build_builds_its_own_walker() {
+        let build = || Walker::words(["ab", "cd"]);
+        for fills in [WALK_AFTER - 1, WALK_AFTER, WALK_AFTER + 5] {
+            let walks = Walks::default();
+            walks.fills.store(fills, Ordering::Relaxed);
+            let clone = walks.clone();
+            assert!(matches!(clone.ready(build), Ready::Walk(_)), "{fills}");
+        }
+        let built = Walks::default();
+        let _ = built.built(build);
+        assert!(matches!(built.clone().ready(build), Ready::Walk(_)));
     }
 
     /// 8 threads search one matcher past both rungs' byte counts and each
