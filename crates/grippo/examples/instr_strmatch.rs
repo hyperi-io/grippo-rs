@@ -35,9 +35,13 @@
 //!   checked in setup to find grippo's spans.
 //! - `find-iter-set-17-hit-lines` to `-64-hit-lines`, `-32-miss-lines`: the
 //!   same searched a line at a time.
-//! - `find-iter-set-32-sparse`, `-clustered`, and each `-lines`: 3 sshd words
-//!   that match about twice a line, or 4 that match in a run of 4 a line,
-//!   with firewall words to make 32.
+//! - `find-iter-set-32-sparse`, `-clustered`, `-pairs`, and each `-lines`: 3
+//!   sshd words that match about twice a line, 4 that match in a run of 4 a
+//!   line, or 2 that match side by side, with firewall words to make 32.
+//! - `find-iter-set-32-hit-for`, `-32-sparse-for`, `-17-miss-nginx-for`: the
+//!   same rows read in a `for` loop, which takes each match from `next`.
+//! - `find-iter-set-8-hit` and its `-proto-walk`: 8 sshd words, a set Teddy
+//!   searches a bucket a pattern.
 //! - `find-iter-set-32-hit-256k`: the 32 sshd words on 256 KiB whose matches
 //!   all sit in its first 4 KiB.
 //! - `find-iter-set-17-hit-proto-walk` to `-64-hit-lines-proto-walk`: the hit
@@ -65,6 +69,9 @@
 //!   heads searched, beside the same by the regex crate and aho-corasick.
 //! - `cold-early-32`, `-64`: the sshd words built, then one `find` over 2 MiB
 //!   of sshd heads, which hits in its first line.
+//! - `cold-hit-17` to `-64`, `cold-hit-32-64k`: the sshd words built, then
+//!   every match on the sshd head or 64 KiB of it, beside the regex crate
+//!   and aho-corasick. `build-walker-17` to `-64` build the walk's DFA alone.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -154,11 +161,24 @@ fn long_line() -> &'static [u8] {
 /// literal set's Teddy plans its last rung, so a row reads the steady state.
 const WARM_BYTES: usize = 2 << 20;
 
-/// Runs `pass`, a search of `hay_len` bytes, until [`WARM_BYTES`] are searched.
-fn warm(hay_len: usize, mut pass: impl FnMut() -> usize) {
+/// Runs `plan` on [`WARM_BYTES`] of NUL, one search that plans every Teddy
+/// rung, then `pass`, a search of `hay_len` bytes, until [`WARM_BYTES`] are
+/// searched, which builds any walk the row's matches call for.
+fn warm(hay_len: usize, plan: impl FnOnce(&[u8]) -> bool, mut pass: impl FnMut() -> usize) {
+    static NUL: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    std::hint::black_box(plan(NUL.get_or_init(|| vec![0; WARM_BYTES])));
     for _ in 0..=WARM_BYTES / hay_len.max(1) {
         std::hint::black_box(pass());
     }
+}
+
+/// [`warm`] for `m`'s `find_iter` over `hay`.
+fn warm_iter(m: &StrMatcher, hay: &[u8]) {
+    warm(
+        hay.len(),
+        |nul| m.find(nul).is_some(),
+        || m.find_iter(hay).count(),
+    );
 }
 
 /// An arm's iteration. Each op is a closure of its own, so one op's stack
@@ -167,7 +187,7 @@ fn ours(name: &str, pattern: &'static str, line: fn() -> &'static [u8], op: Op) 
     Arm::new(name, move || -> Iteration {
         let m = StrMatcher::new(pattern).unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         match op {
             Op::Split => Box::new(move |_| m.split(hay).count() as u64),
             Op::FindIter => Box::new(move |_| m.find_iter(hay).count() as u64),
@@ -220,7 +240,7 @@ fn ours_java(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> 
             .build(pattern)
             .unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         Box::new(move |_| {
             let mut sum = 0;
             for f in m.find_iter(hay) {
@@ -265,7 +285,7 @@ fn ours_pcre(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> 
             .build(pattern)
             .unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         Box::new(move |_| {
             let mut sum = 0;
             for f in m.find_iter(hay) {
@@ -285,7 +305,7 @@ fn ours_java_find(name: &str, pattern: &'static str, line: fn() -> &'static [u8]
             .build(pattern)
             .unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
     })
 }
@@ -298,7 +318,7 @@ fn ours_ascii_ci(name: &str, pattern: &'static str, line: fn() -> &'static [u8])
             .build(pattern)
             .unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         Box::new(move |_| m.find(hay).map_or(0, |f| f.end as u64))
     })
 }
@@ -500,7 +520,7 @@ fn ours_lines(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) ->
     Arm::new(name, move || -> Iteration {
         let m = StrMatcher::new(pattern).unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         let lines = lines_of(hay);
         Box::new(move |_| lines.iter().map(|l| m.find_iter(l).count() as u64).sum())
     })
@@ -779,7 +799,33 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
     }
     push_line_arms(arms);
     push_walk_arms(arms);
+    push_for_arms(arms);
     push_planner_arms(arms);
+}
+
+/// `for` loops over `find_iter`, which take each match from `next`.
+fn push_for_arms(arms: &mut Vec<Arm>) {
+    for (name, words, line) in [
+        (
+            "find-iter-set-32-hit-for",
+            sshd_words(32),
+            sshd_head as fn() -> &'static [u8],
+        ),
+        (
+            "find-iter-set-32-sparse-for",
+            with_misses(&["Dec", "port", "user"], 32),
+            sshd_head,
+        ),
+        (
+            "find-iter-set-17-miss-nginx-for",
+            firewall_words(17),
+            nginx_head,
+        ),
+    ] {
+        let pattern: &'static str = String::leak(words.join("|"));
+        arms.push(ours(name, pattern, line, Op::FindFor));
+        arms.push(theirs(&format!("{name}-regex"), pattern, line, Op::FindFor));
+    }
 }
 
 /// aho-corasick's DFA of `words`, leftmost-first with no prefilter, and its
@@ -859,6 +905,18 @@ fn push_walk_arms(arms: &mut Vec<Arm>) {
             arms.push(proto_walk(&name, sshd_words(n), lines));
         }
     }
+    push_four(
+        arms,
+        "find-iter-set-8-hit",
+        &sshd_words(8),
+        sshd_head,
+        false,
+    );
+    arms.push(proto_walk(
+        "find-iter-set-8-hit-proto-walk",
+        sshd_words(8),
+        false,
+    ));
 }
 
 /// An arm of ours, the regex crate's and aho-corasick's under both kinds,
@@ -966,6 +1024,7 @@ fn push_line_arms(arms: &mut Vec<Arm>) {
     for (name, hits) in [
         ("sparse", &["Dec", "port", "user"][..]),
         ("clustered", &["mail", "example", "com", "sshd"]),
+        ("pairs", &["example", "com"]),
     ] {
         let words = with_misses(hits, 32);
         push_four(
@@ -1139,6 +1198,7 @@ fn push_build_arms(arms: &mut Vec<Arm>) {
             ));
         }
     }
+    push_cold_hit_arms(arms);
     for n in [32, 64] {
         let words = sshd_words(n);
         let pattern: &'static str = String::leak(words.join("|"));
@@ -1173,6 +1233,61 @@ fn push_build_arms(arms: &mut Vec<Arm>) {
     }
 }
 
+/// The `cold-hit-*` arms: the sshd words built, then every match counted on
+/// the sshd head, or on its first 64 KiB repeated, a one-off dense job. The
+/// `build-walker-*` arms build the walk's DFA alone.
+fn push_cold_hit_arms(arms: &mut Vec<Arm>) {
+    for (n, tag, hay) in [
+        (17, "", sshd_head as fn() -> &'static [u8]),
+        (32, "", sshd_head),
+        (64, "", sshd_head),
+        (32, "-64k", sshd_head_64k),
+    ] {
+        let words = sshd_words(n);
+        let pattern: &'static str = String::leak(words.join("|"));
+        let name = format!("cold-hit-{n}{tag}");
+        arms.push(Arm::new(name.clone(), move || -> Iteration {
+            let hay = hay();
+            Box::new(move |_| StrMatcher::new(pattern).unwrap().find_iter(hay).count() as u64)
+        }));
+        arms.push(Arm::new(format!("{name}-regex"), move || -> Iteration {
+            let hay = hay();
+            Box::new(move |_| {
+                regex::bytes::Regex::new(pattern)
+                    .unwrap()
+                    .find_iter(hay)
+                    .count() as u64
+            })
+        }));
+        for (kind_tag, kind) in AC_KINDS {
+            let words = words.clone();
+            arms.push(Arm::new(
+                format!("{name}-{kind_tag}"),
+                move || -> Iteration {
+                    let hay = hay();
+                    let words = words.clone();
+                    Box::new(move |_| ac_of(&words, kind).find_iter(hay).count() as u64)
+                },
+            ));
+        }
+    }
+    for n in [17, 32, 64] {
+        let words = sshd_words(n);
+        arms.push(Arm::new(
+            format!("build-walker-{n}"),
+            move || -> Iteration {
+                let words = words.clone();
+                Box::new(move |_| u64::from(walk_dfa(&words).1.as_u32()))
+            },
+        ));
+    }
+}
+
+/// The sshd head repeated to 64 KiB.
+fn sshd_head_64k() -> &'static [u8] {
+    Vec::leak(sshd_head().repeat(16))
+}
+
 /// Every match of `pattern` built with ASCII case folding.
 fn ours_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) -> Arm {
     Arm::new(name, move || -> Iteration {
@@ -1181,7 +1296,7 @@ fn ours_ci_iter(name: &str, pattern: &'static str, line: fn() -> &'static [u8]) 
             .build(pattern)
             .unwrap();
         let hay = line();
-        warm(hay.len(), || m.find_iter(hay).count());
+        warm_iter(&m, hay);
         Box::new(move |_| m.find_iter(hay).count() as u64)
     })
 }
@@ -1204,7 +1319,11 @@ fn ours_set(name: &str, words: Vec<String>, line: fn() -> &'static [u8]) -> Arm 
     Arm::new(name, move || -> Iteration {
         let set = StrMatcherSet::new(&words).unwrap();
         let hay = line();
-        warm(hay.len(), || set.find_iter(hay).count());
+        warm(
+            hay.len(),
+            |nul| set.find(nul).is_some(),
+            || set.find_iter(hay).count(),
+        );
         Box::new(move |_| set.find_iter(hay).count() as u64)
     })
 }
