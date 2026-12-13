@@ -930,8 +930,8 @@ fn unicode_escape_around(text: &[u8], at: usize, slashes: &mut Slashes) -> Optio
     })
 }
 
-/// The run of backslashes last read in one text, so a run is read once
-/// however many matches fall in it.
+/// The run of backslashes read last in one text, so edges that fall in it
+/// one after another read it once.
 #[derive(Default)]
 struct Slashes(Range<usize>);
 
