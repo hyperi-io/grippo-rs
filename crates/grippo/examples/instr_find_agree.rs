@@ -32,6 +32,17 @@
 //! finds each slot asked for (lazy, as raw JSON does). The K asked are root
 //! keys the record holds and the rest are keys no record holds. `build-{N}`
 //! builds a set of N distinct root keys.
+//!
+//! `cold-reads-{N}` registers N root paths (8 or 250 or 1000), 8 of them keys of one 2 to
+//! 4 KiB corpus record, builds the set and reads those 8 through a stage that calls `fill`
+//! first, as a short-lived job does. At 8, `-sonic` reads the same paths with a sonic-rs `get`
+//! each, which has nothing to build. Past 8, `-sonic-each` asks sonic-rs all N with a `get`
+//! each. `-sonic-many` asks all N in one `get_many` pass. Setup holds each to the bytes of
+//! the 8 values grippo reads, and grippo to the bytes sonic-rs reads.
+//! `warm-reads-fill-{N}` is the fill alone on a set built in setup. `cold-*-first` is the
+//! first call of a fresh process, a static's one-time init included: read it at `N` of 1.
+//! The record is a named corpus file read with std alone, so that call is the first grippo
+//! code a `cold-*-first` process runs.
 
 #![allow(
     clippy::unwrap_used,
@@ -40,6 +51,8 @@
 )]
 
 use grippo_testkit::corpus;
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -617,6 +630,187 @@ fn wide_row(set: &'static str, pick: Pick, reader: Reader) -> Arm {
     )
 }
 
+/// The corpus file the `cold-reads-*` arms read: a JSON record of 3 KiB with 13 root keys, the
+/// one of 2 to 4 KiB with the most fields. It is named so that no grippo code runs to find it.
+const COLD_RECORD: (&str, &str) = (
+    "cloudevents-audit",
+    "examples/structured/audit/LogEntryData-bigqueryjobcompleted.json",
+);
+
+/// The keys of the root object of `json` in order, from a scan of its strings and nesting.
+fn scan_root_keys(json: &[u8]) -> Vec<String> {
+    let (mut keys, mut depth, mut i) = (Vec::new(), 0_usize, 0);
+    while i < json.len() {
+        match json[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b'"' => {
+                let start = i + 1;
+                i = start;
+                while i < json.len() && json[i] != b'"' {
+                    i += if json[i] == b'\\' { 2 } else { 1 };
+                }
+                let after = json.get(i + 1..).unwrap_or_default();
+                let key = after.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b':');
+                if depth == 1 && key {
+                    keys.push(
+                        String::from_utf8_lossy(&json[start..i.min(json.len())]).into_owned(),
+                    );
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
+}
+
+/// [`COLD_RECORD`], leaked, and 8 of its root keys. Std alone reads it, so a `-first` arm's
+/// call is the first grippo code its process runs.
+fn cold_record() -> (&'static [u8], Vec<&'static str>) {
+    let bytes: &'static [u8] = Vec::leak(corpus::file_bytes(COLD_RECORD.0, COLD_RECORD.1));
+    let roots: &'static [String] = Vec::leak(scan_root_keys(bytes));
+    assert!(
+        roots.len() >= MOST,
+        "{COLD_RECORD:?} has fewer than {MOST} root keys"
+    );
+    (bytes, spread(roots, MOST))
+}
+
+/// The values a read found as one number, each digest in turn and 0 for a key it found none of.
+fn found_digest(values: impl Iterator<Item = Option<u64>>) -> u64 {
+    values.fold(0, |hash, value| {
+        hash.wrapping_mul(31).wrapping_add(value.unwrap_or(0))
+    })
+}
+
+/// The digest of a value's JSON text.
+fn value_digest(text: &str) -> u64 {
+    cold::digest(text.as_bytes())
+}
+
+/// The digest of the value sonic-rs finds at the root key `key`.
+fn sonic_digest(bytes: &[u8], key: &str) -> Option<u64> {
+    sonic_rs::get_from_slice(bytes, &[key])
+        .ok()
+        .map(|found| value_digest(found.as_raw_str()))
+}
+
+/// The absent root keys that pad a set of `n` paths past the 8 the job reads.
+fn absent_keys(n: usize) -> Vec<String> {
+    (0..n - MOST).map(|i| format!("zz_absent_{i}")).collect()
+}
+
+/// A set of `n` root paths, 8 of them keys of the record, built from their text, then the
+/// record read through a stage that calls `fill`, as a digest of the 8 values found.
+fn grippo_reads(n: usize) -> cold::Call {
+    let (bytes, keys) = cold_record();
+    let absent = absent_keys(n);
+    Box::new(move || {
+        let mut builder = Reads::builder();
+        let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
+        for key in &absent {
+            builder.path(&[key.as_str()]);
+        }
+        let reads = builder.build();
+        let mut frame: Vec<Found<&str>> = vec![None; n];
+        let mut stage = reads.stage(Json::new(bytes), &mut frame);
+        stage.fill();
+        found_digest(slots.iter().map(|s| stage.at(*s).ok().map(value_digest)))
+    })
+}
+
+/// The `cold-reads-*` arms: a set of `n` root paths built and one record read through it,
+/// beside sonic-rs asked the same `n` paths. Setup holds each sonic-rs arm to the values grippo
+/// reads and grippo to the values sonic-rs reads.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    for n in [8, 250, 1000] {
+        let name = format!("cold-reads-{n}");
+        let want = cold::want(move || grippo_reads(n)());
+        let theirs = cold::want(move || {
+            let (bytes, keys) = cold_record();
+            found_digest(keys.iter().map(|k| sonic_digest(bytes, k)))
+        });
+        cold::push_with(arms, &name, Some(theirs), move || grippo_reads(n));
+        if n == MOST {
+            // The 8 paths grippo registers, a `get` each.
+            cold::push_with(
+                arms,
+                &format!("{name}-sonic"),
+                Some(want.clone()),
+                move || {
+                    let (bytes, keys) = cold_record();
+                    Box::new(move || found_digest(keys.iter().map(|k| sonic_digest(bytes, k))))
+                },
+            );
+        } else {
+            // Every one of the N paths asked of sonic-rs, a `get` each.
+            cold::push_with(
+                arms,
+                &format!("{name}-sonic-each"),
+                Some(want.clone()),
+                move || {
+                    let (bytes, keys) = cold_record();
+                    let absent = absent_keys(n);
+                    Box::new(move || {
+                        let hit = found_digest(keys.iter().map(|k| sonic_digest(bytes, k)));
+                        let miss: u64 = absent
+                            .iter()
+                            .map(|k| {
+                                u64::from(sonic_rs::get_from_slice(bytes, &[k.as_str()]).is_ok())
+                            })
+                            .sum();
+                        hit.wrapping_add(miss)
+                    })
+                },
+            );
+        }
+        // Every one of the N paths in one sonic-rs `get_many` pass.
+        cold::push_with(arms, &format!("{name}-sonic-many"), Some(want), move || {
+            let (bytes, keys) = cold_record();
+            let absent = absent_keys(n);
+            Box::new(move || {
+                let mut tree = sonic_rs::PointerTree::new();
+                for key in &keys {
+                    tree.add_path([*key]);
+                }
+                for key in &absent {
+                    tree.add_path([key.as_str()]);
+                }
+                let got = sonic_rs::get_many(bytes, &tree).unwrap();
+                let hit = found_digest(
+                    got.iter()
+                        .take(MOST)
+                        .map(|v| v.as_ref().map(|v| value_digest(v.as_raw_str()))),
+                );
+                hit.wrapping_add(got.iter().skip(MOST).filter(|v| v.is_some()).count() as u64)
+            })
+        });
+    }
+    // The fill alone, on a set built in setup. Its frame is allocated in the count, as the cold
+    // arms allocate theirs, so a cold arm less this one is the build.
+    for n in [8, 250, 1000] {
+        let name = format!("warm-reads-fill-{n}");
+        arms.push(Arm::new(name.clone(), move || -> Iteration {
+            let (bytes, keys) = cold_record();
+            let mut builder = Reads::builder();
+            let slots: Vec<Slot> = keys.iter().map(|k| builder.path(&[*k])).collect();
+            for key in absent_keys(n) {
+                builder.path(&[key.as_str()]);
+            }
+            let reads = builder.build();
+            let call = move || {
+                let mut frame: Vec<Found<&str>> = vec![None; n];
+                let mut stage = reads.stage(Json::new(bytes), &mut frame);
+                stage.fill();
+                found_digest(slots.iter().map(|s| stage.at(*s).ok().map(value_digest)))
+            };
+            assert_eq!(call(), grippo_reads(n)(), "{name}");
+            Box::new(move |_| call())
+        }));
+    }
+}
+
 fn main() -> ExitCode {
     instr::run_lazy("instr_find_agree", arms)
 }
@@ -708,5 +902,6 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
             }
         }
     }
+    cold_arms(&mut arms);
     arms
 }
