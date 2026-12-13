@@ -25,6 +25,14 @@
 //! And `held`: stock formats with a repeated group, on the tests' sample
 //! lines, as no corpus holds them.
 //!
+//! And the cold arms, each a build from the pattern text and one line, as a
+//! short-lived job runs it. `cold-list` builds the three sshd patterns and parses
+//! a failed-password line, `cold-5424` builds the RFC 5424 pattern and parses a
+//! line of the own-syslog sshd log, and `-regex` is each as the regex crate gets it,
+//! built from the expanded text with no expansion in the count. Setup holds each `-regex`
+//! arm to grok's field names, bytes and winning pattern. `cold-*-first` is the first call of a
+//! fresh process, the stock library's one-time load included: read it at `N` of 1.
+//!
 //! Run `instr_grok_list grippo 200000` under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_grok_list`.
 
@@ -41,9 +49,11 @@
 use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, expand};
 use grippo_testkit::corpus;
-use regex_automata::Input;
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
+use regex_automata::{Input, PatternID};
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/count.rs"]
 mod count;
 #[path = "common/instr.rs"]
@@ -51,7 +61,7 @@ mod instr;
 
 use std::process::ExitCode;
 
-use count::Count;
+use count::{Collect, Count};
 use instr::{Arm, Iteration};
 
 const PATTERNS: [&str; 3] = [
@@ -275,8 +285,150 @@ fn held() -> Iteration {
     })
 }
 
+/// The first line of a corpus file that holds every one of `needles`.
+fn line_with(id: &str, path: &str, needles: &[&[u8]]) -> &'static [u8] {
+    let bytes = corpus::file_bytes(id, path);
+    let line = corpus::lines(&bytes)
+        .map(|(_, l)| l)
+        .find(|l| needles.iter().all(|n| l.windows(n.len()).any(|w| w == *n)))
+        .expect("no line holds the needles")
+        .to_vec();
+    Vec::leak(line)
+}
+
+/// The regex text each of `patterns` expands to, as a developer would paste it in.
+fn expanded(patterns: &[&str]) -> Vec<&'static str> {
+    let library = Library::default();
+    patterns
+        .iter()
+        .map(|p| {
+            let expanded = expand(p, &library, Dialect::Rust).unwrap();
+            &*String::leak(Edge::relaxed(&expanded.regex).into_owned())
+        })
+        .collect()
+}
+
+/// Every regex of `texts` built, then each searched in turn until one matches `line`: the bytes
+/// of its named groups and the place of the pattern that matched, as grok's fields and win sum.
+fn build_and_search(texts: &[&str], line: &[u8]) -> Option<u64> {
+    let mut regexes: Vec<(Regex, Captures)> = texts
+        .iter()
+        .map(|t| {
+            let regex = Regex::new(t).unwrap();
+            let caps = regex.create_captures();
+            (regex, caps)
+        })
+        .collect();
+    for (n, (regex, caps)) in regexes.iter_mut().enumerate() {
+        regex.search_captures(&Input::new(line), caps);
+        if caps.is_match() {
+            let bytes: usize = (1..caps.group_len())
+                .filter(|&g| caps.group_info().to_name(PatternID::ZERO, g).is_some())
+                .filter_map(|g| caps.get_group(g))
+                .map(|s| s.len())
+                .sum();
+            return Some(bytes as u64 + n as u64 + 1);
+        }
+    }
+    None
+}
+
+/// Grok's fields on `line` as (name, bytes) pairs in name order, and the pattern that won.
+fn grok_fields(grok: &Grok, line: &[u8]) -> (Vec<(String, Vec<u8>)>, usize) {
+    let mut got = Collect::default();
+    let won = grok
+        .parse_indexed(line, &mut got)
+        .unwrap()
+        .expect("a pattern matches");
+    let mut fields: Vec<(String, Vec<u8>)> = got.0.into_iter().map(|(n, v, _)| (n, v)).collect();
+    fields.sort();
+    (fields, won)
+}
+
+/// The first of `patterns`, expanded for the regex crate, that matches `line`: its named groups
+/// as (field name, bytes) pairs in name order, and its place in `patterns`.
+fn regex_fields(patterns: &[&str], line: &[u8]) -> Option<(Vec<(String, Vec<u8>)>, usize)> {
+    let library = Library::default();
+    patterns.iter().enumerate().find_map(|(n, pattern)| {
+        let expanded = expand(pattern, &library, Dialect::Rust).unwrap();
+        let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
+        let mut caps = regex.create_captures();
+        regex.search_captures(&Input::new(line), &mut caps);
+        if !caps.is_match() {
+            return None;
+        }
+        let mut fields: Vec<(String, Vec<u8>)> = (1..caps.group_len())
+            .filter_map(|g| {
+                let name = caps.group_info().to_name(PatternID::ZERO, g)?;
+                let capture = &expanded.captures[name.strip_prefix('g')?.parse::<usize>().ok()?];
+                Some((
+                    capture.field.clone(),
+                    line[caps.get_group(g)?.range()].to_vec(),
+                ))
+            })
+            .collect();
+        fields.sort();
+        Some((fields, n))
+    })
+}
+
+/// The `cold-*` arms: the pattern list and the RFC 5424 pattern each built from its text and
+/// run on one line, beside the regex crate on the expanded text. A regex job holds regex text
+/// as its config, so the expansion is not in the count, and setup holds each `-regex` arm to
+/// grok's field names and bytes. Setup holds each grok arm to its regex arm's answer.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    let sshd = line_with(
+        "loghub-2k",
+        "OpenSSH/OpenSSH_2k.log",
+        &[b"Failed password for", b" port "],
+    );
+    let syslog = line_with("own-syslog", "5424/sshd.log", &[b"sshd"]);
+    let list = move || {
+        let mut out = Count::default();
+        let won = grok().parse_indexed(sshd, &mut out).unwrap();
+        out.0 + won.expect("a pattern matches") as u64 + 1
+    };
+    let stock = move || {
+        let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
+        let mut out = Count::default();
+        let won = grok.parse_indexed(syslog, &mut out).unwrap();
+        out.0 + won.expect("the line matches") as u64 + 1
+    };
+    let want = cold::want(move || {
+        let ours = grok_fields(&grok(), sshd);
+        let theirs = regex_fields(&PATTERNS, sshd).expect("a pattern matches the line");
+        assert_eq!(ours, theirs, "cold-list");
+        list()
+    });
+    let theirs = cold::want(move || {
+        let texts = expanded(&PATTERNS);
+        build_and_search(&texts, sshd).expect("a pattern matches the line")
+    });
+    cold::push(arms, "cold-list", Some(theirs), list);
+    cold::push_with(arms, "cold-list-regex", Some(want), move || {
+        let texts = expanded(&PATTERNS);
+        Box::new(move || build_and_search(&texts, sshd).expect("a pattern matches the line"))
+    });
+    let want = cold::want(move || {
+        let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
+        let ours = grok_fields(&grok, syslog);
+        let theirs = regex_fields(&[RFC5424], syslog).expect("the pattern matches the line");
+        assert_eq!(ours, theirs, "cold-5424");
+        stock()
+    });
+    let theirs = cold::want(move || {
+        let texts = expanded(&[RFC5424]);
+        build_and_search(&texts, syslog).expect("the pattern matches the line")
+    });
+    cold::push(arms, "cold-5424", Some(theirs), stock);
+    cold::push_with(arms, "cold-5424-regex", Some(want), move || {
+        let texts = expanded(&[RFC5424]);
+        Box::new(move || build_and_search(&texts, syslog).expect("the pattern matches the line"))
+    });
+}
+
 fn main() -> ExitCode {
-    let arms = [
+    let mut arms = vec![
         Arm::new("grippo", || grippo(false)),
         Arm::new("each", || each(false)),
         Arm::new("regex", || regex(false)),
@@ -289,5 +441,6 @@ fn main() -> ExitCode {
         Arm::new("regex-5424-sd", || regex_5424(true)),
         Arm::new("held", held),
     ];
+    cold_arms(&mut arms);
     instr::run("instr_grok_list", &arms)
 }

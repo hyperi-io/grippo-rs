@@ -35,6 +35,28 @@
 //! - `logfp-numbers`: `scrub_text_with` on the corpus lines that hold a bare
 //!   number of 8 to 19 digits, the epochs, dates and ids a `LogFP` member reads.
 //!
+//! And the cold arms, each from the bundled rule config's text to one scrub of a 256 B line
+//! that holds a token. The text is parsed, the rules built and the line scrubbed inside the
+//! count, for every arm:
+//!
+//! - `cold-scrub`: `Scrubber::bundled()`, then `scrub_text_with`.
+//! - `cold-scrub-hand`: the config read with the toml crate into the rules the regex crate
+//!   runs (no path gate, a regex it parses as ASCII bytes), a `RegexSet` over their regexes
+//!   and one more for a list of credential key names, then a `Regex` built for each pattern
+//!   that fires and replacing what it finds. Both build ASCII with a size limit of 2 GiB, as
+//!   the scrubber builds its rules.
+//! - `cold-scrub-gated`: the same rules as gitleaks reads them, an aho-corasick scan of
+//!   every rule's literals and then a `Regex` built for each rule whose literal is in
+//!   the line.
+//! - `cold-scrub-clean`, `cold-scrub-gated-clean`: the same on a line with no keyword.
+//! - `cold-*-first`: the first call of a fresh process, a static's one-time init
+//!   included: read it at `N` of 1.
+//!
+//! Setup holds the bytes each hand arm leaves to the scrubber's, and the scrubber's to the
+//! hand set's on the line with a token and to the line itself on the clean one. The hand arms
+//! leave out the entropy floor, the allowlists and the PII checks, so they do less than the
+//! scrubber, and a rule that finds nothing allocates nothing in them as in the scrubber.
+//!
 //! It builds against any tree that has `Scrubber::bundled`, so one file measures
 //! `main` against a change to scrub. Run `instr_scrub json200-clean 200000` under
 //! `perf stat -e instructions:u`, or `scripts/bench_optimised.py instr_scrub
@@ -46,14 +68,21 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 
+use aho_corasick::AhoCorasick;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
-use grippo::scrub::{JsonBytes, Scrubber};
+use grippo::scrub::{BUNDLED, JsonBytes, Scrubber};
 use instr::{Arm, Iteration};
+use regex::bytes::{NoExpand, Regex, RegexBuilder, RegexSetBuilder};
+use serde::Deserialize;
 
 /// A token the gitleaks rules mask, made at run time so the source holds nothing
 /// a scanner would flag.
@@ -387,6 +416,199 @@ fn arms() -> Vec<Arm> {
     ]
 }
 
+/// The credential key names a developer lists.
+const CREDENTIAL_KEYS: [&str; 7] = [
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+];
+
+/// The keys of a bundled rule a developer keeps, as the toml crate reads them.
+#[derive(Deserialize)]
+struct RawRule {
+    id: String,
+    regex: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    path: Option<String>,
+}
+
+/// The bundled config as the toml crate reads it, whose other keys it skips.
+#[derive(Deserialize)]
+struct RawConfig {
+    rules: Vec<RawRule>,
+}
+
+/// A rule as a developer holds it: its id, its regex and the literals one of which the text
+/// must hold.
+struct HandRule {
+    id: String,
+    pattern: String,
+    keywords: Vec<String>,
+}
+
+/// The bundled config's text read with the toml crate, keeping the rules the regex crate runs
+/// (no path gate, a regex it parses as ASCII bytes), then a rule for the credential key names.
+/// It leaves out the entropy floor, the allowlists and the PII checks the scrubber adds.
+fn hand_rules() -> Vec<HandRule> {
+    let config: RawConfig = toml::from_str(BUNDLED).unwrap();
+    let mut parser = regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .build();
+    let mut rules: Vec<HandRule> = config
+        .rules
+        .into_iter()
+        .filter(|rule| rule.path.is_none())
+        .filter_map(|rule| {
+            let pattern = rule.regex.filter(|r| parser.parse(r).is_ok())?;
+            Some(HandRule {
+                id: rule.id,
+                pattern,
+                keywords: rule.keywords,
+            })
+        })
+        .collect();
+    rules.push(HandRule {
+        id: "credential".to_owned(),
+        pattern: format!(r"(?i)\b(?:{})\s*[=:]\s*\S+", CREDENTIAL_KEYS.join("|")),
+        keywords: CREDENTIAL_KEYS.map(str::to_owned).to_vec(),
+    });
+    rules
+}
+
+/// `pattern` built as the scrubber builds its rules: ASCII classes, and a size limit of 2 GiB
+/// past the regex crate's 10 MB default.
+fn hand_regex(pattern: &str) -> Regex {
+    RegexBuilder::new(pattern)
+        .unicode(false)
+        .size_limit(2 << 30)
+        .build()
+        .unwrap()
+}
+
+/// A hand scrubber: the rules built from the config's text, then `text` through them, borrowed
+/// when no rule masked anything.
+type HandScrub = for<'t> fn(&[HandRule], &'t [u8]) -> Cow<'t, [u8]>;
+
+/// `text` with each rule of `hits` built and applied in turn, its id the token it leaves. A rule
+/// that finds nothing allocates nothing, as the scrubber's `None` does.
+fn hand_apply<'t>(
+    rules: &[HandRule],
+    hits: impl IntoIterator<Item = usize>,
+    text: &'t [u8],
+) -> Cow<'t, [u8]> {
+    let mut out = Cow::Borrowed(text);
+    for at in hits {
+        let rule = &rules[at];
+        let found = hand_regex(&rule.pattern);
+        if !found.is_match(&out) {
+            continue;
+        }
+        let token = format!("[{}_REDACTED]", rule.id.to_uppercase().replace('-', "_"));
+        let masked = found
+            .replace_all(&out, NoExpand(token.as_bytes()))
+            .into_owned();
+        out = Cow::Owned(masked);
+    }
+    out
+}
+
+/// `text` scrubbed by a `RegexSet` over every rule's regex, built as [`hand_regex`] builds one.
+fn hand_set_scrub<'t>(rules: &[HandRule], text: &'t [u8]) -> Cow<'t, [u8]> {
+    let set = RegexSetBuilder::new(rules.iter().map(|r| r.pattern.as_str()))
+        .unicode(false)
+        .size_limit(2 << 30)
+        .build()
+        .unwrap();
+    hand_apply(rules, set.matches(text).iter(), text)
+}
+
+/// `text` scrubbed as gitleaks reads it: an aho-corasick scan of every rule's literals, then
+/// only the rules whose literal is in the text built and applied.
+fn hand_gated_scrub<'t>(rules: &[HandRule], text: &'t [u8]) -> Cow<'t, [u8]> {
+    let (mut words, mut owners) = (Vec::new(), Vec::new());
+    for (at, rule) in rules.iter().enumerate() {
+        for word in &rule.keywords {
+            words.push(word.as_str());
+            owners.push(at);
+        }
+    }
+    let scan = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(&words)
+        .unwrap();
+    let mut hits: BTreeSet<usize> = scan
+        .find_overlapping_iter(text)
+        .map(|found| owners[found.pattern().as_usize()])
+        .collect();
+    hits.extend((0..rules.len()).filter(|&at| rules[at].keywords.is_empty()));
+    hand_apply(rules, hits, text)
+}
+
+/// The scrubber built from the bundled config's text, then `text` through it, as a digest of
+/// the bytes it leaves.
+fn scrubbed(text: &[u8]) -> u64 {
+    let scrubber = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    let out = scrubber.scrub_text_with(text, &mut scratch, &mut report);
+    cold::digest(out.as_deref().unwrap_or(text))
+}
+
+/// A hand scrubber built from the bundled config's text, then `text` through it, as a digest
+/// of the bytes it leaves.
+fn hand_scrubbed(scrub: HandScrub, text: &[u8]) -> u64 {
+    cold::digest(&scrub(&hand_rules(), text))
+}
+
+/// The `cold-scrub` arms. The hand arms read the same config text as the scrubber, and setup
+/// holds each side's bytes to the other's. It also holds the scrubber to masking the line that
+/// holds a token and to leaving the clean line as it was.
+fn cold_arms(arms: &mut Vec<Arm>) {
+    let hit: &'static [u8] =
+        Vec::leak(line(7, &format!("auth failed token {}", token())).into_bytes());
+    let masked = cold::want(move || {
+        assert_ne!(
+            scrubbed(hit),
+            cold::digest(hit),
+            "the scrubber left the token in the line"
+        );
+        hand_scrubbed(hand_set_scrub, hit)
+    });
+    cold::push(arms, "cold-scrub", Some(masked), move || scrubbed(hit));
+    for (name, scrub) in [
+        ("cold-scrub-hand", hand_set_scrub as HandScrub),
+        ("cold-scrub-gated", hand_gated_scrub),
+    ] {
+        let want = cold::want(move || scrubbed(hit));
+        cold::push(arms, name, Some(want), move || hand_scrubbed(scrub, hit));
+    }
+    // A line with no keyword: the gated hand scrubber, then grippo's.
+    let clean: &'static [u8] = Vec::leak(line(7, "upstream ok").into_bytes());
+    let untouched = cold::want(move || {
+        let want = hand_scrubbed(hand_gated_scrub, clean);
+        assert_eq!(
+            want,
+            cold::digest(clean),
+            "a hand rule masked the clean line"
+        );
+        want
+    });
+    cold::push(arms, "cold-scrub-clean", Some(untouched), move || {
+        scrubbed(clean)
+    });
+    let want = cold::want(move || scrubbed(clean));
+    cold::push(arms, "cold-scrub-gated-clean", Some(want), move || {
+        hand_scrubbed(hand_gated_scrub, clean)
+    });
+}
+
 fn main() -> ExitCode {
-    instr::run("instr_scrub", &arms())
+    let mut arms = arms();
+    cold_arms(&mut arms);
+    instr::run("instr_scrub", &arms)
 }

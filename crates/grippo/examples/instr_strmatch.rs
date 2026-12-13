@@ -71,6 +71,18 @@
 //!   heads searched, beside the same by the regex crate and aho-corasick.
 //! - `cold-early-32`, `-64`: the sshd words built, then one `find` over 2 MiB
 //!   of sshd heads, which hits in its first line.
+//! - `cold-line-17` to `-256`: the sshd words (256 firewall and named-log words
+//!   for `-256`) built, then one `find` on one sshd line, beside the same by the
+//!   regex crate (`-regex`) and aho-corasick under both kinds (`-ac`, `-ac-lf`).
+//!   Setup holds grippo to the regex crate's end, the regex crate and `-ac-lf` to
+//!   grippo's, and `-ac` to the earliest-ending word of a plain scan.
+//! - `cold-pcre-kv`, `cold-pcre-list`: the PCRE kv and comma-list patterns built,
+//!   then one `captures` on the firewall line, beside the regex crate (`-regex`)
+//!   built and run on the same bytes, `\n` included. Setup holds every group's
+//!   span, on each side, to the other's.
+//! - `cold-*-first`: a `cold-*` arm with nothing run in setup, and no other arm's
+//!   inputs built. Read at `N` of 1 it is the first call of a fresh process, a
+//!   static's one-time init included.
 //! - `cold-hit-17` to `-64`, `cold-hit-32-64k`: the sshd words built, then
 //!   every match on the sshd head or 64 KiB of it, beside the regex crate
 //!   and aho-corasick. `build-walker-17` to `-64` build the walk's DFA alone.
@@ -138,6 +150,8 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
+#[path = "common/cold.rs"]
+mod cold;
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -1113,6 +1127,20 @@ fn quiet_256k() -> &'static [u8] {
     HAY.get_or_init(|| dense_then_quiet(&sshd_words(32)))
 }
 
+/// A set of 32 firewall words ahead of a number: a Regex-tier pattern.
+fn regex_tier_set() -> &'static str {
+    String::leak(format!("({})=\\d+", firewall_words(32).join("|")))
+}
+
+/// Asserts the patterns the arms read as Regex tier are. A `-first` arm skips it, because
+/// it builds a matcher ahead of the count.
+fn check_tiers() {
+    for pattern in [REGEX, KEY_VALUE, regex_tier_set()] {
+        let tier = StrMatcher::new(pattern).unwrap().tier();
+        assert_eq!(tier, Tier::Regex, "{pattern}");
+    }
+}
+
 /// Folded sets, a merged set, a Regex-tier set, a 2-byte literal and the
 /// build, the other routes a literal set's Teddy order reaches.
 fn push_planner_arms(arms: &mut Vec<Arm>) {
@@ -1145,8 +1173,7 @@ fn push_planner_arms(arms: &mut Vec<Arm>) {
             ));
         }
     }
-    let regex_tier: &'static str = String::leak(format!("({})=\\d+", firewall_words(32).join("|")));
-    assert_eq!(StrMatcher::new(regex_tier).unwrap().tier(), Tier::Regex);
+    let regex_tier = regex_tier_set();
     arms.push(ours(
         "find-iter-set-32-regex-tier",
         regex_tier,
@@ -1175,6 +1202,7 @@ fn push_planner_arms(arms: &mut Vec<Arm>) {
         Op::FindIter,
     ));
     push_build_arms(arms);
+    push_cold_arms(arms, None);
 }
 
 /// 256 words of the firewall log and a named log, past Teddy's 64.
@@ -1287,6 +1315,115 @@ fn push_build_arms(arms: &mut Vec<Arm>) {
             ));
         }
     }
+}
+
+/// The end of the earliest-ending occurrence of any of `words` in `hay`, 0 for none: what
+/// aho-corasick's standard kind finds first, from a plain scan with no engine.
+fn earliest_end(words: &[String], hay: &[u8]) -> u64 {
+    let ends = words.iter().filter_map(|w| {
+        let at = hay.windows(w.len()).position(|h| h == w.as_bytes())?;
+        Some(at + w.len())
+    });
+    ends.min().map_or(0, |e| e as u64)
+}
+
+/// `true` when `mode` is every arm or one of the arms of `group`, whose names start `group` and
+/// a `-`.
+fn in_group(mode: Option<&str>, group: &str) -> bool {
+    mode.is_none_or(|m| {
+        m == group
+            || m.strip_prefix(group)
+                .is_some_and(|rest| rest.starts_with('-'))
+    })
+}
+
+/// The `cold-line-*` and `cold-pcre-*` arms: a matcher built from its source text and one `find`
+/// on the sshd line, or one `captures` on the firewall line, each beside the regex crate and,
+/// for the word sets, aho-corasick at both match kinds. Setup holds grippo's arm to the regex
+/// crate's answer and the regex crate's to grippo's. It holds aho-corasick's leftmost-first kind
+/// to grippo's and its standard kind to [`earliest_end`]. A `mode` that names an arm builds the
+/// inputs of its group alone.
+fn push_cold_arms(arms: &mut Vec<Arm>, mode: Option<&str>) {
+    let end = |f: Option<usize>| f.map_or(0, |e| e as u64);
+    for n in [17, 32, 64, 256] {
+        let name = format!("cold-line-{n}");
+        if !in_group(mode, &name) {
+            continue;
+        }
+        let line = sshd_line();
+        let words = if n == 256 {
+            wide_words()
+        } else {
+            sshd_words(n)
+        };
+        let pattern: &'static str = String::leak(words.join("|"));
+        let ours = move || end(StrMatcher::new(pattern).unwrap().find(line).map(|f| f.end));
+        let theirs = move || {
+            end(regex::bytes::Regex::new(pattern)
+                .unwrap()
+                .find(line)
+                .map(|f| f.end()))
+        };
+        cold::push(arms, &name, Some(cold::want(theirs)), ours);
+        cold::push(
+            arms,
+            &format!("{name}-regex"),
+            Some(cold::want(ours)),
+            theirs,
+        );
+        for (tag, kind) in AC_KINDS {
+            let agree = if kind == aho_corasick::MatchKind::LeftmostFirst {
+                cold::want(ours)
+            } else {
+                let words = words.clone();
+                cold::want(move || earliest_end(&words, line))
+            };
+            let words = words.clone();
+            cold::push(arms, &format!("{name}-{tag}"), Some(agree), move || {
+                end(ac_of(&words, kind).find(line).map(|f| f.end()))
+            });
+        }
+    }
+    let list = r"^[^,]+(?:,[^,]+)*$";
+    for (tag, pattern) in [("kv", PCRE_KV), ("list", list)] {
+        let name = format!("cold-pcre-{tag}");
+        if !in_group(mode, &name) {
+            continue;
+        }
+        let hay = long_line_nl();
+        let ours = move || {
+            let m = StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(pattern)
+                .unwrap();
+            let caps = m.captures(hay).unwrap();
+            group_spans((0..caps.group_len()).map(|i| caps.get(i).map(|g| (g.start, g.end))))
+        };
+        let theirs = move || {
+            let caps = regex::bytes::Regex::new(pattern)
+                .unwrap()
+                .captures(hay)
+                .unwrap();
+            group_spans((0..caps.len()).map(|i| caps.get(i).map(|g| (g.start(), g.end()))))
+        };
+        cold::push(arms, &name, Some(cold::want(theirs)), ours);
+        cold::push(
+            arms,
+            &format!("{name}-regex"),
+            Some(cold::want(ours)),
+            theirs,
+        );
+    }
+}
+
+/// The spans of a match's groups as one number, so two engines agree only where every group does.
+fn group_spans(groups: impl Iterator<Item = Option<(usize, usize)>>) -> u64 {
+    groups.fold(0, |hash, group| {
+        let (start, end) = group.map_or((u64::MAX, u64::MAX), |(s, e)| (s as u64, e as u64));
+        hash.wrapping_mul(0x0100_0000_01b3)
+            .wrapping_add(start.wrapping_mul(31))
+            .wrapping_add(end)
+    })
 }
 
 /// The `cold-hit-*` arms: the sshd words built, then every match counted on
@@ -1433,7 +1570,7 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
         long_line_nl,
     ));
     for (name, pattern) in [
-        ("x-pcre-line-end-kv-for", r"([^=]+)=([^;]+)(;|$)"),
+        ("x-pcre-line-end-kv-for", PCRE_KV),
         ("x-pcre-line-end-list-for", r"^[^,]+(?:,[^,]+)*$"),
     ] {
         arms.push(ours_pcre(name, pattern, long_line_nl));
@@ -1445,7 +1582,7 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             long_line_nl,
         ));
     }
-    let kv = r"([^=]+)=([^;]+)(;|$)";
+    let kv = PCRE_KV;
     arms.push(Arm::new("x-pcre-line-end-kv-caps", move || -> Iteration {
         let m = StrMatcher::builder()
             .dialect(Dialect::Pcre)
@@ -1494,6 +1631,9 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
         long_line_nl,
     ));
 }
+
+/// A key, `=` and a value ended by `;` or `$`, built in the PCRE dialect.
+const PCRE_KV: &str = r"([^=]+)=([^;]+)(;|$)";
 
 /// The kv pattern through the regex crate's own settings, to find what its
 /// cost on a long line depends on.
@@ -1562,11 +1702,19 @@ fn probe_arms(arms: &mut Vec<Arm>) {
 }
 
 fn main() -> ExitCode {
-    for pattern in [REGEX, KEY_VALUE] {
-        let tier = StrMatcher::new(pattern).unwrap().tier();
-        assert_eq!(tier, Tier::Regex, "{pattern}");
-    }
+    instr::run_lazy("instr_strmatch", arms)
+}
+
+/// Every arm. A `-first` arm reads the first call of a fresh process, so nothing that builds a
+/// matcher runs before it, and a `cold-line-*` or `cold-pcre-*` mode builds the inputs of its
+/// own group alone.
+fn arms(mode: Option<&str>) -> Vec<Arm> {
     let mut arms = Vec::new();
+    if mode.is_some_and(|m| m.starts_with("cold-line-") || m.starts_with("cold-pcre-")) {
+        push_cold_arms(&mut arms, mode);
+        return arms;
+    }
+    check_tiers();
     for (name, pattern, line, op) in [
         ("split", SPLIT, short as fn() -> &'static [u8], Op::Split),
         ("find-iter", SPLIT, short, Op::FindIter),
@@ -1681,5 +1829,5 @@ fn main() -> ExitCode {
         let hay = short();
         Box::new(move |_| hay.len() as u64)
     }));
-    instr::run("instr_strmatch", &arms)
+    arms
 }
