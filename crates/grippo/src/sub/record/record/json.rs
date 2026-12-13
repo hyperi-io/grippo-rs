@@ -652,7 +652,7 @@ impl<'a> Json<'a> {
                 if read.is_absent(i, absent) {
                     Err(Miss::MissingRoot)
                 } else {
-                    self.broken(self.find_on_with::<B, _>(&read.paths_keys[i], read.named.get(i)))
+                    self.find_planned_at::<B>(read, i, absent.hit(read.root_of[i]))
                 },
             );
         }
@@ -684,8 +684,11 @@ impl<'a> Json<'a> {
         let mut escape = None;
         let mut absent = Absent::default();
         for (r, root) in read.roots.iter().enumerate() {
-            if root.absent(self.bytes, &mut escape) {
+            let mut hit = None;
+            if root.absent(self.bytes, &mut escape, &mut hit) {
                 absent.rule_out(r);
+            } else if let Some(at) = hit {
+                absent.keep_hit(r, at);
             }
         }
         if (0..n)
@@ -801,7 +804,7 @@ impl<'a> Json<'a> {
 
     /// What [`Record::find`] gives for path `i` of `read`, its root key ruled
     /// out with the finder `read` built once. A path of plain keys whose root
-    /// key first matches near the record's start is read in one strict pass.
+    /// key first matches is read in one strict pass.
     #[doc(hidden)]
     pub fn find_planned(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
         self.find_planned_on::<Active>(read, i)
@@ -809,6 +812,17 @@ impl<'a> Json<'a> {
 
     /// [`Json::find_planned`] on the backend `B`.
     fn find_planned_on<B: Reads>(self, read: &ReadPlan, i: usize) -> Result<&'a str, Miss> {
+        self.find_planned_at::<B>(read, i, None)
+    }
+
+    /// [`Json::find_planned_on`], with `known` where the root key's quoted
+    /// spelling first sits when a search of this record has found it.
+    fn find_planned_at<B: Reads>(
+        self,
+        read: &ReadPlan,
+        i: usize,
+        known: Option<usize>,
+    ) -> Result<&'a str, Miss> {
         let Some(path) = read.paths_keys.get(i).filter(|p| !p.is_empty()) else {
             return Err(Miss::MissingRoot);
         };
@@ -817,14 +831,13 @@ impl<'a> Json<'a> {
         let Some(root) = root.filter(|r| r.plain) else {
             return self.broken(self.find_on_with::<B, _>(path, named));
         };
-        let hit = root.find(self.bytes);
+        let hit = known.or_else(|| root.find(self.bytes));
         if hit.is_none() && !has_unicode_escape(self.bytes, &mut None) {
             return Err(Miss::MissingRoot);
         }
         // The lone read only accepts: anything it can't settle goes to `find`.
         if let Some(h) = hit
             && read.lone[i]
-            && h <= keyed::LONE_BYTES
             && let Some(settled) = keyed::lone(path, self.bytes, h)
             && (B::STRICT || settled != Err(Miss::Malformed))
         {
@@ -834,15 +847,34 @@ impl<'a> Json<'a> {
     }
 }
 
+/// The roots whose first hit [`Absent`] keeps.
+const KEPT_HITS: usize = 4;
+
 /// The root keys ruled out unread, the first 128 as bits of a word and any
-/// more in a list, so a set of any size reads as `find` reads it.
+/// more in a list, so a set of any size reads as `find` reads it. The first
+/// [`KEPT_HITS`] roots keep where their quoted spelling first sits, one more
+/// than the offset and 0 for none.
 #[derive(Debug, Default)]
 struct Absent {
     low: u128,
     high: Vec<bool>,
+    hits: [u32; KEPT_HITS],
 }
 
 impl Absent {
+    /// Notes that root `r`'s quoted spelling first sits at `at`.
+    fn keep_hit(&mut self, r: usize, at: usize) {
+        if let Some(slot) = self.hits.get_mut(r) {
+            *slot = u32::try_from(at + 1).unwrap_or(0);
+        }
+    }
+
+    /// Where root `r`'s quoted spelling first sits, if noted.
+    fn hit(&self, r: usize) -> Option<usize> {
+        let kept = *self.hits.get(r)?;
+        (kept != 0).then(|| kept as usize - 1)
+    }
+
     /// Notes that root `r` is ruled out.
     fn rule_out(&mut self, r: usize) {
         match r.checked_sub(128) {
@@ -1147,9 +1179,14 @@ impl RootKey {
         self.quoted.find(json)
     }
 
-    /// As [`root_absent`], for this key.
-    fn absent(&self, json: &[u8], escape: &mut Option<bool>) -> bool {
-        self.plain && self.quoted.find(json).is_none() && !has_unicode_escape(json, escape)
+    /// As [`root_absent`], for this key, with `hit` set to where its quoted
+    /// spelling first sits.
+    fn absent(&self, json: &[u8], escape: &mut Option<bool>, hit: &mut Option<usize>) -> bool {
+        if !self.plain {
+            return false;
+        }
+        *hit = self.quoted.find(json);
+        hit.is_none() && !has_unicode_escape(json, escape)
     }
 }
 
@@ -2028,18 +2065,35 @@ mod planned_tests {
     /// plan hands the path to it: `None` where `find` answers.
     fn lone_of<'a>(plan: &ReadPlan, i: usize, bytes: &'a [u8]) -> Option<Result<&'a str, Miss>> {
         let hit = plan.roots.get(plan.root_of[i])?.find(bytes)?;
-        (plan.lone[i] && hit <= super::keyed::LONE_BYTES)
+        plan.lone[i]
             .then(|| super::keyed::lone(&plan.paths_keys[i], bytes, hit))
             .flatten()
     }
 
     /// A planned read of `path` gives what `find` gives on `bytes`, on the
-    /// active backend and on each one.
+    /// active backend and on each one, and so does the lone read where it
+    /// settles the path.
     fn agrees_on_both_backends(bytes: &[u8], path: &[&str]) {
         let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
         let plan = ReadPlan::new(&[&keys]);
         let json = Json::new(bytes);
         let on = String::from_utf8_lossy(bytes);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if let Some(settled) = lone_of(&plan, 0, bytes) {
+            use super::{portable, simd};
+            assert_eq!(
+                settled,
+                json.find_filtered::<simd::Sonic, _>(&keys),
+                "lone {path:?} on {on}"
+            );
+            if settled != Err(Miss::Malformed) {
+                assert_eq!(
+                    settled,
+                    json.find_filtered::<portable::Serde, _>(&keys),
+                    "lone, portable {path:?} on {on}"
+                );
+            }
+        }
         assert_eq!(
             json.find_planned(&plan, 0),
             json.find(&keys),
@@ -2120,7 +2174,7 @@ mod planned_tests {
 
     /// The lone read gives what `find` gives at each rule's edge: repeated and
     /// escaped keys, a match of the key's spelling that isn't its member,
-    /// empty objects, the nesting cap, the 256-byte bounds and white space at
+    /// empty objects, the nesting cap, members of every length and white space at
     /// every separator.
     #[test]
     fn a_lone_read_gives_what_find_gives_at_each_rule() {
@@ -2155,8 +2209,7 @@ mod planned_tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        // The root key's first match at 256 and 257, and a value or a passed
-        // member ending either side of 256 bytes past it.
+        // The root key's first match, a value and a passed member of 240 to 262 bytes.
         for n in 244..=248 {
             texts.push(format!(r#"{{"pad":"{}","a":{{"b":1}}}}"#, pad(n)));
         }
@@ -2173,6 +2226,53 @@ mod planned_tests {
             texts.push(format!(r#"{{"a":{{"b":{open}1{close}}}}}"#));
             texts.push(format!(r#"{{"a":{{"c":1}},"x":{open}1{close}}}"#));
         }
+        // The same read starting past 4,096 bytes and 65,536, and running across them.
+        for n in [4_090, 4_100, 65_530, 65_540] {
+            texts.push(format!(r#"{{"pad":"{}","a":{{"b":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"pad":"{}","a":{{"x":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"x":"{}","b":1}}}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"b":["{}"]}},"c":1}}"#, pad(n)));
+            texts.push(format!(r#"{{"a":{{"x":["{}"],"b":2}}}}"#, pad(n)));
+            // A repeated key after the pad, where the first member lacks the key below it.
+            texts.push(format!(
+                r#"{{"a":{{"x":1}},"pad":"{}","a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                r#"{{"pad":"{}","a":{{"x":1}},"a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                r#"{{"a":{{"b":1}},"pad":"{}","a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(r#"{{"pad":"{}","a":{{"b":1,"b":2}}}}"#, pad(n)));
+            // The key's text in a string, an escaped spelling of it and a byte order mark.
+            texts.push(format!(r#"{{"pad":"{} \"a\" ","a":{{"b":1}}}}"#, pad(n)));
+            texts.push(format!(
+                r#"{{"pad":"{}","a":{{"b":1}},"a":{{"b":2}}}}"#,
+                pad(n)
+            ));
+            texts.push(format!(
+                "\u{feff}{{\"pad\":\"{}\",\"a\":{{\"b\":1}}}}",
+                pad(n)
+            ));
+        }
+        for depth in 119..=121 {
+            let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+            let wide = pad(5_000);
+            texts.push(format!(r#"{{"pad":"{wide}","x":{open}1{close},"a":1}}"#));
+            texts.push(format!(
+                r#"{{"pad":"{wide}","a":{{"x":{open}1{close},"b":2}}}}"#
+            ));
+            texts.push(format!(
+                r#"{{"a":{{"c":1}},"pad":"{wide}","x":{open}1{close}}}"#
+            ));
+        }
+        // A container that never closes, 1 MB long, before and after the key.
+        let open = "1,".repeat(500_000);
+        texts.push(format!(r#"{{"a":{{"x":[{open}"#));
+        texts.push(format!(r#"{{"pad":"{}","a":{{"x":[{open}"#, pad(5_000)));
         for text in &texts {
             for path in paths {
                 agrees_on_both_backends(text.as_bytes(), path);
@@ -2180,12 +2280,115 @@ mod planned_tests {
         }
     }
 
+    /// Past 4,096 bytes the lone read settles a hit and a miss, and leaves a miss below a
+    /// repeated parent key to `find`, which reads the first member of the key.
+    #[test]
+    fn a_lone_read_settles_a_wide_record_and_leaves_a_repeated_parent() {
+        fn settle<'a>(
+            text: &'a str,
+            path: &[&str],
+        ) -> (Option<Result<&'a str, Miss>>, Result<&'a str, Miss>) {
+            let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
+            let plan = ReadPlan::new(&[&keys]);
+            (
+                lone_of(&plan, 0, text.as_bytes()),
+                Json::new(text.as_bytes()).find(&keys),
+            )
+        }
+        let pad = "x".repeat(5_000);
+        let hit: [(String, &[&str], &str); 4] = [
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"b":1}}}}"#),
+                &["a", "b"],
+                "1",
+            ),
+            (
+                format!(r#"{{"a":{{"x":"{pad}","b":2}}}}"#),
+                &["a", "b"],
+                "2",
+            ),
+            (
+                format!(r#"{{"a":{{"b":3}},"pad":"{pad}","c":4}}"#),
+                &["a", "b"],
+                "3",
+            ),
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"b":5,"b":6}}}}"#),
+                &["a", "b"],
+                "5",
+            ),
+        ];
+        let miss: [(String, &[&str]); 3] = [
+            (format!(r#"{{"pad":"{pad}","a":{{"x":1}}}}"#), &["a", "b"]),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","c":2}}"#),
+                &["a", "b"],
+            ),
+            (format!(r#"{{"a":{{"x":"{pad}"}}}}"#), &["a", "b"]),
+        ];
+        // A repeated parent key reads as its first member, so a later one that holds the key
+        // changes nothing, and the lone read leaves the miss to `find` where one repeats.
+        let repeated: [(String, bool, Result<&str, Miss>); 6] = [
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"pad":"{pad}","a":{{"x":1}},"a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":1}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":1,"pad":"{pad}","a":{{"b":2}}}}"#),
+                false,
+                Err(Miss::WrongParentType),
+            ),
+            (
+                format!(r#"{{"a":{{"x":1}},"pad":"{pad}","a":{{"x":2}}}}"#),
+                false,
+                Err(Miss::MissingField),
+            ),
+            (
+                format!(r#"{{"a":{{"b":1}},"pad":"{pad}","a":{{"b":2}}}}"#),
+                true,
+                Ok("1"),
+            ),
+        ];
+        for (text, path, want) in &hit {
+            let (lone, found) = settle(text, path);
+            assert_eq!(lone, Some(Ok(*want)), "lone {path:?} on {}", &text[..40]);
+            assert_eq!(found, Ok(*want), "find {path:?} on {}", &text[..40]);
+        }
+        for (text, path) in &miss {
+            let (lone, found) = settle(text, path);
+            assert!(
+                matches!(lone, Some(Err(_))),
+                "lone {path:?} on {}",
+                &text[..40]
+            );
+            assert_eq!(lone, Some(found), "{path:?} on {}", &text[..40]);
+        }
+        for (text, settled, want) in &repeated {
+            let (lone, found) = settle(text, &["a", "b"]);
+            assert_eq!(lone.is_some(), *settled, "lone on {}", &text[..40]);
+            assert_eq!(found, *want, "find on {}", &text[..40]);
+        }
+    }
+
     /// The lone read gives what `find` gives with a fault before the value, in
     /// it, after it and after a miss, on a torn record, and with bytes after
-    /// the root.
+    /// the root, each with the key and the fault near the front and past 4,096
+    /// bytes. A byte where a key, a colon or a separator belongs fails closed
+    /// in a member it passes over, and is read on past after an opening brace.
     #[test]
     fn a_lone_read_fails_closed_as_find_does() {
-        let faults: [&[u8]; 16] = [
+        let faults: [&[u8]; 20] = [
             b"\"\x01\"",
             br#""\q""#,
             br#""\u12""#,
@@ -2196,30 +2399,67 @@ mod planned_tests {
             b"1.",
             b"-",
             b"1e",
+            b"1e999",
             b"[1,]",
             br#"{"k" 1}"#,
             br#"{"k":1,}"#,
             b"tru",
             b"\"\xff\"",
             b"\"\xc3\"",
+            br#"{,"k":1}"#,
+            b"{\x01\"k\":1}",
+            b"[,1]",
         ];
-        let shapes: [(&[u8], &[u8]); 5] = [
+        let near: [(&[u8], &[u8]); 5] = [
             (br#"{"p":"#, br#","a":{"b":1}}"#),
             (br#"{"a":{"p":"#, br#","b":1}}"#),
             (br#"{"a":{"b":"#, b"}}"),
             (br#"{"a":{"b":1},"q":"#, b"}"),
             (br#"{"a":{"c":1},"q":"#, b"}"),
         ];
+        // The same shapes with 5 KB of string ahead of them, and with the key's
+        // value or the fault 5 KB on from it.
+        let pad = "x".repeat(5_000);
+        let ahead = format!(r#"{{"pad":"{pad}","#);
+        let mut shapes: Vec<(Vec<u8>, &[u8])> = near
+            .iter()
+            .map(|&(head, tail)| (head.to_vec(), tail))
+            .collect();
+        shapes.extend(
+            near.iter()
+                .map(|&(head, tail)| ([ahead.as_bytes(), &head[1..]].concat(), tail)),
+        );
+        let far: [(Vec<u8>, &[u8]); 3] = [
+            (format!(r#"{{"a":{{"pad":"{pad}","b":"#).into_bytes(), b"}}"),
+            (
+                format!(r#"{{"a":{{"b":1}},"pad":"{pad}","q":"#).into_bytes(),
+                b"}",
+            ),
+            (
+                format!(r#"{{"a":{{"c":1}},"pad":"{pad}","q":"#).into_bytes(),
+                b"}",
+            ),
+        ];
+        shapes.extend(far);
         let paths: &[&[&str]] = &[&["a"], &["a", "b"], &["a", "c"], &["q"]];
-        for (head, tail) in shapes {
+        for (head, tail) in &shapes {
             for fault in faults {
-                let bytes = [head, fault, tail].concat();
+                let bytes = [head.as_slice(), fault, tail].concat();
                 for path in paths {
                     agrees_on_both_backends(&bytes, path);
                 }
             }
-            let whole = [head, b"1".as_slice(), tail].concat();
+            let whole = [head.as_slice(), b"1".as_slice(), tail].concat();
+            // Every cut of a short record, and of a long one every 97th and each
+            // byte around the head and the end.
+            let step = if whole.len() > 256 { 97 } else { 1 };
             for cut in 0..whole.len() {
+                if !cut.is_multiple_of(step)
+                    && cut.abs_diff(head.len()) > 3
+                    && cut + 40 < whole.len()
+                {
+                    continue;
+                }
                 for path in paths {
                     agrees_on_both_backends(&whole[..cut], path);
                 }
@@ -2229,6 +2469,53 @@ mod planned_tests {
                 for path in paths {
                     agrees_on_both_backends(&bytes, path);
                 }
+            }
+        }
+        // A byte where a key belongs, in the root and in the wanted object, past a comma and
+        // past the opening brace, then a key with no colon, a value with no separator and a
+        // passed container that opens on a comma. The path is the one read on past the fault.
+        let junk: [&[u8]; 5] = [b"\x01", b",", b"}", b"x", b"1"];
+        let slots: [(&[u8], &[u8], &[&str], bool); 4] = [
+            (br#"{"p":1,"#, br#""a":{"b":1}}"#, &["a"], true),
+            (br#"{"a":{"p":1,"#, br#""b":1}}"#, &["a", "b"], true),
+            (b"{", br#""a":{"b":1}}"#, &["a"], false),
+            (br#"{"a":{"#, br#""b":1}}"#, &["a", "b"], false),
+        ];
+        let torn: [(&[u8], &[&str]); 7] = [
+            (br#"{"p":{,"k":1},"a":{"b":1}}"#, &["a"]),
+            (br#"{"p":[,1],"a":{"b":1}}"#, &["a"]),
+            (br#"{"p" 1,"a":{"b":1}}"#, &["a"]),
+            (br#"{"a" {"b":1}}"#, &["a"]),
+            (br#"{"a":{"b" 1}}"#, &["a", "b"]),
+            (br#"{"p":1 "a":{"b":1}}"#, &["a"]),
+            (br#"{"a":{"p":1 "b":1}}"#, &["a", "b"]),
+        ];
+        let mut records: Vec<(Vec<u8>, &[&str], bool)> = Vec::new();
+        for (head, tail, path, fails) in slots {
+            records.extend(
+                junk.iter()
+                    .map(|bad| ([head, bad, tail].concat(), path, fails)),
+            );
+        }
+        records.extend(torn.iter().map(|&(text, path)| (text.to_vec(), path, true)));
+        for (record, read, fails) in &records {
+            // Past a comma the byte after the root's brace is one more to refuse.
+            let widened = [ahead.as_bytes(), &record[1..]].concat();
+            let mut texts = vec![record.as_slice()];
+            if record[1] == b'"' {
+                texts.push(&widened);
+            }
+            for bytes in texts {
+                for path in paths {
+                    agrees_on_both_backends(bytes, path);
+                }
+                let keys: Vec<String> = read.iter().map(|k| (*k).to_owned()).collect();
+                assert_eq!(
+                    lone_of(&ReadPlan::new(&[&keys]), 0, bytes),
+                    fails.then_some(Err(Miss::Malformed)),
+                    "{read:?} on {}",
+                    String::from_utf8_lossy(&bytes[..bytes.len().min(60)])
+                );
             }
         }
     }
@@ -3608,6 +3895,16 @@ mod differential {
         NestFirst(usize),
         /// A member `n` levels deep, last in the root.
         NestLast(usize),
+        /// A string member `n` bytes long, first in the root, which pushes the rest of the
+        /// record past the 4,096 and 65,536 bytes a read once stopped at.
+        PadFirst(usize),
+        /// A string member `n` bytes long, last in the root.
+        PadLast(usize),
+    }
+
+    /// A pad length either side of 4,096 and of 65,536.
+    fn pad_len() -> impl Strategy<Value = usize> {
+        prop_oneof![4_090usize..4_106, 65_530usize..65_545]
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -3621,6 +3918,8 @@ mod differential {
             (any::<usize>(), 0..SNIPPETS.len()).prop_map(|(at, k)| Op::Late(at, k)),
             (120usize..140).prop_map(Op::NestFirst),
             (120usize..140).prop_map(Op::NestLast),
+            pad_len().prop_map(Op::PadFirst),
+            pad_len().prop_map(Op::PadLast),
         ]
     }
 
@@ -3667,6 +3966,23 @@ mod differential {
                     member.extend(std::iter::repeat_n(b'[', n));
                     member.push(b'1');
                     member.extend(std::iter::repeat_n(b']', n));
+                    bytes.splice(close..close, member);
+                }
+            }
+            Op::PadFirst(n) => {
+                if let Some(open) = bytes.iter().position(|&b| b == b'{') {
+                    let mut member = br#""pad":""#.to_vec();
+                    member.extend(std::iter::repeat_n(b'x', n));
+                    member.extend_from_slice(br#"","#);
+                    let at = open + 1;
+                    bytes.splice(at..at, member);
+                }
+            }
+            Op::PadLast(n) => {
+                if let Some(close) = bytes.iter().rposition(|&b| b == b'}') {
+                    let mut member = br#","pad":""#.to_vec();
+                    member.extend(std::iter::repeat_n(b'x', n));
+                    member.push(b'"');
                     bytes.splice(close..close, member);
                 }
             }
