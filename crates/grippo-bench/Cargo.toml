@@ -44,7 +44,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 
 # The harness builds on Linux only, as the instr target does.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-bench-harness = { git = "https://github.com/hyperi-io/bench-harness-rs", rev = "074e6e8d85892237c56d81602107991b8c699242" }
+bench-harness = { git = "https://github.com/hyperi-io/bench-harness-rs", rev = "95726957eb8c2e63ab23853db73f0096bff9f84b" }
 
 [[bench]]
 name = "instr"
