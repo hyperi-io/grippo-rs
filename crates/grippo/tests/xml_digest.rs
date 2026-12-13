@@ -10,20 +10,30 @@
 //! every error they return, over the corpus records tagged `xml-lines` or
 //! `xml` and a set of small documents, under each config below. `BASE` holds
 //! the digests the writer gave before it moved onto the element tape, so any
-//! byte the rewrite changes fails here. The same file checks that the byte
+//! byte the rewrite changes fails here. The `committed-*` rows hash the
+//! committed records alone and always run. The `corpus-*` rows add the local
+//! tier and run only where the cache holds every file they were pinned on. The same file checks that the byte
 //! budget refuses each record at the same size, and that a document fed a
 //! byte or seven bytes at a time gives the records it gives whole.
 
 #![cfg(feature = "xml")]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test")]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use grippo::xml::{Arrays, Envelopes, Namespaces, XmlConfig, XmlRecords, to_json, to_records};
-use grippo_testkit::corpus;
+use grippo_testkit::corpus::{self, Mode};
 
 /// The digests the writer gave at the commit before the tape.
 const BASE: &[(&str, u64)] = &[
+    ("committed-default", 0xe52a_cb50_434a_7063),
+    ("committed-hand", 0x2b6d_7127_43b5_0f2b),
+    ("committed-keep", 0xe1dd_3a08_2a94_4373),
+    ("committed-expand", 0x49bc_5d2b_7561_fb8a),
+    ("committed-untrimmed", 0x551e_a47e_6ea4_cf55),
+    ("committed-single", 0xe52a_cb50_434a_7063),
+    ("committed-carry", 0xe52a_cb50_434a_7063),
     ("corpus-default", 0x4707_d78f_7644_57e5),
     ("docs-default", 0x151a_bebe_bfdd_f2d5),
     ("corpus-hand", 0xbf0f_b2c1_1bb7_2819),
@@ -97,15 +107,31 @@ fn mix(h: &mut u64, bytes: &[u8]) {
 }
 
 /// One document's `to_json` and `to_records` output, or their errors, into `h`.
-fn digest(h: &mut u64, doc: &[u8], cfg: &XmlConfig) {
+fn digest(hs: &mut [u64], doc: &[u8], cfg: &XmlConfig) {
+    let mut each = |bytes: &[u8]| hs.iter_mut().for_each(|h| mix(h, bytes));
     match to_json(doc, cfg) {
-        Ok(json) => mix(h, &json),
-        Err(error) => mix(h, error.to_string().as_bytes()),
+        Ok(json) => each(&json),
+        Err(error) => each(error.to_string().as_bytes()),
     }
     match to_records(doc, cfg) {
-        Ok(records) => records.iter().for_each(|r| mix(h, r)),
-        Err(error) => mix(h, error.to_string().as_bytes()),
+        Ok(records) => records.iter().for_each(|r| each(r)),
+        Err(error) => each(error.to_string().as_bytes()),
     }
+}
+
+/// Whether the cache holds every local file tagged `tags`.
+fn local_tier_whole(tags: &[&str]) -> bool {
+    let cache = corpus::cache();
+    corpus::MANIFEST
+        .iter()
+        .filter(|s| s.mode == Mode::Local)
+        .flat_map(|s| s.files.iter().map(move |f| (s, f)))
+        .filter(|(_, f)| f.tags.iter().any(|t| tags.contains(&t.as_str())))
+        .all(|(s, f)| {
+            cache
+                .as_ref()
+                .is_some_and(|dir| dir.join(&s.id).join(f.stored()).is_file())
+        })
 }
 
 /// The first 64 whole records of each set, as `instr_xml_fields` reads them.
@@ -148,14 +174,31 @@ fn threshold(doc: &[u8]) -> usize {
 
 #[test]
 fn writes_the_bytes_it_wrote_before_the_tape() {
+    const TAGS: &[&str] = &["xml-lines", "xml"];
+    let whole = local_tier_whole(TAGS);
+    if !whole {
+        println!("corpus-* rows skipped: the cache lacks a local xml file");
+    }
+    let local: BTreeSet<&str> = corpus::MANIFEST
+        .iter()
+        .filter(|s| s.mode == Mode::Local)
+        .map(|s| s.id.as_str())
+        .collect();
     let mut got: Vec<(String, u64)> = Vec::new();
     for (name, cfg) in configs() {
-        let mut h = 0xcbf2_9ce4_8422_2325;
-        corpus::for_each_record_of(&["xml-lines", "xml"], |r| digest(&mut h, r.bytes, &cfg));
-        got.push((format!("corpus-{name}"), h));
+        // [all records, committed records alone]
+        let mut hs = [0xcbf2_9ce4_8422_2325; 2];
+        corpus::for_each_record_of(TAGS, |r| {
+            let n = if local.contains(r.source) { 1 } else { 2 };
+            digest(&mut hs[..n], r.bytes, &cfg);
+        });
+        got.push((format!("committed-{name}"), hs[1]));
+        if whole {
+            got.push((format!("corpus-{name}"), hs[0]));
+        }
         let mut h = 0xcbf2_9ce4_8422_2325;
         for doc in DOCS {
-            digest(&mut h, doc.as_bytes(), &cfg);
+            digest(std::slice::from_mut(&mut h), doc.as_bytes(), &cfg);
         }
         got.push((format!("docs-{name}"), h));
     }
@@ -171,7 +214,13 @@ fn writes_the_bytes_it_wrote_before_the_tape() {
     for (name, h) in &got {
         println!("    (\"{name}\", {h:#018x}),");
     }
-    let want: Vec<(String, u64)> = BASE.iter().map(|(n, h)| ((*n).to_owned(), *h)).collect();
+    got.sort();
+    let mut want: Vec<(String, u64)> = BASE
+        .iter()
+        .filter(|(n, _)| whole || !n.starts_with("corpus-"))
+        .map(|(n, h)| ((*n).to_owned(), *h))
+        .collect();
+    want.sort();
     assert_eq!(got, want);
 }
 
