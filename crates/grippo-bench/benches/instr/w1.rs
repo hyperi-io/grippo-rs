@@ -22,7 +22,7 @@ use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, select, warm_throwaway};
+use bench_harness::{Arm, Iteration, select, warm_throwaway};
 
 /// A shape of record: how many fields, and flat or nested.
 #[derive(Clone)]

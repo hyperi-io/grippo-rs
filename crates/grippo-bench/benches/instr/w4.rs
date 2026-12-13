@@ -22,7 +22,7 @@ use grippo::scrub::{RuleConfig, ScrubRules, Scrubber, XmlBytes};
 use grippo_testkit::corpus;
 
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, select};
+use bench_harness::{Arm, Iteration, select};
 
 const FILTERS: [&str; 12] = [
     r#"Event.System.EventID == "1""#,

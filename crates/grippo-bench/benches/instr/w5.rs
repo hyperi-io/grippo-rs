@@ -22,7 +22,7 @@ use grippo_testkit::corpus;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, select_all, warm_throwaway};
+use bench_harness::{Arm, Iteration, select_all, warm_throwaway};
 
 /// A corpus JSON record, with what makes it hostile.
 struct Rec {

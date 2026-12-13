@@ -56,9 +56,7 @@ mod w7;
 use std::hint::black_box;
 
 #[cfg(target_os = "linux")]
-use grippo_bench_harness::{
-    Allocator, Arm, Case, Done, case, corpus_root, gungraun, run, teardown,
-};
+use bench_harness::{Allocator, Arm, Case, Done, case, corpus_root, gungraun, run, teardown};
 #[cfg(target_os = "linux")]
 use grippo_testkit::corpus;
 #[cfg(target_os = "linux")]
@@ -134,7 +132,7 @@ fn config() -> LibraryBenchmarkConfig {
     let checkout = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/corpus"));
     let workloads = table::workloads();
     table::check(&workloads);
-    let mut config = grippo_bench_harness::config(Allocator::Glibc, MODULE, &workloads, checkout);
+    let mut config = bench_harness::config(Allocator::glibc(), MODULE, &workloads, checkout);
     config.pass_through_env(LOCAL_VAR);
     config
 }

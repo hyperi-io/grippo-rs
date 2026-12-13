@@ -36,7 +36,7 @@ use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
 
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, select};
+use bench_harness::{Arm, Iteration, select};
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
