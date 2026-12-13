@@ -7,15 +7,24 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! [`NameTree`]: each key path the names spell is one node, made by the first
-//! name that reaches it, so a node's children come in first-written order. One
-//! table of `(parent, key)` finds a node for every name, so a record is grouped
-//! once and not again at each level.
+//! name that reaches it, so a node's children come in first-written order. A
+//! node scans its first [`SCAN`] children for a key, past a 64-bit mask of
+//! their bits. Past that one table of `(parent, key)` finds the child with one
+//! hash. A record is grouped once and not again at each level.
+//!
+//! A key borrows the field name it came from, and only a quoted key is
+//! copied. The nodes and the table are kept on the thread between writes, so
+//! a write of a record whose shape the thread has seen allocates nothing.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::hash::BuildHasher as _;
 
 use hashbrown::HashTable;
+use hashbrown::hash_table::Entry;
 
+use crate::sub::core::lease::settle;
+use crate::sub::core::siblings::{self, bit, linked};
 use crate::sub::parser::parse::fields::within;
 
 use super::{
@@ -30,10 +39,18 @@ const NONE: u32 = u32::MAX;
 /// this deep, so a longer name adds no node past it.
 const MAX_KEYS: usize = MAX_NESTING + 1;
 
+/// How many children a node scans for a key before they go in the table.
+const SCAN: u32 = 16;
+
 #[cfg(test)]
 thread_local! {
-    /// Table lookups on this thread, so a test can bound a build's work.
-    pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Sibling lookups on this thread, so a test can bound a build's work.
+    pub(super) static LOOKUPS: Cell<usize> = const { Cell::new(0) };
+}
+
+thread_local! {
+    /// The last tree's buffers, for the next write on this thread.
+    static SPARE: Cell<Option<Scratch>> = const { Cell::new(None) };
 }
 
 /// One key below its parent.
@@ -51,10 +68,15 @@ struct Node<'f> {
     born: u32,
     /// The next element of this name below the same parent, after a repeat.
     again: u32,
+    /// On the first element of a name, its last.
+    last_again: u32,
+    /// The bits of its children's keys, and how many children it has.
+    bits: u64,
+    children: u32,
 }
 
 impl<'f> Node<'f> {
-    const fn new(key: Cow<'f, str>, parent: u32, born: u32) -> Self {
+    const fn new(key: Cow<'f, str>, parent: u32, born: u32, at: u32) -> Self {
         Self {
             key,
             parent,
@@ -65,16 +87,87 @@ impl<'f> Node<'f> {
             last_field: NONE,
             born,
             again: NONE,
+            last_again: at,
+            bits: 0,
+            children: 0,
         }
     }
+}
+
+/// A tree's buffers, cleared and kept between writes.
+#[derive(Default)]
+struct Scratch {
+    /// Empty between writes: only its room is kept.
+    nodes: Vec<Node<'static>>,
+    /// Each field's next field under the same node, sized when a node first
+    /// holds two.
+    same: Vec<u32>,
+    /// The nodes of the name before, each with that name's bytes through its key.
+    open: Vec<(u32, usize)>,
+    /// The first element of each `(parent, key)` below a parent past [`SCAN`].
+    table: HashTable<u32>,
+    hasher: ahash::RandomState,
+}
+
+/// The nodes, fields and table entries a thread's buffers shrink to once
+/// writes narrow, so one large record doesn't hold its size on the thread.
+const RETAINED_ENTRIES: usize = 2048;
+
+impl Scratch {
+    /// Empty, each buffer settled as [`settle`] leaves it, the table as
+    /// [`siblings::settle`] does.
+    fn settle(&mut self) {
+        settle(&mut self.same, RETAINED_ENTRIES);
+        settle(&mut self.open, RETAINED_ENTRIES);
+        siblings::settle(&mut self.table, RETAINED_ENTRIES);
+    }
+}
+
+/// The entries the thread's kept buffers have room for, the largest of them.
+#[cfg(test)]
+pub(super) fn spare_room() -> usize {
+    SPARE.with(|spare| {
+        let s = spare.take().unwrap_or_default();
+        let room = [
+            s.nodes.capacity(),
+            s.same.capacity(),
+            s.open.capacity(),
+            s.table.capacity(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        spare.set(Some(s));
+        room
+    })
+}
+
+/// An empty `Vec` of another borrow's lifetime on the same allocation.
+#[allow(
+    clippy::unnecessary_filter_map,
+    reason = "the item's lifetime changes, which filter can't do"
+)]
+fn recycle<'b>(mut nodes: Vec<Node<'_>>) -> Vec<Node<'b>> {
+    nodes.clear();
+    // An empty source collects in place: the allocation moves across.
+    nodes.into_iter().filter_map(|_| None).collect()
 }
 
 /// A record's names indexed by key path, node 0 the root.
 pub(super) struct NameTree<'f> {
     nodes: Vec<Node<'f>>,
-    /// Each field's next field under the same node, sized when a node first
-    /// holds two.
-    same: Vec<u32>,
+    s: Scratch,
+}
+
+impl Drop for NameTree<'_> {
+    fn drop(&mut self) {
+        settle(&mut self.nodes, RETAINED_ENTRIES);
+        let mut s = std::mem::take(&mut self.s);
+        s.nodes = recycle(std::mem::take(&mut self.nodes));
+        s.settle();
+        // During thread teardown the buffers are dropped instead.
+        let _ = SPARE.try_with(|spare| spare.set(Some(s)));
+    }
 }
 
 /// `n` as a node or field id, `Malformed` past what a `u32` holds.
@@ -85,131 +178,167 @@ fn id(n: usize) -> Result<u32, FieldsJsonError> {
         .ok_or(FieldsJsonError::Read(Miss::Malformed))
 }
 
-/// The nodes and the table that finds them while the tree is built.
-struct Build<'f> {
-    nodes: Vec<Node<'f>>,
-    table: HashTable<u32>,
-    hasher: ahash::RandomState,
-}
-
-impl<'f> Build<'f> {
-    /// The node of `key` below `parent`, and the hash it is kept under.
-    #[allow(
-        clippy::inline_always,
-        reason = "called from two places, it isn't inlined, which adds 3% to a small record's write_json"
-    )]
-    #[inline(always)]
-    fn find(&self, parent: u32, key: &str) -> (Option<u32>, u64) {
+impl<'f> NameTree<'f> {
+    /// The first element of `key` below `parent`.
+    fn first(&self, parent: u32, key: &str) -> Option<u32> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
-        let hash = self.hasher.hash_one((parent, key));
         let nodes = &self.nodes;
-        let found = self.table.find(hash, |&at| {
-            let node = &nodes[at as usize];
-            node.parent == parent && node.key == key
-        });
-        (found.copied(), hash)
+        let up = &nodes[parent as usize];
+        if up.children > SCAN {
+            let hash = self.s.hasher.hash_one((parent, key));
+            return self
+                .s
+                .table
+                .find(hash, |&at| {
+                    let node = &nodes[at as usize];
+                    node.parent == parent && node.key == key
+                })
+                .copied();
+        }
+        if up.bits & bit(key.as_bytes()) == 0 {
+            return None;
+        }
+        linked(up.first_child, |c| nodes[c as usize].next).find(|&c| nodes[c as usize].key == key)
     }
 
     /// The node of `key` below `parent`, made by field `born` if it is new.
     fn child(&mut self, parent: u32, key: Cow<'f, str>, born: u32) -> Result<u32, FieldsJsonError> {
-        let (found, hash) = self.find(parent, &key);
-        if let Some(at) = found {
-            return Ok(at);
-        }
+        #[cfg(test)]
+        LOOKUPS.with(|n| n.set(n.get() + 1));
         let at = id(self.nodes.len())?;
-        self.nodes.push(Node::new(key, parent, born));
-        let up = &mut self.nodes[parent as usize];
+        let Self { nodes, s } = self;
+        let up = &nodes[parent as usize];
+        let hashed = up.children > SCAN;
+        if hashed {
+            let entry = s.table.entry(
+                s.hasher.hash_one((parent, &*key)),
+                |&c| {
+                    let node = &nodes[c as usize];
+                    node.parent == parent && node.key == key
+                },
+                |&c| {
+                    let node = &nodes[c as usize];
+                    s.hasher.hash_one((node.parent, &*node.key))
+                },
+            );
+            match entry {
+                Entry::Occupied(first) => return Ok(nodes[*first.get() as usize].last_again),
+                Entry::Vacant(vacant) => {
+                    vacant.insert(at);
+                }
+            }
+        } else {
+            let b = bit(key.as_bytes());
+            if up.bits & b != 0
+                && let Some(first) = linked(up.first_child, |c| nodes[c as usize].next)
+                    .find(|&c| nodes[c as usize].key == key)
+            {
+                return Ok(nodes[first as usize].last_again);
+            }
+            nodes[parent as usize].bits |= b;
+        }
+        nodes.push(Node::new(key, parent, born, at));
+        let up = &mut nodes[parent as usize];
+        up.children += 1;
         let last = std::mem::replace(&mut up.last_child, at);
         if last == NONE {
             up.first_child = at;
         } else {
-            self.nodes[last as usize].next = at;
+            nodes[last as usize].next = at;
         }
-        let (nodes, hasher) = (&self.nodes, &self.hasher);
-        self.table.insert_unique(hash, at, |&at| {
-            let node = &nodes[at as usize];
-            hasher.hash_one((node.parent, &*node.key))
-        });
+        if !hashed && nodes[parent as usize].children > SCAN {
+            to_table(nodes, s, parent);
+        }
         Ok(at)
     }
 
     /// Starts another element of the name `repeated`, made by field `born`,
     /// so that name's later keys land in it. `false` when the tree holds no
-    /// such name yet.
+    /// such name yet. Where `repeated` is plain keys between dots, `open`
+    /// becomes its path, the new element last.
     fn again(&mut self, repeated: &str, born: u32) -> Result<bool, FieldsJsonError> {
-        let (mut at, mut hash) = (0, 0);
+        let plain = memchr::memchr(b'[', repeated.as_bytes()).is_none();
+        self.s.open.clear();
+        let (mut at, mut first, mut end) = (0, 0, 0);
         for key in keys(repeated) {
-            let (found, kept) = self.find(at, &key);
-            let Some(node) = found else {
+            let Some(found) = self.first(at, &key) else {
+                self.s.open.clear();
                 return Ok(false);
             };
-            (at, hash) = (node, kept);
+            first = found;
+            at = self.nodes[found as usize].last_again;
+            end += key.len() + usize::from(end > 0);
+            self.s.open.push((at, end));
         }
         let next = id(self.nodes.len())?;
         let node = &self.nodes[at as usize];
-        let element = Node::new(node.key.clone(), node.parent, born);
-        self.nodes[at as usize].again = next;
+        let element = Node::new(node.key.clone(), node.parent, born, next);
         self.nodes.push(element);
-        if let Some(slot) = self.table.find_mut(hash, |&n| n == at) {
-            *slot = next;
+        self.nodes[at as usize].again = next;
+        self.nodes[first as usize].last_again = next;
+        if plain {
+            if let Some(last) = self.s.open.last_mut() {
+                last.0 = next;
+            }
+        } else {
+            self.s.open.clear();
         }
         Ok(true)
     }
-}
 
-impl<'f> NameTree<'f> {
     /// The tree of `names`: each a field's position and its name below the
     /// root, or `None` for a field at the root. `fields` is how many fields the
-    /// record holds, and `nodes` how many nodes to make room for. `repeat(k)`
-    /// is the `k`th repeat: it starts another element of its name before the
-    /// field it names, where that field is under the name.
+    /// record holds, and `nodes` how many nodes to make room for. Each of
+    /// `repeats`, in order, starts another element of its name before the
+    /// field it names, where that field is under the name, which its flag
+    /// says is known.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
-        repeat: impl Fn(usize) -> Option<(usize, &'f str)>,
+        mut repeats: impl Iterator<Item = (usize, &'f str, bool)>,
     ) -> Result<Self, FieldsJsonError> {
-        let mut build = Build {
-            nodes: Vec::with_capacity(nodes + 1),
-            table: HashTable::with_capacity(nodes),
-            hasher: ahash::RandomState::new(),
+        let mut s = SPARE
+            .try_with(Cell::take)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let mut tree = Self {
+            nodes: recycle(std::mem::take(&mut s.nodes)),
+            s,
         };
-        build.nodes.push(Node::new(Cow::Borrowed(""), NONE, 0));
-        let mut same = Vec::new();
-        // The nodes of the name before, each with that name's bytes through its key.
-        let mut open: Vec<(u32, usize)> = Vec::new();
+        tree.nodes.reserve(nodes + 1);
+        tree.nodes.push(Node::new(Cow::Borrowed(""), NONE, 0, 0));
         let mut prev: &[u8] = &[];
-        let mut k = 0;
-        let mut next = repeat(0);
+        let mut next = repeats.next();
         for (i, name) in names {
-            while let Some((at, repeated)) = next
+            while let Some((at, repeated, under)) = next
                 && at <= i
             {
-                k += 1;
-                next = repeat(k);
-                if name.is_some_and(|name| within(name, repeated))
-                    && build.again(repeated, id(i)?)?
+                next = repeats.next();
+                if name.is_some_and(|name| (under && at == i) || within(name, repeated))
+                    && tree.again(repeated, id(i)?)?
                 {
-                    open.clear();
+                    prev = repeated.as_bytes();
                 }
             }
             let i = id(i)?;
             let Some(name) = name else {
-                attach(&mut build.nodes, &mut same, 0, i, fields);
+                attach(&mut tree.nodes, &mut tree.s.same, 0, i, fields);
                 continue;
             };
             let bytes = name.as_bytes();
             let (mut at, mut start) = (0, 0);
-            while let Some(&(node, end)) = open.last() {
+            while let Some(&(node, end)) = tree.s.open.last() {
                 if bytes.get(end) == Some(&b'.') && bytes[..end] == prev[..end] {
                     at = node;
                     start = end + 1;
                     break;
                 }
-                open.pop();
+                tree.s.open.pop();
             }
-            let mut depth = open.len();
+            let mut depth = tree.s.open.len();
             let mut whole = true;
             if memchr::memchr(b'[', &bytes[start..]).is_none() {
                 // With no quoted part, a name's keys are its text between dots.
@@ -220,9 +349,9 @@ impl<'f> NameTree<'f> {
                     }
                     let end =
                         memchr::memchr(b'.', &bytes[start..]).map_or(bytes.len(), |j| start + j);
-                    at = build.child(at, Cow::Borrowed(&name[start..end]), i)?;
+                    at = tree.child(at, Cow::Borrowed(&name[start..end]), i)?;
                     depth += 1;
-                    open.push((at, end));
+                    tree.s.open.push((at, end));
                     if end == bytes.len() {
                         break;
                     }
@@ -234,19 +363,16 @@ impl<'f> NameTree<'f> {
                         whole = false;
                         break;
                     }
-                    at = build.child(at, key, i)?;
+                    at = tree.child(at, key, i)?;
                     depth += 1;
                 }
             }
             if whole {
-                attach(&mut build.nodes, &mut same, at, i, fields);
+                attach(&mut tree.nodes, &mut tree.s.same, at, i, fields);
             }
             prev = bytes;
         }
-        Ok(Self {
-            nodes: build.nodes,
-            same,
-        })
+        Ok(tree)
     }
 
     /// Appends the object of node `at`'s children, inside `depth` containers.
@@ -270,8 +396,9 @@ impl<'f> NameTree<'f> {
         let mut child = self.nodes[at as usize].first_child;
         while child != NONE {
             let node = &self.nodes[child as usize];
+            let key = &*node.key;
             if let Some(field) = text
-                && node.key == TEXT_KEY
+                && key == TEXT_KEY
             {
                 return Err(FieldsJsonError::Clash {
                     field: field as usize,
@@ -283,7 +410,7 @@ impl<'f> NameTree<'f> {
                 pending = None;
             }
             separate(&mut written, out);
-            write_string(&node.key, out);
+            write_string(key, out);
             out.push(':');
             if node.again == NONE {
                 self.write_child(fields, child, depth + 1, form, out)?;
@@ -379,7 +506,7 @@ impl<'f> NameTree<'f> {
                 form.reading(),
                 out,
             )?;
-            next = self.same.get(next as usize).copied().unwrap_or(NONE);
+            next = self.s.same.get(next as usize).copied().unwrap_or(NONE);
         }
         out.push(']');
         Ok(())
@@ -398,4 +525,20 @@ fn attach(nodes: &mut [Node<'_>], same: &mut Vec<u32>, at: u32, i: u32, fields: 
         same[node.last_field as usize] = i;
     }
     node.last_field = i;
+}
+
+/// Files every child of `parent` in the table, once it has more than [`SCAN`].
+#[cold]
+#[inline(never)]
+fn to_table(nodes: &[Node<'_>], s: &mut Scratch, parent: u32) {
+    let rehash = |&c: &u32| {
+        let node = &nodes[c as usize];
+        s.hasher.hash_one((node.parent, &*node.key))
+    };
+    for c in linked(nodes[parent as usize].first_child, |c| {
+        nodes[c as usize].next
+    }) {
+        let hash = s.hasher.hash_one((parent, &*nodes[c as usize].key));
+        s.table.insert_unique(hash, c, rehash);
+    }
 }

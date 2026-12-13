@@ -6,6 +6,8 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
+use std::sync::Arc;
+
 use super::*;
 
 fn records(doc: &str, cfg: &XmlConfig) -> Vec<String> {

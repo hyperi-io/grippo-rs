@@ -220,6 +220,21 @@ fn repeated() -> Vec<Case> {
             Want::Json(r##"{"D":[{"@Name":"a","#text":"1"},"2"]}"##),
         ),
         case(
+            "a repeat and a quoted key below a parent past the scanned children",
+            EXACT,
+            |f| {
+                for i in 0..20 {
+                    put(f, &format!("r.k{i}"), i.to_string(), Text);
+                }
+                again(f, "r.k3");
+                put(f, "r.k3", "x", Text);
+                put(f, r#"r["a.b"]"#, "q", Text);
+            },
+            Want::Json(
+                r#"{"r":{"k0":"0","k1":"1","k2":"2","k3":["3","x"],"k4":"4","k5":"5","k6":"6","k7":"7","k8":"8","k9":"9","k10":"10","k11":"11","k12":"12","k13":"13","k14":"14","k15":"15","k16":"16","k17":"17","k18":"18","k19":"19","a.b":"q"}}"#,
+            ),
+        ),
+        case(
             "a repeated parent keeps its children apart",
             EXACT,
             |f| {
@@ -948,6 +963,27 @@ fn three_hundred_root_keys_come_in_written_order() {
     assert_eq!(out, format!("{{{}}}", want.join(",")));
 }
 
+/// Writes of 4,096 names keep the thread's room from one to the next, and an
+/// ordinary write after a large one gives it back.
+#[test]
+fn a_large_write_keeps_its_room_until_an_ordinary_one() {
+    let wide = |n: usize| {
+        let mut fields = Fields::new();
+        for i in 0..n {
+            put(&mut fields, &format!("r.k{i}"), "v", Hint::Text);
+            put(&mut fields, &format!("r.k{i}"), "w", Hint::Text);
+        }
+        fields.write_json(EXACT, &mut String::new()).unwrap();
+        super::tree::spare_room()
+    };
+    let first = wide(4096);
+    assert!(first >= 4096, "{first} entries kept");
+    assert_eq!(wide(4096), first);
+    assert!(wide(20_000) >= 20_000);
+    let room = wide(3);
+    assert!(room < 4096, "{room} entries kept");
+}
+
 /// Table lookups a write of `fields` makes.
 fn lookups(fields: &Fields<'_>) -> (usize, Result<(), FieldsJsonError>) {
     let before = super::tree::LOOKUPS.with(std::cell::Cell::get);
@@ -1256,7 +1292,7 @@ fn every_corpus_record_a_stock_chain_parses_writes_and_reads_back() {
 /// would have to find.
 fn pieces(text: &str) -> String {
     let mut out = String::new();
-    super::string_pieces(text, |piece| out.push_str(piece));
+    crate::sub::record::json::string_pieces(text, |piece| out.push_str(piece));
     out
 }
 

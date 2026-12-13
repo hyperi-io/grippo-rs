@@ -171,6 +171,35 @@ fn a_rollback_cuts_back_to_the_mark_and_no_further() {
     }
 }
 
+/// A rollback drops the names its repeat marks copied, so a sink a budget
+/// keeps rolling back doesn't grow them.
+#[test]
+fn a_rollback_drops_the_names_its_repeats_copied() {
+    let copied = |f: &Fields<'_>| f.b.repeats.as_ref().map_or(0, |r| r.names.len());
+    let mut from = Fields::new();
+    from.push_prefix("a");
+    from.repeat();
+    from.pop_prefix();
+    from.field("a.x", FieldValue::owned(b"1".to_vec(), Hint::Text));
+    // The second record is a one-step copy, holding the first's marks as they stand.
+    let mut copy = Fields::new();
+    from.write_to(&mut copy);
+    assert_eq!((copied(&copy), copy.len()), (1, 1));
+    for mut f in [from, copy] {
+        let mark = f.mark();
+        for _ in 0..100 {
+            f.push_prefix("long.name");
+            f.repeat();
+            f.pop_prefix();
+            f.field("long.name.y", FieldValue::owned(b"2".to_vec(), Hint::Text));
+            f.rollback(mark);
+            assert_eq!(copied(&f), 1);
+        }
+        f.rollback(SinkMark(0));
+        assert_eq!(copied(&f), 0);
+    }
+}
+
 #[test]
 fn a_rename_moves_the_names_after_it() {
     let cases: &[(&[(usize, &str)], [&str; 3])] = &[
@@ -261,21 +290,36 @@ fn closed_buffers_open_empty_with_their_room_kept() {
 #[test]
 fn text_over_a_str_input_slices_it_and_any_other_is_checked() {
     let input = "naïve=über";
-    let mut fields = FieldBuffers::new().open_str(input);
-    fields.field(
-        "a",
-        FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
-    );
-    // A span that cuts a character in two isn't text.
-    fields.field(
-        "cut",
-        FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
-    );
-    fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
-    assert_eq!(fields.text_at(0), Some(Ok("über")));
-    assert!(matches!(fields.text_at(1), Some(Err(_))));
-    assert!(matches!(fields.text_at(2), Some(Err(_))));
-    assert_eq!(fields.text_at(3), None);
+    let other = String::from(input);
+    let opened: [(&str, fn(&str) -> Fields<'_>); 3] = [
+        ("open_str", |s| FieldBuffers::new().open_str(s)),
+        ("input_text", |s| {
+            let mut fields = FieldBuffers::new().open(s.as_bytes());
+            fields.input_text(s);
+            fields
+        }),
+        ("bytes", |s| FieldBuffers::new().open(s.as_bytes())),
+    ];
+    for (how, open) in opened {
+        let mut fields = open(input);
+        fields.input_text(&other);
+        fields.field(
+            "a",
+            FieldValue::borrowed(&input.as_bytes()[7..], Hint::Text),
+        );
+        // A span that cuts a character in two isn't text.
+        fields.field(
+            "cut",
+            FieldValue::borrowed(&input.as_bytes()[2..3], Hint::Text),
+        );
+        fields.field("bad", FieldValue::borrowed(b"\xff", Hint::Text));
+        assert_eq!(fields.text_at(0), Some(Ok("über")), "{how}");
+        assert!(matches!(fields.text_at(1), Some(Err(_))), "{how}");
+        assert!(matches!(fields.text_at(2), Some(Err(_))), "{how}");
+        assert_eq!(fields.text_at(3), None, "{how}");
+        // Text of another input is never kept as this one's.
+        assert_eq!(fields.text.is_some(), how != "bytes", "{how}");
+    }
 }
 
 #[test]

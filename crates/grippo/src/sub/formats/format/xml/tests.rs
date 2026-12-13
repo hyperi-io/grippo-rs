@@ -10,7 +10,7 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::sub::parser::parse::fields::FieldByField;
-use crate::sub::parser::parse::{FieldBuffers, Fields};
+use crate::sub::parser::parse::{FieldBuffers, Fields, SinkMark};
 
 type Rows = Vec<(String, String)>;
 
@@ -229,6 +229,63 @@ fn a_value_is_borrowed_unless_it_was_put_together() {
         }
     }
     assert_eq!(borrowed, ["a.@x", "a.c", "a.d.e", "a"]);
+}
+
+/// A sink on the required methods alone, so the input's text never reaches
+/// the fields inside.
+#[cfg(feature = "record")]
+struct Unforwarded<'a>(Fields<'a>);
+
+#[cfg(feature = "record")]
+impl<'a> FieldSink<'a> for Unforwarded<'a> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        self.0.field(name, value);
+    }
+
+    fn push_prefix(&mut self, prefix: &str) {
+        self.0.push_prefix(prefix);
+    }
+
+    fn pop_prefix(&mut self) {
+        self.0.pop_prefix();
+    }
+
+    fn repeat_filled(&mut self) {
+        self.0.repeat_filled();
+    }
+
+    fn mark(&self) -> SinkMark {
+        self.0.mark()
+    }
+
+    fn rollback(&mut self, mark: SinkMark) {
+        self.0.rollback(mark);
+    }
+}
+
+#[cfg(feature = "record")]
+#[test]
+fn a_sink_that_drops_the_input_text_reads_the_same_fields() {
+    use crate::number::NumberReading;
+    for doc in [
+        r#"<a x="1" y="&amp;">t<b>1 &lt; 2</b><c><![CDATA[z]]></c><d> p <e/> q </d></a>"#,
+        "<r><n>naïve</n><n>über</n><m k=\"ß\">€</m></r>",
+        "\u{feff}<r>ok</r>",
+    ] {
+        let mut told = FieldBuffers::new().open(doc.as_bytes());
+        Xml::new().parse(doc.as_bytes(), &mut told).unwrap();
+        let mut untold = Unforwarded(FieldBuffers::new().open(doc.as_bytes()));
+        Xml::new().parse(doc.as_bytes(), &mut untold).unwrap();
+        let untold = untold.0;
+        assert_eq!(rows(&told), rows(&untold), "{doc}");
+        for i in 0..told.len() {
+            assert_eq!(told.text_at(i), untold.text_at(i), "{doc} field {i}");
+        }
+        let (mut one, mut other) = (String::new(), String::new());
+        told.write_json(NumberReading::Exact, &mut one).unwrap();
+        untold.write_json(NumberReading::Exact, &mut other).unwrap();
+        assert_eq!(one, other, "{doc}");
+    }
 }
 
 /// What a refused input comes to, and what stays true of the sink after it.
@@ -584,7 +641,8 @@ fn a_repeat_survives_its_first_fields_renamed_out() {
 }
 
 /// Thousands of sibling names of one length and the same end bytes, each
-/// written twice, cost a linear count of name comparisons.
+/// written twice, cost a linear count of name reads: one a repeat, and each
+/// name read again as the sibling table grows.
 #[test]
 fn many_sibling_names_cost_linear_work() {
     use std::fmt::Write as _;
@@ -602,7 +660,7 @@ fn many_sibling_names_cost_linear_work() {
     ));
     assert_eq!(fields.repeat_count(), n);
     let compares = super::NAME_COMPARES.with(std::cell::Cell::get);
-    assert!(compares < 2 * n, "{compares} comparisons for {n} names");
+    assert!(compares < 3 * n, "{compares} name reads for {n} names");
 }
 
 /// Repeats renamed out of their elements cost work linear in the siblings, and

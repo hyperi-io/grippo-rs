@@ -52,6 +52,10 @@ impl<'a> FieldSink<'a> for Natives<'a> {
         self.fields.repeat_filled();
     }
 
+    fn input_text(&mut self, text: &'a str) {
+        self.fields.input_text(text);
+    }
+
     fn mark(&self) -> SinkMark {
         self.fields.mark()
     }
@@ -86,6 +90,10 @@ impl<'a> FieldSink<'a> for Plain<'a> {
 
     fn repeat_filled(&mut self) {
         self.0.repeat_filled();
+    }
+
+    fn input_text(&mut self, text: &'a str) {
+        self.0.input_text(text);
     }
 
     fn mark(&self) -> SinkMark {

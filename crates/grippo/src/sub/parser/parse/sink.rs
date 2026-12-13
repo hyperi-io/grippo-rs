@@ -84,7 +84,10 @@ pub trait FieldSink<'a> {
 
     /// The name the prefixes now spell starts again: the fields from here on
     /// under it are another element of that name, as a repeated XML element
-    /// is, up to its next `repeat`. The default keeps nothing.
+    /// is, up to its next `repeat`. The element's fields must spell the name
+    /// as the prefixes do, as [`crate::path`] writes each key: a mark matches
+    /// a field name by its text, so `a` and `["a"]` are two names here. The
+    /// default keeps nothing.
     fn repeat(&mut self) {}
 
     /// [`Self::repeat`] from a caller whose next field is in the element:
@@ -92,6 +95,14 @@ pub trait FieldSink<'a> {
     /// keeps this default.
     fn repeat_filled(&mut self) {
         self.repeat();
+    }
+
+    /// The parser's whole input, every byte as it was given, read as UTF-8
+    /// `text`. A sink over that input may read a span of it as text with no
+    /// check. Bytes the parser made or rewrote lie outside `text` and are
+    /// checked as before. The default does nothing.
+    fn input_text(&mut self, text: &'a str) {
+        let _ = text;
     }
 
     /// Internal fast path for [`Fields::write_to`] into an empty [`Fields`],

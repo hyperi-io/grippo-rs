@@ -979,6 +979,10 @@ impl<'a> FieldSink<'a> for NonEmpty<'_, 'a> {
         self.0.repeat();
     }
 
+    fn input_text(&mut self, text: &'a str) {
+        self.0.input_text(text);
+    }
+
     fn mark(&self) -> SinkMark {
         self.0.mark()
     }

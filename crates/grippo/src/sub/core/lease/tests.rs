@@ -78,3 +78,32 @@ fn a_lease_dropped_on_an_ending_thread_does_not_panic() {
     .join()
     .unwrap();
 }
+
+/// A write as wide as the last keeps its room, and a narrow one after a wide
+/// one gives it back down to the ceiling. Each row: the writes' lengths, then
+/// whether the last kept the room the first grew.
+#[test]
+fn a_settled_buffer_keeps_room_for_wide_writes_only() {
+    for (writes, kept) in [
+        (&[4096, 4096, 4096][..], true),
+        (&[4096, 1100][..], true),
+        (&[4096, 10][..], false),
+        (&[20_000, 0][..], false),
+        (&[10, 10][..], true),
+    ] {
+        let mut buf: Vec<u32> = Vec::new();
+        let mut room = 0;
+        for (i, &n) in writes.iter().enumerate() {
+            buf.extend(0..n);
+            if i == 0 {
+                room = buf.capacity();
+            }
+            settle(&mut buf, 2048);
+            assert_eq!(buf.len(), 0);
+        }
+        assert_eq!(buf.capacity() == room, kept, "{writes:?}");
+        if !kept {
+            assert!(buf.capacity() <= 2048, "{writes:?}: {}", buf.capacity());
+        }
+    }
+}

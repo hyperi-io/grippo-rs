@@ -42,7 +42,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 # Feature tree and what each pulls in: docs/feature-flags.md.
 default = ["strmatch", "parse"]
 
-parse = ["strmatch", "dep:serde_json"]
+parse = ["strmatch", "dep:ahash", "dep:hashbrown", "dep:serde_json"]
 schemars = ["parse", "dep:schemars"]
 both-paths = ["parse"]
 glob = ["strmatch", "dep:globset"]
@@ -144,7 +144,7 @@ json = ["dep:ahash", "dep:wide"]
 compare-number = ["json", "dep:serde_json"]
 # Bytes in UTF-16 or a legacy code page turned to UTF-8 a chunk at a time.
 charset = ["dep:encoding_rs"]
-xml = ["charset", "dep:quick-xml"]
+xml = ["charset", "dep:quick-xml", "dep:ahash", "dep:hashbrown"]
 strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
 # A record read by field path: raw JSON, a raw line, or parse::Fields with `parse`.
 record = ["dep:ahash", "dep:hashbrown", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
@@ -353,6 +353,10 @@ required-features = ["format-ndjson", "record"]
 [[example]]
 name = "instr_xml_reads"
 required-features = ["xml", "record"]
+
+[[example]]
+name = "instr_xml_fields"
+required-features = ["format-xml", "record"]
 
 [[example]]
 name = "instr_xml_repeats"
@@ -642,3 +646,7 @@ required-features = ["format-ndjson", "format-kv", "grok"]
 [[test]]
 name = "strmatch_alloc_free"
 required-features = ["strmatch"]
+
+[[test]]
+name = "xml_hand_equal"
+required-features = ["format-xml", "record"]

@@ -36,7 +36,8 @@ pub mod json;
     feature = "field",
     feature = "json",
     feature = "record",
-    feature = "strmatch"
+    feature = "strmatch",
+    feature = "xml"
 ))]
 pub mod kernel;
 #[cfg(feature = "parse")]

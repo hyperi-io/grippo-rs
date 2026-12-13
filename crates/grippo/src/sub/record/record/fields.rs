@@ -29,8 +29,8 @@ use thiserror::Error;
 use wide::u8x32;
 
 use crate::sub::core::Value;
+use crate::sub::core::escape::{Spelling, escape_pieces};
 
-use crate::sub::record::json::string_pieces;
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
 use crate::sub::record::path::{after_key, below, first_key, keys};
@@ -1203,9 +1203,7 @@ impl Fields<'_> {
         let start = out.len();
         let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
         let n = self.len();
-        let starts = self.repeat_starts();
-        let repeat = |k: usize| starts.get(k).map(|&(at, name, _)| (at, name));
-        let written = NameTree::new(n, n + n / 2, all, repeat)
+        let written = NameTree::new(n, n + n / 2, all, self.repeats())
             .and_then(|tree| tree.write_object(self, 0, 0, Form::Record(reading), None, out));
         if written.is_err() {
             out.truncate(start);
@@ -1237,14 +1235,15 @@ fn write_place(
                 .enumerate()
                 .filter(|&(_, n)| same_name(n, name))
                 .map(|(i, _)| (i, None));
-            NameTree::new(fields.len(), 0, same, |_| None)?.write_list(fields, 0, 0, form, out)
+            NameTree::new(fields.len(), 0, same, std::iter::empty())?
+                .write_list(fields, 0, 0, form, out)
         }
         Place::Object { witness, len } => {
             let prefix = prefix_of(fields, witness, len)?;
             let below = names(fields)
                 .enumerate()
                 .filter_map(|(i, n)| Some((i, Some(under(n, Some(prefix))?))));
-            NameTree::new(fields.len(), 0, below, |_| None)?
+            NameTree::new(fields.len(), 0, below, std::iter::empty())?
                 .write_object(fields, 0, 0, form, None, out)
         }
     }
@@ -1365,17 +1364,22 @@ fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
 
 /// Appends `s` as a JSON string.
 fn write_string(s: &str, out: &mut String) {
+    out.push('"');
     if escape_free(s.as_bytes()) {
-        out.push('"');
         out.push_str(s);
-        out.push('"');
     } else {
-        string_pieces(s, |piece| out.push_str(piece));
+        escape_pieces(s, Spelling::Named, |piece| out.push_str(piece));
     }
+    out.push('"');
 }
 
-/// Whether no byte of `bytes` needs a JSON escape: `"`, `\` or one below U+0020.
+/// Whether `bytes` fill at least one 32-byte block and no byte needs a JSON
+/// escape: `"`, `\` or one below U+0020. Under a block it answers false, as
+/// the scan in `escape_pieces` alone costs less there.
 fn escape_free(bytes: &[u8]) -> bool {
+    let Some(last) = bytes.last_chunk::<32>() else {
+        return false;
+    };
     let (quote, backslash, high, zero) = (
         u8x32::splat(b'"'),
         u8x32::splat(b'\\'),
@@ -1388,13 +1392,7 @@ fn escape_free(bytes: &[u8]) -> bool {
         (v.simd_eq(quote) | v.simd_eq(backslash) | (v & high).simd_eq(zero)).to_bitmask() != 0
     };
     let (blocks, tail) = bytes.as_chunks::<32>();
-    if blocks.iter().any(escapes) {
-        return false;
-    }
-    bytes.last_chunk::<32>().map_or_else(
-        || !tail.iter().any(|&b| b == b'"' || b == b'\\' || b < 0x20),
-        |last| tail.is_empty() || !escapes(last),
-    )
+    !blocks.iter().any(escapes) && (tail.is_empty() || !escapes(last))
 }
 
 #[cfg(test)]

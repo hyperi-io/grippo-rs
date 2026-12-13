@@ -17,7 +17,7 @@
 //! - Every record carries `_xml`: its element, path and index.
 //! - A `<!DOCTYPE>` is refused, so no entity is ever expanded. Depth, record
 //!   size and attribute count are capped. `max_record_bytes` bounds what a
-//!   reader holds: the record's span, its tree, a SOAP header or fault, and
+//!   reader holds: the record's span, its tape, a SOAP header or fault, and
 //!   the context carried into each record, together.
 //!
 //! [`Paths`] reads many paths from a raw document in one pass instead, with
@@ -27,10 +27,9 @@ mod input;
 #[doc(hidden)]
 pub mod paths;
 mod stream;
-mod tree;
+mod tape;
 
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -178,9 +177,9 @@ impl Keyed {
 #[non_exhaustive]
 pub struct XmlLimits {
     /// The most bytes one record may span, and the most a reader may hold at
-    /// once: the open record's tree, a SOAP header or fault being read, the
+    /// once: the open record's tape, a SOAP header or fault being read, the
     /// context carried into each record, and text still waiting for its end.
-    /// An element in a tree counts 128 bytes beyond its name, attributes and
+    /// An element on a tape counts 128 bytes beyond its name, attributes and
     /// text.
     pub max_record_bytes: usize,
     /// The deepest element nesting.
@@ -513,7 +512,7 @@ impl SoapFault {
     #[must_use]
     pub fn to_json(&self) -> Vec<u8> {
         let mut out = b"{\"version\":".to_vec();
-        tree::string(&mut out, &self.version);
+        tape::string(&mut out, self.version.as_bytes());
         let optional = [
             ("code", Some(&self.code)),
             ("subcode", self.subcode.as_ref()),
@@ -524,9 +523,9 @@ impl SoapFault {
         for (key, value) in optional {
             if let Some(v) = value {
                 out.push(b',');
-                tree::string(&mut out, key);
+                tape::string(&mut out, key.as_bytes());
                 out.push(b':');
-                tree::string(&mut out, v);
+                tape::string(&mut out, v.as_bytes());
             }
         }
         if let Some(detail) = &self.detail {
@@ -675,10 +674,8 @@ pub enum Envelopes {
 ///
 /// [`XmlError`] when the document isn't well-formed or breaks a cap.
 pub fn to_records(doc: &[u8], cfg: &XmlConfig) -> Result<Vec<Vec<u8>>, XmlError> {
-    let mut records = XmlRecords::new(Arc::new(cfg.clone()));
     let mut out = Vec::new();
-    records.feed(doc, &mut out)?;
-    records.finish(&mut out)?;
+    stream::Records::borrowed(cfg).read_all(doc, &mut out)?;
     Ok(out)
 }
 
@@ -689,10 +686,8 @@ pub fn to_records(doc: &[u8], cfg: &XmlConfig) -> Result<Vec<Vec<u8>>, XmlError>
 /// [`XmlError`] when the fragment isn't one well-formed element or breaks a
 /// cap.
 pub fn to_json(fragment: &[u8], cfg: &XmlConfig) -> Result<Vec<u8>, XmlError> {
-    let mut records = XmlRecords::whole(Arc::new(cfg.clone()));
     let mut out = Vec::new();
-    records.feed(fragment, &mut out)?;
-    records.finish(&mut out)?;
+    stream::Records::whole(cfg).read_all(fragment, &mut out)?;
     out.pop().ok_or_else(|| XmlError::Malformed {
         offset: 0,
         reason: "no element".to_owned(),

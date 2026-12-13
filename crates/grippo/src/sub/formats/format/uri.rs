@@ -67,6 +67,7 @@ impl Parser for Uri {
         if text.is_empty() {
             return Ok(Parsed::NoMatch);
         }
+        out.input_text(text);
         let parts = crate::sub::text::uri::split(text);
         let port_hint = |p: &str| {
             if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) {
