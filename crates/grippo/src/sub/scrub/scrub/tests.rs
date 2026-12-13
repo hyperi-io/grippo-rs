@@ -3047,6 +3047,9 @@ fn net_use_rule_regex() -> String {
     // A bare `"` then `,` or `:` and the next JSON value, or `}` or `]` and
     // another, blanks between allowed, closes a JSON string, so no password opens there.
     const JC: &str = r#"[,:][ \t]*[^ \t"\[{0-9tfnTFN\-\r\n\\&|;]|[}\]][ \t]*[^ \t,}\]"\r\n\\&|;]"#;
+    // Inside a quote: a break and its blanks, and any separator and its blanks.
+    const BRK: &str = r"(?:\\[nrt]|\\?[&|;])[ \t]*";
+    const SEPS: &str = r"(?:(?:\\[nrt]|\\?[&|;]|[ \t])[ \t]*)";
     // The first character of a value after `*`, which is never a break.
     const C1: &str = r#"(?:[^\s"&|<>;\\]|\\[^\s"nrt;&|])"#;
 
@@ -3109,14 +3112,16 @@ fn net_use_rule_regex() -> String {
             nuq(q)
         )
     }
+    /// A `net` word inside a quote and the separators after it. A part word
+    /// takes any separator. A full `net` needs a break, or blanks and `u` or
+    /// `us`, before the next word.
+    fn word() -> String {
+        format!(r"(?:{PART}{SEPS}+|{FULL}[ \t]*{BRK}{SEPS}*|{FULL}[ \t]+{US}{SEPS}+)")
+    }
     /// One unit inside a quote. A blank or a break then `net`, blanks and
     /// `use` or `user` starts another command.
     fn inner(q: &str) -> String {
-        let brk = r"(?:\\[nrt]|\\?[&|;])[ \t]*";
-        let seps = r"(?:(?:\\[nrt]|\\?[&|;]|[ \t])[ \t]*)";
-        // A part word takes any separator. A full `net` needs a break, or
-        // blanks and `u` or `us`, before the next word.
-        let word = format!(r"(?:{PART}{seps}+|{FULL}[ \t]*{brk}{seps}*|{FULL}[ \t]+{US}{seps}+)");
+        let (brk, seps, word) = (BRK, SEPS, word());
         let run = format!("{seps}+{word}*");
         if q == "\"" {
             return format!(
@@ -3173,15 +3178,23 @@ fn net_use_rule_regex() -> String {
     // Breaks before a closing quote, with a part word, or `net`, blanks and a part of `use`.
     let tq = format!(r"(?:(?:{br})+(?:(?:{WORDX}|{FULL}[ \t]+(?:[uU](?:[sS])?)?)(?:{br})*)?)?");
     let (inner_d, inner_s) = (inner("\""), inner(Q));
-    // The first unit after a bare `"` takes `,`, `:`, `}` or `]` only as `JC` allows.
+    // The first unit after a bare `"` takes `,`, `:`, `}` or `]` only as `JC`
+    // allows, or before an escape or a break, which never follow a JSON close.
     let units = inner_d[3..inner_d.len() - 1]
         .strip_prefix(r#"[^" \t\r\n\\&|;]|"#)
         .expect("inner opens on one character");
+    let lead = format!(
+        r#"[,:}}\]](?:\\[^"\r\nnrt&|;]|{BRK}{SEPS}*{}*{})"#,
+        word(),
+        ni_q("\"")
+    );
     let dq_open = [
         r#"(?:\\""#,
         &inner_d,
         r#"*|"(?:(?:[^"\r\n\\&|;,:}\]]|"#,
         JC,
+        "|",
+        &lead,
         "|",
         units,
         ")",
@@ -3776,7 +3789,7 @@ fn net_use_command(next: &mut impl FnMut(usize) -> usize) -> (String, std::ops::
         r#"/user:"bob\n""#,
         r#"/user:bob"""#,
     ];
-    const PASSWORDS: [&str; 26] = [
+    const PASSWORDS: [&str; 28] = [
         "p4ss",
         r#""pa ss""#,
         "'pa ss'",
@@ -3803,6 +3816,8 @@ fn net_use_command(next: &mut impl FnMut(usize) -> usize) -> (String, std::ops::
         "pa'ss'",
         "'p4",
         r#"p4"ss"#,
+        r#"",&x""#,
+        r#""]\x""#,
     ];
     const RIGHT_AFTER: [&str; 11] = [
         "", "", "", ">nul", ";x", "\"", "\nnext", "\\x", ";", r"\n", "&",
