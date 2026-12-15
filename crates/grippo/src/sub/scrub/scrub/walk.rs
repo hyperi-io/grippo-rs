@@ -26,6 +26,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 
 use super::field::CredentialMatcher;
 use super::logfp::{RecordUnit, UnitOf};
@@ -159,6 +160,7 @@ impl<'a, P> Event<'a, P> {
             .placed(key_at);
         out.also = self.also;
         out.anchors = self.anchors;
+        out.marked = self.marked;
         out
     }
 }
@@ -340,7 +342,7 @@ impl Scrubber {
             events,
             values,
             &self.compiled().pii_gate,
-            flags.then_some(&self.credentials),
+            flags.then_some((&self.credentials, self.layers.runs(Layer::Field))),
             &mut credential,
         );
         let mut edits: Vec<(usize, P, Vec<u8>)> = Vec::new();
@@ -715,7 +717,8 @@ impl Scrubber {
     }
 
     /// [`Scrubber::scrub_number`] for a number or bool, where a Secret's
-    /// member masks as a credential at `path`.
+    /// member masks as a credential at `path`, or one the FIELD layer leaves
+    /// stays a number.
     fn scrub_scalar<P>(
         &self,
         e: &Event<'_, P>,
@@ -725,10 +728,15 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
-        if e.marked == Marked::Secret {
-            return self.scrub_credential(path, keys, num, unit, scratch, report);
+        if e.marked != Marked::Secret {
+            return self.scrub_number(path, (under, keys), num, unit, scratch, report);
         }
-        self.scrub_number(path, (under, keys), num, unit, scratch, report)
+        match self.credential_field(path, num, report) {
+            ControlFlow::Break(out) => out,
+            ControlFlow::Continue(excepted) => {
+                self.number_past_field(keys, num, excepted, unit, scratch, report)
+            }
+        }
     }
 
     /// [`Scrubber::scrub_field_as`] for a string value, where a marked one
@@ -803,7 +811,9 @@ impl Scrubber {
             None => read,
         };
         // Above the scope, its name still renames the values below it.
-        if !self.layers.runs(Layer::Field) || !self.credential_at(read, None, scratch) {
+        if !self.layers.runs(Layer::Field)
+            || !(e.marked == Marked::Secret || self.credential_at(read, None, scratch))
+        {
             self.name_below(e, path, opened);
             return;
         }
@@ -970,10 +980,12 @@ fn mark_flags<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
     list: usize,
-    credentials: &CredentialMatcher,
+    (credentials, userinfo): (&CredentialMatcher, bool),
 ) {
     let end = events[list].next;
-    mark_userinfo(events, values, list);
+    if userinfo {
+        mark_userinfo(events, values, list);
+    }
     let mut command = false;
     for words in [false, true] {
         let mut j = list + 1;
@@ -1095,6 +1107,25 @@ fn mark_userinfo<'a, P: Copy>(
         }
         j = events[j].next;
     }
+    if j < end {
+        mark_after_curl(events, values, j, end);
+    }
+}
+
+/// [`mark_userinfo`] for the items from `j`, curl's, to `end`.
+#[cold]
+#[inline(never)]
+fn mark_after_curl<'a, P: Copy>(
+    events: &mut [Event<'a, P>],
+    values: &impl Values<'a, P>,
+    mut j: usize,
+    end: usize,
+) {
+    let item = |e: &Event<'a, P>| {
+        (e.kind == ValueKind::Str)
+            .then(|| values.bytes(e.pos))
+            .flatten()
+    };
     while j < end {
         let next = events[j].next;
         let Some(flag) = item(&events[j]) else {
@@ -1337,8 +1368,9 @@ fn read_under<'p>(
 /// Marks each value a sibling or a flag names. With `flags`, the item after
 /// each flag in a list, as `--password`, `--card` or, in a list holding a
 /// flag, a bare `password`, is read under the flag's name, so the FIELD
-/// layer and the PII checks read it as they would a key of that name. In an
-/// object of one name and one value, as
+/// layer and the PII checks read it as they would a key of that name. Its
+/// `bool` says the FIELD layer runs, the only layer curl's `user:password`
+/// is marked for. In an object of one name and one value, as
 /// `{"name": "password", "value": ...}`, the value is read under the name,
 /// and so is the second item of a list item `[name, value]` that no flag
 /// named. With more than one name or value, every value is read under the
@@ -1357,7 +1389,7 @@ fn mark_objects<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
     gate: &Gate,
-    flags: Option<&CredentialMatcher>,
+    flags: Option<(&CredentialMatcher, bool)>,
     credential: &mut impl FnMut(&str) -> bool,
 ) {
     if events
@@ -1368,10 +1400,10 @@ fn mark_objects<'a, P: Copy>(
     }
     for i in 0..events.len() {
         let end = events[i].next;
-        if let Some(credentials) = flags
+        if let Some(flags) = flags
             && events[i].kind == ValueKind::List
         {
-            mark_flags(events, values, i, credentials);
+            mark_flags(events, values, i, flags);
         }
         if events[i].kind == ValueKind::List && events[i].depth > 0 && events[i].key.is_none() {
             let (first, second) = (i + 1, events.get(i + 1).map_or(end, |e| e.next));

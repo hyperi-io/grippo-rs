@@ -38,7 +38,7 @@ mod walk;
 mod written;
 
 use std::borrow::Cow;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 
 use crate::sub::core::ErrorClass;
 use crate::sub::core::lease;
@@ -1357,10 +1357,25 @@ impl Scrubber {
         self.own(report);
         let excepted = self.exceptions.iter().any(|e| e.covers(path));
         match self.field_layer(read, value, excepted, scratch, report) {
-            FieldLayer::Replaced(out) => return Some(out),
-            FieldLayer::Kept => return None,
-            FieldLayer::NotCredential | FieldLayer::Observed => {}
+            FieldLayer::Replaced(out) => Some(out),
+            FieldLayer::Kept => None,
+            FieldLayer::NotCredential | FieldLayer::Observed => {
+                self.number_past_field(keys, value, excepted, unit, scratch, report)
+            }
         }
+    }
+
+    /// The PII layer for a number or bool the FIELD layer has read: only a
+    /// key in `keys` that anchors a PII check redacts it.
+    fn number_past_field(
+        &self,
+        keys: &[&str],
+        value: &[u8],
+        excepted: bool,
+        unit: UnitOf<'_>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
         let c = self.compiled();
         if excepted || keys.is_empty() || !self.layers.runs(Layer::Pii) || c.pii.is_empty() {
             return None;
@@ -1447,10 +1462,26 @@ impl Scrubber {
         }
         let excepted = self.exceptions.iter().any(|e| e.covers(path));
         match self.field_layer(read, value, excepted, scratch, report) {
-            FieldLayer::NotCredential | FieldLayer::Observed => {}
-            FieldLayer::Kept => return None,
-            FieldLayer::Replaced(out) => return Some(out),
+            FieldLayer::NotCredential | FieldLayer::Observed => {
+                self.past_field((read, keys), value, excepted, unit, scratch, report)
+            }
+            FieldLayer::Kept => None,
+            FieldLayer::Replaced(out) => Some(out),
         }
+    }
+
+    /// The secret, text and PII layers for a value the FIELD layer has read
+    /// under `read`, its PII checks reading `keys`. An excepted value is only
+    /// counted.
+    fn past_field(
+        &self,
+        (read, keys): (&[&str], &[&str]),
+        value: &[u8],
+        excepted: bool,
+        unit: UnitOf<'_>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
         if excepted {
             self.count_excepted(value, keys, scratch, report);
             return None;
@@ -1672,6 +1703,24 @@ impl Scrubber {
         }
     }
 
+    /// The FIELD layer for `value` at `path`, a credential whatever names it:
+    /// its output, or whether an exception on `path` covers it when the
+    /// layer leaves it to the others.
+    fn credential_field(
+        &self,
+        path: &[&str],
+        value: &[u8],
+        report: &mut Report,
+    ) -> ControlFlow<Option<Vec<u8>>, bool> {
+        self.own(report);
+        let excepted = self.exceptions.iter().any(|e| e.covers(path));
+        match self.field_known(value, excepted, report) {
+            FieldLayer::Replaced(out) => ControlFlow::Break(Some(out)),
+            FieldLayer::Kept => ControlFlow::Break(None),
+            FieldLayer::NotCredential | FieldLayer::Observed => ControlFlow::Continue(excepted),
+        }
+    }
+
     /// Scrub `value` at `path`, a credential whatever names it, its PII
     /// checks reading `keys`. Only an exception on `path` keeps it.
     fn scrub_credential(
@@ -1683,14 +1732,11 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
-        self.own(report);
-        let excepted = self.exceptions.iter().any(|e| e.covers(path));
-        match self.field_known(value, excepted, report) {
-            FieldLayer::Replaced(out) => Some(out),
-            FieldLayer::Kept => None,
-            // The FIELD layer has counted it, so the text rules read it unnamed.
-            FieldLayer::NotCredential | FieldLayer::Observed => {
-                self.scrub_field_as(path, (&[], keys), value, unit, scratch, report)
+        match self.credential_field(path, value, report) {
+            ControlFlow::Break(out) => out,
+            ControlFlow::Continue(_) if self.scope_of(path) != Scope::In => None,
+            ControlFlow::Continue(excepted) => {
+                self.past_field((path, keys), value, excepted, unit, scratch, report)
             }
         }
     }
@@ -3173,10 +3219,27 @@ const USER_FLAGS: [&str; 4] = ["-u", "--user", "-U", "--proxy-user"];
 /// The flags curl takes `user:password` glued to, as in `--user=bob:pw`.
 const USER_PAIRS: [&[u8]; 2] = [b"--user=", b"--proxy-user="];
 
+/// The parameters PowerShell's `curl` alias, `Invoke-WebRequest`, takes
+/// that start with a `u`, lower-cased, as `-Uri:https://...` writes one.
+const WEB_PARAMETERS: [&[u8]; 5] = [
+    b"uri",
+    b"usebasicparsing",
+    b"usedefaultcredentials",
+    b"useragent",
+    b"unixsocket",
+];
+
 /// Whether `arg`, an item after curl, is one of [`USER_PAIRS`] or `-u` or
-/// `-U` with a value glued on.
+/// `-U` with a value glued on, and not one of [`WEB_PARAMETERS`] with its own.
 fn holds_userinfo(arg: &[u8]) -> bool {
-    USER_PAIRS.iter().any(|pair| arg.starts_with(pair)) || matches!(arg, [b'-', b'u' | b'U', _, ..])
+    if USER_PAIRS.iter().any(|pair| arg.starts_with(pair)) {
+        return true;
+    }
+    let [b'-', b'u' | b'U', _, ..] = arg else {
+        return false;
+    };
+    let name = arg[1..].split(|&b| b == b':').next().unwrap_or_default();
+    !WEB_PARAMETERS.iter().any(|p| name.eq_ignore_ascii_case(p))
 }
 
 /// `user:password`, or a flag [`holds_userinfo`] and that pair, with `mask`
