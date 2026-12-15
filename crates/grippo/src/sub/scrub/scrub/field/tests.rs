@@ -1024,6 +1024,23 @@ fn a_value_ends_where_its_pair_does() {
         ("password=ab,cd;ef next", "password=[REDACTED] next"),
         ("password=ab&cd&ef next", "password=[REDACTED] next"),
         ("password=ab) next", "password=[REDACTED] next"),
+        // A quote the value leaves open masks with it, and the string's close ends it.
+        (
+            "{\"msg\": \"password='hunter2\",\n \"other\": \"visible\"}",
+            "{\"msg\": \"password=[REDACTED]\",\n \"other\": \"visible\"}",
+        ),
+        (
+            "{\"msg\": \"password=hunter2\",\r\n \"other\": \"visible\"}",
+            "{\"msg\": \"password=[REDACTED]\",\r\n \"other\": \"visible\"}",
+        ),
+        (
+            "{\"msg\": \"password='hunter2\"}",
+            "{\"msg\": \"password=[REDACTED]\"}",
+        ),
+        (
+            "{\"a\": {\"msg\": \"password='hunter2\"},\n \"b\": 1}",
+            "{\"a\": {\"msg\": \"password=[REDACTED]\"},\n \"b\": 1}",
+        ),
     ] {
         assert_eq!(masked(text), want, "{text}");
         assert_eq!(masked(want), want, "{want}");
