@@ -72,9 +72,9 @@ main() {
     # The library alone, as --all-targets would build the C-backed dev-dependencies for wasm32.
     step clippy-wasm32-wasip2 clippy_on wasm32-wasip2 -p grippo --lib
 
-    # The bench crates (ported from Derek's Gungraun bench automation framework) build on Linux alone so their other targets compile to an empty main.
+    # The bench crate (its harness ported from Derek's Gungraun bench automation framework) builds on Linux alone so its other targets compile to an empty main.
     for target in aarch64-unknown-linux-gnu aarch64-apple-darwin; do
-        step "clippy-bench-${target}" clippy_on "${target}" -p grippo-bench-harness -p grippo-bench --all-targets
+        step "clippy-bench-${target}" clippy_on "${target}" -p grippo-bench --all-targets
     done
     for feature in "" $(python3 scripts/gate_features.py grippo-bench | tr ',' ' '); do
         step "bench-features-${feature:-none}" cargo check --tests --manifest-path crates/grippo-bench/Cargo.toml \
