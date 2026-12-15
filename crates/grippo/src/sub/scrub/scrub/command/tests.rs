@@ -2101,6 +2101,35 @@ fn a_flag_names_the_password_a_client_takes() {
             &["\"hunter2xyz\""],
         ),
         ("sqlcmd -S host -U sa -P \"\"", &[]),
+        (
+            "mysql -poldsecret -pnewsecret db",
+            &["oldsecret", "newsecret"],
+        ),
+        (
+            "mysql --password=oldsecret -pnewsecret",
+            &["oldsecret", "newsecret"],
+        ),
+        (
+            "sqlcmd -S h -P a1secret -P b2secret",
+            &["a1secret", "b2secret"],
+        ),
+        (
+            "sqlcmd -S h -Pa1secret -P b2secret",
+            &["a1secret", "b2secret"],
+        ),
+        (
+            "sqlcmd -S h -P a1secret -Pb2secret",
+            &["a1secret", "b2secret"],
+        ),
+        ("mysql -p\"\" -phunter2xyz db", &["hunter2xyz"]),
+        ("mysql -p'' -phunter2xyz db", &["hunter2xyz"]),
+        ("mysql --password=\"\" -phunter2xyz db", &["hunter2xyz"]),
+        ("sqlcmd -S h -U sa -P\"\" -P hunter2xyz", &["hunter2xyz"]),
+        ("mysql -p\"\" db", &[]),
+        (
+            r#"{"cmd":"mysql -poldsecret -pnewsecret db","n":1}"#,
+            &["oldsecret", "newsecret"],
+        ),
         ("sqlcmd -S host -p -U sa", &[]),
         ("psql -p 5432 -U bob", &[]),
         (
