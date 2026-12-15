@@ -325,7 +325,7 @@ fn a_single_quoted_value_an_escape_leaves_open_masks_to_its_next_quote() {
 }
 
 fn wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) {
-    Values::new(text).wrapper(from)
+    Values::new(text).wrapper(from, Enclosed::default())
 }
 
 #[test]
@@ -443,9 +443,20 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
     let mut first = None;
     let mut last = '\0';
     let mut prev = '\0';
+    // Running out after a doubled or ticked quote ends the value there, short
+    // of the close, unless what lies between may start a pair or close a container.
+    let ran_out = |first: Option<usize>, end: usize| {
+        first.map(|first| {
+            if text[first..end].contains(['=', ':', ',', ';', '}', ']']) {
+                first
+            } else {
+                end - 1
+            }
+        })
+    };
     while let Some((i, c)) = chars.next() {
         if c == '\n' && first.is_some() {
-            return first;
+            return ran_out(first, at + 1 + i);
         }
         let blank_before = matches!(prev, ' ' | '\t');
         prev = c;
@@ -453,8 +464,19 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
         let ticked = c == '`' && quote == '"' && chars.peek().map(|&(_, n)| n) != Some('\\');
         if c == '\\' || ticked || doubled {
             let skipped = chars.next();
-            if first.is_some() && skipped.is_some_and(|(_, n)| n == '\n') {
-                return first;
+            if let Some((j, '\n')) = skipped
+                && first.is_some()
+            {
+                return ran_out(first, at + 1 + j);
+            }
+            if c == '\\'
+                && quote == '"'
+                && skipped.is_some_and(|(_, n)| n == '`')
+                && let Some((j, _)) = chars.next_if(|&(_, n)| n == quote)
+            {
+                first.get_or_insert(at + 1 + j);
+                (last, prev) = (quote, quote);
+                continue;
             }
             if c != '\\' && first.is_none() {
                 first = match (doubled, skipped) {
@@ -479,7 +501,7 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
             last = c;
         }
     }
-    first
+    ran_out(first, text.len())
 }
 
 /// Whether `c`, then `then`, may follow a value's closing quote.
@@ -526,6 +548,7 @@ fn reference_wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) 
                     return (replaced.then_some(at + 1), Some(at + 1));
                 }
             }
+            '\'' if text.as_bytes()[at - 1].is_ascii_alphanumeric() => {}
             '"' | '\'' => {
                 let close = reference_escaped_close(text, at).or_else(|| {
                     escaped = true;
@@ -558,7 +581,7 @@ proptest::proptest! {
         let text = parts.concat();
         for (from, _) in text.char_indices() {
             proptest::prop_assert_eq!(
-                Values::new(&text).wrapper(from),
+                Values::new(&text).wrapper(from, Enclosed::default()),
                 reference_wrapper(&text, from),
                 "{:?} at {}", text, from
             );
@@ -2164,6 +2187,20 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
     let quote = value[start];
     let mut at = start + 1;
     let mut first = None;
+    // Running out after a doubled or ticked quote ends the value there,
+    // unless what lies between may start a pair or close a container.
+    let ran_out = |first: Option<usize>, end: usize| {
+        first.map(|first| {
+            if value[first..end]
+                .iter()
+                .any(|c| matches!(c, '=' | ':' | ',' | ';' | '}' | ']'))
+            {
+                first
+            } else {
+                end
+            }
+        })
+    };
     while at < value.len() {
         let next = if at + 1 < value.len() {
             value[at + 1]
@@ -2176,7 +2213,11 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
                     && (at + 1 == value.len()
                         || ((!multiline || first.is_some()) && next == '\n')) =>
             {
-                return first;
+                return ran_out(first, at + 1);
+            }
+            '\\' if quote == '"' && next == '`' && value.get(at + 2) == Some(&quote) => {
+                first.get_or_insert(at + 3);
+                at += 3;
             }
             '\\' => at += 2,
             '`' if quote == '"' && next != '\\' => {
@@ -2185,7 +2226,7 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
                 }
                 at += 2;
             }
-            '\n' if !multiline || first.is_some() => return first,
+            '\n' if !multiline || first.is_some() => return ran_out(first, at),
             c if c == quote && at > start + 1 && next == quote => {
                 if first.is_none() {
                     first = Some(at + 1);
@@ -2220,7 +2261,7 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
             _ => at += 1,
         }
     }
-    first
+    ran_out(first, value.len())
 }
 
 /// The end of the quoted value opening at `start` at its next quote, escaped or not.

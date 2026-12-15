@@ -9848,3 +9848,102 @@ fn a_doubled_quote_with_a_lone_close_masks_its_value() {
         assert!(!out.contains(secret), "{text}: {out}");
     }
 }
+
+/// A value reads to the close of the string that holds its pair, a `\"`
+/// string inside a JSON string included, and a quote that may be doubled or
+/// escaped never leaves the rest of the value outside the mask.
+#[test]
+fn a_value_stops_at_the_close_of_its_enclosing_string() {
+    let kept_after = r#""other":"visible"}"#;
+    assert_quotes_hidden(&[
+        (
+            r#""password=""hunter2""","x""#.to_owned(),
+            &["hunter2"],
+            &[r#""x"#],
+        ),
+        (
+            r#"msg="password: " other="visible""#.to_owned(),
+            &[],
+            &[" other="],
+        ),
+        (
+            r"msg='password: ' other='visible'".to_owned(),
+            &[],
+            &[" other="],
+        ),
+        (
+            r#"msg="Password=" other="visible""#.to_owned(),
+            &[],
+            &[" other="],
+        ),
+        ("Password=\"a\\`\" b\"".to_owned(), &[" b"], &[]),
+        (
+            r#"key=Password, val=Zq0b1cde"Zq00a0a0 next=1"#.to_owned(),
+            &["Zq0b1cde", "Zq00a0a0"],
+            &["key=Password", " next=1"],
+        ),
+        (r"Password='ab'' secret".to_owned(), &[" secret"], &[]),
+        (r#"Password="ab"" secret"#.to_owned(), &[" secret"], &[]),
+        (r#"password=""user=hunter2"""#.to_owned(), &["hunter2"], &[]),
+        (
+            "don't token_foo=Zq8Lm3Np7Rt2'secretTail".to_owned(),
+            &["secretTail"],
+            &["don't"],
+        ),
+        (
+            "token_foo=Zq8Lm3Np7Rt2'secretTail".to_owned(),
+            &["secretTail"],
+            &[],
+        ),
+        (
+            r#"{"m":"Password=Some(\"a\")","other":"visible"}"#.to_owned(),
+            &["Some("],
+            &[kept_after],
+        ),
+        (
+            r#"{"m":"Password=Some(it's)","other":"visible"}"#.to_owned(),
+            &["it's"],
+            &[kept_after],
+        ),
+        (
+            "{\"m\":\"Password: \u{201C}secret\",\"other\":\"visible\"}".to_owned(),
+            &["secret"],
+            &[kept_after],
+        ),
+        (
+            "{\"m\":\"Password: \u{201C}secret\",\"other\":\"visible\u{201D}\"}".to_owned(),
+            &["secret"],
+            &["\"other\":\"visible\u{201D}\"}"],
+        ),
+        (
+            r#"{"m":"msg=\"Password='secret\" other=\"visible\""}"#.to_owned(),
+            &["secret"],
+            &[r#"other=\"visible\""}"#],
+        ),
+        (
+            r#"{"m":"Password=Some(a","other":"visible)"}"#.to_owned(),
+            &["Some(a"],
+            &[r#""other":"visible)"}"#],
+        ),
+        (
+            r#"{"m":"key=Password, val=Zq0b1cde\"Zq00a0a0 next=1"}"#.to_owned(),
+            &["Zq0b1cde", "Zq00a0a0"],
+            &[" next=1"],
+        ),
+        (
+            r#"{"m":"Password='ab'' secret","other":"visible"}"#.to_owned(),
+            &[" secret"],
+            &[kept_after],
+        ),
+        (
+            r#"{"m":"Password=\"ab\"\" secret","other":"visible"}"#.to_owned(),
+            &[" secret"],
+            &[kept_after],
+        ),
+        (
+            r#"{"m":"password=\"\"user=hunter2\"\""}"#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+    ]);
+}
