@@ -537,6 +537,16 @@ fn a_pretty_printed_member_stays_json() {
         assert!(!masked(&s, &text).0.contains("p4ss"), "{text}");
         assert!(stays_json(&s, &text), "{text}: {}", scrubbed(&s, &text));
     }
+    // A list opening on a number holds the string too.
+    let text = r#"[1, "net use x: \\\\s\\s \"p4ss", "kept"]"#;
+    let out = masked(&s, text).0;
+    assert!(!out.contains("p4ss") && out.ends_with(r#", "kept"]"#), "{out}");
+    assert!(stays_json(&s, text), "{text}: {}", scrubbed(&s, text));
+    // A `",` closes the string only where a JSON value follows it.
+    let out = masked(&s, r#"[1] "net use x: \\h\x \"pa",zz"#).0;
+    assert!(!out.contains("zz"), "{out}");
+    let out = masked(&s, r#"[1] "net use x: \\h\x \"pa",1"#).0;
+    assert!(!out.contains("pa") && out.ends_with(r#"",1"#), "{out}");
 }
 
 /// Past the work bound, every later command in its own JSON string still masks.

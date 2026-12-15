@@ -303,7 +303,8 @@ impl CommandRule {
                     let start = word.span.start;
                     (
                         start,
-                        json_close(text, &mut scan.head, start..text.len()).unwrap_or(text.len()),
+                        json_close(text, &mut scan.head, start..text.len(), false)
+                            .unwrap_or(text.len()),
                     )
                 };
                 if start < end {
@@ -314,7 +315,7 @@ impl CommandRule {
             let plain = |q: usize, head: &mut LineHead| {
                 let (secret, read) = self.pick::<Plain>(text, q, starts);
                 let capped = secret
-                    .map(|r| match json_close(text, head, r.clone()) {
+                    .map(|r| match json_close(text, head, r.clone(), inside) {
                         Some(close) => r.start..close,
                         None => r,
                     })
@@ -425,18 +426,40 @@ fn string_close(text: &[u8], at: usize) -> Option<usize> {
 
 /// Where a Plain read secret meets a JSON string's close: the first bare `"`
 /// in `secret` that `,`, `}`, `]`, `:` or the line's end follows past blanks,
-/// on a line [`LineHead::json`] reads as JSON.
-fn json_close(text: &[u8], head: &mut LineHead, secret: Range<usize>) -> Option<usize> {
-    if !head.json(text, secret.start) {
+/// on a line [`LineHead::json`] reads as JSON. On a line only the walk found
+/// the secret `inside` a JSON string on, a `,` closes it only with a JSON
+/// value after it, so text such as `pa",ss` stays one password.
+fn json_close(
+    text: &[u8],
+    head: &mut LineHead,
+    secret: Range<usize>,
+    inside: bool,
+) -> Option<usize> {
+    let json = head.json(text, secret.start);
+    if !json && !inside {
         return None;
     }
+    let blanks = |at: usize| {
+        at + text[at..]
+            .iter()
+            .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
+            .count()
+    };
     let mut i = secret.start;
     while i < secret.end {
         let q = string_close(text, i).filter(|&q| q < secret.end)?;
-        let after = text[q + 1..]
-            .iter()
-            .find(|&&b| !matches!(b, b' ' | b'\t' | b'\r'));
-        if matches!(after, None | Some(b',' | b'}' | b']' | b':' | b'\n')) {
+        let after = blanks(q + 1);
+        let closes = match text.get(after) {
+            None | Some(b'}' | b']' | b':' | b'\n') => true,
+            Some(b',') => {
+                json || text.get(blanks(after + 1)).is_some_and(|&b| {
+                    matches!(b, b'"' | b'{' | b'[' | b'-' | b't' | b'f' | b'n')
+                        || b.is_ascii_digit()
+                })
+            }
+            _ => false,
+        };
+        if closes {
             return Some(q);
         }
         i = q + 1;
