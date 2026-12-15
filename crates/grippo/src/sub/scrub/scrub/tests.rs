@@ -10057,6 +10057,16 @@ fn a_value_stops_at_the_close_of_its_enclosing_string() {
             &[kept_after],
         ),
         (
+            "password=(v1'zq )tail9 ') next=1".to_owned(),
+            &["zq", "tail9"],
+            &[" next=1"],
+        ),
+        (
+            "password=Some(it's here) and 'x' next=1".to_owned(),
+            &["here"],
+            &[" and 'x' next=1"],
+        ),
+        (
             "{\"m\":\"Password: \u{201C}secret\",\"other\":\"visible\"}".to_owned(),
             &["secret"],
             &[kept_after],

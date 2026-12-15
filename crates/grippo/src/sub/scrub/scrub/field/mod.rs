@@ -4460,8 +4460,8 @@ impl<'a> Values<'a> {
     /// `None` when no `Name(` starts at `from`. In a pair `enclosed` puts in a
     /// string, the window ends at that string's close, a value that doesn't
     /// close runs to it, and the value's strings are `\"` ones. A `'` after a
-    /// letter or digit, as in `it's`, opens no string. The walk scans each
-    /// byte of the window at most once, so a value costs at most the window.
+    /// letter or digit opens a string where that reading closes the value, and
+    /// otherwise opens none, as in `it's`. The window is walked at most twice.
     fn wrapper(&mut self, from: usize, enclosed: Enclosed) -> (Option<usize>, Option<usize>) {
         let text = self.text;
         let bytes = text.as_bytes();
@@ -4486,28 +4486,45 @@ impl<'a> Values<'a> {
             limit -= 1;
         }
         limit = close.map_or(limit, |close| close.min(limit));
+        let walked = self
+            .wrapper_close(name_end, limit, enclosed, false)
+            .or_else(|| self.wrapper_close(name_end, limit, enclosed, true));
+        let Some((end, escaped)) = walked else {
+            return never;
+        };
+        let digit = text[from..].chars().next().is_some_and(char::is_numeric);
+        ((!(escaped || digit)).then_some(end), Some(end))
+    }
+
+    /// Past the `)` closing the `(` at `open`, read up to `limit`, and whether
+    /// a string in it closed at a quote a backslash escapes. With
+    /// `apostrophes` a `'` after a letter or digit opens no string. `None`
+    /// when it doesn't close.
+    fn wrapper_close(
+        &mut self,
+        open: usize,
+        limit: usize,
+        enclosed: Enclosed,
+        apostrophes: bool,
+    ) -> Option<(usize, bool)> {
+        let text = self.text;
         let window = &text[..limit];
+        let bytes = window.as_bytes();
         let mut escaped = false;
         let mut depth = 0usize;
-        let mut at = name_end;
+        let mut at = open;
         while at < limit {
             match bytes[at] {
                 b'(' => depth += 1,
                 b')' => {
                     depth -= 1;
                     if depth == 0 {
-                        let end = at + 1;
-                        let digit = text[from..].chars().next().is_some_and(char::is_numeric);
-                        let replaced = !(escaped || digit);
-                        return (replaced.then_some(end), Some(end));
+                        return Some((at + 1, escaped));
                     }
                 }
-                b'\'' if bytes[at - 1].is_ascii_alphanumeric() => {}
+                b'\'' if apostrophes && bytes[at - 1].is_ascii_alphanumeric() => {}
                 b'"' if enclosed.quoted() => {
-                    let Some(close) = quote_end_after(window, at + 1, enclosed.quote) else {
-                        return never;
-                    };
-                    at = close - 1;
+                    at = quote_end_after(window, at + 1, enclosed.quote)? - 1;
                 }
                 quote @ (b'"' | b'\'') => {
                     let close = if self.closes_after(at) {
@@ -4518,16 +4535,13 @@ impl<'a> Values<'a> {
                             .find(char::from(quote))
                             .map(|i| at + 1 + i + 1)
                     };
-                    let Some(close) = close else {
-                        return never;
-                    };
-                    at = close - 1;
+                    at = close? - 1;
                 }
                 _ => {}
             }
             at += 1;
         }
-        never
+        None
     }
 
     /// Where the credentials after a scheme ending at `scheme_end` end, or `scheme_end` when none follow.

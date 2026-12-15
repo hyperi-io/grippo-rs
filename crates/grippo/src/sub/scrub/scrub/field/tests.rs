@@ -544,37 +544,42 @@ fn reference_wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) 
     while !text.is_char_boundary(limit) {
         limit -= 1;
     }
-    let mut depth = 0;
-    let mut escaped = false;
-    let mut at = from + name_len;
-    while at < limit {
-        let c = text[at..].chars().next().unwrap_or_default();
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let digit = text[from..].chars().next().is_some_and(char::is_numeric);
-                    let replaced = !escaped && !digit;
-                    return (replaced.then_some(at + 1), Some(at + 1));
+    let walk = |apostrophes: bool| {
+        let mut depth = 0;
+        let mut escaped = false;
+        let mut at = from + name_len;
+        while at < limit {
+            let c = text[at..].chars().next().unwrap_or_default();
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((at + 1, escaped));
+                    }
                 }
-            }
-            '\'' if text.as_bytes()[at - 1].is_ascii_alphanumeric() => {}
-            '"' | '\'' => {
-                let close = reference_escaped_close(text, at).or_else(|| {
-                    escaped = true;
-                    text[at + 1..].find(c).map(|i| at + 1 + i)
-                });
-                match close {
-                    Some(close) if close < limit => at = close,
-                    _ => return never,
+                '\'' if apostrophes && text.as_bytes()[at - 1].is_ascii_alphanumeric() => {}
+                '"' | '\'' => {
+                    let close = reference_escaped_close(text, at).or_else(|| {
+                        escaped = true;
+                        text[at + 1..].find(c).map(|i| at + 1 + i)
+                    });
+                    match close {
+                        Some(close) if close < limit => at = close,
+                        _ => return None,
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+            at += c.len_utf8();
         }
-        at += c.len_utf8();
-    }
-    never
+        None
+    };
+    let Some((end, escaped)) = walk(false).or_else(|| walk(true)) else {
+        return never;
+    };
+    let digit = text[from..].chars().next().is_some_and(char::is_numeric);
+    ((!escaped && !digit).then_some(end), Some(end))
 }
 
 const WRAPPER_ALPHABET: [&str; 20] = [
