@@ -7,7 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Named fields read from the corpus's JSON records, in three sets by field count: `json-small`
-//! (3 to 11 fields, about 270 bytes), `json-mid` and `json-wide`.
+//! (3 to 11 fields, about 270 bytes), `json-mid` and `json-wide`. A field is a leaf of the
+//! record's JSON, with an array or an empty object as one.
 //!
 //! A pick says which fields: `get4` the last four a record holds that are a string or a number,
 //! `first4` and `last4` the first and last four members whatever they hold, `get1f` and `get1l`
@@ -87,22 +88,33 @@ const fn sets() -> [Set; 3] {
 
 /// Up to 64 records that are valid JSON as they stand and hold a field count in range.
 fn inputs(set: &Set) -> Vec<&'static [u8]> {
-    let ndjson = Ndjson::new();
     let mut all: Vec<&'static [u8]> = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
         if all.len() >= 64 {
             return;
         }
-        let mut fields = FieldBuffers::new().open(r.bytes);
-        if ndjson.parse(r.bytes, &mut fields).is_ok()
-            && set.range.contains(&fields.len())
-            && serde_json::from_slice::<serde_json::Value>(r.bytes).is_ok()
-        {
+        if field_count(r.bytes).is_some_and(|n| set.range.contains(&n)) {
             all.push(Box::leak(r.bytes.to_vec().into_boxed_slice()));
         }
     });
     assert!(!all.is_empty(), "{}", set.name);
     all
+}
+
+/// The leaves of a JSON object record, counting an array or an empty object as one, or `None` for
+/// any other record. The count comes from the JSON and not the reader under test, so builds that
+/// split a record into fields differently still pick the same records.
+fn field_count(bytes: &[u8]) -> Option<usize> {
+    fn leaves(v: &serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(map) if !map.is_empty() => map.values().map(leaves).sum(),
+            _ => 1,
+        }
+    }
+    match serde_json::from_slice::<serde_json::Value>(bytes).ok()? {
+        v @ serde_json::Value::Object(_) => Some(leaves(&v)),
+        _ => None,
+    }
 }
 
 /// The top-level keys of each record in record order that a path can name as written, and
@@ -603,15 +615,12 @@ fn array_in(
 
 /// Up to 128 records of the set that have the shape, from every JSON-bearing corpus tag.
 fn deep(set: &Set, shape: Shape) -> Deep {
-    let ndjson = Ndjson::new();
     let mut all: Deep = Vec::new();
     corpus::for_each_record_of(DEEP_TAGS, |r| {
         if all.len() >= 128 {
             return;
         }
-        let mut fields = FieldBuffers::new().open(r.bytes);
-        if ndjson.parse(r.bytes, &mut fields).is_ok()
-            && set.range.contains(&fields.len())
+        if field_count(r.bytes).is_some_and(|n| set.range.contains(&n))
             && let Ok(v) = serde_json::from_slice::<serde_json::Value>(r.bytes)
             && let Some(paths) = shape_paths(&v, shape)
         {
