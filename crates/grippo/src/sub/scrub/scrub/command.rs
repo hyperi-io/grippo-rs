@@ -380,11 +380,26 @@ impl CommandRule {
     }
 }
 
-/// Whether `secret` is a token a scrub wrote, `[RULE_REDACTED]` or a hashed
-/// `[RULE_<hex>]`, so a scrubbed line scrubs to itself.
+/// Whether `secret` is a token a scrub wrote, `[<STEM>_REDACTED]` or a hashed
+/// `[<STEM>_<32 hex>]` with a rule id upper-cased as its stem, so a scrubbed
+/// line scrubs to itself.
 fn is_token(secret: &[u8]) -> bool {
-    let token = |b: &u8| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'a'..=b'f' | b'_');
-    matches!(secret, [b'[', inner @ .., b']'] if inner.contains(&b'_') && inner.iter().all(token))
+    let Some(inner) = secret
+        .strip_prefix(b"[")
+        .and_then(|s| s.strip_suffix(b"]"))
+    else {
+        return false;
+    };
+    let Some(cut) = memchr::memrchr(b'_', inner) else {
+        return false;
+    };
+    let (stem, suffix) = (&inner[..cut], &inner[cut + 1..]);
+    let hex = suffix.len() == 32 && suffix.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    !stem.is_empty()
+        && stem
+            .iter()
+            .all(|&b| b > b' ' && !b.is_ascii_lowercase() && !matches!(b, b'[' | b']'))
+        && (hex || suffix == b"REDACTED")
 }
 
 /// The span over both secrets, or the one there is.

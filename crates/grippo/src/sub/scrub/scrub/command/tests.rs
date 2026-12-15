@@ -3,7 +3,9 @@ use std::ops::{Range, RangeInclusive};
 use super::super::config::CommandSpec;
 use super::super::rule::compile;
 use super::super::tests::{opt_in_rule, scrubs_in_linear_time};
-use super::super::{BUNDLED, FindKind, GITLEAKS, RuleConfig, RuleSpec, Scrubber};
+use super::super::{
+    BUNDLED, FindKind, GITLEAKS, HashKey, Redaction, RuleConfig, RuleSpec, ScrubRules, Scrubber,
+};
 use super::{CommandRule, CommandScan};
 use crate::sub::strmatch::strmatch::dense::Deferred;
 
@@ -147,6 +149,19 @@ fn net_user_masks_the_password_after_the_name() {
     assert_eq!(
         (out.as_str(), count),
         ("net user bob [M]net user carol [M]", 2)
+    );
+    // A bracketed password is no token a scrub wrote.
+    check(
+        Net::User,
+        &[
+            ("net user alice [ADMIN_SECRET]", Some("[ADMIN_SECRET]")),
+            ("net user alice [a_b]", Some("[a_b]")),
+            ("net user alice [X_REDACTED1]", Some("[X_REDACTED1]")),
+        ],
+    );
+    check(
+        Net::Use,
+        &[(r"net use x: \\s\s [dead_beef]", Some("[dead_beef]"))],
     );
 }
 
@@ -2028,6 +2043,10 @@ fn a_flag_names_the_password_a_client_takes() {
     );
     assert_eq!(config.rules.len(), 2);
     let s = Scrubber::new(&config).unwrap();
+    let key = HashKey::new(b"command-tokens-16".to_vec()).unwrap();
+    let hashed = ScrubRules::new(&config)
+        .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
+        .unwrap();
     for (text, want) in [
         ("mysql -P 3306 -u root -phunter2xyz db", &["hunter2xyz"][..]),
         ("mysql -u root -p db", &[]),
@@ -2038,6 +2057,8 @@ fn a_flag_names_the_password_a_client_takes() {
         ),
         ("mariadb -h db -p'hunter 2xyz' db", &["'hunter 2xyz'"]),
         ("MYSQL.EXE -u root \"-phunter2xyz\"", &["hunter2xyz\""]),
+        ("mysql -u root -p[MY_PASS] db", &["[MY_PASS]"]),
+        ("sqlcmd -S h -U sa -P [a_b]", &["[a_b]"]),
         ("mysqladmin -phunter2xyz", &[]),
         ("sqlcmd -S host -U sa -P hunter2xyz", &["hunter2xyz"]),
         ("sqlcmd -S host -U sa -Phunter2xyz -p", &["hunter2xyz"]),
@@ -2055,10 +2076,12 @@ fn a_flag_names_the_password_a_client_takes() {
     ] {
         let got: Vec<&str> = finds(&s, text).into_iter().map(|r| &text[r]).collect();
         assert_eq!(got, want, "{text}");
-        // A scrubbed line scrubs to itself.
-        let once = scrubbed(&s, text);
-        let (mut scratch, mut report) = (s.scratch(), s.report());
-        let twice = s.scrub_text_with(once.as_bytes(), &mut scratch, &mut report);
-        assert_eq!(twice, None, "{once}");
+        // A scrubbed line scrubs to itself, its tokens masked or hashed.
+        for s in [&s, &hashed] {
+            let once = scrubbed(s, text);
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let twice = s.scrub_text_with(once.as_bytes(), &mut scratch, &mut report);
+            assert_eq!(twice, None, "{once}");
+        }
     }
 }
