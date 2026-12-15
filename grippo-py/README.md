@@ -1,8 +1,30 @@
 # grippo
 
-Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than the stock Rust regex. Python binding for grippo.
+Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 9 times faster than the stock Rust regex.
 
-It replaces secrets, credential fields and personal data in log text with tokens, and gives Python [grippo](https://github.com/hyperi-io/grippo-rs)'s field scanners, literal sets, regex patterns and CEL filters over raw JSON.
+Python bindings for [grippo](https://github.com/hyperi-io/grippo-rs) Rust. Every call runs grippo's Rust code, already faster than the stock Rust crates, so Python gets that speed and not a port.
+
+## Optimised Primitives
+
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each matches one thing and nothing else. `Field` and `LiteralSet` give Python those primitives ([below](#fields-and-literal-sets)).
+
+## Grok and regex
+
+`Field("IPV4")` runs grippo's scanner for that grok pattern. `StrMatcher` reads a regex as Rust's regex does and runs the cheapest check that gives the answer ([below](#patterns-and-cel-filters)). Whole grok patterns and composed parsers are in the Rust crate.
+
+## Formats and nesting
+
+`read_path` reads a field from a raw JSON record, `str` or `bytes`, with no `json.loads` ([below](#field-paths)). The other formats and parser chains are in the Rust crate.
+
+## CEL filters
+
+`Program` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter. `ProgramSet` runs many filters and reads each field once a record ([below](#filter-sets)).
+
+## Scrub
+
+`Scrubber` replaces secrets, credential fields and personal data in log text or any Python value with tokens ([below](#scrubbing)).
+
+## Quick look
 
 ```python
 from datetime import UTC, datetime

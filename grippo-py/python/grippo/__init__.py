@@ -6,7 +6,7 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Grok, regex, CEL and scrubbing on typed primitives.
+"""Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
 
 Up to 9 times faster than the stock Rust regex.
 """
