@@ -16,6 +16,10 @@
 - `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
 
+### Behaviour in 0.5
+
+- On the backtracking tier, a backreference to a repeated group whose content also repeats reads the group's last iteration, as the source language does. `^(?:(\d+)+,)\1$` now matches `12,2` and `^(a+)+\1$` matches `aaa`, where 0.4 folded the repeat into one iteration and missed both. Such a pattern can now reach the backtrack limit on a long line it doesn't match.
+
 ## To 0.4
 
 0.4 changes what some parse calls match and what scrub masks by default. Check each item against your code.

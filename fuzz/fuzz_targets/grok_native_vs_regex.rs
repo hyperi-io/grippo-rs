@@ -101,9 +101,8 @@ fuzz_target!(|data: &[u8]| {
         Err(e) => panic!("{e}"),
     };
     let native = (parsed != Parsed::NoMatch).then(|| {
-        out.as_slice()
-            .iter()
-            .map(|(n, v)| (n.clone(), v.bytes.to_vec()))
+        out.iter()
+            .map(|(n, v)| (n.to_owned(), v.bytes.to_vec()))
             .collect::<Vec<_>>()
     });
     let Ok(regex) = by_regex(case, line) else {

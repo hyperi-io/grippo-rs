@@ -33,6 +33,7 @@ import csv
 import json
 import math
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -1075,26 +1076,27 @@ def table(rows: list[Row]) -> list[str]:
 
 
 FORMATS = (
-    ("Read an INI file", "configparser 3.3.0"),
-    ("Read a TOML file", "toml 1.2.3"),
-    ("Read MessagePack", "rmpv 1.3.1"),
-    ("Read protobuf (OTLP logs)", "prost-reflect 0.16.5"),
+    ("Read an INI file", "configparser"),
+    ("Read a TOML file", "toml"),
+    ("Read MessagePack", "rmpv"),
+    ("Read protobuf (OTLP logs)", "prost-reflect"),
 )
-# README job and alternative, then the pair tables' own. Shared README words print a range.
+# README job and alternative, then the pair tables' own without the crate version.
+# Shared README words print a range.
 README_ROWS = (
-    (GROK, "regex `captures`", GROK, "regex 1.13.2, captures"),
+    (GROK, "regex `captures`", GROK, "regex captures"),
     (
         "Run a stock grok pattern (`^%{NAME}$`)",
         "regex `captures`",
         GROK_STOCK,
-        "regex 1.13.2, captures",
+        "regex captures",
     ),
-    (GROK, "the `grok` crate", GROK, "grok 2.4.1 (Oniguruma)"),
+    (GROK, "the `grok` crate", GROK, "grok (Oniguruma)"),
     (
         "Run a stock grok pattern (`^%{NAME}$`)",
         "the `grok` crate",
         GROK_STOCK,
-        "grok 2.4.1 (Oniguruma)",
+        "grok (Oniguruma)",
     ),
     (
         "Run a list of grok patterns",
@@ -1105,26 +1107,26 @@ README_ROWS = (
     ("Match a regex", "the regex crate", "Match a regex", REGEX),
     (WORDS, "a regex alternation", WORDS, REGEX),
     (WORDS, "aho-corasick", WORDS, AC),
-    (TIME_JOB, "jiff", TIME_JOB, "jiff 1.1.0"),
-    (TIME_JOB, "chrono", TIME_JOB, "chrono 0.4.45"),
-    ("Read CSV", "the csv crate", "Read CSV", "csv 1.4.0"),
-    ("Read W3C log lines", "the csv crate", "Read W3C log lines", "csv 1.4.0"),
-    ("Read an HTTP message", "httparse", "Read an HTTP message", "httparse 1.10.1"),
-    ("Read a user agent", "ua-parser", "Read a user agent", "ua-parser 0.2.2"),
+    (TIME_JOB, "jiff", TIME_JOB, "jiff"),
+    (TIME_JOB, "chrono", TIME_JOB, "chrono"),
+    ("Read CSV", "the csv crate", "Read CSV", "csv"),
+    ("Read W3C log lines", "the csv crate", "Read W3C log lines", "csv"),
+    ("Read an HTTP message", "httparse", "Read an HTTP message", "httparse"),
+    ("Read a user agent", "ua-parser", "Read a user agent", "ua-parser"),
     (
         "Write parsed fields as JSON",
         "serde_json `Value` built by hand",
         "Write parsed fields as JSON",
-        "serde_json 1.0.157 Value built by hand",
+        "serde_json Value built by hand",
     ),
     (SPLIT, "serde_json", SPLIT, SERDE_JSON),
-    (SPLIT, "rmp-serde", SPLIT, "rmp-serde 1.3.1"),
+    (SPLIT, "rmp-serde", SPLIT, "rmp-serde"),
     (CEL, "hand-written sonic-rs reads", CEL, SONIC),
     (
         CEL_SET,
         "hand-written sonic-rs reads and a `HashMap`",
         CEL_SET,
-        "two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written",
+        "two sonic-rs reads and a HashMap lookup, hand-written",
     ),
     (IPSET_JOB, "a hand-written matcher", IPSET_JOB, IPSET_ALT),
     (
@@ -1145,14 +1147,28 @@ README_ROWS = (
 )
 
 
+VERSION = re.compile(r" \d+(?:\.\d+)+,?")
+
+
+def unversioned(alternative: str) -> str:
+    """Return an alternative's label without its crate version."""
+    return VERSION.sub("", alternative)
+
+
 def readme_table(rows: list[Row]) -> list[str]:
     """The README table: a row a job, against what a developer would use."""
-    means = {key: mean_ratio(found) for key, found in grouped(rows).items()}
+    means: dict[tuple[str, str], float] = {}
+    for (job, alternative), found in grouped(rows).items():
+        key = (job, unversioned(alternative))
+        if key in means:
+            raise SystemExit(f"two {job} alternatives read {key[1]!r} unversioned")
+        means[key] = mean_ratio(found)
     shown: dict[tuple[str, str], list[float]] = {}
     for job, alternative, source_job, source_alt in README_ROWS:
-        if (source_job, source_alt) not in means:
-            raise SystemExit(f"no counted rows for {source_job} / {source_alt}")
-        shown.setdefault((job, alternative), []).append(means[source_job, source_alt])
+        key = (source_job, unversioned(source_alt))
+        if key not in means:
+            raise SystemExit(f"no counted rows for {source_job} / {key[1]}")
+        shown.setdefault((job, alternative), []).append(means[key])
     lines = [
         "| Job | What you'd use | grippo, N times fewer instructions on average |",
         "| --- | --- | --- |",

@@ -16,7 +16,7 @@ cargo-fuzz = true
 
 [dependencies]
 grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml"] }
-fancy-regex = { version = ">=0.20.2, <0.21", default-features = false, features = ["std", "unicode", "perf"] }
+fancy-regex = { version = ">=0.21.0, <0.22", default-features = false, features = ["std", "unicode", "perf"] }
 libfuzzer-sys = ">=0.4.13, <0.5"
 
 [[bin]]
