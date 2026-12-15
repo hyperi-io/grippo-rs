@@ -385,17 +385,17 @@ impl CommandRule {
 /// `[<STEM>_<32 hex>]` with a rule id upper-cased as its stem, so a scrubbed
 /// line scrubs to itself.
 fn is_token(secret: &[u8]) -> bool {
-    let Some(inner) = secret
-        .strip_prefix(b"[")
-        .and_then(|s| s.strip_suffix(b"]"))
-    else {
+    let Some(inner) = secret.strip_prefix(b"[").and_then(|s| s.strip_suffix(b"]")) else {
         return false;
     };
     let Some(cut) = memchr::memrchr(b'_', inner) else {
         return false;
     };
     let (stem, suffix) = (&inner[..cut], &inner[cut + 1..]);
-    let hex = suffix.len() == 32 && suffix.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let hex = suffix.len() == 32
+        && suffix
+            .iter()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     !stem.is_empty()
         && stem
             .iter()

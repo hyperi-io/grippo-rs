@@ -540,7 +540,10 @@ fn a_pretty_printed_member_stays_json() {
     // A list opening on a number holds the string too.
     let text = r#"[1, "net use x: \\\\s\\s \"p4ss", "kept"]"#;
     let out = masked(&s, text).0;
-    assert!(!out.contains("p4ss") && out.ends_with(r#", "kept"]"#), "{out}");
+    assert!(
+        !out.contains("p4ss") && out.ends_with(r#", "kept"]"#),
+        "{out}"
+    );
     assert!(stays_json(&s, text), "{text}: {}", scrubbed(&s, text));
     // A `",` closes the string only where a JSON value follows it.
     let out = masked(&s, r#"[1] "net use x: \\h\x \"pa",zz"#).0;
