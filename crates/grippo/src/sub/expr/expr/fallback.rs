@@ -1250,10 +1250,11 @@ fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalErro
                 .deserialize(&mut json)
                 .and_then(|v| json.end().map(|()| v))
             {
-                Ok(value) => value,
-                Err(_) if matches!(record.value(at), Err(Miss::Refused)) => {
+                Ok(value @ (cel::Value::Map(_) | cel::Value::List(_))) => value,
+                _ if matches!(record.value(at), Err(Miss::Refused)) => {
                     cel::Value::Opaque(Arc::new(LayerRoot))
                 }
+                Ok(value) => value,
                 Err(_) => return Err(EvalError::Malformed),
             }
         }
@@ -1262,7 +1263,7 @@ fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalErro
     })
 }
 
-/// A layer's whole record in a format that isn't JSON, which the lowering
+/// A layer's whole record in a format that isn't a JSON object, which the lowering
 /// compares as a container with no members of its own: a field of it is read
 /// by path.
 #[derive(Debug, PartialEq, Eq)]

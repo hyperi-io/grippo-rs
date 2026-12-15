@@ -1123,6 +1123,8 @@ mod layer_roots {
             "doc == null",
             r#"doc == "x""#,
             r#"doc != "x""#,
+            r#"doc == "a=1""#,
+            "doc == 123",
             "size(doc) > 0",
             "size(doc) == 0",
             "int(doc) == 1",
@@ -1151,13 +1153,17 @@ mod layer_roots {
         let mut records = vec![
             (r#"ndjson > field("doc"):xml"#, "<a><b>x</b></a>".to_owned()),
             (r#"ndjson > field("doc"):kv"#, "k=1 b=2".to_owned()),
+            // Roots whose text is itself a JSON scalar, where a format opens one.
+            (r#"ndjson > field("doc"):kv"#, r#""a=1""#.to_owned()),
+            (r#"ndjson > field("doc"):kv"#, "123".to_owned()),
+            (r#"ndjson > field("doc"):xml"#, "123".to_owned()),
         ];
         corpus::for_each_record_of(&["xml-lines"], |r| {
             if let Ok(doc) = std::str::from_utf8(r.bytes) {
                 records.push((r#"ndjson > field("doc"):xml"#, doc.to_owned()));
             }
         });
-        let corpus_rows = records.len() - 2;
+        let corpus_rows = records.len() - 5;
         assert!(corpus_rows > 40, "{corpus_rows} corpus records");
         let mut differ = Vec::new();
         for (chain, doc) in &records {
