@@ -2886,6 +2886,34 @@ fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
             format!("password: {MASK}"),
         ),
         ("password: &a |\n  hunter2xyz", format!("password: {MASK}")),
+        (
+            "- password: |\n    hunter2xyz\n  username: alice",
+            format!("- password: {MASK}\n  username: alice"),
+        ),
+        (
+            "-   password: >\n      hunter2xyz\n    username: alice",
+            format!("-   password: {MASK}\n    username: alice"),
+        ),
+        (
+            "password: !!str\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "password: &db_pw\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "msg=\"password: |\n  hunter2xyz\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        (
+            "msg=\"password: !!str\n  hunter2xyz\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        (
+            "msg=\"password: !!str\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
         // A header with text after it, or no line indented under it, is a value.
         ("password: | x", format!("password: {MASK} x")),
         ("password: |\nnext: 1", format!("password: {MASK}\nnext: 1")),

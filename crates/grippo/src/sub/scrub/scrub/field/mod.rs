@@ -3305,6 +3305,21 @@ fn backslash_run(bytes: &[u8]) -> usize {
     bytes.iter().rev().take_while(|&&b| b == b'\\').count()
 }
 
+/// Where a value ends at the first `"` in `range` that closes the string
+/// `quote` names or the one it sits in: at that quote, or at the `\` of a
+/// `\"` closing a `\"` string. `None` outside any string.
+fn close_in(bytes: &[u8], range: Range<usize>, quote: InQuote) -> Option<usize> {
+    if quote == InQuote::Outside {
+        return None;
+    }
+    memchr::memchr_iter(b'"', &bytes[range.clone()])
+        .map(|i| range.start + i)
+        .find_map(|q| {
+            let run = backslash_run(&bytes[..q]);
+            quote.ends_enclosing(run).then(|| q - run % 2)
+        })
+}
+
 /// The end of the `\"` that closes a string inside a JSON string whose
 /// characters start at `from`, as [`closes_inner_string`] reads it, or `None`
 /// when a line ends first.
@@ -4271,37 +4286,38 @@ impl<'a> Values<'a> {
 
     /// The YAML value at `from` that `!tag` and `&anchor` properties or a `|`
     /// or `>` block header start. A property is masked with the value after it
-    /// on its line, and a block runs over the lines after its header indented
-    /// past the key's line.
+    /// on its line, or with the lines after it indented past the key when it
+    /// ends its line, and a block runs over those lines after its header.
     fn yaml(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Option<Read> {
         let bytes = self.text.as_bytes();
         let line_end = self.line(from);
-        let blanks = |at: usize| {
-            bytes[at..line_end]
-                .iter()
-                .take_while(|&&b| b == b' ')
-                .count()
-        };
+        let end = line_end - usize::from(bytes[from..line_end].ends_with(b"\r"));
+        let blanks = |at: usize| bytes[at..end].iter().take_while(|&&b| b == b' ').count();
         let mut at = from;
-        while at < line_end && matches!(bytes[at], b'!' | b'&') {
-            let name = bytes[at + 1..line_end]
+        while at < end && matches!(bytes[at], b'!' | b'&') {
+            let name = bytes[at + 1..end]
                 .iter()
-                .take_while(|&&b| !b.is_ascii_whitespace())
+                .take_while(|&&b| !b.is_ascii_whitespace() && b != b'"')
                 .count();
-            let gap = blanks(at + 1 + name);
+            let past = at + 1 + name;
             let named = name > 0 && (bytes[at] == b'!' || bytes[at + 1].is_ascii_alphanumeric());
-            if !named || gap == 0 {
+            if !named || (past < end && blanks(past) == 0) {
                 return None;
             }
-            at += 1 + name + gap;
+            at = past + blanks(past);
         }
-        if at < line_end && matches!(bytes[at], b'|' | b'>') {
-            return self
-                .block(at, line_end)
-                .map(|end| Read::whole(end, Cover::Mask));
+        let indented = |at: usize| {
+            self.indented_end(at, line_end, enclosed.quote)
+                .map(|end| Read::whole(end, Cover::Mask))
+        };
+        if at < end && matches!(bytes[at], b'|' | b'>') {
+            return self.block(at, end).then(|| indented(at)).flatten();
         }
-        if at == from || at >= line_end {
+        if at == from {
             return None;
+        }
+        if at >= end {
+            return indented(at);
         }
         let read = self.colon(at, header, enclosed);
         read.end.map(|end| Read {
@@ -4311,23 +4327,31 @@ impl<'a> Values<'a> {
         })
     }
 
-    /// The end of the YAML block whose `|` or `>` header at `from` ends its
-    /// line at `line_end`: the last line after it indented past the header's
-    /// line, blank lines between them included. `None` when the header holds
-    /// more than its indicators and a comment, or no line follows indented.
-    fn block(&self, from: usize, line_end: usize) -> Option<usize> {
-        let bytes = self.text.as_bytes();
-        let indicators = bytes[from + 1..line_end]
+    /// Whether the `|` or `>` block header at `from`, its line ending at
+    /// `end`, holds only its indicators and a comment.
+    fn block(&self, from: usize, end: usize) -> bool {
+        let indicators = self.text.as_bytes()[from + 1..end]
             .iter()
             .take_while(|&&b| matches!(b, b'+' | b'-' | b'1'..=b'9'))
             .count();
-        let rest = self.text[from + 1 + indicators..line_end].trim();
-        if indicators > 2 || !(rest.is_empty() || rest.starts_with('#')) {
-            return None;
-        }
+        let rest = self.text[from + 1 + indicators..end].trim();
+        indicators <= 2 && (rest.is_empty() || rest.starts_with('#'))
+    }
+
+    /// The end of the lines after the one holding `from`, which ends at
+    /// `line_end`, indented past its key, blank lines between them included.
+    /// A sequence entry's `- ` stands before the key. The lines stop at the
+    /// close of the string `quote` says the pair sits in. `None` when no line
+    /// follows indented.
+    fn indented_end(&self, from: usize, line_end: usize, quote: InQuote) -> Option<usize> {
+        let bytes = self.text.as_bytes();
         let indent = |line: &[u8]| line.iter().take_while(|&&b| b == b' ').count();
         let line_start = memchr::memrchr(b'\n', &bytes[..from]).map_or(0, |i| i + 1);
-        let key_indent = indent(&bytes[line_start..]);
+        let mut key = line_start + indent(&bytes[line_start..from]);
+        while bytes[key..from].starts_with(b"- ") {
+            key += 1 + indent(&bytes[key + 1..from]);
+        }
+        let key_indent = key - line_start;
         let (mut at, mut end) = (line_end, None);
         while at < bytes.len() {
             let next = at + 1;
@@ -4336,6 +4360,9 @@ impl<'a> Values<'a> {
             if !line.trim_ascii().is_empty() {
                 if indent(line) <= key_indent {
                     break;
+                }
+                if let Some(close) = close_in(bytes, next..next_end, quote) {
+                    return Some(close);
                 }
                 end = Some(next_end - usize::from(line.ends_with(b"\r")));
             }
