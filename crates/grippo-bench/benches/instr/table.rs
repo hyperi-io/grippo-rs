@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use grippo_bench_harness::{Arm, Workload, row_id};
+use bench_harness::{Arm, Workload, row_id};
 
 use crate::{control, pending, sizes, w1, w2, w3, w4, w5, w6, w7};
 

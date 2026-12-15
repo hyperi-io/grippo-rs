@@ -134,6 +134,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bench-harness"
+version = "0.1.0"
+source = "git+https://github.com/hyperi-io/bench-harness-rs?rev=0987e00d00a635d6a6d6a2ca2933805bde08663e#0987e00d00a635d6a6d6a2ca2933805bde08663e"
+dependencies = [
+ "gungraun",
+ "perf-event",
+ "rustix",
+ "serde_json",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "bincode-next"
 version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -911,9 +923,9 @@ name = "grippo-bench"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bench-harness",
  "flate2",
  "grippo",
- "grippo-bench-harness",
  "grippo-testkit",
  "jiff",
  "prost",
@@ -921,17 +933,6 @@ dependencies = [
  "regex",
  "rmpv",
  "serde_json",
-]
-
-[[package]]
-name = "grippo-bench-harness"
-version = "0.1.0"
-dependencies = [
- "gungraun",
- "perf-event",
- "rustix",
- "serde_json",
- "xxhash-rust",
 ]
 
 [[package]]

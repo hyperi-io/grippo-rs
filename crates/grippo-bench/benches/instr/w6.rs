@@ -38,7 +38,7 @@ use prost_reflect::DynamicMessage;
 
 use crate::sinks::{Kind, RowSink, Schema};
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
+use bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
 
 /// A JSON value as the `MessagePack` value that spells it.
 fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {

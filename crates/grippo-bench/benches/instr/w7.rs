@@ -45,7 +45,7 @@ use grippo_testkit::corpus;
 
 use crate::sinks::{Count, Kind, Schema};
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, select, select_all};
+use bench_harness::{Arm, Iteration, select, select_all};
 
 /// The flat JSON records of the corpus that share the most common first field, and
 /// the integer column they all hold.

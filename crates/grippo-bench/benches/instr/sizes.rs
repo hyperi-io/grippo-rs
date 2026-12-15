@@ -10,7 +10,7 @@
 //! floor, so a bench host up to twice as fast still spans 400 ticks. An arm that already ran past
 //! 8 s keeps its count.
 
-use grippo_bench_harness::{Arm, Iteration, row_id};
+use bench_harness::{Arm, Iteration, row_id};
 
 /// Iterations of the control arm every workload carries.
 pub const CONTROL: usize = 87_000_000;

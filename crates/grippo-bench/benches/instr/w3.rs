@@ -31,7 +31,7 @@ use grippo::strmatch::StrMatcherSet;
 use grippo_testkit::corpus;
 
 use crate::sizes;
-use grippo_bench_harness::{Arm, Iteration, declare_reset, declare_state, digest_of, select};
+use bench_harness::{Arm, Iteration, declare_reset, declare_state, digest_of, select};
 
 const LITERALS: usize = 1008;
 
