@@ -12,10 +12,13 @@ Safe harbour: we won't take legal action against a security researcher who:
 - gives us reasonable time to fix it before public disclosure
 - complies with Australian law
 
+In scope: hostile input. A record, stream or document that makes grippo take super-linear time, allocate without bound or get past a budget or limit is a vulnerability. Report it the same way as any other. The limits are `max_depth` and `max_invocations` in `ParseConfig`, `max_bytes` and `max_frame_bytes` in the framers, `max_bytes` in a decoder, `max_record_bytes`, `max_depth` and `max_attributes` in `XmlLimits`, and `max_depth`, `max_strings` and `max_nodes` in Python's `scrub_value`. [docs/parse.md](docs/parse.md#bounds) and [docs/architecture.md](docs/architecture.md#considerations) say what each holds.
+
 Out of scope:
 
 - social engineering or phishing
-- denial of service (DoS or DDoS)
+- denial of service by traffic volume (DDoS)
+- cost that comes from your own configuration, such as a pathological pattern, a rule set or a limit you chose
 - physical security
 - attacks that need access to a user's device or account
 - issues in third-party dependencies (report those to their maintainer)

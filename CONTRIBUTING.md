@@ -1,6 +1,6 @@
 # Contributing
 
-This guide covers this repository, which is licensed Apache-2.0 or MIT as its LICENSE file says.
+This guide covers this repository, which is licensed Apache-2.0 as its LICENSE file says.
 
 ## Issues
 
@@ -102,12 +102,12 @@ grippo is the parse, match and scrub engine, published as `grippo` on crates.io 
 | `crates/grippo/src/sub/core/tier.rs`, `crates/grippo/src/sub/core/cost.rs` | `Tier`, and the cost table read from `crates/grippo/src/sub/core/cost/x86_64.tsv` |
 | `crates/grippo/src/sub/strmatch/strmatch/`, `crates/grippo/src/sub/signature/signature.rs` | the pattern classifier, the matcher, globs, and the signature sets |
 | `crates/grippo/src/sub/field/field/`, `crates/grippo/src/sub/field/time/` | the field scanners, and timestamps to instants |
-| `crates/grippo/src/sub/grok/grok/`, `crates/grippo/src/sub/grok_patterns/patterns/` | grippo's own formats (`patterns/formats`), the expander, the step planner and the compiled back end, and the common pattern files |
+| `crates/grippo/src/sub/grok/grok/`, `crates/grippo/src/sub/grok_patterns/patterns/` | grippo's own formats (`grok/grok/patterns/formats`), the expander, the step planner and the compiled back end, and the common pattern files |
 | `crates/grippo/src/sub/parser/parse/`, `crates/grippo/src/sub/plan/plan/`, `crates/grippo/src/sub/framing/frame/` | the `Parser` trait and the sink, the chain driver and config, framing |
 | `crates/grippo/src/sub/formats/format/` | one stock parser a file, and `chain_tests.rs`, which runs them through the driver together |
-| `crates/grippo/src/sub/scrub/scrub/`, `crates/grippo/src/sub/xml/xml/`, `crates/grippo/src/sub/json/json.rs` | redaction, XML to JSON records, the JSON depth check |
+| `crates/grippo/src/sub/scrub/scrub/`, `crates/grippo/src/sub/xml/xml/`, `crates/grippo/src/sub/json/json.rs` and `crates/grippo/src/sub/json/json/` | redaction, XML to JSON records, raw JSON reads and key edits, the JSON depth check |
 | `crates/grippo-macros/` | `pattern!`, `glob!` and `grok!` |
-| `grippo-py/`, `fuzz/` | the Python binding and the fuzz target, each a separate workspace |
+| `grippo-py/`, `fuzz/` | the Python binding and the fuzz targets, each a separate workspace |
 | `crates/grippo/benches/`, `crates/grippo/examples/`, `scripts/` | the Criterion benches, the examples that run workloads for profile-guided builds and instruction counts, the optimised bench build |
 | `tests/fixtures/` | scrub test strings and parity fixtures |
 

@@ -32,6 +32,56 @@ mod tests {
         }
     }
 
+    /// Every evaluation error reads as text and is a `std::error::Error`.
+    #[test]
+    fn each_eval_error_displays() {
+        let rows = [
+            (EvalError::MissingRoot, "a root field is absent"),
+            (
+                EvalError::MissingField,
+                "a key is absent, or a step reads into a non-object",
+            ),
+            (
+                EvalError::TypeMismatch,
+                "an operator or method met a value of a type it doesn't take",
+            ),
+            (
+                EvalError::Malformed,
+                "the record is malformed where a field was read",
+            ),
+            (
+                EvalError::Overflow,
+                "an int or uint is past its type's range",
+            ),
+            (
+                EvalError::Conversion,
+                "int() met a string that isn't an int",
+            ),
+            (
+                EvalError::OutOfRange,
+                "a division by zero, an index past a list's end or a double with no JSON number",
+            ),
+            (
+                EvalError::Undeclared,
+                "a function or variable cel's environment doesn't declare",
+            ),
+            (EvalError::Function, "a function failed"),
+            (
+                EvalError::DuplicateKey,
+                "a map holds two keys that are one key",
+            ),
+            (
+                EvalError::Other,
+                "cel raised an error grippo reads no further",
+            ),
+        ];
+        for (error, text) in rows {
+            assert_eq!(error.to_string(), text, "{error:?}");
+            let boxed: Box<dyn std::error::Error> = Box::new(error);
+            assert_eq!(boxed.to_string(), text, "{error:?}");
+        }
+    }
+
     /// Text that isn't an expression is malformed, and a form outside the
     /// subset is refused.
     #[test]

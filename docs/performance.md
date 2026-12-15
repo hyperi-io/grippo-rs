@@ -142,15 +142,14 @@ These lost on a bench and stay out.
 The W benches count a whole application step on corpus data. [benchmarks.md](benchmarks.md#whole-workloads-in-instructions) has every arm.
 
 | Workload | What it is | Where the cost sits |
-What the compiler takes grew in five steps:
-
-- A run that can give characters back, which the regex backtracks into, compiles to a loop over its ends from the longest down.
-- A choice or an optional group calls the rest of its sequence after each branch, so a branch with a rest that misses gives way to the next, as in the regex. That brought the access logs in.
-- A named group around a literal, as the nagios lines write, compiles, and so do a repeated group of plain steps and a lazy run with no literal after it, tried from its shortest end: 190 of the 200 formats.
-- Raising the field limit from 32 to 64, with a 32-slot size kept for the patterns that fit, brought in the two HAProxy HTTP formats for 192.
-- A repeated group whose passes start with a byte nothing after it can start with runs its passes straight through, most first and none given back, with a branch picked by its first byte. That brought in RFC 5424's structured data, so `SYSLOG5424BASE` and `SYSLOG5424LINE` compile.
-
-`^%{COMBINEDAPACHELOG}$` at 256 bytes went from 613-733 ns on the steps to 453-463 ns compiled, in two back-to-back pairs. Calling the rest as a function costs SYSLOGLINE about 9% of its compiled hit, against the steps in the same run. Writing each branch inline as a block, to save a call, made it about 10% slower again, and the access log no faster, so branches stay functions.
+| --- | --- | --- |
+| W1, a loader | JSON records into fields, typed rows and a store | Typing and building the row costs more than parsing it |
+| W2, a transform | grok the access log, then gsub, convert, a date and two CEL conditions | The steps cost twice the grok |
+| W3, a receiver | syslog framed, parsed, checked against 1,008 literals, filtered and scrubbed | Scrubbing is 74% of a line |
+| W4, an agent | Windows events as XML, twelve filters, a mask and a scrub | The walk of the record, not the rules |
+| W5, hostile records | the worst JSON records of the corpus | Reading one value from a wide record through `Fields` costs 4.3 times the raw read |
+| W6, binary records | MessagePack and OTLP protobuf into typed rows and fields | The typed row |
+| W7, the foundation arms | filter sets, first match, sizes, gzip, a compile of 632 rules | One `ProgramSet` against its rules run in turn |
 
 ## Compiled stock formats against PCRE2-JIT
 
@@ -215,7 +214,7 @@ What the crate's own callers gained, by the costs bench before and after (same h
 - A `NOTSPACE` that misses at its first byte costs 5.0 ns where it cost 2.4. The vector step runs before the first byte is known to be out.
 - `WINPATH` got there another way: `memchr3` finds the end of each segment.
 
-The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the seven files in grippo with `unsafe`, all in the kernel module, beside `kernel/base64.rs`, `kernel/float.rs`, `kernel/hex.rs`, `kernel/lower.rs`, `kernel/pool.rs` and `kernel/quoted.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
+The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the eight files in grippo with `unsafe`, all in the kernel module, beside `kernel/base64.rs`, `kernel/float.rs`, `kernel/hex.rs`, `kernel/json.rs`, `kernel/lower.rs`, `kernel/pool.rs` and `kernel/quoted.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
 
 ## Java's `$` and the field validators
 
@@ -223,13 +222,16 @@ The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the sev
 
 | Row | Before | After |
 | --- | --- | --- |
-| W1, a loader | JSON records into fields, typed rows and a store | Typing and building the row costs more than parsing it |
-| W2, a transform | grok the access log, then gsub, convert, a date and two CEL conditions | The steps cost twice the grok |
-| W3, a receiver | syslog framed, parsed, checked against 1,008 literals, filtered and scrubbed | Scrubbing is 74% of a line |
-| W4, an agent | Windows events as XML, twelve filters, a mask and a scrub | The walk of the record, not the rules |
-| W5, hostile records | the worst JSON records of the corpus | Reading one value from a wide record through `Fields` costs 4.3 times the raw read |
-| W6, binary records | MessagePack and OTLP protobuf into typed rows and fields | The typed row |
-| W7, the foundation arms | filter sets, first match, sizes, gzip, a compile of 632 rules | One `ProgramSet` against its rules run in turn |
+| `(..)(?!$)` to `$1:` on `001122aabbcc`, every Java option on | 2,900 | 2,280 |
+| the same, no Java options | 2,270 | 2,330 |
+| the same, fancy-regex's own `replace_all` | 2,270 | 2,320 |
+| `IPV4` scan of `10.1.2.3` | 15.1 | 16.1 |
+| `IPV4` scan, then `validator("IPV4")` | 54.9 | 29.9 |
+| `PORT` scan of `8443`, then `validator("PORT")` | 16.9 | 14.6 |
+
+- `java_line_end` was the whole Java cost: the backtracking tier read every `$` through a lookahead for a final line terminator. It builds the pattern a second time without the rewrite and runs that on a line that ends in no terminator, where Java's `$` is the end.
+- The validators read each octet or port as a byte loop, where they built a `&str` and parsed it.
+- `\d+$` to `X` on `connection 12345` stays within the spread with or without the Java options (114 to 138 ns), against 105 to 123 for the regex crate's own `replace_all`.
 
 ## Profile-guided builds
 
