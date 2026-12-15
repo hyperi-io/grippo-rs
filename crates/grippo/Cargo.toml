@@ -379,6 +379,10 @@ name = "instr_strmatch"
 required-features = ["strmatch"]
 
 [[example]]
+name = "instr_line_end_d"
+required-features = ["backtracking"]
+
+[[example]]
 name = "instr_grok_list"
 required-features = ["grok"]
 
