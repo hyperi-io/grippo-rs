@@ -15,10 +15,13 @@ name = "grippo"
 dynamic = ["version"]
 description = "Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than the stock Rust regex. Python binding for grippo."
 license = "Apache-2.0"
-requires-python = ">=3.14"
+requires-python = ">=3.11"
 readme = "README.md"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: 3.15",
     "Programming Language :: Rust",

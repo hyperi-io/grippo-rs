@@ -12,7 +12,8 @@ Every release in the binding goes through one helper that counts it, and
 `grippo._detached_calls()` reads the count. A test reads it before a call and
 after, and the difference says whether that call let go of the GIL. A call keeps
 the GIL while its work is cheap. Text of 4096 bytes or more releases it, and so
-does a short text that gives `LiteralSet.find_all` more than 128 candidate matches, rejected ones included. The tail
+does a short text that gives `LiteralSet.find_all` more than 128 candidate matches, rejected ones included.
+A compile, a scrub and a call that runs on cel release it at any length. The tail
 holds a smoke test for four threads and a memory test over repeated calls.
 """
 
@@ -29,8 +30,14 @@ from grippo import (
     Program,
     ProgramSet,
     Scrubber,
+    ScrubRules,
     StrMatcher,
+    ValueProgram,
     _detached_calls,
+    mask_text,
+    mask_url_userinfo,
+    url_passwords,
+    url_userinfos,
 )
 
 GIL_BUILD = not sysconfig.get_config_var("Py_GIL_DISABLED")
@@ -42,7 +49,7 @@ MATCHER = StrMatcher(r"\d{1,3}(\.\d{1,3}){3} .* never")
 IPV4 = Field("IPV4")
 LITERALS = LiteralSet(["sshd", "mac", "10.1.2.3", "never"])
 # Every run of `a` is a literal, so a text of `a` matches at each start many times over.
-DENSE = LiteralSet(["a" * n for n in range(1, 65)])
+DENSE_LITERALS = ["a" * n for n in range(1, 65)]
 # A comprehension is outside what grippo lowers, so it runs on cel-rust.
 CEL = Program.compile("a.all(x, x > 0)", fallback=True)
 CEL_SET = ProgramSet.compile(["a.all(x, x > 0)"], fallback=True)
@@ -66,7 +73,7 @@ def quiet(length: int) -> str:
 
 
 def dense_hits(length: int) -> int:
-    """The hits `DENSE` finds in `length` letters `a`: each start matches up to 64 times."""
+    """The hits `DENSE_LITERALS` find in `length` letters `a`: each start matches up to 64 times."""
     return sum(min(64, length - start) for start in range(length))
 
 
@@ -83,6 +90,10 @@ BOUNDED = {
     "Field.scan": lambda t: IPV4.scan(t),
     "Field.find_all": lambda t: IPV4.find_all(t),
     "LiteralSet.find_all": lambda t: LITERALS.find_all(t),
+    "mask_text": lambda t: mask_text(t, "***"),
+    "mask_url_userinfo": lambda t: mask_url_userinfo(t),
+    "url_passwords": lambda t: url_passwords(t),
+    "url_userinfos": lambda t: url_userinfos(t),
 }
 # The scrubbers release the GIL whatever the length.
 ALWAYS = {
@@ -106,18 +117,28 @@ def test_a_scrubber_always_releases_the_gil(name: str, length: int) -> None:
     assert released(lambda: ALWAYS[name](text(length))) == 1
 
 
-@pytest.mark.parametrize("length", [0, 1, 15, 16, 64, CUTOFF - 1, CUTOFF])
-def test_a_short_text_releases_the_gil_once_its_hits_pass_the_budget(
-    length: int,
+@pytest.mark.parametrize("length", [0, 1, 15, 16, 64, 65, CUTOFF - 1, CUTOFF])
+@pytest.mark.parametrize("boundary", [False, True])
+def test_a_short_text_releases_the_gil_once_its_candidates_pass_the_budget(
+    boundary: bool, length: int
 ) -> None:
-    """Dense overlap: 120 hits at 15 letters keep the GIL, and 136 at 16 release it once."""
-    hits = dense_hits(length)
-    expected = int(hits > CANDIDATE_BUDGET or length >= CUTOFF)
+    """Dense overlap: with `boundary` every overlapping hit is a candidate, so 120 hits at
+    15 letters keep the GIL and 136 at 16 release it once. Without it the candidates are
+    the answer, one for each 64 letters, so the GIL is held below the cutoff.
+
+    With `boundary` only a match of the whole text has no letter beside it.
+    """
+    literals = LiteralSet(DENSE_LITERALS, boundary=boundary)
+    candidates = dense_hits(length) if boundary else -(-length // 64)
+    expected = int(candidates > CANDIDATE_BUDGET or length >= CUTOFF)
     found: list[tuple[int, int, int]] = []
-    assert released(lambda: found.extend(DENSE.find_all("a" * length))) == expected
-    assert len(found) == -(-length // 64)
-    if length:
-        assert found[0] == (0, min(length, 64), min(length, 64) - 1)
+    assert released(lambda: found.extend(literals.find_all("a" * length))) == expected
+    if boundary:
+        assert found == ([(0, length, length - 1)] if 0 < length <= 64 else [])
+    else:
+        assert len(found) == -(-length // 64)
+        if length:
+            assert found[0] == (0, min(length, 64), min(length, 64) - 1)
 
 
 @pytest.mark.parametrize(
@@ -258,16 +279,44 @@ CEL_CALLS = {
 
 @pytest.mark.parametrize("name", CEL_CALLS)
 def test_a_cel_call_releases_the_gil(name: str) -> None:
-    """Known gap: expr.rs runs CEL with the GIL held, so this call xfails.
+    """cel's work isn't bounded by the record's length, so a short record releases it too."""
+    assert released(lambda: CEL_CALLS[name]('{"a": [1, 2, 3]}')) == 1
 
-    The call runs and must succeed, and the count must be 0 or 1. A call that
-    now releases it fails the test, and that is the day to assert it like the rest.
-    """
-    count = released(lambda: CEL_CALLS[name]('{"a": [1, 2, 3]}'))
-    if count == 1:
-        pytest.fail(f"{name} now releases the GIL: assert it like the others")
-    assert count == 0
-    pytest.xfail("expr.rs has no detach yet: CEL calls hold the GIL")
+
+LOWERED = Program.compile('a == "y"')
+LOWERED_SET = ProgramSet.compile(['a == "y"', 'a != "z"'])
+LOWERED_VALUE = ValueProgram.compile("a")
+LOWERED_CALLS = {
+    "Program.eval": LOWERED.eval,
+    "Program.matches": LOWERED.matches,
+    "ProgramSet.matching": LOWERED_SET.matching,
+    "ValueProgram.eval": LOWERED_VALUE.eval,
+}
+
+
+def record(length: int) -> bytes:
+    """A JSON record of exactly `length` bytes, its one field `a`."""
+    return b'{"a":"' + b"x" * (length - 8) + b'"}'
+
+
+@pytest.mark.parametrize("length", [8, 64, CUTOFF - 1, CUTOFF, 4 * CUTOFF])
+@pytest.mark.parametrize("name", LOWERED_CALLS)
+def test_a_lowered_call_keeps_the_gil_below_the_cutoff(name: str, length: int) -> None:
+    assert released(lambda: LOWERED_CALLS[name](record(length))) == int(length >= CUTOFF)
+
+
+COMPILES = {
+    "Program.compile": lambda: Program.compile('a == "y"'),
+    "ValueProgram.compile": lambda: ValueProgram.compile("a"),
+    "ProgramSet.compile": lambda: ProgramSet.compile(['a == "y"']),
+    "Scrubber": lambda: Scrubber(layers=["field"]),
+    "ScrubRules": lambda: ScrubRules(layers=["field"]),
+}
+
+
+@pytest.mark.parametrize("name", COMPILES)
+def test_a_compile_releases_the_gil_once(name: str) -> None:
+    assert released(COMPILES[name]) == 1
 
 
 def test_one_scrubber_in_four_threads_gives_one_answer() -> None:

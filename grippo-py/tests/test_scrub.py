@@ -14,6 +14,7 @@ import json
 import math
 import random
 import re
+import sys
 import threading
 import tomllib
 from collections import Counter
@@ -64,19 +65,22 @@ def fill(text: str, mask: str) -> str:
     )
 
 
-@pytest.mark.parametrize("name", NARROWING["credential_names"]["credential"])
-def test_a_credential_name_matches(name: str) -> None:
-    assert grippo.is_credential_name(name)
+# The corpus names alone, then a bare name under the holder that settles it.
+NAME_CASES = [
+    *[(name, "", True) for name in NARROWING["credential_names"]["credential"]],
+    *[(name, "", False) for name in NARROWING["credential_names"]["not_credential"]],
+    *[(c["name"], c["parent"], c["credential"]) for c in NARROWING["parent_cases"]],
+    ("key", "tls", True),
+    ("key", "kafka", False),
+    ("routing_key", "", False),
+]
 
 
-@pytest.mark.parametrize("name", NARROWING["credential_names"]["not_credential"])
-def test_a_setting_name_does_not_match(name: str) -> None:
-    assert not grippo.is_credential_name(name)
-
-
-@pytest.mark.parametrize("case", NARROWING["parent_cases"])
-def test_a_bare_name_takes_its_parents_credential(case: dict[str, object]) -> None:
-    assert grippo.is_credential_name(case["name"], case["parent"]) is case["credential"]
+@pytest.mark.parametrize(("name", "parent", "credential"), NAME_CASES)
+def test_a_name_and_its_holder_are_judged_by_position(
+    name: str, parent: str, credential: bool
+) -> None:
+    assert grippo.is_credential_name(name, parent) is credential
 
 
 # grippo's credential names hold no regional tax id.
@@ -341,7 +345,9 @@ def test_rules_are_kept_or_left_out_by_id() -> None:
 
 def test_known_rules_list_every_id_a_build_accepts() -> None:
     known = grippo.known_rules()
-    secret = [rule for rule, layer in known if layer == "secret"]
+    assert all(type(row) is grippo.RuleId for row in known)
+    assert grippo.RuleId("email", "pii") in known
+    secret = [row.rule for row in known if row.layer == "secret"]
     assert len(secret) == 228
     assert "github-pat" in secret
     assert ("email", "pii") in known
@@ -478,67 +484,6 @@ def test_policies_over_the_same_rules_serve_calls_from_many_threads() -> None:
     assert set(observed) == {text}
 
 
-@pytest.mark.parametrize(
-    ("name", "parent", "credential"),
-    [
-        ("db_password", "", True),
-        ("key", "tls", True),
-        ("key", "kafka", False),
-        ("routing_key", "", False),
-    ],
-)
-def test_a_name_and_its_holder_are_judged_by_position(
-    name: str, parent: str, credential: bool
-) -> None:
-    assert is_credential_name(name, parent) is credential
-
-
-@pytest.mark.parametrize(
-    ("text", "passwords"),
-    [
-        ("https://u:p@ss/w@db/app", ["p@ss/w"]),
-        ("https://u:a#b@evil@host/x", ["a#b@evil"]),
-        ("ssh://git@host/repo", []),
-        ("https://v:@host", []),
-        ("no url here", []),
-    ],
-)
-def test_url_passwords_list_what_the_masker_replaces(
-    text: str, passwords: list[str]
-) -> None:
-    assert url_passwords(text) == passwords
-
-
-@pytest.mark.parametrize(
-    ("text", "userinfos", "passwords"),
-    [
-        # The rows scalo-py's managed config refuses a value on, or keeps.
-        ("https://u:p@h/x", ["u:p"], ["p"]),
-        ("https://u@h/x", ["u"], []),
-        ("postgres://svc@db:5432/app", ["svc"], []),
-        ("https://h/x?a=b@c", [], []),
-        ("https://h/a@b", [], []),
-        ("https://h/#u@x", [], []),
-        ("u:p@h", [], []),
-        ("mailto:u@h", [], []),
-        # Where the list reads the authority and the masker reads further.
-        ("https://u:p@ss/w@h/x", ["u:p"], ["p@ss/w"]),
-        ("https://host:8443/@scope/pkg", [], ["8443/"]),
-        # The authority ends at `/`, `?` or `#` and not at white space, and an empty
-        # userinfo is listed, as scalo-py's guard reads them.
-        ("https://user :password@host", ["user :password"], []),
-        ("https://@h/ https://:@h/", ["", ":"], []),
-        ("ssh://git@host/ a://u:p@h/ b://v@h/", ["git", "u:p", "v"], ["p"]),
-        ("db://u:p\ud800w@h/a", ["u:p\ufffdw"], ["p\ufffdw"]),
-    ],
-)
-def test_url_userinfos_list_a_user_with_or_without_a_password(
-    text: str, userinfos: list[str], passwords: list[str]
-) -> None:
-    assert url_userinfos(text) == userinfos
-    assert url_passwords(text) == passwords
-
-
 def has_userinfo(text: str) -> bool:
     """Return whether scalo-py's managed config refuses `text` for a URL userinfo.
 
@@ -551,44 +496,48 @@ def has_userinfo(text: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("text", "refused"),
+    ("text", "guard", "userinfos", "passwords"),
     [
-        ("https://u:p@h/x", True),
-        ("https://u@h/x", True),
-        ("postgres://svc@db:5432/app", True),
-        ("https://h/x?a=b@c", False),
-        ("https://h/a@b", False),
-        ("https://h/#u@x", False),
-        ("u:p@h", False),
-        ("mailto:u@h", False),
-        ("https://user :password@host", True),
-        ("https://@host", True),
-        ("https://:@host", True),
-        ("https://u @h", True),
-        ("https://h/a b@c", False),
-        ("", False),
+        # The rows scalo-py's managed config refuses a value on, or keeps.
+        ("https://u:p@h/x", True, ["u:p"], ["p"]),
+        ("https://u@h/x", True, ["u"], []),
+        ("postgres://svc@db:5432/app", True, ["svc"], []),
+        ("https://h/x?a=b@c", False, [], []),
+        ("https://h/a@b", False, [], []),
+        ("https://h/#u@x", False, [], []),
+        ("u:p@h", False, [], []),
+        ("mailto:u@h", False, [], []),
+        ("ssh://git@host/repo", True, ["git"], []),
+        ("https://v:@host", True, ["v:"], []),
+        ("no url here", False, [], []),
+        ("", False, [], []),
+        # Where the list reads the authority and the masker reads further.
+        ("https://u:p@ss/w@h/x", True, ["u:p"], ["p@ss/w"]),
+        ("https://u:a#b@evil@host/x", False, [], ["a#b@evil"]),
+        ("https://host:8443/@scope/pkg", False, [], ["8443/"]),
+        # The authority ends at `/`, `?` or `#` and not at white space, and an empty
+        # userinfo is listed, as scalo-py's guard reads them.
+        ("https://user :password@host", True, ["user :password"], []),
+        ("https://u @h", True, ["u "], None),
+        ("https://h/a b@c", False, [], None),
+        ("https://@host", True, [""], None),
+        ("https://:@host", True, [":"], None),
+        ("https://@h/ https://:@h/", True, ["", ":"], []),
+        ("ssh://git@host/ a://u:p@h/ b://v@h/", True, ["git", "u:p", "v"], ["p"]),
+        ("db://u:p\ud800w@h/a", True, ["u:p\ufffdw"], ["p\ufffdw"]),
+        # The guard reads the first `://` alone, so the list refuses a later URL it doesn't.
+        ("https://h/x?next=https://u:p@h2/", False, ["u:p"], None),
+        ("a://h/ b://u@h", False, ["u"], None),
     ],
 )
 def test_url_userinfos_refuse_what_the_managed_config_guard_refuses(
-    text: str, refused: bool
+    text: str, guard: bool, userinfos: list[str], passwords: list[str] | None
 ) -> None:
-    assert has_userinfo(text) is refused
-    assert bool(url_userinfos(text)) is refused
-
-
-@pytest.mark.parametrize(
-    ("text", "userinfos"),
-    [
-        ("https://h/x?next=https://u:p@h2/", ["u:p"]),
-        ("a://h/ b://u@h", ["u"]),
-    ],
-)
-def test_url_userinfos_refuse_a_later_url_the_guard_does_not_read(
-    text: str, userinfos: list[str]
-) -> None:
-    # The guard reads the first `://` alone, so the list refuses more than it does.
-    assert has_userinfo(text) is False
+    """`passwords`, where given, is what the masker replaces."""
+    assert has_userinfo(text) is guard
     assert url_userinfos(text) == userinfos
+    if passwords is not None:
+        assert url_passwords(text) == passwords
 
 
 def test_url_userinfos_refuse_what_the_guard_refuses_on_the_url_parser_cases() -> None:
@@ -639,9 +588,7 @@ def test_url_userinfos_refuse_what_the_guard_refuses_on_corpus_text() -> None:
 def test_url_masking_keeps_the_user_unless_asked(
     text: str, kept: str, dropped: str
 ) -> None:
-    redacted = MASK_VALUE
-    assert MASK_VALUE == "***REDACTED***"
-    assert mask_url_userinfo(text, redacted) == kept
+    assert mask_url_userinfo(text, MASK_VALUE) == kept
     assert mask_url_userinfo(text) == kept
     assert mask_url_userinfo(text, "***", keep_user=False) == dropped
 
@@ -699,6 +646,19 @@ def test_extra_terms_mask_their_values_in_text() -> None:
     assert grippo.mask_text(line, MASK) == line
     masked = grippo.mask_text(line, MASK, extra=["employee_code"])
     assert masked == f"employee_code={MASK} user=bob"
+    # A matcher built for one set of terms answers for that set alone, however the calls interleave.
+    alone = f"employee_code=1234 user={MASK}"
+    both = f"employee_code={MASK} user={MASK}"
+    for _ in range(3):
+        for extra, want in [
+            (["employee_code"], masked),
+            (["user"], alone),
+            (["employee_code", "user"], both),
+            (["user", "employee_code"], both),
+            ([], line),
+            *[([f"term{n}"], line) for n in range(10)],
+        ]:
+            assert grippo.mask_text(line, MASK, extra=extra) == want, extra
 
 
 def test_the_default_terms_are_a_frozen_set() -> None:
@@ -1393,6 +1353,15 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
         grippo.Scrubber().scrub_value({"o": Shown(), "s": "x"}, default=default)
 
 
+@pytest.fixture
+def deep_compare() -> Iterator[None]:
+    """Python 3.11 counts each level of `==` on nested dicts against the recursion limit."""
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old, 5_000))
+    yield
+    sys.setrecursionlimit(old)
+
+
 @pytest.mark.parametrize(
     ("record", "options", "want"),
     [
@@ -1461,6 +1430,7 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
         ({"password": {"a": nested(70, 1)}}, {"max_strings": None}, {"password": FIELD_MASK}),
     ],
 )
+@pytest.mark.usefixtures("deep_compare")
 def test_the_limits_are_options(
     record: object, options: dict[str, object], want: object
 ) -> None:
@@ -1468,6 +1438,23 @@ def test_the_limits_are_options(
     assert out == want
     nodes = isinstance(options.get("max_nodes"), int)
     assert_stand_ins(report, want, "max_nodes" if nodes else "max_strings")
+
+
+@pytest.mark.parametrize(
+    ("record", "want"),
+    [
+        ({1: "x", "1": "y", "password": "hunter2"}, "<duplicate keys>"),
+        ({"password": "hunter2", 1: "x", "1": "y"}, "<duplicate keys>"),
+        ({"a": {1: "x", "1": "y", "password": "hunter2"}}, {"a": "<duplicate keys>"}),
+    ],
+)
+def test_a_dict_dropped_for_duplicate_keys_counts_nothing_read_inside_it(
+    record: object, want: object
+) -> None:
+    out, report = grippo.Scrubber(layers=["field"]).scrub_value(record)
+    assert out == want
+    assert report.counts() == []
+    assert report.stand_ins() == [("duplicate_keys", 1)]
 
 
 def test_a_value_that_shares_its_parts_is_read_within_the_node_budget() -> None:
@@ -1491,6 +1478,7 @@ def test_bad_limits_say_why() -> None:
         scrubber.scrub_value({}, str)
 
 
+@pytest.mark.usefixtures("deep_compare")
 def test_the_deepest_limit_fits_a_one_megabyte_stack() -> None:
     # Windows gives a thread 1 MB of stack, Linux 8 MB.
     record = {"a": nested(1000, 1)}

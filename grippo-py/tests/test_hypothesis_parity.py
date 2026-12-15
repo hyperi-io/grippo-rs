@@ -17,7 +17,7 @@ import json
 import re
 import string
 
-from grippo import Field, LiteralSet, Program, ProgramSet, Refusal, Scrubber, StrMatcher
+from grippo import Field, LiteralSet, Program, ProgramSet, Scrubber, StrMatcher
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -157,11 +157,12 @@ FILTERS = st.sampled_from(
         "status == 200",
         "status > 100",
         "status <= 0",
-        "ok",
-        "!ok",
-        "has(level)",
+        # A bare field such as `ok` compiles only as a value, so a filter compares it.
+        "ok == true",
+        "!(ok == true)",
+        'msg.contains("b")',
         'level == "error" && status > 100',
-        'level == "warn" || ok',
+        'level == "warn" || ok == true',
         'level in ["info", "warn"]',
         'msg.startsWith("a")',
         "!(status > 100)",
@@ -178,10 +179,8 @@ def outcome(program: Program, record: str) -> str:
 @SETTINGS
 def test_a_lowered_filter_answers_as_cel_does(record: dict, text: str) -> None:
     body = json.dumps(record)
-    try:
-        lowered = Program.compile(text)
-    except Refusal:
-        return
+    # Every filter here lowers, so a refusal is a regression and fails the test.
+    lowered = Program.compile(text)
     # A comprehension is outside what grippo lowers, so the same filter behind one runs on cel.
     cel = Program.compile(f"[1].exists(t, t == 1) && ({text})", fallback=True)
     assert (lowered.engine, cel.engine) == ("lowered", "cel")
@@ -196,11 +195,6 @@ def test_a_program_set_matches_what_each_program_does(
 ) -> None:
     body = json.dumps(record)
     chosen = ProgramSet.compile(texts)
-    left_out = {at for at, _ in chosen.refused()}
-    expected = []
-    for at, text in enumerate(texts):
-        if at in left_out:
-            continue
-        if Program.compile(text).matches(body):
-            expected.append(at)
+    assert chosen.refused() == []
+    expected = [at for at, text in enumerate(texts) if Program.compile(text).matches(body)]
     assert chosen.matching(body) == expected

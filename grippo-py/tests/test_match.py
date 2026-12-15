@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from grippo import Outcome, Program, ProgramSet, Refusal, StrMatcher
+from grippo._grippo import _ERROR_NAMES
 
 PUBLIC = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "public"
 LINES = (PUBLIC / "lines.jsonl").read_text(encoding="utf-8").splitlines()
@@ -221,6 +222,25 @@ def test_matches_lowers_only_where_the_caller_allows_regex() -> None:
     assert not program.matches(b'{"host":"dev-1"}')
     with pytest.raises(Refusal):
         Program.compile('a.matches("(?=x)")', allow_regex=True)
+
+
+def test_the_error_names_are_frozen() -> None:
+    """A caller branches on `Outcome.error`, so a renamed or dropped name breaks it."""
+    assert _ERROR_NAMES == (
+        "missing_root",
+        "missing_field",
+        "type_mismatch",
+        "malformed",
+        "overflow",
+        "conversion",
+        "out_of_range",
+        "duplicate_key",
+        "undeclared",
+        "function",
+        "other",
+    )
+    docs = (PUBLIC.parents[2] / "docs" / "python-cel.md").read_text(encoding="utf-8")
+    assert all(f"`{name}`" in docs for name in _ERROR_NAMES)
 
 
 @pytest.mark.parametrize(

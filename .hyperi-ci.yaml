@@ -61,7 +61,8 @@ build:
   # grippo-py's wheels go to PyPI as `grippo` on a release.
   python_bindings:
     publish: true
-    # 3.14t is the free-threaded build, which the module declares it supports.
-    test_pythons: ["3.14", "3.14t", "3.15"]
+    # 3.11 is the floor the abi3 wheel declares, 3.15 the newest, and 3.14t the
+    # free-threaded build the module declares it supports.
+    test_pythons: ["3.11", "3.14t", "3.15"]
 release:
   enabled: true
