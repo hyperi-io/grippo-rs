@@ -23,7 +23,7 @@ use regex_automata::util::primitives::{NonMaxUsize, PatternID};
 
 use super::Match;
 use super::cached::{CachedRegex, Lease};
-use super::dialect::Terminators;
+use super::dialect::{KINDS, Terminators};
 use super::endrun::EndRun;
 use super::scan::{LiteralScan, ScanIter};
 use crate::sub::kernel::kernel::ByteClass;
@@ -187,7 +187,12 @@ pub(super) struct LineEnd {
     pub(super) inner: Plan,
     pub(super) java: JavaEnd,
     pub(super) terminators: Terminators,
+    /// How a final terminator is answered when every kind gets the same
+    /// rule, else [`EndRule::PerKind`].
     pub(super) rule: EndRule,
+    /// How each kind of final terminator is answered, indexed by
+    /// [`Terminators::kind`], under [`EndRule::PerKind`].
+    pub(super) per_kind: Option<Box<[EndRule; KINDS]>>,
 }
 
 /// How [`LineEnd`] answers a haystack that ends in a line terminator.
@@ -195,6 +200,11 @@ pub(super) struct LineEnd {
 pub(super) enum EndRule {
     /// `java` searches it.
     Marked,
+    /// Every `$` is reached only after a taker of the whole terminator, so it
+    /// holds at the end alone and `inner` searches all of the haystack. Only
+    /// a kind in `per_kind` has it: a pattern whole for every kind is no
+    /// [`LineEnd`].
+    Whole,
     /// No match takes a byte of the final terminator, so `inner` finds on
     /// the haystack cut before it what `java` finds on all of it.
     Cut,
@@ -203,6 +213,8 @@ pub(super) enum EndRule {
     /// searches the cut haystack, then the whole one: the cut match wins
     /// unless `tie_long` and the whole match starts no later.
     Ordered { tie_long: bool },
+    /// The kinds of terminator have different rules, which `per_kind` lists.
+    PerKind,
 }
 
 /// How a haystack that ends in a line terminator is searched.
@@ -1197,6 +1209,15 @@ impl Iterator for Matches<'_, '_> {
 }
 
 impl LineEnd {
+    /// The rule of each kind of final terminator.
+    #[cfg(test)]
+    pub(super) fn rules(&self) -> [EndRule; KINDS] {
+        self.per_kind
+            .as_deref()
+            .copied()
+            .unwrap_or([self.rule; KINDS])
+    }
+
     /// The haystack `inner` searches, or `Err` with where the final
     /// terminator starts when `java` has to.
     #[allow(
@@ -1237,6 +1258,11 @@ impl LineEnd {
         {
             return found;
         }
+        if matches!(self.rule, EndRule::PerKind)
+            && let Ok(found) = self.by_kind(hay, t, from)
+        {
+            return found;
+        }
         match &self.java {
             JavaEnd::Literals {
                 literals,
@@ -1252,6 +1278,25 @@ impl LineEnd {
                 }
                 java_end(|slots| find.search_slots(&input, slots))
             }
+        }
+    }
+
+    /// [`Self::find_at`] under [`EndRule::PerKind`]: the rule of the final
+    /// terminator's kind. `Err` when `inner` gave up or the rule is the marked
+    /// search, which answers.
+    #[inline(never)]
+    fn by_kind(&self, hay: &[u8], t: usize, from: usize) -> Result<Option<Match>, BacktrackLimit> {
+        let Some(rules) = &self.per_kind else {
+            return Err(BacktrackLimit);
+        };
+        match rules[self.terminators.kind(hay, t)] {
+            EndRule::Ordered { tie_long } => self.ordered(hay, t, from, tie_long),
+            EndRule::Whole => self.inner.find_from(hay, from),
+            EndRule::Cut => match hay.get(..t) {
+                Some(cut) if from <= t => self.inner.find_from(cut, from),
+                _ => Ok(None),
+            },
+            EndRule::Marked | EndRule::PerKind => Err(BacktrackLimit),
         }
     }
 
