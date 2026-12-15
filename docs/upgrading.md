@@ -15,6 +15,8 @@
 - `ZoneError` is `Copy`.
 - `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
+- These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`.
+- Build `Capture`, `FieldValue`, `LayeredBytes` and the three ua rules with `new`, `TimeDefaults` with `default()` and its `with_zone`, `with_year`, `with_now` and `with_year_rule`, and `Rules` from `default()` with its lists pushed to.
 
 ## To 0.4
 

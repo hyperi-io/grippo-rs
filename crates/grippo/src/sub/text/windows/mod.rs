@@ -46,6 +46,7 @@ pub mod powershell;
 
 /// One argument: where it sits in the line, and the text the program gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Arg<'a> {
     /// The argument as written, quotes and backslashes included, without the
     /// white space around it. The program name's span is empty when the line

@@ -15,6 +15,7 @@ use std::borrow::Cow;
 
 /// A zero-width check on the bytes beside a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Edge {
     /// `(?<![0-9])`.
     NoDigitBefore,

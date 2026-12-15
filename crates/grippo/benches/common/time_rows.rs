@@ -358,18 +358,12 @@ fn grippo_record_zone() -> ArmDef {
 }
 
 fn grippo_year(name: &str, format: TimeFormat) -> ArmDef {
-    let defaults = TimeDefaults {
-        year: Some(year()),
-        ..TimeDefaults::default()
-    };
+    let defaults = TimeDefaults::default().with_year(year());
     grippo(name, format, defaults)
 }
 
 fn grippo_in(name: &str, format: TimeFormat, zone: &'static str) -> ArmDef {
-    let defaults = TimeDefaults {
-        zone: TimeZone::get(zone).unwrap(),
-        ..TimeDefaults::default()
-    };
+    let defaults = TimeDefaults::default().with_zone(TimeZone::get(zone).unwrap());
     grippo(name, format, defaults)
 }
 
@@ -2110,10 +2104,7 @@ fn path_rows(want: Want, rows: &mut Vec<Row>) {
         ));
     }
     if want.has(SYSLOG_NEAREST) {
-        let nearest = TimeDefaults {
-            now: Some(mid_2026()),
-            ..TimeDefaults::default()
-        };
+        let nearest = TimeDefaults::default().with_now(mid_2026());
         rows.push(row(
             SYSLOG_NEAREST,
             "TimeFormat::Syslog, no TimeDefaults.year, YearRule::Nearest from a TimeDefaults.now of 2026-07-01",

@@ -57,11 +57,21 @@ pub struct XmlBytes(pub Vec<u8>);
 /// [`Scrubber::scrub_in_place_with`] and [`Scrubber::scrub_with`].
 #[cfg(feature = "parse")]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LayeredBytes<'p> {
     /// The layers the record is read through.
     pub plan: &'p LayerPlan,
     /// The record.
     pub bytes: Vec<u8>,
+}
+
+#[cfg(feature = "parse")]
+impl<'p> LayeredBytes<'p> {
+    /// `bytes` read through `plan`.
+    #[must_use]
+    pub const fn new(plan: &'p LayerPlan, bytes: Vec<u8>) -> Self {
+        Self { plan, bytes }
+    }
 }
 
 impl Scrubber {
