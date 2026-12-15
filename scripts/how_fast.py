@@ -1105,7 +1105,7 @@ README_ROWS = (
     ("Match a regex", "the regex crate", "Match a regex", REGEX),
     (WORDS, "a regex alternation", WORDS, REGEX),
     (WORDS, "aho-corasick", WORDS, AC),
-    (TIME_JOB, "jiff", TIME_JOB, "jiff 1.0.3"),
+    (TIME_JOB, "jiff", TIME_JOB, "jiff 1.1.0"),
     (TIME_JOB, "chrono", TIME_JOB, "chrono 0.4.45"),
     ("Read CSV", "the csv crate", "Read CSV", "csv 1.4.0"),
     ("Read W3C log lines", "the csv crate", "Read W3C log lines", "csv 1.4.0"),
