@@ -6511,6 +6511,7 @@ mod line_end_cut {
     fn assert_same(m: &StrMatcher, reference: &StrMatcher, hay: &[u8], label: &str) {
         let first = |x: &StrMatcher| x.find(hay).map(|g| (g.start, g.end));
         assert_eq!(first(m), first(reference), "find {label}");
+        assert_eq!(m.is_match(hay), reference.is_match(hay), "is_match {label}");
         for from in 0..=hay.len() + 1 {
             let at = |x: &StrMatcher| {
                 x.try_find_from(hay, from)
@@ -6767,15 +6768,19 @@ mod line_end_cut {
     fn java_reads_each_kind_of_terminator_by_its_own_rule() {
         let lines = corpus_lines();
         let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
-        let builder = StrMatcher::builder().dialect(Dialect::Java);
-        for (pattern, want) in PER_KIND {
-            let m = builder.build(pattern).unwrap();
-            assert_eq!(rules(&m), want, "{pattern:?}");
-            let reference = unruled(marked(&builder, pattern).unwrap());
-            for hay in lines.iter().chain(&joined) {
-                for hay in endings(hay).chain([format!("{hay}\n\n")]) {
-                    let label = format!("{pattern:?} on {hay:?}");
-                    assert_same(&m, &reference, hay.as_bytes(), &label);
+        for java_empty in [false, true] {
+            let builder = StrMatcher::builder()
+                .dialect(Dialect::Java)
+                .java_empty_matches(java_empty);
+            for (pattern, want) in PER_KIND {
+                let m = builder.build(pattern).unwrap();
+                assert_eq!(rules(&m), want, "{pattern:?}");
+                let reference = unruled(marked(&builder, pattern).unwrap());
+                for hay in lines.iter().chain(&joined) {
+                    for hay in endings(hay).chain([format!("{hay}\n\n")]) {
+                        let label = format!("{pattern:?} java_empty={java_empty} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
                 }
             }
         }

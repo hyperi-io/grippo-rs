@@ -1245,9 +1245,21 @@ impl LineEnd {
     fn is_match(&self, hay: &[u8]) -> bool {
         match (self.terminators.final_in(hay), &self.java) {
             (None, _) => self.inner.is_match(hay),
-            (Some(_), JavaEnd::Regex { find, .. }) => find.is_match(hay),
+            (Some(t), JavaEnd::Regex { find, .. }) => match self.rule_at(hay, t) {
+                EndRule::Whole => self.inner.is_match(hay),
+                EndRule::Cut => self.inner.is_match(&hay[..t]),
+                _ => find.is_match(hay),
+            },
             (Some(t), JavaEnd::Literals { .. }) => self.find_at(hay, t, 0).is_some(),
         }
+    }
+
+    /// The rule for the terminator that starts at `t` in `hay`, whichever
+    /// kind it is.
+    fn rule_at(&self, hay: &[u8], t: usize) -> EndRule {
+        self.per_kind
+            .as_ref()
+            .map_or(self.rule, |rules| rules[self.terminators.kind(hay, t)])
     }
 
     /// The first match starting at `from` or later in `hay`, whose final line
@@ -1258,7 +1270,7 @@ impl LineEnd {
         {
             return found;
         }
-        if matches!(self.rule, EndRule::PerKind)
+        if matches!(self.rule, EndRule::PerKind | EndRule::Cut)
             && let Ok(found) = self.by_kind(hay, t, from)
         {
             return found;
@@ -1281,15 +1293,12 @@ impl LineEnd {
         }
     }
 
-    /// [`Self::find_at`] under [`EndRule::PerKind`]: the rule of the final
-    /// terminator's kind. `Err` when `inner` gave up or the rule is the marked
+    /// [`Self::find_at`] under [`EndRule::PerKind`] or [`EndRule::Cut`]: the
+    /// rule of the final terminator's kind. `Err` when `inner` gave up or the rule is the marked
     /// search, which answers.
     #[inline(never)]
     fn by_kind(&self, hay: &[u8], t: usize, from: usize) -> Result<Option<Match>, BacktrackLimit> {
-        let Some(rules) = &self.per_kind else {
-            return Err(BacktrackLimit);
-        };
-        match rules[self.terminators.kind(hay, t)] {
+        match self.rule_at(hay, t) {
             EndRule::Ordered { tie_long } => self.ordered(hay, t, from, tie_long),
             EndRule::Whole => self.inner.find_from(hay, from),
             EndRule::Cut => match hay.get(..t) {
@@ -1330,7 +1339,14 @@ impl LineEnd {
     /// starts at `t`, with the regex crate's rule for empty matches.
     pub(super) fn each_at(&self, hay: &[u8], t: usize, f: &mut impl FnMut(Match) -> bool) {
         let (mut lease, mut eol) = match &self.java {
-            JavaEnd::Regex { .. } if matches!(self.rule, EndRule::Ordered { .. }) => (None, None),
+            JavaEnd::Regex { .. }
+                if matches!(
+                    self.rule_at(hay, t),
+                    EndRule::Ordered { .. } | EndRule::Whole | EndRule::Cut
+                ) =>
+            {
+                (None, None)
+            }
             JavaEnd::Regex { find, eol, .. } => (
                 Some(find.lease(hay.len())),
                 eol.as_ref().map(|eol| eol.lease(hay.len())),
