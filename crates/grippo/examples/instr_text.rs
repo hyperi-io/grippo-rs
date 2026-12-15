@@ -29,7 +29,8 @@ use serde_json::Value;
 
 fn pages() -> Vec<String> {
     let table = include_str!("../../../tests/fixtures/parity/html_strip/elastic.tsv");
-    let cells = table.lines().skip(4).filter_map(|r| r.split('\t').next());
+    let rows = table.lines().filter(|r| !r.starts_with('#')).skip(1);
+    let cells = rows.filter_map(|r| r.split('\t').next());
     let plain = cells.filter(|c| !c.contains('\\'));
     plain.map(String::from).collect()
 }
