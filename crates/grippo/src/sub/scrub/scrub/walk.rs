@@ -328,7 +328,7 @@ impl Scrubber {
         mark_objects(
             events,
             values,
-            &self.compiled().pii_gate,
+            (&self.compiled().pii_gate, self.credentials.any_term()),
             flags.then_some(&self.credentials),
             &mut credential,
         );
@@ -1314,7 +1314,7 @@ fn read_under<'p>(
 fn mark_objects<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
-    gate: &Gate,
+    names: (&Gate, Option<&str>),
     flags: Option<&CredentialMatcher>,
     credential: &mut impl FnMut(&str) -> bool,
 ) {
@@ -1322,7 +1322,7 @@ fn mark_objects<'a, P: Copy>(
         .first()
         .is_some_and(|e| e.depth == 0 && e.key.is_some())
     {
-        mark_members(events, values, (0, events.len()), gate, credential);
+        mark_members(events, values, (0, events.len()), names, credential);
     }
     for i in 0..events.len() {
         let end = events[i].next;
@@ -1345,7 +1345,7 @@ fn mark_objects<'a, P: Copy>(
             }
         }
         if events[i].kind == ValueKind::Map {
-            mark_members(events, values, (i + 1, end), gate, credential);
+            mark_members(events, values, (i + 1, end), names, credential);
         }
     }
 }
@@ -1356,7 +1356,7 @@ fn mark_members<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
     (first, end): (usize, usize),
-    gate: &Gate,
+    (gate, secret): (&Gate, Option<&str>),
     credential: &mut impl FnMut(&str) -> bool,
 ) {
     let role = |e: &Event<'a, P>| e.key.as_deref().map_or(Role::Other, role_of);
@@ -1419,8 +1419,9 @@ fn mark_members<'a, P: Copy>(
     if let Some(k) = object_kind
         && events[k].kind == ValueKind::Str
         && values.bytes(events[k].pos).as_deref() == Some(&b"Secret"[..])
+        && let Some(term) = secret
     {
-        mark_secret(events, (first, end));
+        mark_secret(events, (first, end), term);
     }
     if (names, held) == (1, 1) {
         // A label's name stays unless the pair's name is a credential.
@@ -1482,11 +1483,11 @@ fn mark_members<'a, P: Copy>(
     }
 }
 
-/// Reads every member of a Kubernetes Secret's `data` and `stringData` as a
-/// secret, keeping its key.
+/// Reads every member of a Kubernetes Secret's `data` and `stringData` under
+/// `term`, a credential term, keeping its key.
 #[cold]
 #[inline(never)]
-fn mark_secret<P: Copy>(events: &mut [Event<'_, P>], (first, end): (usize, usize)) {
+fn mark_secret<P: Copy>(events: &mut [Event<'_, P>], (first, end): (usize, usize), term: &str) {
     let mut j = first;
     while j < end {
         if events[j].kind == ValueKind::Map
@@ -1494,7 +1495,7 @@ fn mark_secret<P: Copy>(events: &mut [Event<'_, P>], (first, end): (usize, usize
         {
             let mut m = j + 1;
             while m < events[j].next {
-                events[m].also = Some(Also::Named("secret".into()));
+                events[m].also = Some(Also::Named(Cow::Owned(term.to_owned())));
                 m = events[m].next;
             }
         }

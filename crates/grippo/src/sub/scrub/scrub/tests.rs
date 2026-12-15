@@ -5402,6 +5402,30 @@ fn a_kubernetes_secret_masks_its_data_from_every_source() {
             ),
         ],
     )]);
+    // A Secret's data masks under credential terms that leave out "secret".
+    let terms = ScrubRules::new(&RuleConfig::default())
+        .and_then(|rules| {
+            rules
+                .policy()
+                .credential_terms(field::CredentialMatcher::new(["password"]).unwrap())
+                .build()
+        })
+        .unwrap();
+    assert_every_source_by(
+        &terms,
+        &[(
+            "a Secret's data under custom terms",
+            &[(
+                "items",
+                br#"[{"kind": "Secret", "data": {"token": "aHVudGVyMg=="}}]"#,
+                Hint::Json,
+            )],
+            &[(
+                "/items",
+                serde_json::json!([{"kind": "Secret", "data": {"token": mask}}]),
+            )],
+        )],
+    );
 }
 
 /// A credential pair holding its value reads a list as a command line, and a
