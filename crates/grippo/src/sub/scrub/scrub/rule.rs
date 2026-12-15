@@ -754,6 +754,7 @@ impl Rule {
                 on(Outcome::Dropped);
                 continue;
             }
+            let line_start = span.start;
             let line = &text[span];
             // A command rule's reader picked its secret with the match.
             let read = picked.is_some();
@@ -768,7 +769,14 @@ impl Rule {
             let secret = if read {
                 found.clone()
             } else {
-                escape_whole(text, found.clone(), &mut slashes)
+                let whole = escape_whole(text, found.clone(), &mut slashes);
+                // A generic rule's value class stops at a quote the value may hold.
+                let end = if self.log_fp_digest {
+                    super::field::stray_quote_end(text, line_start, whole.start, whole.end)
+                } else {
+                    whole.end
+                };
+                whole.start..end
             };
             let (back, resume) = (
                 matched.end.saturating_sub(secret.end),

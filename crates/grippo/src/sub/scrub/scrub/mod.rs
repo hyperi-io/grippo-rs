@@ -1628,6 +1628,73 @@ impl Scrubber {
         at.map(|at| at.min(name.len()))
     }
 
+    /// `value` with its password masked as a credential where it is
+    /// `user:password` after one of [`USER_FLAGS`], or one of [`USER_PAIRS`]
+    /// and that pair.
+    fn user_flag(
+        &self,
+        flag: Option<&str>,
+        value: &[u8],
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        let named = flag.is_some_and(|f| USER_FLAGS.contains(&f));
+        if !named && !USER_PAIRS.iter().any(|pair| value.starts_with(pair)) {
+            return None;
+        }
+        user_password(value, |password| {
+            self.scrub_credential_argument(password, scratch, report)
+        })
+    }
+
+    /// The FIELD layer for `value`, a credential whatever names it.
+    fn field_known(&self, value: &[u8], excepted: bool, report: &mut Report) -> FieldLayer {
+        if !self.layers.runs(Layer::Field) || value.is_empty() {
+            return FieldLayer::NotCredential;
+        }
+        self.field_token(value, excepted, report)
+    }
+
+    /// Scrub `value`, an argument that is a credential whatever names it.
+    fn scrub_credential_argument(
+        &self,
+        value: &[u8],
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        self.own(report);
+        match self.field_known(value, false, report) {
+            FieldLayer::Replaced(out) => Some(out),
+            FieldLayer::Kept => None,
+            FieldLayer::NotCredential | FieldLayer::Observed => {
+                self.scrub_text_with(value, scratch, report)
+            }
+        }
+    }
+
+    /// Scrub `value` at `path`, a credential whatever names it, its PII
+    /// checks reading `keys`. Only an exception on `path` keeps it.
+    fn scrub_credential(
+        &self,
+        path: &[&str],
+        keys: &[&str],
+        value: &[u8],
+        unit: UnitOf<'_>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        self.own(report);
+        let excepted = self.exceptions.iter().any(|e| e.covers(path));
+        match self.field_known(value, excepted, report) {
+            FieldLayer::Replaced(out) => Some(out),
+            FieldLayer::Kept => None,
+            // The FIELD layer has counted it, so the text rules read it unnamed.
+            FieldLayer::NotCredential | FieldLayer::Observed => {
+                self.scrub_field_as(path, (&[], keys), value, unit, scratch, report)
+            }
+        }
+    }
+
     /// Scrub one argument of a command line, `flag` the argument before it.
     ///
     /// The flag is read as a record's lists read the item before one. A
@@ -1645,6 +1712,13 @@ impl Scrubber {
     /// `“hunter`, is masked whole whatever named the flag. Anything else goes
     /// to [`Scrubber::scrub_text_with`]. The flag and the argument are the
     /// unit a [`LogFp`] exemption reads.
+    ///
+    /// After `-u`, `--user`, `-U` or `--proxy-user`, as curl takes them, a
+    /// `user:password` has its password masked alone, and so has an argument
+    /// `--user=user:password`. Any program's flag of those names reads so, so
+    /// `docker --user 1000:1000` masks the group. `-uuser:password` reads as
+    /// `-Name:value`, as PowerShell's `-Uri:https://...` does. Neither the
+    /// credential terms nor an exception change either mask.
     pub fn scrub_argument_with(
         &self,
         flag: Option<&str>,
@@ -1652,6 +1726,9 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
+        if let Some(out) = self.user_flag(flag, value, scratch, report) {
+            return Some(out);
+        }
         let named = flag.and_then(|f| flag_name(&self.credentials, f, true));
         if let Some(FlagName {
             name,
@@ -1660,10 +1737,8 @@ impl Scrubber {
         {
             return self.scrub_field_with(&[name], value, scratch, report);
         }
-        if flag.is_some_and(|f| closes_split_quote(f, value))
-            && let Some(term) = self.credentials.any_term()
-        {
-            return self.scrub_field_with(&[term], value, scratch, report);
+        if flag.is_some_and(|f| closes_split_quote(f, value)) {
+            return self.scrub_credential_argument(value, scratch, report);
         }
         if let Some(&sep) = value.last().filter(|&&b| b == b'=' || b == b':')
             && std::str::from_utf8(value).is_ok_and(|v| {
@@ -3092,6 +3167,29 @@ impl Scrubber {
     }
 }
 
+/// The flags curl takes `user:password` after, as in `curl -u bob:pw`.
+const USER_FLAGS: [&str; 4] = ["-u", "--user", "-U", "--proxy-user"];
+
+/// The flags curl takes `user:password` glued to, as in `--user=bob:pw`.
+const USER_PAIRS: [&[u8]; 2] = [b"--user=", b"--proxy-user="];
+
+/// Whether `arg`, an item after curl, is one of [`USER_PAIRS`] or `-u` or
+/// `-U` with a value glued on.
+fn holds_userinfo(arg: &[u8]) -> bool {
+    USER_PAIRS.iter().any(|pair| arg.starts_with(pair)) || matches!(arg, [b'-', b'u' | b'U', _, ..])
+}
+
+/// `user:password`, or a flag [`holds_userinfo`] and that pair, with `mask`
+/// over the password after the first `:`. `None` with no `:` or nothing
+/// masked.
+fn user_password(value: &[u8], mask: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let colon = memchr::memchr(b':', value)?;
+    let masked = mask(&value[colon + 1..])?;
+    let mut out = value[..=colon].to_vec();
+    out.extend(masked);
+    Some(out)
+}
+
 /// What opens a command-line flag: `-` and `/`, PowerShell's dashes, and the
 /// full-width ones Windows maps to `-` and `/` for a program that reads its
 /// line as ANSI.
@@ -3443,7 +3541,7 @@ fn role_of(key: &str) -> Role {
         Some(b'r') => &[("header", Name)],
         Some(b'l') => &[("val", Value), ("label", Label)],
         Some(b't') => &[("object", Kind)],
-        Some(b's') => &[("class", Kind)],
+        Some(b's') => &[("values", Value), ("class", Kind)],
         _ => return Other,
     };
     let ends_in = |w: &str| {

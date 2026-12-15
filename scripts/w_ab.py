@@ -227,10 +227,18 @@ def key_of(summary: dict) -> str:
 
 
 def metric_of(summary: dict, tool: str, metric: str) -> dict:
-    """The `metric` of the first part of the `tool` profile in a summary."""
+    """The `metric` of the first part of the `tool` profile in a summary.
+
+    A hybrid CPU's perf names an event per core type, as `cpu_core/instructions:u/`,
+    and the performance cores' count is the one read.
+    """
     for profile in summary["profiles"]:
         if profile["tool"] == tool:
-            return profile["data"]["parts"][0]["metrics"][metric]
+            metrics = profile["data"]["parts"][0]["metrics"]
+            for key in (metric, f"cpu_core/{metric}/", f"cpu_core/{metric}"):
+                if key in metrics:
+                    return metrics[key]
+            sys.exit(f"{key_of(summary)} has no {metric}: it has {sorted(metrics)}")
     sys.exit(f"{key_of(summary)} has no {tool} profile")
 
 

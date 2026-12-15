@@ -40,7 +40,7 @@ use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
 
 use super::cached::CachedRegex;
 use super::dense;
-use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
+use super::dialect::{self, EndRefusal, JavaEnds, KINDS, Reading, Terminators};
 use super::endrun::{Chain, EndRun, Lead};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
 use super::plan::Backtrack;
@@ -218,12 +218,16 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
     let groups = groups(pattern, &plan, literal_hits, &hir, &engine, chars)?;
     let non_empty = hir.properties().minimum_len().is_some_and(|len| len > 0);
     let plan = match ends {
-        // Each `$` holds at the end alone, so the plan reading it as the end
-        // answers every haystack.
-        Some(ends) if reads_whole(&ends) => plan,
         Some(ends) => {
-            let end = end_set.or_else(|| plan.end_literals());
-            line_end(pattern, plan, end, &groups, &ends, chars, non_empty)?
+            let rules = end_rules(&ends, non_empty);
+            // Each `$` holds at the end alone, so the plan reading it as the end
+            // answers every haystack.
+            if rules.iter().all(|rule| *rule == EndRule::Whole) {
+                plan
+            } else {
+                let end = end_set.or_else(|| plan.end_literals());
+                line_end(pattern, plan, end, &groups, &ends, rules, chars)?
+            }
         }
         None => plan,
     };
@@ -299,23 +303,17 @@ fn word_list(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
 /// terminator. An end-anchored literal plan stays literal, tried at both
 /// places `$` holds. Anything else gets the rewritten regex. A pattern with
 /// no empty match that can't take the terminator is cut before it instead,
-/// where a search has the rewritten regex's answer.
+/// where a search has the rewritten regex's answer. `rules` says which of
+/// them each kind of final terminator gets.
 fn line_end(
     pattern: &str,
     plan: Plan,
     end: Option<EndLiterals>,
     groups: &Groups,
     ends: &JavaEnds,
+    rules: [EndRule; KINDS],
     chars: bool,
-    non_empty: bool,
 ) -> Result<Plan, BuildError> {
-    let cut = non_empty && ends.cuttable();
-    let ordered = if non_empty && !cut {
-        ends.ordered()
-    } else {
-        None
-    };
-    let mut rule = if cut { EndRule::Cut } else { EndRule::Marked };
     let java = match end {
         Some((literals, case_insensitive, exact)) if ends.count == 1 => JavaEnd::Literals {
             literals,
@@ -347,10 +345,9 @@ fn line_end(
             let props = rewritten.properties();
             let from_end = props.look_set_suffix().contains(Look::End)
                 && !props.look_set_prefix().contains(Look::Start);
-            if let Some(tie_long) = ordered {
-                rule = EndRule::Ordered { tie_long };
-            }
-            let eol = if ends.terminators == Terminators::Lf && rule == EndRule::Marked && !from_end
+            let eol = if ends.terminators == Terminators::Lf
+                && rules[0] == EndRule::Marked
+                && !from_end
             {
                 Some(Box::new(build_meta(pattern, &ends.rewrite_eol(), chars)?))
             } else {
@@ -364,22 +361,44 @@ fn line_end(
             }
         }
     };
+    let uniform = rules.iter().all(|rule| *rule == rules[0]);
     Ok(Plan::LineEnd(Box::new(LineEnd {
         inner: plan,
         java,
         terminators: ends.terminators,
-        rule,
+        rule: if uniform { rules[0] } else { EndRule::PerKind },
+        per_kind: (!uniform).then(|| Box::new(rules)),
     })))
+}
+
+/// The rule for each kind of final terminator: the plan that reads each `$`
+/// as the end where the pattern takes every character of the kind before it,
+/// the haystack cut where it takes none, the ordered search where the end is
+/// a class loop after a prefix of one length, else the marked search.
+fn end_rules(ends: &JavaEnds, non_empty: bool) -> [EndRule; KINDS] {
+    let kinds = ends.terminators.kinds();
+    let rule = |kind: usize| {
+        if reads_whole(ends, kind) {
+            EndRule::Whole
+        } else if non_empty && ends.cuttable(kind) {
+            EndRule::Cut
+        } else if let Some(tie_long) = non_empty.then(|| ends.ordered(kind)).flatten() {
+            EndRule::Ordered { tie_long }
+        } else {
+            EndRule::Marked
+        }
+    };
+    std::array::from_fn(|kind| rule(kind.min(kinds - 1)))
 }
 
 /// [`JavaEnds::whole`], unless a test has turned it off to build the
 /// marked search it replaces.
-fn reads_whole(ends: &JavaEnds) -> bool {
+fn reads_whole(ends: &JavaEnds, kind: usize) -> bool {
     #[cfg(test)]
     if WHOLE_OFF.with(std::cell::Cell::get) {
         return false;
     }
-    ends.whole()
+    ends.whole(kind)
 }
 
 #[cfg(test)]

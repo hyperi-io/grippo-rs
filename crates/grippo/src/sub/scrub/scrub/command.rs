@@ -1,13 +1,13 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/scrub/scrub/command.rs
-// Purpose:   A rule that finds a secret by its place in a Windows command
+// Purpose:   A rule that finds a secret by its place in a command
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! A rule keyed on a Windows command's arguments in place of a regex: the
-//! secret is the argument at a place, or the one after a share.
+//! A rule keyed on a command's arguments in place of a regex: the secret is
+//! the argument at a place, the one after a share, or the one a flag names.
 //!
 //! Where the shell's reading and a mistyped quote or separator disagree, the
 //! rule masks what both readings take, so neither leaks what was typed as
@@ -19,7 +19,7 @@ use aho_corasick::MatchKind;
 
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 use crate::sub::text::windows::command::{
-    Flags, JsonString, Plain, Spelling, StringWalk, Words, command_at, words,
+    Flags, JsonString, Plain, Spelling, StringWalk, Word, Words, command_at, words,
 };
 
 use super::config::CommandSpec;
@@ -32,6 +32,12 @@ enum Place {
     /// The argument after the first share. The lower-case switch names a
     /// password can follow with no share.
     AfterShare(Box<[Box<[u8]>]>),
+    /// The rest of an argument starting with a `glued` flag, or the argument
+    /// after a `next` flag.
+    Flags {
+        glued: Box<[Box<[u8]>]>,
+        next: Box<[Box<[u8]>]>,
+    },
 }
 
 /// One command rule, compiled.
@@ -62,12 +68,14 @@ pub(super) struct CommandScan {
 struct LineHead {
     /// Read up to here, `usize::MAX` before the first read.
     upto: usize,
-    /// The line opens on a `"`, or holds a `{` before `upto`.
+    /// The line opens on a `"`, or holds a `{` or `[` opening a string before `upto`.
     json: bool,
 }
 
 impl LineHead {
-    /// Whether the line holding `at` opens on a `"` or holds a `{` before `at`.
+    /// Whether the line holding `at` opens on a `"` or holds a `{` or `[`
+    /// before `at` that a `"` or `\"` follows past blanks, as a JSON object or
+    /// list opens a string. Any other `{`, as in `{tag}`, leaves the line text.
     fn json(&mut self, text: &[u8], at: usize) -> bool {
         if self.upto > at || memchr::memchr(b'\n', &text[self.upto..at]).is_some() {
             let start = memchr::memrchr(b'\n', &text[..at]).map_or(0, |p| p + 1);
@@ -79,7 +87,16 @@ impl LineHead {
                 json: first == Some(&b'"'),
             };
         }
-        self.json |= memchr::memchr(b'{', &text[self.upto..at]).is_some();
+        let opens_string = |open: usize| {
+            let rest = &text[open + 1..at];
+            let blanks = rest
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
+                .count();
+            rest[blanks..].starts_with(b"\"") || rest[blanks..].starts_with(b"\\\"")
+        };
+        self.json |= memchr::memchr2_iter(b'{', b'[', &text[self.upto..at])
+            .any(|i| opens_string(self.upto + i));
         self.upto = at;
         self.json
     }
@@ -104,6 +121,15 @@ fn is_name(word: &str) -> bool {
     !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// A flag as written: a `-`, then ASCII letters, digits, `-` and `=`.
+fn is_flag(flag: &str) -> bool {
+    flag.len() > 1
+        && flag.starts_with('-')
+        && flag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'=')
+}
+
 fn lower(word: &str) -> Box<[u8]> {
     word.to_ascii_lowercase().into_bytes().into_boxed_slice()
 }
@@ -112,14 +138,19 @@ impl CommandRule {
     /// `spec` compiled, or why it can't run. `keywords` are the rule's,
     /// folded as the keyword gate folds them.
     pub(super) fn new(spec: &CommandSpec, keywords: &[String]) -> Result<Self, String> {
+        let flagged = !spec.glued.is_empty() || !spec.next.is_empty();
+        let subcommand = (!flagged || !spec.subcommand.is_empty()).then_some(&spec.subcommand);
         if let Some(bad) = spec
             .programs
             .iter()
-            .chain([&spec.subcommand])
+            .chain(subcommand)
             .chain(&spec.after_switch)
             .find(|w| !is_name(w))
         {
             return Err(format!("{bad:?} isn't ASCII letters and digits"));
+        }
+        if let Some(bad) = spec.glued.iter().chain(&spec.next).find(|f| !is_flag(f)) {
+            return Err(format!("{bad:?} isn't a flag"));
         }
         let mut programs: Vec<Box<[u8]>> = spec.programs.iter().map(|p| lower(p)).collect();
         programs.sort_by_key(|p| std::cmp::Reverse(p.len()));
@@ -151,7 +182,15 @@ impl CommandRule {
             .collect();
         offsets.sort_unstable();
         offsets.dedup();
+        let as_written = |flags: &[String]| -> Box<[Box<[u8]>]> {
+            flags.iter().map(|f| f.as_bytes().into()).collect()
+        };
         let place = match (spec.argument, spec.after_unc) {
+            (None, false) if flagged => Place::Flags {
+                glued: as_written(&spec.glued),
+                next: as_written(&spec.next),
+            },
+            _ if flagged => return Err("it takes one of argument, afterUnc and flags".to_owned()),
             (Some(0), _) => return Err("argument counts from 1".to_owned()),
             (Some(n), false) if spec.after_switch.is_empty() => Place::Argument(n),
             (Some(_), false) => return Err("afterSwitch needs afterUnc".to_owned()),
@@ -234,8 +273,10 @@ impl CommandRule {
         }
     }
 
-    /// The first command at or after `from` that holds a secret: the match,
-    /// from the program to the secret's end, and the secret.
+    /// The first secret at or after `from` a command holds: the match, from
+    /// the program to the secret's end, and the secret. A flag rule reads on
+    /// in the command before `from`, so each password a command names is a
+    /// match, the secret alone its match.
     pub(super) fn next(
         &self,
         text: &[u8],
@@ -244,7 +285,9 @@ impl CommandRule {
         scan: &mut CommandScan,
     ) -> Option<(Range<usize>, Range<usize>)> {
         let first = starts.partition_point(|&s| s < from);
-        for &p in &starts[first..] {
+        let flags = matches!(self.place, Place::Flags { .. });
+        let back = first.checked_sub(1).filter(|_| flags && scan.room > 0);
+        for &p in &starts[back.unwrap_or(first)..] {
             let inside = scan.walk.inside(text, p);
             let Some(q) = self.command_at(text, p, inside) else {
                 continue;
@@ -266,7 +309,8 @@ impl CommandRule {
                     let start = word.span.start;
                     (
                         start,
-                        json_close(text, &mut scan.head, start..text.len()).unwrap_or(text.len()),
+                        json_close(text, &mut scan.head, start..text.len(), inside)
+                            .unwrap_or(text.len()),
                     )
                 };
                 if start < end {
@@ -274,59 +318,74 @@ impl CommandRule {
                 }
                 continue;
             }
-            let plain = |q: usize, head: &mut LineHead| {
-                let (secret, read) = self.pick::<Plain>(text, q, starts);
+            let plain = |q: usize, lo: usize, head: &mut LineHead| {
+                let (secret, read) = self.pick::<Plain>(text, q, starts, lo);
                 let capped = secret
-                    .map(|r| match json_close(text, head, r.clone()) {
+                    .map(|r| match json_close(text, head, r.clone(), inside) {
                         Some(close) => r.start..close,
                         None => r,
                     })
                     .filter(|r| !r.is_empty());
                 (capped, read)
             };
-            let (secret, read) = if inside {
-                let (json, read) = self.pick::<JsonString>(text, q, starts);
-                // A line only guessed to be JSON may be text, so what either
-                // reading takes masks.
-                match self
-                    .command_at(text, p, false)
-                    .filter(|_| !scan.walk.line_sure())
-                {
-                    Some(q) => {
-                        let (other, more) = plain(q, &mut scan.head);
-                        // The next command reads its own secret, so a raw read stops at its start.
-                        let other = match starts.get(starts.partition_point(|&s| s <= p)) {
-                            Some(&next) => other
-                                .map(|r| r.start..r.end.min(next))
-                                .filter(|r| !r.is_empty()),
-                            None => other,
-                        };
-                        (union(json, other), read + more)
+            let mut lo = from;
+            loop {
+                let (secret, read) = if inside {
+                    let (json, read) = self.pick::<JsonString>(text, q, starts, lo);
+                    // A line only guessed to be JSON may be text, so what either
+                    // reading takes masks.
+                    match self
+                        .command_at(text, p, false)
+                        .filter(|_| !scan.walk.line_sure())
+                    {
+                        Some(q) => {
+                            let (other, more) = plain(q, lo, &mut scan.head);
+                            // The next command reads its own secret, so a raw read stops at its start.
+                            let other = match starts.get(starts.partition_point(|&s| s <= p)) {
+                                Some(&next) => other
+                                    .map(|r| r.start..r.end.min(next))
+                                    .filter(|r| !r.is_empty()),
+                                None => other,
+                            };
+                            (union(json, other), read + more)
+                        }
+                        None => (json, read),
                     }
-                    None => (json, read),
+                } else {
+                    plain(q, lo, &mut scan.head)
+                };
+                scan.room = scan.room.saturating_sub(read);
+                let Some(secret) = secret else {
+                    break;
+                };
+                if !is_token(&text[secret.clone()]) {
+                    let start = if p < from { secret.start } else { p };
+                    return Some((start..secret.end, secret));
                 }
-            } else {
-                plain(q, &mut scan.head)
-            };
-            scan.room = scan.room.saturating_sub(read);
-            if let Some(secret) = secret {
-                return Some((p..secret.end, secret));
+                // A token a scrub wrote is passed over for the flags after it.
+                if !flags || scan.room == 0 {
+                    break;
+                }
+                lo = secret.end;
             }
         }
         None
     }
 
     /// The secret of the command whose arguments start at `q`, and how many
-    /// bytes its readings read.
+    /// bytes its readings read. A flag's password starting before `lo` is
+    /// passed over.
     fn pick<S: Spelling>(
         &self,
         text: &[u8],
         q: usize,
         starts: &[usize],
+        lo: usize,
     ) -> (Option<Range<usize>>, usize) {
         let read_with = |words: &mut Words<'_, S>| match &self.place {
             Place::Argument(n) => argument(words, *n),
             Place::AfterShare(names) => after_share(text, words, names),
+            Place::Flags { glued, next } => (flagged(text, words, (glued, next), lo), false),
         };
         let mut read = words::<S>(text, q, starts, false);
         let (secret, doubtful) = read_with(&mut read);
@@ -340,6 +399,32 @@ impl CommandRule {
         let (other, _) = read_with(&mut split);
         (union(secret, other), cost + (split.read_to() - q))
     }
+}
+
+/// Whether `secret` is a token a scrub wrote, `[<STEM>_REDACTED]` or a hashed
+/// `[<STEM>_<32 hex>]` with a rule id upper-cased as its stem, in the quotes a
+/// field mask writes or bare, so a scrubbed line scrubs to itself.
+fn is_token(secret: &[u8]) -> bool {
+    let secret = [&b"\\\""[..], b"\"", b"'"]
+        .iter()
+        .find_map(|q| secret.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(secret);
+    let Some(inner) = secret.strip_prefix(b"[").and_then(|s| s.strip_suffix(b"]")) else {
+        return false;
+    };
+    let Some(cut) = memchr::memrchr(b'_', inner) else {
+        return false;
+    };
+    let (stem, suffix) = (&inner[..cut], &inner[cut + 1..]);
+    let hex = suffix.len() == 32
+        && suffix
+            .iter()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    !stem.is_empty()
+        && stem
+            .iter()
+            .all(|&b| b > b' ' && !b.is_ascii_lowercase() && !matches!(b, b'[' | b']'))
+        && (hex || suffix == b"REDACTED")
 }
 
 /// The span over both secrets, or the one there is.
@@ -365,18 +450,40 @@ fn string_close(text: &[u8], at: usize) -> Option<usize> {
 
 /// Where a Plain read secret meets a JSON string's close: the first bare `"`
 /// in `secret` that `,`, `}`, `]`, `:` or the line's end follows past blanks,
-/// on a line holding a `{` or opening on a `"`.
-fn json_close(text: &[u8], head: &mut LineHead, secret: Range<usize>) -> Option<usize> {
-    if !head.json(text, secret.start) {
+/// on a line [`LineHead::json`] reads as JSON. On a line only the walk found
+/// the secret `inside` a JSON string on, a `,` closes it only with a JSON
+/// value after it, so `\"pa",ss` stays one password.
+fn json_close(
+    text: &[u8],
+    head: &mut LineHead,
+    secret: Range<usize>,
+    inside: bool,
+) -> Option<usize> {
+    let json = head.json(text, secret.start);
+    if !json && !inside {
         return None;
     }
+    let blanks = |at: usize| {
+        at + text[at..]
+            .iter()
+            .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
+            .count()
+    };
     let mut i = secret.start;
     while i < secret.end {
         let q = string_close(text, i).filter(|&q| q < secret.end)?;
-        let after = text[q + 1..]
-            .iter()
-            .find(|&&b| !matches!(b, b' ' | b'\t' | b'\r'));
-        if matches!(after, None | Some(b',' | b'}' | b']' | b':' | b'\n')) {
+        let after = blanks(q + 1);
+        let closes = match text.get(after) {
+            None | Some(b'}' | b']' | b':' | b'\n') => true,
+            Some(b',') => {
+                json || text.get(blanks(after + 1)).is_some_and(|&b| {
+                    matches!(b, b'"' | b'{' | b'[' | b'-' | b't' | b'f' | b'n')
+                        || b.is_ascii_digit()
+                })
+            }
+            _ => false,
+        };
+        if closes {
             return Some(q);
         }
         i = q + 1;
@@ -404,6 +511,124 @@ fn argument<S: Spelling>(words: &mut Words<'_, S>, n: usize) -> (Option<Range<us
         }
     }
     (None, doubtful)
+}
+
+/// The first secret from `lo` a flag names: the rest of an argument starting
+/// with a `glued` flag, or the argument after a `next` flag.
+fn flagged<S: Spelling>(
+    text: &[u8],
+    words: &mut Words<'_, S>,
+    (glued, next): (&[Box<[u8]>], &[Box<[u8]>]),
+    lo: usize,
+) -> Option<Range<usize>> {
+    let mut named = false;
+    while let Some(w) = words.next_word() {
+        let rest = |flag: &[u8]| {
+            let (at, open) = after_flag::<S>(text, &w.span, flag)?;
+            Some((at, open, ends_word::<S>(text, &w.span, at)))
+        };
+        // A `*` or `""` after a flag, or `""` glued to one, is no password.
+        let secret = if std::mem::take(&mut named)
+            && !w.flags.contains(Flags::PROMPT)
+            && !w.flags.contains(Flags::EMPTY)
+        {
+            Some(w.secret_from(w.span.start))
+        } else if let Some((at, open, _)) = glued
+            .iter()
+            .find_map(|f| rest(f).filter(|r| !r.2 && !empty_quotes::<S>(text, &w.span, r.0)))
+        {
+            Some(glued_secret::<S>(text, &w, at, open))
+        } else if let Some(tail) = w.open_tail() {
+            Some(w.secret_from(tail))
+        } else {
+            named = next.iter().any(|f| rest(f).is_some_and(|r| r.2));
+            None
+        };
+        if let Some(secret) = secret.filter(|r| r.start >= lo) {
+            return Some(secret);
+        }
+    }
+    None
+}
+
+/// Whether nothing but an empty `""` or `''` stands in `word` from `at`.
+fn empty_quotes<S: Spelling>(text: &[u8], word: &Range<usize>, at: usize) -> bool {
+    let Some((quote @ (b'"' | b'\''), next)) = S::next(text, at) else {
+        return false;
+    };
+    S::next(text, next).is_some_and(|(b, past)| b == quote && past >= word.end)
+}
+
+/// The password glued to a flag ending at `at` in `w`, read as a POSIX shell
+/// reads quotes across blanks. A quote `open` before the flag closes after
+/// the password, outside the mask, and one opening at `at` closes inside it.
+/// A quote that never closes runs to the line's end.
+fn glued_secret<S: Spelling>(text: &[u8], w: &Word, at: usize, open: Range<usize>) -> Range<usize> {
+    let secret = w.secret_from(at);
+    let quote = &text[open.clone()];
+    let end = if quote.is_empty() {
+        quote_close::<S>(text, at).map_or(secret.end, |(_, past)| secret.end.max(past))
+    } else if secret.end == w.span.end
+        && secret.end > at + quote.len()
+        && text[at..secret.end].ends_with(quote)
+    {
+        secret.end - quote.len()
+    } else {
+        quote_close::<S>(text, open.start).map_or(secret.end, |(close, _)| secret.end.max(close))
+    };
+    secret.start..end
+}
+
+/// Where the `'` or `"` opening at `open` closes on its line: the closing
+/// quote and the index past it, or the line's end for both when it never
+/// closes. `None` when no quote opens there.
+fn quote_close<S: Spelling>(text: &[u8], open: usize) -> Option<(usize, usize)> {
+    let (quote @ (b'\'' | b'"'), mut i) = S::next(text, open)? else {
+        return None;
+    };
+    while let Some((b, next)) = S::next(text, i) {
+        if b == quote {
+            return Some((i, next));
+        }
+        if matches!(b, b'\n' | b'\r') {
+            break;
+        }
+        i = next;
+    }
+    Some((i, i))
+}
+
+/// The index past `flag` where `word`, read as `S` spells it and past a
+/// leading quote, starts with it, and that quote as written, empty for none.
+fn after_flag<S: Spelling>(
+    text: &[u8],
+    word: &Range<usize>,
+    flag: &[u8],
+) -> Option<(usize, Range<usize>)> {
+    let mut at = word.start;
+    match S::next(text, at) {
+        Some((b'"' | b'\'', next)) => at = next,
+        Some((b'\\', next)) => {
+            if let Some((b'"', past)) = S::next(text, next) {
+                at = past;
+            }
+        }
+        _ => {}
+    }
+    let open = word.start..at;
+    for &want in flag {
+        match S::next(text, at) {
+            Some((b, next)) if at < word.end && b == want => at = next,
+            _ => return None,
+        }
+    }
+    Some((at, open))
+}
+
+/// Whether nothing but a closing quote stands in `word` from `at`.
+fn ends_word<S: Spelling>(text: &[u8], word: &Range<usize>, at: usize) -> bool {
+    at >= word.end
+        || S::next(text, at).is_some_and(|(b, next)| matches!(b, b'"' | b'\'') && next >= word.end)
 }
 
 /// Whether `word`, read as `S` spells it and past a leading quote, is a

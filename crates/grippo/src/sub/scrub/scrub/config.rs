@@ -85,7 +85,7 @@ pub struct RuleSpec {
     pub allowlists: Vec<AllowlistConfig>,
     #[serde(skip_serializing)]
     pub(crate) allowlist: Option<AllowlistConfig>,
-    /// A rule that reads a Windows command's arguments in place of a regex.
+    /// A rule that reads a command's arguments in place of a regex.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandSpec>,
     #[serde(rename = "description", skip_serializing)]
@@ -96,7 +96,7 @@ pub struct RuleSpec {
     pub(crate) _tags: IgnoredAny,
 }
 
-/// A rule that reads a Windows command's arguments, in place of a regex:
+/// A rule that reads a command's arguments, in place of a regex:
 /// `[rules.command]` in TOML.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -106,7 +106,8 @@ pub struct CommandSpec {
     /// The commands, such as `net`, read with or without `.exe`, at any
     /// path, in any case.
     pub programs: Vec<String>,
-    /// The word after the program.
+    /// The word after the program. Empty for a rule reading `glued` or
+    /// `next` flags anywhere after it.
     pub subcommand: String,
     /// The secret is this argument, counted from 1, switches not counted.
     pub argument: Option<usize>,
@@ -114,6 +115,12 @@ pub struct CommandSpec {
     pub after_unc: bool,
     /// With `after_unc`: the switches a password can follow with no share.
     pub after_switch: Vec<String>,
+    /// Flags the secret is written straight after in one argument, dashes
+    /// included and compared with case, as mysql's `-p` in `-phunter2`.
+    pub glued: Vec<String>,
+    /// Flags whose next argument is the secret, dashes included and compared
+    /// with case, as sqlcmd's `-P`.
+    pub next: Vec<String>,
 }
 
 /// An allowlist: a finding it matches is not reported.
@@ -152,7 +159,8 @@ pub const GITLEAKS: &str = include_str!("gitleaks.toml");
 ///
 /// Each of grippo's cites the issuer's description of its format, and its id
 /// starts `grippo-`. They find a private key cut before its END line, GitHub's
-/// 2026 installation token and Slack's rotated tokens.
+/// 2026 installation token, Slack's rotated tokens, and the password mysql's
+/// `-p` and sqlcmd's `-P` take.
 pub const BUNDLED: &str = concat!(
     include_str!("gitleaks.toml"),
     "\n",

@@ -63,6 +63,8 @@ pub(super) struct Event<'a, P> {
     next: usize,
     /// Whether its key is a value the record holds.
     key_is_value: bool,
+    /// What the value is known to hold before any name reads it.
+    marked: Marked,
     /// Where its key is written, when a write-back can replace it.
     key_at: Option<P>,
     /// A name a sibling gives the value, read beside its own key.
@@ -89,6 +91,17 @@ pub(super) enum Also<'a> {
     Under(Cow<'a, str>),
 }
 
+/// A credential a value holds whatever its key or the credential terms say.
+/// Only an exception on the value's own path keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marked {
+    No,
+    /// A `user:password` curl's `-u` names, its password masked alone.
+    UserInfo,
+    /// A member of a Kubernetes Secret's `data` or `stringData`.
+    Secret,
+}
+
 impl<'a, P> Event<'a, P> {
     pub(super) const fn new(
         depth: usize,
@@ -103,6 +116,7 @@ impl<'a, P> Event<'a, P> {
             pos,
             next: 0,
             key_is_value: false,
+            marked: Marked::No,
             key_at: None,
             also: None,
             anchors: 0,
@@ -622,7 +636,9 @@ impl Scrubber {
                         Some(_) => self.credential_read(read, path, None, scratch).0,
                         None => read,
                     };
-                    if !self.layers.runs(Layer::Field) || !self.credential_at(read, None, scratch) {
+                    if !self.layers.runs(Layer::Field)
+                        || !(e.marked == Marked::Secret || self.credential_at(read, None, scratch))
+                    {
                         self.name_below(e, path, &mut opened);
                         continue;
                     }
@@ -661,7 +677,7 @@ impl Scrubber {
                     if excepted || self.lifted(path, e.also.as_ref(), &opened) {
                         self.named_excepted((read, keys), &bytes, true, scratch, report)
                     } else {
-                        self.scrub_field_as(path, (read, keys), &bytes, unit, scratch, report)
+                        self.scrub_string(e, &bytes, (path, read, keys), unit, scratch, report)
                     }
                 }
                 ValueKind::Scalar => {
@@ -683,7 +699,7 @@ impl Scrubber {
                         if excepted || self.lifted(path, e.also.as_ref(), &opened) {
                             return self.named_excepted((under, keys), num, false, scratch, report);
                         }
-                        self.scrub_number(path, (under, keys), num, unit, scratch, report)
+                        self.scrub_scalar(e, num, (path, under, keys), unit, scratch, report)
                     });
                     scratch.number = text;
                     read.ok_or(Malformed)?;
@@ -696,6 +712,50 @@ impl Scrubber {
             }
         }
         Ok(())
+    }
+
+    /// [`Scrubber::scrub_number`] for a number or bool, where a Secret's
+    /// member masks as a credential at `path`.
+    fn scrub_scalar<P>(
+        &self,
+        e: &Event<'_, P>,
+        num: &[u8],
+        (path, under, keys): (&[&str], &[&str], &[&str]),
+        unit: UnitOf<'_>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        if e.marked == Marked::Secret {
+            return self.scrub_credential(path, keys, num, unit, scratch, report);
+        }
+        self.scrub_number(path, (under, keys), num, unit, scratch, report)
+    }
+
+    /// [`Scrubber::scrub_field_as`] for a string value, where a marked one
+    /// masks as a credential at `path`, curl's `user:password` its password alone.
+    fn scrub_string<P>(
+        &self,
+        e: &Event<'_, P>,
+        bytes: &[u8],
+        (path, read, keys): (&[&str], &[&str], &[&str]),
+        unit: UnitOf<'_>,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        match e.marked {
+            Marked::Secret => {
+                return self.scrub_credential(path, keys, bytes, unit, scratch, report);
+            }
+            Marked::UserInfo => {
+                if let Some(out) = super::user_password(bytes, |password| {
+                    self.scrub_credential(path, keys, password, unit, scratch, report)
+                }) {
+                    return Some(out);
+                }
+            }
+            Marked::No => {}
+        }
+        self.scrub_field_as(path, (read, keys), bytes, unit, scratch, report)
     }
 
     /// The path the FIELD layer reads a value a sibling or a flag names under:
@@ -913,6 +973,7 @@ fn mark_flags<'a, P: Copy>(
     credentials: &CredentialMatcher,
 ) {
     let end = events[list].next;
+    mark_userinfo(events, values, list);
     let mut command = false;
     for words in [false, true] {
         let mut j = list + 1;
@@ -1000,6 +1061,56 @@ enum Flag<'a> {
     /// It holds its own value, as `/password:x` does, so the list is a
     /// command line and the item is named by nothing.
     Holds,
+}
+
+/// How many items a list's wrappers, such as `env A=1` or `sudo -u bob`,
+/// may stand before curl.
+const CURL_WITHIN: usize = 8;
+
+/// Marks the item after each of [`super::USER_FLAGS`], and each item that
+/// [`super::holds_userinfo`], after curl in a list.
+fn mark_userinfo<'a, P: Copy>(
+    events: &mut [Event<'a, P>],
+    values: &impl Values<'a, P>,
+    list: usize,
+) {
+    let end = events[list].next;
+    let item = |e: &Event<'a, P>| {
+        (e.kind == ValueKind::Str)
+            .then(|| values.bytes(e.pos))
+            .flatten()
+    };
+    let is_curl = |program: &[u8]| {
+        let name = program
+            .rsplit(|&b| b == b'/' || b == b'\\')
+            .next()
+            .unwrap_or(&[]);
+        name.eq_ignore_ascii_case(b"curl") || name.eq_ignore_ascii_case(b"curl.exe")
+    };
+    let (mut j, mut n) = (list + 1, 0);
+    while j < end && !item(&events[j]).is_some_and(|program| is_curl(&program)) {
+        n += 1;
+        if n == CURL_WITHIN {
+            return;
+        }
+        j = events[j].next;
+    }
+    while j < end {
+        let next = events[j].next;
+        let Some(flag) = item(&events[j]) else {
+            j = next;
+            continue;
+        };
+        if super::holds_userinfo(&flag) {
+            events[j].marked = Marked::UserInfo;
+        } else if next < end
+            && events[next].kind == ValueKind::Str
+            && super::USER_FLAGS.iter().any(|f| f.as_bytes() == &*flag)
+        {
+            events[next].marked = Marked::UserInfo;
+        }
+        j = next;
+    }
 }
 
 /// The name an item such as `--password`, `-Passw`, `/password=` or, with
@@ -1231,7 +1342,9 @@ fn read_under<'p>(
 /// `{"name": "password", "value": ...}`, the value is read under the name,
 /// and so is the second item of a list item `[name, value]` that no flag
 /// named. With more than one name or value, every value is read under the
-/// first name `credential` accepts, and under none when it accepts none. A
+/// first name `credential` accepts, and under none when it accepts none. With
+/// no name, the first kind member names every value where `credential`
+/// accepts it, as in `{"type": "password", "value": ...}`. A
 /// label member, as CEF's `cs1Label`, names the sibling its key starts with.
 /// Each keeps its own key and path for scope and exceptions.
 /// Beside members naming the object's kind with PII anchor words, as
@@ -1303,6 +1416,10 @@ fn mark_members<'a, P: Copy>(
     };
     let (mut name, mut value, mut anchors) = (None, None, 0);
     let (mut names, mut held, mut labels) = (0, 0, false);
+    // The first kind member, read as a credential's name only where no name member is.
+    let mut kind = None;
+    // The member keyed `kind`, which a Kubernetes object names its kind with.
+    let mut object_kind = None;
     // The pair the role words alone make, as `name` and `value` do.
     let (mut bare_names, mut bare_held, mut bare_name, mut bare_value) = (0, 0, None, None);
     let bare = |e: &Event<'a, P>| e.key.as_deref().is_some_and(super::is_role_word);
@@ -1326,7 +1443,13 @@ fn mark_members<'a, P: Copy>(
                     bare_value = Some(j);
                 }
             }
-            Role::Kind => anchors |= anchor_of(e),
+            Role::Kind => {
+                anchors |= anchor_of(e);
+                kind = kind.or(Some(j));
+                if e.key.as_deref() == Some("kind") {
+                    object_kind = Some(j);
+                }
+            }
             Role::Label => labels = true,
             Role::Other => {}
         }
@@ -1334,6 +1457,12 @@ fn mark_members<'a, P: Copy>(
     }
     if labels {
         mark_labelled(events, values, (first, end));
+    }
+    if let Some(k) = object_kind
+        && events[k].kind == ValueKind::Str
+        && values.bytes(events[k].pos).as_deref() == Some(&b"Secret"[..])
+    {
+        mark_secret(events, (first, end));
     }
     if (names, held) == (1, 1) {
         // A label's name stays unless the pair's name is a credential.
@@ -1370,6 +1499,19 @@ fn mark_members<'a, P: Copy>(
         {
             events[value].also = Some(Also::Named(name));
         }
+    } else if names == 0
+        && held > 0
+        && let Some(kind) = kind
+            .and_then(|k| text(&events[k]))
+            .filter(|kind| credential(kind))
+    {
+        let mut j = first;
+        while j < end {
+            if role(&events[j]) == Role::Value && events[j].also.is_none() {
+                events[j].also = Some(Also::Named(kind.clone()));
+            }
+            j = events[j].next;
+        }
     }
     if anchors != 0 {
         let mut j = first;
@@ -1379,6 +1521,25 @@ fn mark_members<'a, P: Copy>(
             }
             j = events[j].next;
         }
+    }
+}
+
+/// Marks every member of a Kubernetes Secret's `data` and `stringData`.
+#[cold]
+#[inline(never)]
+fn mark_secret<P: Copy>(events: &mut [Event<'_, P>], (first, end): (usize, usize)) {
+    let mut j = first;
+    while j < end {
+        if events[j].kind == ValueKind::Map
+            && matches!(events[j].key.as_deref(), Some("data" | "stringData"))
+        {
+            let mut m = j + 1;
+            while m < events[j].next {
+                events[m].marked = Marked::Secret;
+                m = events[m].next;
+            }
+        }
+        j = events[j].next;
     }
 }
 

@@ -325,15 +325,18 @@ fn a_single_quoted_value_an_escape_leaves_open_masks_to_its_next_quote() {
 }
 
 fn wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) {
-    Values::new(text).wrapper(from)
+    Values::new(text).wrapper(from, Enclosed::default())
 }
 
 #[test]
 fn a_wrapper_closes_at_its_own_parenthesis() {
     assert_eq!(wrapper("Some(\"a)b\") rest", 0), (Some(11), Some(11)));
     assert_eq!(wrapper("f(g(x), y) rest", 0), (Some(10), Some(10)));
-    assert_eq!(wrapper("(x)", 0), (None, None));
+    assert_eq!(wrapper("(x)", 0), (Some(3), Some(3)));
+    assert_eq!(wrapper("(abcdef, hunter2xyz) ok", 0), (Some(20), Some(20)));
     assert_eq!(wrapper("name (x)", 0), (None, None));
+    // A bare `(` that doesn't close is text.
+    assert_eq!(wrapper("(x y", 0), (None, None));
 }
 
 #[test]
@@ -376,6 +379,10 @@ fn a_wrapper_named_in_any_script_masks_its_whole_value() {
             "{name}"
         );
     }
+    assert_eq!(
+        mask_text("password: (abcdef, hunter2xyz) ok", defaults, "M"),
+        "password: M ok"
+    );
 }
 
 /// A count under a short term's plural reads as a number in any script's
@@ -443,9 +450,20 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
     let mut first = None;
     let mut last = '\0';
     let mut prev = '\0';
+    // Running out after a doubled or ticked quote ends the value there, short
+    // of the close, unless what lies between may start a pair or close a container.
+    let ran_out = |first: Option<usize>, end: usize| {
+        first.map(|first| {
+            if text[first..end].contains(['=', ':', ',', ';', '}', ']']) {
+                first
+            } else {
+                end - 1
+            }
+        })
+    };
     while let Some((i, c)) = chars.next() {
         if c == '\n' && first.is_some() {
-            return first;
+            return ran_out(first, at + 1 + i);
         }
         let blank_before = matches!(prev, ' ' | '\t');
         prev = c;
@@ -453,8 +471,19 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
         let ticked = c == '`' && quote == '"' && chars.peek().map(|&(_, n)| n) != Some('\\');
         if c == '\\' || ticked || doubled {
             let skipped = chars.next();
-            if first.is_some() && skipped.is_some_and(|(_, n)| n == '\n') {
-                return first;
+            if let Some((j, '\n')) = skipped
+                && first.is_some()
+            {
+                return ran_out(first, at + 1 + j);
+            }
+            if c == '\\'
+                && quote == '"'
+                && skipped.is_some_and(|(_, n)| n == '`')
+                && let Some((j, _)) = chars.next_if(|&(_, n)| n == quote)
+            {
+                first.get_or_insert(at + 1 + j);
+                (last, prev) = (quote, quote);
+                continue;
             }
             if c != '\\' && first.is_none() {
                 first = match (doubled, skipped) {
@@ -479,7 +508,7 @@ fn reference_escaped_close(text: &str, at: usize) -> Option<usize> {
             last = c;
         }
     }
-    first
+    ran_out(first, text.len())
 }
 
 /// Whether `c`, then `then`, may follow a value's closing quote.
@@ -500,47 +529,57 @@ fn reference_wrapper(text: &str, from: usize) -> (Option<usize>, Option<usize>) 
         .take_while(|c| c.is_alphanumeric() || *c == '_')
         .map(char::len_utf8)
         .sum();
-    if name_len == 0 || !text[from + name_len..].starts_with('(') {
+    if !text[from + name_len..].starts_with('(') {
         return (None, None);
     }
-    let never = (
-        None,
-        Some(text.strip_suffix('\n').map_or(text.len(), str::len)),
-    );
+    let never = if name_len == 0 {
+        (None, None)
+    } else {
+        (
+            None,
+            Some(text.strip_suffix('\n').map_or(text.len(), str::len)),
+        )
+    };
     let mut limit = text.len().min(from + MAX_WRAPPER_LEN);
     while !text.is_char_boundary(limit) {
         limit -= 1;
     }
-    let mut depth = 0;
-    let mut escaped = false;
-    let mut at = from + name_len;
-    while at < limit {
-        let c = text[at..].chars().next().unwrap_or_default();
-        match c {
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let digit = text[from..].chars().next().is_some_and(char::is_numeric);
-                    let replaced = !escaped && !digit;
-                    return (replaced.then_some(at + 1), Some(at + 1));
+    let walk = |apostrophes: bool| {
+        let mut depth = 0;
+        let mut escaped = false;
+        let mut at = from + name_len;
+        while at < limit {
+            let c = text[at..].chars().next().unwrap_or_default();
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((at + 1, escaped));
+                    }
                 }
-            }
-            '"' | '\'' => {
-                let close = reference_escaped_close(text, at).or_else(|| {
-                    escaped = true;
-                    text[at + 1..].find(c).map(|i| at + 1 + i)
-                });
-                match close {
-                    Some(close) if close < limit => at = close,
-                    _ => return never,
+                '\'' if apostrophes && text.as_bytes()[at - 1].is_ascii_alphanumeric() => {}
+                '"' | '\'' => {
+                    let close = reference_escaped_close(text, at).or_else(|| {
+                        escaped = true;
+                        text[at + 1..].find(c).map(|i| at + 1 + i)
+                    });
+                    match close {
+                        Some(close) if close < limit => at = close,
+                        _ => return None,
+                    }
                 }
+                _ => {}
             }
-            _ => {}
+            at += c.len_utf8();
         }
-        at += c.len_utf8();
-    }
-    never
+        None
+    };
+    let Some((end, escaped)) = walk(false).or_else(|| walk(true)) else {
+        return never;
+    };
+    let digit = text[from..].chars().next().is_some_and(char::is_numeric);
+    ((!escaped && !digit).then_some(end), Some(end))
 }
 
 const WRAPPER_ALPHABET: [&str; 20] = [
@@ -558,7 +597,7 @@ proptest::proptest! {
         let text = parts.concat();
         for (from, _) in text.char_indices() {
             proptest::prop_assert_eq!(
-                Values::new(&text).wrapper(from),
+                Values::new(&text).wrapper(from, Enclosed::default()),
                 reference_wrapper(&text, from),
                 "{:?} at {}", text, from
             );
@@ -985,6 +1024,23 @@ fn a_value_ends_where_its_pair_does() {
         ("password=ab,cd;ef next", "password=[REDACTED] next"),
         ("password=ab&cd&ef next", "password=[REDACTED] next"),
         ("password=ab) next", "password=[REDACTED] next"),
+        // A quote the value leaves open masks with it, and the string's close ends it.
+        (
+            "{\"msg\": \"password='hunter2\",\n \"other\": \"visible\"}",
+            "{\"msg\": \"password=[REDACTED]\",\n \"other\": \"visible\"}",
+        ),
+        (
+            "{\"msg\": \"password=hunter2\",\r\n \"other\": \"visible\"}",
+            "{\"msg\": \"password=[REDACTED]\",\r\n \"other\": \"visible\"}",
+        ),
+        (
+            "{\"msg\": \"password='hunter2\"}",
+            "{\"msg\": \"password=[REDACTED]\"}",
+        ),
+        (
+            "{\"a\": {\"msg\": \"password='hunter2\"},\n \"b\": 1}",
+            "{\"a\": {\"msg\": \"password=[REDACTED]\"},\n \"b\": 1}",
+        ),
     ] {
         assert_eq!(masked(text), want, "{text}");
         assert_eq!(masked(want), want, "{want}");
@@ -1273,6 +1329,41 @@ fn non_ascii_credential_names_read_the_same_in_fields_and_in_text() {
     assert!(is_credential_name("\u{e9}Password", ""));
     assert!(is_credential_name("db_PASSWORD", ""));
     assert!(!is_credential_name("caf\u{e9}", ""));
+    // Names products give credentials whole, in any case and with `-` or `_`.
+    for name in [
+        "SecretString",
+        "dbpass",
+        "DBPASS",
+        "rootpass",
+        "adminpwd",
+        "userpw",
+        "authtoken",
+        "x-csrftoken",
+        "X_CSRFTOKEN",
+        "PHPSESSID",
+        "laravel_session",
+        "SECRET_KEY_BASE",
+        "x-functions-key",
+        "x_functions_key",
+        "otp",
+        "recovery_code",
+    ] {
+        assert!(is_credential_name(name, ""), "{name}");
+        let text = format!("{name}=hunter2xyz next");
+        assert_eq!(masked(&text), format!("{name}={MASK} next"), "{name}");
+    }
+    for name in ["otp_enabled", "session", "functions", "string"] {
+        assert!(!is_credential_name(name, ""), "{name}");
+    }
+    // No shorter name abbreviates one, as a switch does a parameter.
+    for name in WHOLE {
+        assert!(SENSITIVE_FIELDS.contains(&name), "{name}");
+    }
+    let matcher = CredentialMatcher::default_terms();
+    for name in ["user", "root", "admin", "recovery", "laravel"] {
+        assert_eq!(matcher.parameter_term(name), None, "{name}");
+    }
+    assert!(matcher.parameter_term("Passw").is_some());
 }
 
 /// Every space the masking rules read, in the naughty strings' own list and
@@ -2164,6 +2255,20 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
     let quote = value[start];
     let mut at = start + 1;
     let mut first = None;
+    // Running out after a doubled or ticked quote ends the value there,
+    // unless what lies between may start a pair or close a container.
+    let ran_out = |first: Option<usize>, end: usize| {
+        first.map(|first| {
+            if value[first..end]
+                .iter()
+                .any(|c| matches!(c, '=' | ':' | ',' | ';' | '}' | ']'))
+            {
+                first
+            } else {
+                end
+            }
+        })
+    };
     while at < value.len() {
         let next = if at + 1 < value.len() {
             value[at + 1]
@@ -2176,7 +2281,11 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
                     && (at + 1 == value.len()
                         || ((!multiline || first.is_some()) && next == '\n')) =>
             {
-                return first;
+                return ran_out(first, at + 1);
+            }
+            '\\' if quote == '"' && next == '`' && value.get(at + 2) == Some(&quote) => {
+                first.get_or_insert(at + 3);
+                at += 3;
             }
             '\\' => at += 2,
             '`' if quote == '"' && next != '\\' => {
@@ -2185,7 +2294,7 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
                 }
                 at += 2;
             }
-            '\n' if !multiline || first.is_some() => return first,
+            '\n' if !multiline || first.is_some() => return ran_out(first, at),
             c if c == quote && at > start + 1 && next == quote => {
                 if first.is_none() {
                     first = Some(at + 1);
@@ -2220,7 +2329,7 @@ fn reference_escaped_end(value: &[char], start: usize, multiline: bool) -> Optio
             _ => at += 1,
         }
     }
-    first
+    ran_out(first, value.len())
 }
 
 /// The end of the quoted value opening at `start` at its next quote, escaped or not.
@@ -2743,8 +2852,8 @@ fn key_unit(rest: &str) -> usize {
 const HEAD_ALPHABET: &[&str] = &[
     "a", "key", "b1", "_", "-", ".", ":", "::", "=", "==", "=>", " ", "\t", "\"", "'", "\u{a0}",
     "\u{1c}", "é", "\n", ",", "{", "\u{202f}", "\u{201d}", "\u{201c}", "\u{5bc6}", "\u{662}",
-    "\u{ff1a}", "\u{ff1d}", ":=", "%3D", "%3a", "\\u0061", "\\u00", "u0061", "\u{200b}", "\x1b[0m",
-    "\x1b[3", "m",
+    "\u{ff1a}", "\u{ff1d}", ":=", "::=", "%3D", "%3a", "%253D", "\\u0061", "\\u00", "u0061",
+    "\u{200b}", "\x1b[0m", "\x1b[3", "m",
 ];
 
 proptest::proptest! {
@@ -2769,6 +2878,91 @@ proptest::proptest! {
 
 /// A separator written full-width, small, URL-encoded, as `=>` or as `:=`
 /// holds a key and its value together as `:` and `=` do, and `==` still compares.
+/// A YAML block, tag or anchor after a credential key masks with its value.
+#[test]
+fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
+    for (text, want) in [
+        (
+            "password: |\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "password: >-\n  hunter2xyz\n\n  more\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "  password: |2\r\n    hunter2xyz\r\n  next: 1",
+            format!("  password: {MASK}\r\n  next: 1"),
+        ),
+        (
+            "password: | # pem\n  hunter2xyz",
+            format!("password: {MASK}"),
+        ),
+        ("password: !!str hunter2xyz", format!("password: {MASK}")),
+        (
+            "password: &anchor hunter2xyz next",
+            format!("password: {MASK} next"),
+        ),
+        (
+            "password: &a !!str \"hunter2xyz\"",
+            format!("password: {MASK}"),
+        ),
+        ("password: &a |\n  hunter2xyz", format!("password: {MASK}")),
+        (
+            "- password: |\n    hunter2xyz\n  username: alice",
+            format!("- password: {MASK}\n  username: alice"),
+        ),
+        (
+            "-   password: >\n      hunter2xyz\n    username: alice",
+            format!("-   password: {MASK}\n    username: alice"),
+        ),
+        (
+            "password: !!str\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "password: &db_pw\n  hunter2xyz\nnext: 1",
+            format!("password: {MASK}\nnext: 1"),
+        ),
+        (
+            "msg=\"password: |\n  hunter2xyz\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        (
+            "msg=\"password: !!str\n  hunter2xyz\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        (
+            "msg=\"password: !!str\" other=\"visible\"",
+            format!("msg=\"password: {MASK}\" other=\"visible\""),
+        ),
+        // A header with text after it, or no line indented under it, is a value.
+        ("password: | x", format!("password: {MASK} x")),
+        ("password: |\nnext: 1", format!("password: {MASK}\nnext: 1")),
+        ("password: & x", format!("password: {MASK} x")),
+        // A quote after a tag or anchor that never closes runs as it does with none.
+        ("password: !!str \"hunter2xyz", format!("password: {MASK}")),
+        (
+            "password: &anchor \"hunter2xyz",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: &a !!str 'hunter 2xyz",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: !!str \"hunter2xyz\nnext: 1",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: \"hunter2xyz\nnext: 1",
+            format!("password: \"{MASK}\""),
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+    }
+}
+
 #[test]
 fn a_separator_in_another_form_holds_the_key_and_value_together() {
     let rows: Vec<(&str, String)> = vec![
@@ -2811,6 +3005,22 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
         ),
         ("password:=hunter2Zx9 end", format!("password:={MASK} end")),
         (
+            "password ::= hunter2Zx9 end",
+            format!("password ::= {MASK} end"),
+        ),
+        (
+            "password::=hunter2Zx9 end",
+            format!("password::={MASK} end"),
+        ),
+        (
+            "password%253Dhunter2Zx9 end",
+            format!("password%253D{MASK} end"),
+        ),
+        (
+            "password%253ahunter2Zx9 end",
+            format!("password%253a{MASK} end"),
+        ),
+        (
             "password%3Dhunter2Zx9&x=1",
             format!("password%3D{MASK}&x=1"),
         ),
@@ -2843,6 +3053,7 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
         "password == hunter2Zx9",
         "password==hunter2Zx9",
         "100%3D done",
+        "100%253D done",
         "keep%3A going",
         "user\u{ff1a}alice",
     ] {

@@ -6420,6 +6420,7 @@ mod python_dialect {
 mod line_end_cut {
     use super::*;
     use crate::sub::strmatch::strmatch::classify::WHOLE_OFF;
+    use crate::sub::strmatch::strmatch::dialect::Terminators;
     use crate::sub::strmatch::strmatch::endrun::EndRun;
     use crate::sub::strmatch::strmatch::plan::{EndRule, JavaEnd, Plan, ShapeOp};
 
@@ -6428,12 +6429,30 @@ mod line_end_cut {
         "\n", "\r\n", "\r", "\u{85}", "\u{2028}", "\u{2029}", "\n\r", "",
     ];
 
+    /// The rule of each kind of final terminator, as a letter: whole, cut,
+    /// ordered or marked.
+    fn rules(m: &StrMatcher) -> String {
+        let Plan::LineEnd(le) = &m.plan else {
+            return "WWWWWW".to_owned();
+        };
+        le.rules()
+            .iter()
+            .map(|rule| match rule {
+                EndRule::Whole => 'W',
+                EndRule::Cut => 'C',
+                EndRule::Ordered { .. } => 'O',
+                EndRule::Marked | EndRule::PerKind => 'M',
+            })
+            .collect()
+    }
+
+    /// Whether every kind of final terminator is cut.
     fn cuts(m: &StrMatcher) -> bool {
-        matches!(&m.plan, Plan::LineEnd(le) if le.rule == EndRule::Cut)
+        rules(m) == "CCCCCC"
     }
 
     fn orders(m: &StrMatcher) -> bool {
-        matches!(&m.plan, Plan::LineEnd(le) if matches!(le.rule, EndRule::Ordered { .. }))
+        rules(m).contains('O')
     }
 
     /// Whether `m` answers a final terminator through the literals that end
@@ -6442,12 +6461,13 @@ mod line_end_cut {
         matches!(&m.plan, Plan::LineEnd(le) if matches!(le.java, JavaEnd::Literals { .. }))
     }
 
-    /// `m` with its cut or ordered rule turned off and any end run replaced by
-    /// its regex, so a haystack that ends in a terminator runs the marked
-    /// search.
+    /// `m` with its cut, whole and ordered rules turned off and any end run
+    /// replaced by its regex, so a haystack that ends in a terminator runs the
+    /// marked search.
     fn unruled(mut m: StrMatcher) -> StrMatcher {
         if let Plan::LineEnd(le) = &mut m.plan {
             le.rule = EndRule::Marked;
+            le.per_kind = None;
         }
         by_regex(m)
     }
@@ -6491,6 +6511,7 @@ mod line_end_cut {
     fn assert_same(m: &StrMatcher, reference: &StrMatcher, hay: &[u8], label: &str) {
         let first = |x: &StrMatcher| x.find(hay).map(|g| (g.start, g.end));
         assert_eq!(first(m), first(reference), "find {label}");
+        assert_eq!(m.is_match(hay), reference.is_match(hay), "is_match {label}");
         for from in 0..=hay.len() + 1 {
             let at = |x: &StrMatcher| {
                 x.try_find_from(hay, from)
@@ -6624,11 +6645,9 @@ mod line_end_cut {
                 let reference = if wholes(&m, &line_end) {
                     whole += 1;
                     by_regex(line_end)
-                } else if cuts(&m) {
-                    cut += 1;
-                    unruled(builder.build(pattern).unwrap())
-                } else if orders(&m) {
-                    ordered += 1;
+                } else if rules(&m) != "MMMMMM" {
+                    cut += usize::from(rules(&m).contains('C'));
+                    ordered += usize::from(orders(&m));
                     unruled(builder.build(pattern).unwrap())
                 } else if has_eol(&m) {
                     eol += 1;
@@ -6652,7 +6671,7 @@ mod line_end_cut {
         assert!(cut >= 100, "{cut} patterns cut");
         assert!(whole >= 5, "{whole} patterns whole");
         assert!(eol >= 15, "{eol} patterns with eol");
-        assert!(kept >= 12, "{kept} patterns kept");
+        assert!(kept >= 10, "{kept} patterns kept");
     }
 
     /// Each `$` reached after a greedy, unbounded repeat of a class holding
@@ -6718,6 +6737,109 @@ mod line_end_cut {
             }
         }
         assert!(near >= 7, "{near} near misses built");
+    }
+
+    /// Java patterns and the rule each kind of final terminator gets, in the
+    /// order `\n`, `\r`, `\r\n`, U+0085, U+2028, U+2029: whole, cut, ordered
+    /// or marked. ASCII `\s` holds `\n` and `\r` and `\S` the rest, so a class
+    /// reads some kinds and misses others, and `\r\n` with one of its two
+    /// characters held takes no rule but ordered or marked.
+    const PER_KIND: [(&str, &str); 11] = [
+        (r"\w+=\S+$", "CCCWWW"),
+        (r"[^\r\n]+$", "CCCWWW"),
+        (r"[^\n]+$", "CWOWWW"),
+        (r"[^\r]+$", "WCOWWW"),
+        (r"\s+$", "WWWCCC"),
+        (r"\s*$", "WWWMMM"),
+        (r"\w+$", "CCCCCC"),
+        (r"[^ ]+?$", "OOOOOO"),
+        (r"[^\r]+?$", "OCOOOO"),
+        (
+            r"(?i)^\s*(==|!=|[<>]=?|after|since|before|until)?\s*(.+?)\s*$",
+            "WWWCCC",
+        ),
+        (r"(?:[^,\n]+,)?\S+$", "CMMWWW"),
+    ];
+
+    /// Each [`PER_KIND`] pattern gets the rules it lists and finds what the
+    /// marked search finds on real log lines, alone and joined three to a
+    /// haystack, ending in every terminator, in none and in two `\n`.
+    #[test]
+    fn java_reads_each_kind_of_terminator_by_its_own_rule() {
+        let lines = corpus_lines();
+        let joined: Vec<String> = lines.chunks(3).map(|three| three.join("\n")).collect();
+        for java_empty in [false, true] {
+            let builder = StrMatcher::builder()
+                .dialect(Dialect::Java)
+                .java_empty_matches(java_empty);
+            for (pattern, want) in PER_KIND {
+                let m = builder.build(pattern).unwrap();
+                assert_eq!(rules(&m), want, "{pattern:?}");
+                let reference = unruled(marked(&builder, pattern).unwrap());
+                for hay in lines.iter().chain(&joined) {
+                    for hay in endings(hay).chain([format!("{hay}\n\n")]) {
+                        let label = format!("{pattern:?} java_empty={java_empty} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The kind index of a haystack's final terminator is the one `ENDINGS`
+    /// lists it at: `\n`, `\r\n`, `\r`, U+0085, U+2028, U+2029, and `\r` for a
+    /// `\n\r` ending.
+    #[test]
+    fn the_kind_index_names_the_final_terminator() {
+        let kinds = [0, 2, 1, 3, 4, 5, 1];
+        for (ending, kind) in ENDINGS.iter().zip(kinds) {
+            let hay = format!("ab{ending}");
+            let t = Terminators::Java.final_in(hay.as_bytes()).unwrap();
+            assert_eq!(
+                Terminators::Java.kind(hay.as_bytes(), t),
+                kind,
+                "{ending:?}"
+            );
+        }
+        assert_eq!(Terminators::Java.final_in(b"ab"), None);
+        assert_eq!(Terminators::Lf.kind(b"ab\n", 2), 0);
+    }
+
+    /// d27, d37 and d47 of the d-set on its 27 real haystacks, each also
+    /// ending in every terminator, find what the marked search finds in the
+    /// dialects that read a `$` before one.
+    #[test]
+    fn the_d_set_finds_what_the_marked_search_finds() {
+        fn load(bytes: &[u8]) -> Vec<String> {
+            let (mut out, mut at) = (Vec::new(), 0);
+            while at < bytes.len() {
+                let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+                out.push(String::from_utf8(bytes[at + 4..at + 4 + len].to_vec()).unwrap());
+                at += 4 + len;
+            }
+            out
+        }
+        let pats = load(include_bytes!(
+            "../../../../examples/line-end-data/d-pats.bin"
+        ));
+        let hays = load(include_bytes!(
+            "../../../../examples/line-end-data/d-hays.bin"
+        ));
+        assert_eq!(hays.len(), 27);
+        for dialect in [Dialect::Java, Dialect::Pcre] {
+            let builder = StrMatcher::builder().dialect(dialect);
+            for at in [27, 37, 47] {
+                let pattern = &pats[at];
+                let m = builder.build(pattern).unwrap();
+                let reference = unruled(marked(&builder, pattern).unwrap());
+                for hay in &hays {
+                    for hay in endings(hay) {
+                        let label = format!("d{at} {dialect:?} on {hay:?}");
+                        assert_same(&m, &reference, hay.as_bytes(), &label);
+                    }
+                }
+            }
+        }
     }
 
     /// A class loop after a prefix of one length that takes no terminator:

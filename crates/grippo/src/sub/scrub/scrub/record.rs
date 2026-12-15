@@ -30,6 +30,8 @@ use crate::sub::scrub::record::{Json, KeyVisit, Kind, Miss, Name, NameKeys, Walk
 use crate::sub::scrub::record::{NamesAfter, Spot};
 #[cfg(feature = "xml")]
 use crate::sub::scrub::record::{Xml, XmlAt};
+#[cfg(feature = "xml")]
+use crate::xml::Keyed;
 
 #[cfg(feature = "parse")]
 use super::Names;
@@ -477,7 +479,7 @@ impl Scrubber {
         report: &mut Report,
         out: &mut Vec<u8>,
     ) -> Result<bool, Miss> {
-        let record = Xml::new(xml);
+        let record = Xml::new(xml).with_keyed(&EVENT_DATA[..]);
         let mut edits: Vec<(XmlAt, Vec<u8>)> = Vec::new();
         self.scrub_record_with(record, scratch, report, |at, out| edits.push((at, out)))?;
         if edits.is_empty() {
@@ -961,3 +963,10 @@ impl Scrub for Fields<'_> {
         }))
     }
 }
+
+/// A Windows event's `Data` elements, each named by its `Name`, so
+/// `<Data Name="Password">x</Data>` masks as `{"Password": "x"}` does.
+#[cfg(feature = "xml")]
+static EVENT_DATA: std::sync::LazyLock<[Keyed; 3]> = std::sync::LazyLock::new(|| {
+    ["Event.EventData.Data", "EventData.Data", "Data"].map(|path| Keyed::new(path, "Name"))
+});

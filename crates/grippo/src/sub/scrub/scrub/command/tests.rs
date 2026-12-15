@@ -3,7 +3,9 @@ use std::ops::{Range, RangeInclusive};
 use super::super::config::CommandSpec;
 use super::super::rule::compile;
 use super::super::tests::{opt_in_rule, scrubs_in_linear_time};
-use super::super::{FindKind, GITLEAKS, RuleConfig, RuleSpec, Scrubber};
+use super::super::{
+    BUNDLED, FindKind, GITLEAKS, HashKey, Redaction, RuleConfig, RuleSpec, ScrubRules, Scrubber,
+};
 use super::{CommandRule, CommandScan};
 use crate::sub::strmatch::strmatch::dense::Deferred;
 
@@ -140,11 +142,39 @@ fn net_user_masks_the_password_after_the_name() {
             "{text}: {out}"
         );
     }
+    // A `{` opening no JSON string leaves the line text, so a quote ends no JSON string.
+    let (out, _) = masked(&s, r#"{tag} net user alice "s1":s2"#);
+    assert_eq!(out, "{tag} net user alice [M]");
     let (out, count) = masked(&s, "net user bob first;net user carol 1234");
     assert_eq!(
         (out.as_str(), count),
         ("net user bob [M]net user carol [M]", 2)
     );
+    // A bracketed password is no token a scrub wrote.
+    check(
+        Net::User,
+        &[
+            ("net user alice [ADMIN_SECRET]", Some("[ADMIN_SECRET]")),
+            ("net user alice [a_b]", Some("[a_b]")),
+            ("net user alice [X_REDACTED1]", Some("[X_REDACTED1]")),
+        ],
+    );
+    check(
+        Net::Use,
+        &[(r"net use x: \\s\s [dead_beef]", Some("[dead_beef]"))],
+    );
+    // With no `"` before the command on its line, a `"` closes no string around it.
+    let s = Net::Use.alone();
+    for (text, want) in [
+        (r#"net use x: \\h\x pa",zz"#, r"net use x: \\h\x [M]"),
+        (r#"net use x: \\h\x pa"}zz"#, r"net use x: \\h\x [M]"),
+        (
+            r#"msg="net use x: \\h\x pa", k=1"#,
+            r#"msg="net use x: \\h\x [M]", k=1"#,
+        ),
+    ] {
+        assert_eq!(masked(&s, text), (want.to_owned(), 1), "{text}");
+    }
 }
 
 /// `text` as the body of a JSON string.
@@ -207,18 +237,34 @@ fn net_use_reads_the_review_cases() {
 /// of the text, or of the JSON string it is in, and one with no word masks nothing.
 #[test]
 fn a_spent_bound_masks_to_the_end_of_the_text() {
-    let rule = CommandRule::new(&Net::Use.spec(), &[]).unwrap();
-    for (text, want) in [
-        ("net use", None),
-        ("net use\nnext", None),
-        ("net use x: \\\\s\\s p4ss\nnext", Some(8..26)),
+    for (net, text, want) in [
+        (Net::Use, "net use", None),
+        (Net::Use, "net use\nnext", None),
+        (Net::Use, "net use x: \\\\s\\s p4ss\nnext", Some(8..26)),
         // Inside a JSON string the mask stops at the string's close.
-        (r#"{"c":"net use x: \\\\s\\s p4ss","k":1}"#, Some(14..30)),
         (
+            Net::Use,
+            r#"{"c":"net use x: \\\\s\\s p4ss","k":1}"#,
+            Some(14..30),
+        ),
+        (
+            Net::Use,
             r#"Dec 13 host: {"c":"net use x: \\\\s\\s p4ss","k":1}"#,
             Some(27..43),
         ),
+        // A `{` opening no JSON string leaves the line text.
+        (
+            Net::User,
+            r#"{tag} net user "alice", Secret123"#,
+            Some(15..33),
+        ),
+        (
+            Net::Use,
+            "{ net use \"share\"\nnet user bob Secret123",
+            Some(10..40),
+        ),
     ] {
+        let rule = CommandRule::new(&net.spec(), &[]).unwrap();
         let mut starts = Vec::new();
         rule.starts(text.as_bytes(), None, &mut starts);
         let mut scan = CommandScan::new(text.len());
@@ -503,6 +549,19 @@ fn a_pretty_printed_member_stays_json() {
         assert!(!masked(&s, &text).0.contains("p4ss"), "{text}");
         assert!(stays_json(&s, &text), "{text}: {}", scrubbed(&s, &text));
     }
+    // A list opening on a number holds the string too.
+    let text = r#"[1, "net use x: \\\\s\\s \"p4ss", "kept"]"#;
+    let out = masked(&s, text).0;
+    assert!(
+        !out.contains("p4ss") && out.ends_with(r#", "kept"]"#),
+        "{out}"
+    );
+    assert!(stays_json(&s, text), "{text}: {}", scrubbed(&s, text));
+    // A `",` closes the string only where a JSON value follows it.
+    let out = masked(&s, r#"[1] "net use x: \\h\x \"pa",zz"#).0;
+    assert!(!out.contains("zz"), "{out}");
+    let out = masked(&s, r#"[1] "net use x: \\h\x \"pa",1"#).0;
+    assert!(!out.contains("pa") && out.ends_with(r#"",1"#), "{out}");
 }
 
 /// Past the work bound, every later command in its own JSON string still masks.
@@ -1197,10 +1256,27 @@ fn a_command_spec_that_cannot_run_is_rejected() {
         (
             CommandSpec {
                 after_unc: true,
-                ..base
+                ..base.clone()
             },
             &[],
             "one of argument and afterUnc",
+        ),
+        (
+            CommandSpec {
+                next: words(&["-P"]),
+                ..base.clone()
+            },
+            &[],
+            "one of argument, afterUnc and flags",
+        ),
+        (
+            CommandSpec {
+                argument: None,
+                glued: words(&["p"]),
+                ..base
+            },
+            &[],
+            "isn't a flag",
         ),
     ] {
         let keywords = words(keywords);
@@ -1974,5 +2050,101 @@ fn a_pretty_printed_member_masks_each_command() {
             (0..compact.len()).all(|i| !compact[i] || member[i + 4]),
             "{line}"
         );
+    }
+}
+
+/// A flag names the password a database client takes: mysql's `-p` and
+/// `--password=` with it glued on, sqlcmd's `-P` glued or before it. mysql's
+/// bare `-p` prompts, its `-P` is a port, and sqlcmd's `-p` prints statistics.
+#[test]
+fn a_flag_names_the_password_a_client_takes() {
+    let mut config = RuleConfig::default();
+    let bundled = RuleConfig::from_toml(BUNDLED).unwrap();
+    config.rules.extend(
+        bundled
+            .rules
+            .into_iter()
+            .filter(|r| r.command.as_ref().is_some_and(|c| !c.glued.is_empty())),
+    );
+    assert_eq!(config.rules.len(), 2);
+    let s = Scrubber::new(&config).unwrap();
+    let key = HashKey::new(b"command-tokens-16".to_vec()).unwrap();
+    let hashed = ScrubRules::new(&config)
+        .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
+        .unwrap();
+    for (text, want) in [
+        ("mysql -P 3306 -u root -phunter2xyz db", &["hunter2xyz"][..]),
+        ("mysql -u root -p db", &[]),
+        ("mysql -u root db", &[]),
+        (
+            "/usr/bin/mysqldump --user=root --password=hunter2xyz db",
+            &["hunter2xyz"],
+        ),
+        ("mariadb -h db -p'hunter 2xyz' db", &["'hunter 2xyz'"]),
+        ("MYSQL.EXE -u root \"-phunter2xyz\"", &["hunter2xyz"]),
+        ("mysql -u root '-phunter2xyz' db", &["hunter2xyz"]),
+        ("mysql '-phunter 2xyz' db", &["hunter 2xyz"]),
+        ("mysql \"-phunter 2xyz\" db", &["hunter 2xyz"]),
+        ("mysql \"-phunter 2xyz", &["hunter 2xyz"]),
+        ("mysql -p'hunter 2xyz", &["'hunter 2xyz"]),
+        ("mysql -p\"hunter 2xyz", &["\"hunter 2xyz"]),
+        ("mysql -u root -p[MY_PASS] db", &["[MY_PASS]"]),
+        ("mysql --password=\"hunter2xyz\" db", &["\"hunter2xyz\""]),
+        ("sqlcmd -S h -U sa -P [a_b]", &["[a_b]"]),
+        ("sqlcmd -S h -U sa -P \"\" -P hunter2xyz", &["hunter2xyz"]),
+        ("sqlcmd -S h -U sa -P * -P hunter2xyz", &["hunter2xyz"]),
+        ("mysqladmin -phunter2xyz", &[]),
+        ("sqlcmd -S host -U sa -P hunter2xyz", &["hunter2xyz"]),
+        ("sqlcmd -S host -U sa -Phunter2xyz -p", &["hunter2xyz"]),
+        (
+            "bcp db.dbo.t out t.dat -S host -U sa -P \"hunter2xyz\"",
+            &["\"hunter2xyz\""],
+        ),
+        ("sqlcmd -S host -U sa -P \"\"", &[]),
+        (
+            "mysql -poldsecret -pnewsecret db",
+            &["oldsecret", "newsecret"],
+        ),
+        (
+            "mysql --password=oldsecret -pnewsecret",
+            &["oldsecret", "newsecret"],
+        ),
+        (
+            "sqlcmd -S h -P a1secret -P b2secret",
+            &["a1secret", "b2secret"],
+        ),
+        (
+            "sqlcmd -S h -Pa1secret -P b2secret",
+            &["a1secret", "b2secret"],
+        ),
+        (
+            "sqlcmd -S h -P a1secret -Pb2secret",
+            &["a1secret", "b2secret"],
+        ),
+        ("mysql -p\"\" -phunter2xyz db", &["hunter2xyz"]),
+        ("mysql -p'' -phunter2xyz db", &["hunter2xyz"]),
+        ("mysql --password=\"\" -phunter2xyz db", &["hunter2xyz"]),
+        ("sqlcmd -S h -U sa -P\"\" -P hunter2xyz", &["hunter2xyz"]),
+        ("mysql -p\"\" db", &[]),
+        (
+            r#"{"cmd":"mysql -poldsecret -pnewsecret db","n":1}"#,
+            &["oldsecret", "newsecret"],
+        ),
+        ("sqlcmd -S host -p -U sa", &[]),
+        ("psql -p 5432 -U bob", &[]),
+        (
+            r#"{"cmd":"mysql -u root -phunter2xyz db","n":1}"#,
+            &["hunter2xyz"],
+        ),
+    ] {
+        let got: Vec<&str> = finds(&s, text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(got, want, "{text}");
+        // A scrubbed line scrubs to itself, its tokens masked or hashed.
+        for s in [&s, &hashed] {
+            let once = scrubbed(s, text);
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let twice = s.scrub_text_with(once.as_bytes(), &mut scratch, &mut report);
+            assert_eq!(twice, None, "{once}");
+        }
     }
 }

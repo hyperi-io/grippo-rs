@@ -249,11 +249,11 @@ fn a_config_key_grippo_does_not_know_fails_the_read() {
 #[test]
 fn whole_default_set_builds() {
     let s = Scrubber::bundled().unwrap();
-    // gitleaks' 222 rules, 5 of them gated on a file path, and grippo's 4, then
+    // gitleaks' 222 rules, 5 of them gated on a file path, and grippo's 6, then
     // the PII checks and the credential-field rule's field and text rows.
     let secret = s.rules().filter(|r| r.layer == Layer::Secret).count();
-    assert_eq!(secret, 221);
-    assert_eq!(s.len(), 221 + PII_RULES.len() + 2);
+    assert_eq!(secret, 223);
+    assert_eq!(s.len(), 223 + PII_RULES.len() + 2);
     assert_eq!(s.skipped().len(), 5);
     assert!(
         s.skipped()
@@ -2366,8 +2366,8 @@ fn a_scrubber_lists_the_rules_it_runs() {
     let config = RuleConfig::bundled().unwrap();
     let known: Vec<RuleId> = known_rules(&config).collect();
     let count = |s: &Scrubber, layer: Layer| s.rules().filter(|r| r.layer == layer).count();
-    // gitleaks' 217 and grippo's 4.
-    assert_eq!(count(&s, Layer::Secret), 221);
+    // gitleaks' 217 and grippo's 6.
+    assert_eq!(count(&s, Layer::Secret), 223);
     assert_eq!(count(&s, Layer::Pii), PII_RULES.len());
     assert_eq!((count(&s, Layer::Field), count(&s, Layer::Text)), (1, 1));
     assert!(s.rules().all(|r| known.contains(&r)));
@@ -4560,7 +4560,10 @@ fn a_named_value_scrubs_the_same_from_every_source() {
                     br#"[{"name": "password", "Name": "password", "value": "hunter2Zx9"},
                          {"name": "DB_PASSWORD", "key": "db", "value": "hunter2Zx9"},
                          {"name": "region", "value": "us-east-1"},
-                         {"name": "region", "key": "zone", "value": "us-east-1"}]"#,
+                         {"name": "region", "key": "zone", "value": "us-east-1"},
+                         {"type": "password", "value": "hunter2Zx9"},
+                         {"type": "string", "value": "us-east-1"},
+                         {"name": "password", "values": ["hunter2Zx9"]}]"#,
                     Hint::Json,
                 ),
                 (
@@ -4579,7 +4582,10 @@ fn a_named_value_scrubs_the_same_from_every_source() {
                         {"name": "password", "Name": "password", "value": mask},
                         {"name": "DB_PASSWORD", "key": "db", "value": mask},
                         {"name": "region", "value": "us-east-1"},
-                        {"name": "region", "key": "zone", "value": "us-east-1"}
+                        {"name": "region", "key": "zone", "value": "us-east-1"},
+                        {"type": "password", "value": mask},
+                        {"type": "string", "value": "us-east-1"},
+                        {"name": "password", "values": mask}
                     ]),
                 ),
                 (
@@ -5275,6 +5281,218 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// curl's `-u`, `--user`, `-U` and `--proxy-user` name a `user:password`
+/// whose password alone masks, as an argument and in an argv list running
+/// curl, there glued too. A user with no `:` stays, and so does another
+/// program's list.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_curl_user_flag_masks_the_password_after_the_colon() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let m = CREDENTIAL_MASK;
+    let mut argument = |flag: Option<&str>, value: &str| {
+        s.scrub_argument_with(flag, value.as_bytes(), &mut scratch, &mut report)
+            .map(|v| String::from_utf8(v).unwrap())
+    };
+    for (flag, value, want) in [
+        (Some("-u"), "admin:hunter2xyz", Some(format!("admin:{m}"))),
+        (
+            Some("--user"),
+            "admin:hunter2xyz",
+            Some(format!("admin:{m}")),
+        ),
+        (Some("-U"), "proxy:hunter2xyz", Some(format!("proxy:{m}"))),
+        (Some("--proxy-user"), "p:hunter2xyz", Some(format!("p:{m}"))),
+        (
+            None,
+            "--user=admin:hunter2xyz",
+            Some(format!("--user=admin:{m}")),
+        ),
+        (Some("-u"), "root", None),
+        (Some("-u"), "admin:", None),
+        // A glued flag is a PowerShell `-Name:value` pair outside a curl list.
+        (None, "-Uri:https://x.example/a", None),
+        (None, "-UserAgent:Mozilla/5.0", None),
+    ] {
+        assert_eq!(argument(flag, value), want, "{flag:?} {value}");
+    }
+    for (argv, want) in [
+        (
+            serde_json::json!(["curl", "-u", "admin:hunter2xyz", "https://x.example"]),
+            serde_json::json!(["curl", "-u", format!("admin:{m}"), "https://x.example"]),
+        ),
+        (
+            serde_json::json!(["/usr/bin/curl", "--proxy-user", "p:hunter2xyz", "-s"]),
+            serde_json::json!(["/usr/bin/curl", "--proxy-user", format!("p:{m}"), "-s"]),
+        ),
+        (
+            serde_json::json!(["mysql", "-u", "root", "db"]),
+            serde_json::json!(["mysql", "-u", "root", "db"]),
+        ),
+        (
+            serde_json::json!(["docker", "run", "-u", "1000:1000", "img"]),
+            serde_json::json!(["docker", "run", "-u", "1000:1000", "img"]),
+        ),
+        (
+            serde_json::json!(["curl", "--user=admin:hunter2xyz", "https://x.example"]),
+            serde_json::json!(["curl", format!("--user=admin:{m}"), "https://x.example"]),
+        ),
+        (
+            serde_json::json!(["curl", "--proxy-user=p:hunter2xyz"]),
+            serde_json::json!(["curl", format!("--proxy-user=p:{m}")]),
+        ),
+        (
+            serde_json::json!(["curl", "-uadmin:hunter2xyz", "-Up:hunter2xyz"]),
+            serde_json::json!(["curl", format!("-uadmin:{m}"), format!("-Up:{m}")]),
+        ),
+        (
+            serde_json::json!(["env", "A=1", "curl", "-u", "admin:hunter2xyz"]),
+            serde_json::json!(["env", "A=1", "curl", "-u", format!("admin:{m}")]),
+        ),
+        (
+            serde_json::json!(["mysql", "-uroot:x1", "db"]),
+            serde_json::json!(["mysql", "-uroot:x1", "db"]),
+        ),
+    ] {
+        // Scoped to the list, the password still masks.
+        let only = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| rules.policy().only_fields(["argv"]).build())
+            .unwrap();
+        for s in [&s, &only] {
+            let mut record = serde_json::json!({ "argv": argv });
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            s.scrub_value_with(&mut record, &mut scratch, &mut report);
+            assert_eq!(record["argv"], want);
+        }
+    }
+}
+
+/// curl's password and a Secret's data mask whatever the credential terms,
+/// and only an exception on their own path keeps them.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_curl_password_and_secret_data_mask_whatever_the_terms() {
+    let m = CREDENTIAL_MASK;
+    let record = serde_json::json!({
+        "kind": "Secret",
+        "data": {"token": "aHVudGVyMg=="},
+        "argv": ["curl", "-u", "admin:hunter2xyz"],
+    });
+    let masked = serde_json::json!({
+        "kind": "Secret",
+        "data": {"token": m},
+        "argv": ["curl", "-u", format!("admin:{m}")],
+    });
+    let none: &[&str] = &[];
+    for (terms, except, want) in [
+        (Some(none), none, &masked),
+        (Some(&["tenant"][..]), none, &masked),
+        (None, &["data.password", "password"][..], &masked),
+        (None, &["data.token", "argv"][..], &record),
+    ] {
+        let s = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| {
+                let b = rules.policy().except_fields(except.iter().copied());
+                match terms {
+                    Some(t) => b.credential_terms(
+                        field::CredentialMatcher::new(t.iter().copied()).unwrap(),
+                    ),
+                    None => b,
+                }
+                .build()
+            })
+            .unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let mut got = record.clone();
+        s.scrub_value_with(&mut got, &mut scratch, &mut report);
+        assert_eq!(&got, want, "{terms:?} {except:?}");
+        if want == &masked {
+            let out =
+                s.scrub_argument_with(Some("-u"), b"admin:hunter2xyz", &mut scratch, &mut report);
+            assert_eq!(
+                out,
+                Some(format!("admin:{m}").into_bytes()),
+                "{terms:?} {except:?}"
+            );
+        }
+    }
+}
+
+/// A Kubernetes Secret masks every member of its `data` and `stringData`, a
+/// `ConfigMap` none, and a name/value pair masks in JSON, from every source.
+#[cfg(all(
+    feature = "scrub-json",
+    feature = "parse",
+    feature = "format-syslog",
+    feature = "format-cef"
+))]
+#[test]
+fn a_kubernetes_secret_masks_its_data_from_every_source() {
+    use crate::sub::scrub::parse::Hint;
+
+    let mask = CREDENTIAL_MASK;
+    assert_every_source(&[(
+        "a Kubernetes Secret's data is every value, and a ConfigMap's none",
+        &[
+            (
+                "items",
+                br#"[{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "db"},
+                          "type": "Opaque", "data": {"username": "YWRtaW4=", "host": "ZGI="},
+                          "stringData": {"url": "postgres://db"}},
+                         {"kind": "Secret", "data": {"token": "aHVudGVyMg=="}},
+                         {"kind": "ConfigMap", "data": {"host": "db", "port": "5432"}}]"#,
+                Hint::Json,
+            ),
+            (
+                "Environment",
+                br#"[{"Name": "DB_PASSWORD", "Value": "hunter2Zx9"}]"#,
+                Hint::Json,
+            ),
+        ],
+        &[
+            (
+                "/items",
+                serde_json::json!([
+                    {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "db"},
+                     "type": "Opaque", "data": {"username": mask, "host": mask},
+                     "stringData": {"url": mask}},
+                    {"kind": "Secret", "data": {"token": mask}},
+                    {"kind": "ConfigMap", "data": {"host": "db", "port": "5432"}}
+                ]),
+            ),
+            (
+                "/Environment",
+                serde_json::json!([{"Name": "DB_PASSWORD", "Value": mask}]),
+            ),
+        ],
+    )]);
+    // A Secret's data masks under credential terms that leave out "secret".
+    let terms = ScrubRules::new(&RuleConfig::default())
+        .and_then(|rules| {
+            rules
+                .policy()
+                .credential_terms(field::CredentialMatcher::new(["password"]).unwrap())
+                .build()
+        })
+        .unwrap();
+    assert_every_source_by(
+        &terms,
+        &[(
+            "a Secret's data under custom terms",
+            &[(
+                "items",
+                br#"[{"kind": "Secret", "data": {"token": "aHVudGVyMg=="}}]"#,
+                Hint::Json,
+            )],
+            &[(
+                "/items",
+                serde_json::json!([{"kind": "Secret", "data": {"token": mask}}]),
+            )],
+        )],
+    );
 }
 
 /// A credential pair holding its value reads a list as a command line, and a
@@ -9847,4 +10065,113 @@ fn a_doubled_quote_with_a_lone_close_masks_its_value() {
         let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
         assert!(!out.contains(secret), "{text}: {out}");
     }
+}
+
+/// A value reads to the close of the string that holds its pair, a `\"`
+/// string inside a JSON string included, and a quote that may be doubled or
+/// escaped never leaves the rest of the value outside the mask.
+#[test]
+fn a_value_stops_at_the_close_of_its_enclosing_string() {
+    let kept_after = r#""other":"visible"}"#;
+    assert_quotes_hidden(&[
+        (
+            r#""password=""hunter2""","x""#.to_owned(),
+            &["hunter2"],
+            &[r#""x"#],
+        ),
+        (
+            r#"msg="password: " other="visible""#.to_owned(),
+            &[],
+            &[" other="],
+        ),
+        (
+            r"msg='password: ' other='visible'".to_owned(),
+            &[],
+            &[" other="],
+        ),
+        (
+            r#"msg="Password=" other="visible""#.to_owned(),
+            &[],
+            &[" other="],
+        ),
+        ("Password=\"a\\`\" b\"".to_owned(), &[" b"], &[]),
+        (
+            r#"key=Password, val=Zq0b1cde"Zq00a0a0 next=1"#.to_owned(),
+            &["Zq0b1cde", "Zq00a0a0"],
+            &["key=Password", " next=1"],
+        ),
+        (r"Password='ab'' secret".to_owned(), &[" secret"], &[]),
+        (r#"Password="ab"" secret"#.to_owned(), &[" secret"], &[]),
+        (r#"password=""user=hunter2"""#.to_owned(), &["hunter2"], &[]),
+        (
+            "don't token_foo=Zq8Lm3Np7Rt2'secretTail".to_owned(),
+            &["secretTail"],
+            &["don't"],
+        ),
+        (
+            "token_foo=Zq8Lm3Np7Rt2'secretTail".to_owned(),
+            &["secretTail"],
+            &[],
+        ),
+        (
+            r#"{"m":"Password=Some(\"a\")","other":"visible"}"#.to_owned(),
+            &["Some("],
+            &[kept_after],
+        ),
+        (
+            r#"{"m":"Password=Some(it's)","other":"visible"}"#.to_owned(),
+            &["it's"],
+            &[kept_after],
+        ),
+        (
+            "password=(v1'zq )tail9 ') next=1".to_owned(),
+            &["zq", "tail9"],
+            &[" next=1"],
+        ),
+        (
+            "password=Some(it's here) and 'x' next=1".to_owned(),
+            &["here"],
+            &[" and 'x' next=1"],
+        ),
+        (
+            "{\"m\":\"Password: \u{201C}secret\",\"other\":\"visible\"}".to_owned(),
+            &["secret"],
+            &[kept_after],
+        ),
+        (
+            "{\"m\":\"Password: \u{201C}secret\",\"other\":\"visible\u{201D}\"}".to_owned(),
+            &["secret"],
+            &["\"other\":\"visible\u{201D}\"}"],
+        ),
+        (
+            r#"{"m":"msg=\"Password='secret\" other=\"visible\""}"#.to_owned(),
+            &["secret"],
+            &[r#"other=\"visible\""}"#],
+        ),
+        (
+            r#"{"m":"Password=Some(a","other":"visible)"}"#.to_owned(),
+            &["Some(a"],
+            &[r#""other":"visible)"}"#],
+        ),
+        (
+            r#"{"m":"key=Password, val=Zq0b1cde\"Zq00a0a0 next=1"}"#.to_owned(),
+            &["Zq0b1cde", "Zq00a0a0"],
+            &[" next=1"],
+        ),
+        (
+            r#"{"m":"Password='ab'' secret","other":"visible"}"#.to_owned(),
+            &[" secret"],
+            &[kept_after],
+        ),
+        (
+            r#"{"m":"Password=\"ab\"\" secret","other":"visible"}"#.to_owned(),
+            &[" secret"],
+            &[kept_after],
+        ),
+        (
+            r#"{"m":"password=\"\"user=hunter2\"\""}"#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+    ]);
 }

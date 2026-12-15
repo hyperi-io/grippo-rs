@@ -132,7 +132,7 @@ fn blank_len(text: &[u8], at: usize, escaped: bool) -> usize {
 /// digit, or an `n`, `r` or `t` in either case, escaped or not, so `internet
 /// use` starts a command. After `program` stand an optional `.exe`, an
 /// optional closing quote, one or more blanks, then `subcommand` and the end
-/// or a byte that isn't a word byte.
+/// or a byte that isn't a word byte. An empty `subcommand` ends at the blanks.
 /// With `escaped`, for text inside a JSON string, a blank may be spelt as its
 /// escape.
 #[must_use]
@@ -168,6 +168,9 @@ pub fn command_at(
     }
     if i == first {
         return None;
+    }
+    if subcommand.is_empty() {
+        return Some(i);
     }
     if !folded_at(text, i, subcommand) {
         return None;
@@ -565,10 +568,14 @@ impl<S: Spelling> Words<'_, S> {
     }
 
     /// Whether a quote whose next byte is at `i` closes a string the command
-    /// sits in.
+    /// sits in. A letter or digit straight after its `,`, `}`, `]` or `:`, as
+    /// in `pa",zz`, carries the word on.
     fn closes(&self, i: usize) -> bool {
         match self.at(i) {
-            None | Some((b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']' | b':', _)) => true,
+            None | Some((b' ' | b'\t' | b'\r' | b'\n', _)) => true,
+            Some((b',' | b'}' | b']' | b':', j)) => {
+                !self.byte(j).is_some_and(|b| b.is_ascii_alphanumeric())
+            }
             Some((b'\\', j)) => self.byte(j) == Some(b'"'),
             Some(_) => false,
         }
