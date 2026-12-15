@@ -494,7 +494,7 @@ The two `net` rules read the command's words instead of matching a regex, throug
 - A bare `&` or `|` ends a password, as cmd starts the next command there. A share or user name runs on through them, and any value runs on through `;`, unless another command the rule reads follows. A `;` or escaped line break just before that command masks with the value.
 - A quote left open stops at the line break or the next command, and masks from its first blank to its end.
 - `""` and `\"` inside a double-quoted run read as the C runtime reads them, and so does a `"` mid-word that a later `"` closes, unless a `,`, `:`, quote or bracket stands before it. Where a closed quote after the switch holds a blank, the rule masks what the quote read as open would take too.
-- A token a scrub wrote, as `[RULE_REDACTED]`, is no password, so a scrubbed line scrubs to itself.
+- A token a scrub wrote, `[<RULE>_REDACTED]` or `[<RULE>_<32 hex>]` with an upper-case stem, is no password, so a scrubbed line scrubs to itself. `[MY_PASS]` and `[a_b]` are passwords.
 - A rule's read of a text is bounded at four times its length and 1 KiB. Past the bound each command masks from its first word to the end of the text, or of the JSON string it is in. A command with no word after its subcommand masks nothing.
 
 `windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A drive such as `x:` after the switch masks with the password, or alone when none follows. An `http://` or `https://` target is a share, so `net use /user:bob https://host/dav p4ss` masks `p4ss`, with the target JSON-escaped or left open too. A second drive-shaped word is the password.
@@ -618,6 +618,8 @@ The gitleaks rules are v8.30.1, named in the header of `gitleaks.toml`, and grip
 | `Mask`, the default | `[<RULE>_REDACTED]`, the rule id upper-cased with `-` as `_`: `[AWS_ACCESS_TOKEN_REDACTED]`, `[EMAIL_REDACTED]` |
 | `Hash(key)` | `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the secret, so one value hashes the same on every host that shares the key |
 | `Observe` | Nothing. It counts and leaves the bytes alone |
+
+A value written exactly as a token is left as it is, so a second scrub changes nothing.
 
 Overlapping secrets become one token, for the one that starts first. Under `Hash`, a credential the text layer finds gets the token the field layer writes for the same value, read without its quotes and with a double-quoted value's JSON escapes undone, so `password='x'` in a line and `{"password":"x"}` in a record match. A scheme and a credential hash by the credential alone in both layers, so `Authorization: Basic dXNl...` in a line and `{"auth":"Basic dXNl..."}` in a record match. `rule_token(id)` gives a rule's `<RULE>` stem. `HASH_ALGORITHM` names the hash, for a parity manifest to compare.
 
