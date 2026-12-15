@@ -663,10 +663,8 @@ impl Scrubber {
                     };
                     if excepted || self.lifted(path, e.also.as_ref(), &opened) {
                         self.named_excepted((read, keys), &bytes, true, scratch, report)
-                    } else if let Some(out) = self.userinfo_of(e, &bytes, scratch, report) {
-                        Some(out)
                     } else {
-                        self.scrub_field_as(path, (read, keys), &bytes, unit, scratch, report)
+                        self.scrub_string(e, &bytes, (path, read, keys), unit, scratch, report)
                     }
                 }
                 ValueKind::Scalar => {
@@ -703,17 +701,26 @@ impl Scrubber {
         Ok(())
     }
 
-    /// [`Scrubber::user_password`] for a value marked as curl's `user:password`.
-    fn userinfo_of<P>(
+    /// [`Scrubber::scrub_field_as`] for a string value, where one marked as
+    /// curl's `user:password` masks its password as a credential at `path`.
+    fn scrub_string<P>(
         &self,
         e: &Event<'_, P>,
         bytes: &[u8],
+        (path, read, keys): (&[&str], &[&str], &[&str]),
+        unit: UnitOf<'_>,
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
-        e.userinfo
-            .then(|| self.user_password(bytes, scratch, report))
-            .flatten()
+        if e.userinfo
+            && let Some(out) = super::user_password(bytes, true, |password| {
+                let term = self.credentials.any_term()?;
+                self.scrub_field_as(path, (&[term], keys), password, unit, scratch, report)
+            })
+        {
+            return Some(out);
+        }
+        self.scrub_field_as(path, (read, keys), bytes, unit, scratch, report)
     }
 
     /// The path the FIELD layer reads a value a sibling or a flag names under:
@@ -931,6 +938,7 @@ fn mark_flags<'a, P: Copy>(
     credentials: &CredentialMatcher,
 ) {
     let end = events[list].next;
+    mark_userinfo(events, values, list);
     let mut command = false;
     for words in [false, true] {
         let mut j = list + 1;
@@ -961,7 +969,6 @@ fn mark_flags<'a, P: Copy>(
             return;
         }
     }
-    mark_userinfo(events, values, list);
     // A value opening a typographic quote it leaves open runs on, under the
     // same name, through the item holding its closer. A set no later item
     // closes is not searched again, so the pass stays linear.
@@ -1021,7 +1028,8 @@ enum Flag<'a> {
     Holds,
 }
 
-/// Marks the item after each of [`super::USER_FLAGS`] in a list that runs curl.
+/// Marks the item after each of [`super::USER_FLAGS`], and each item starting
+/// with one of [`super::USER_PAIRS`], in a list that runs curl.
 fn mark_userinfo<'a, P: Copy>(
     events: &mut [Event<'a, P>],
     values: &impl Values<'a, P>,
@@ -1047,10 +1055,15 @@ fn mark_userinfo<'a, P: Copy>(
     let mut j = first;
     while j < end {
         let next = events[j].next;
-        if next < end
+        let Some(flag) = item(&events[j]) else {
+            j = next;
+            continue;
+        };
+        if super::USER_PAIRS.iter().any(|f| flag.starts_with(f)) {
+            events[j].userinfo = true;
+        } else if next < end
             && events[next].kind == ValueKind::Str
-            && item(&events[j])
-                .is_some_and(|flag| super::USER_FLAGS.iter().any(|f| f.as_bytes() == &*flag))
+            && super::USER_FLAGS.iter().any(|f| f.as_bytes() == &*flag)
         {
             events[next].userinfo = true;
         }

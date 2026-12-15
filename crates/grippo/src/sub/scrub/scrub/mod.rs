@@ -1628,8 +1628,9 @@ impl Scrubber {
         at.map(|at| at.min(name.len()))
     }
 
-    /// `value` with its password masked where it is `user:password` after one
-    /// of [`USER_FLAGS`], or `--user=` or `--proxy-user=` and that pair.
+    /// `value` with its password masked as a credential where it is
+    /// `user:password` after one of [`USER_FLAGS`], or `--user=` or
+    /// `--proxy-user=` and that pair.
     fn user_flag(
         &self,
         flag: Option<&str>,
@@ -1637,31 +1638,11 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
-        if flag.is_some_and(|f| USER_FLAGS.contains(&f)) {
-            return self.user_password(value, scratch, report);
-        }
-        let at = [&b"--user="[..], b"--proxy-user="]
-            .iter()
-            .find_map(|f| value.starts_with(f).then_some(f.len()))?;
-        let mut out = value[..at].to_vec();
-        out.extend(self.user_password(&value[at..], scratch, report)?);
-        Some(out)
-    }
-
-    /// `user:password` with the password masked as a credential, `None`
-    /// with no `:` or nothing to mask.
-    fn user_password(
-        &self,
-        value: &[u8],
-        scratch: &mut ScrubScratch,
-        report: &mut Report,
-    ) -> Option<Vec<u8>> {
-        let colon = memchr::memchr(b':', value)?;
-        let term = self.credentials.any_term()?;
-        let masked = self.scrub_field_with(&[term], &value[colon + 1..], scratch, report)?;
-        let mut out = value[..=colon].to_vec();
-        out.extend(masked);
-        Some(out)
+        let named = flag.is_some_and(|f| USER_FLAGS.contains(&f));
+        user_password(value, named, |password| {
+            let term = self.credentials.any_term()?;
+            self.scrub_field_with(&[term], password, scratch, report)
+        })
     }
 
     /// Scrub one argument of a command line, `flag` the argument before it.
@@ -3138,6 +3119,31 @@ impl Scrubber {
 
 /// The flags curl takes `user:password` after, as in `curl -u bob:pw`.
 const USER_FLAGS: [&str; 4] = ["-u", "--user", "-U", "--proxy-user"];
+
+/// The flags curl takes `user:password` glued to, as in `--user=bob:pw`.
+const USER_PAIRS: [&[u8]; 2] = [b"--user=", b"--proxy-user="];
+
+/// `value` with `mask` over its password where it is `user:password`, all
+/// of it when `named` and otherwise after one of [`USER_PAIRS`]. `None` with
+/// no `:` or nothing masked.
+fn user_password(
+    value: &[u8],
+    named: bool,
+    mask: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let at = if named {
+        0
+    } else {
+        USER_PAIRS
+            .iter()
+            .find_map(|f| value.starts_with(f).then_some(f.len()))?
+    };
+    let colon = at + memchr::memchr(b':', &value[at..])?;
+    let masked = mask(&value[colon + 1..])?;
+    let mut out = value[..=colon].to_vec();
+    out.extend(masked);
+    Some(out)
+}
 
 /// What opens a command-line flag: `-` and `/`, PowerShell's dashes, and the
 /// full-width ones Windows maps to `-` and `/` for a program that reads its

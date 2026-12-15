@@ -5332,10 +5332,25 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
             serde_json::json!(["docker", "run", "-u", "1000:1000", "img"]),
             serde_json::json!(["docker", "run", "-u", "1000:1000", "img"]),
         ),
+        (
+            serde_json::json!(["curl", "--user=admin:hunter2xyz", "https://x.example"]),
+            serde_json::json!(["curl", format!("--user=admin:{m}"), "https://x.example"]),
+        ),
+        (
+            serde_json::json!(["curl", "--proxy-user=p:hunter2xyz"]),
+            serde_json::json!(["curl", format!("--proxy-user=p:{m}")]),
+        ),
     ] {
-        let mut record = serde_json::json!({ "argv": argv });
-        s.scrub_value_with(&mut record, &mut scratch, &mut report);
-        assert_eq!(record["argv"], want);
+        // Scoped to the list, the password still masks.
+        let only = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| rules.policy().only_fields(["argv"]).build())
+            .unwrap();
+        for s in [&s, &only] {
+            let mut record = serde_json::json!({ "argv": argv });
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            s.scrub_value_with(&mut record, &mut scratch, &mut report);
+            assert_eq!(record["argv"], want);
+        }
     }
 }
 
