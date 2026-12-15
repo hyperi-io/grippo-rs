@@ -2923,6 +2923,24 @@ fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
         ("password: | x", format!("password: {MASK} x")),
         ("password: |\nnext: 1", format!("password: {MASK}\nnext: 1")),
         ("password: & x", format!("password: {MASK} x")),
+        // A quote after a tag or anchor that never closes runs as it does with none.
+        ("password: !!str \"hunter2xyz", format!("password: {MASK}")),
+        (
+            "password: &anchor \"hunter2xyz",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: &a !!str 'hunter 2xyz",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: !!str \"hunter2xyz\nnext: 1",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: \"hunter2xyz\nnext: 1",
+            format!("password: \"{MASK}\""),
+        ),
     ] {
         assert_eq!(masked(text), want, "{text:?}");
     }

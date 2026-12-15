@@ -4328,11 +4328,11 @@ impl<'a> Values<'a> {
         if at >= end {
             return indented(at);
         }
+        // A quote left open runs as it would straight after the colon, the properties with it.
         let read = self.colon(at, header, enclosed);
-        read.end.map(|end| Read {
-            end: Some(end),
+        Some(Read {
             cover: Cover::Mask,
-            reach: read.reach,
+            ..read
         })
     }
 
