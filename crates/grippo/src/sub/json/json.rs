@@ -66,7 +66,7 @@ pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
         .iter()
         .zip([0_u32, 32])
         .fold(0, |bits, (half, shift)| {
-            bits | u64::from(u8x32::new(*half).simd_eq(wanted).to_bitmask()) << shift
+            bits | u64::from(u8x32::from(*half).simd_eq(wanted).to_bitmask()) << shift
         })
 }
 
@@ -181,7 +181,7 @@ impl Classes {
         };
         let (halves, _) = block.as_chunks::<32>();
         for (half, shift) in halves.iter().zip([0_u32, 32]) {
-            let bytes = u8x32::new(*half);
+            let bytes = u8x32::from(*half);
             let folded = bytes | fold;
             classes.quotes |= u64::from(bytes.simd_eq(quote).to_bitmask()) << shift;
             classes.backslashes |= u64::from(bytes.simd_eq(backslash).to_bitmask()) << shift;

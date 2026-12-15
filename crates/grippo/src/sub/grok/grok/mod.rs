@@ -282,6 +282,10 @@ pub enum GrokError {
     /// A dialect grok doesn't read yet.
     #[error("grok doesn't read {0:?} patterns yet")]
     Dialect(Dialect),
+    /// An Oniguruma `\x{...}` whose code points aren't each 1 to 8 hex digits
+    /// naming a character, apart by spaces or newlines.
+    #[error("{0:?} isn't a run of Oniguruma code points")]
+    CodePoints(String),
 }
 
 /// Expand `pattern` against `library`, then apply `dialect`.
@@ -293,8 +297,9 @@ pub enum GrokError {
 ///
 /// # Errors
 ///
-/// [`GrokError`] for an unknown or self-referring name, a broken `%{...}`, or
-/// a pattern that expands to more than 1 MiB.
+/// [`GrokError`] for an unknown or self-referring name, a broken `%{...}`, an
+/// Oniguruma `\x{...}` that isn't a run of code points, or a pattern that
+/// expands to more than 1 MiB.
 pub fn expand(pattern: &str, library: &Library, dialect: Dialect) -> Result<Expanded, GrokError> {
     expand_as(
         pattern,
@@ -372,7 +377,7 @@ pub(super) fn expand_as(
         Span::Whole => format!("(?s)\\A(?:{})\\z", e.out),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&out)
+        oniguruma(&out)?
     } else {
         out
     };
@@ -694,8 +699,9 @@ fn field_path(field: &str) -> String {
 const LINE_BREAK: &str = r"(?:\r\n|[\n\x0B\x0C\r\x{85}\x{2028}\x{2029}])";
 
 /// Oniguruma's reading of a pattern, in Rust's syntax: the rewrites in
-/// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break.
-fn oniguruma(expanded: &str) -> String {
+/// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break, or
+/// [`GrokError::CodePoints`] for a `\x{...}` that isn't a run of code points.
+fn oniguruma(expanded: &str) -> Result<String, GrokError> {
     let mut out = String::with_capacity(expanded.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
@@ -732,10 +738,21 @@ fn oniguruma(expanded: &str) -> String {
                         });
                     }
                     (Some('H'), _) => out.push_str("[^0-9A-Fa-f]"),
-                    // A property or a code point keeps its braces.
-                    (Some('p' | 'P' | 'x'), _) if rest[len..].starts_with('{') => {
-                        len = rest.find('}').map_or(rest.len(), |end| end + 1);
-                        out.push_str(&rest[..len]);
+                    // A property or a code point keeps its braces, and a run of
+                    // code points becomes an escape each.
+                    (Some(escape @ ('p' | 'P' | 'x')), _) if rest[len..].starts_with('{') => {
+                        let end = rest.find('}');
+                        len = end.map_or(rest.len(), |end| end + 1);
+                        match end.map(|end| &rest[3..end]) {
+                            Some(body)
+                                if escape == 'x'
+                                    && !body.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                            {
+                                code_points(body, depth > 0, &mut out)
+                                    .ok_or_else(|| GrokError::CodePoints(rest[..len].to_owned()))?;
+                            }
+                            _ => out.push_str(&rest[..len]),
+                        }
                     }
                     (Some(n), _) => {
                         out.push('\\');
@@ -785,7 +802,46 @@ fn oniguruma(expanded: &str) -> String {
         out.pop();
         out.push_str("(?:\\r\\n|\\n|\\r)?$");
     }
-    out
+    Ok(out)
+}
+
+/// Writes the code points of an Oniguruma `\x{...}` body that holds several,
+/// apart by spaces or newlines, each as its own escape so a repeat after it
+/// takes the last. In a class a `-` between two is a range. `None` for a body
+/// Oniguruma reads no such run from.
+fn code_points(body: &str, class: bool, out: &mut String) -> Option<()> {
+    let divider = [' ', '\n'];
+    let mut rest = body;
+    let mut count = 0_usize;
+    // After a `-`, the next code point ends a range, and no `-` may follow it.
+    let mut range = false;
+    loop {
+        let digits = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        let named = u32::from_str_radix(&rest[..digits], 16)
+            .ok()
+            .and_then(char::from_u32);
+        if digits > 8 || named.is_none() {
+            return None;
+        }
+        out.push_str("\\x{");
+        out.push_str(&rest[..digits]);
+        out.push('}');
+        count += 1;
+        let ended = std::mem::take(&mut range);
+        let after = rest[digits..].trim_start_matches(divider);
+        let spaced = after.len() < rest.len() - digits;
+        rest = after;
+        if rest.is_empty() {
+            return (count > 1).then_some(());
+        }
+        if let Some(after) = rest.strip_prefix('-').filter(|_| class && !ended) {
+            out.push('-');
+            range = true;
+            rest = after.trim_start_matches(divider);
+        } else if !spaced {
+            return None;
+        }
+    }
 }
 
 /// The `[:name:]` or `[:^name:]` at the start of `rest`, inside a class, as

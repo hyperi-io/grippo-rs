@@ -19,6 +19,7 @@
 ### Behaviour in 0.5
 
 - On the backtracking tier, a backreference to a repeated group whose content also repeats reads the group's last iteration, as the source language does. `^(?:(\d+)+,)\1$` now matches `12,2` and `^(a+)+\1$` matches `aaa`, where 0.4 folded the repeat into one iteration and missed both. Such a pattern can now reach the backtrack limit on a long line it doesn't match.
+- grok's Oniguruma dialect reads `\x{41 42}` as `A` then `B`, as Oniguruma does, with or without `(?x)`. 0.4 failed the build without `(?x)` and matched U+4142 with it. A code point in such a run that isn't 1 to 8 hex digits naming a character fails the build with `GrokError::CodePoints`.
 
 ## To 0.4
 

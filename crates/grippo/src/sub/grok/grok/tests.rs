@@ -1486,6 +1486,62 @@ fn the_oniguruma_line_break_is_one_break_whatever_the_platform() {
     assert_eq!(parse(&greedy, &lf), text(&[("name", "Administrator")]));
 }
 
+/// Code points apart by spaces or newlines in one `\x{...}` are those
+/// characters in turn, with or without `(?x)`, as Oniguruma reads them.
+#[test]
+fn an_oniguruma_code_point_run_is_its_characters() {
+    let onig = |p: &str| {
+        Grok::builder("grok:x")
+            .pattern(p)
+            .dialect(Dialect::Oniguruma)
+            .build()
+    };
+    for (pattern, input, want) in [
+        (r"^(?<m>\x{41 42})$", "AB", Some("AB")),
+        (r"(?x)^(?<m>\x{41 42})$", "AB", Some("AB")),
+        (r"(?x)^(?<m>\x{41 42})$", "\u{4142}", None),
+        (r"^(?<m>\x{4142})$", "\u{4142}", Some("\u{4142}")),
+        ("^(?<m>\\x{41  0042\n43})$", "ABC", Some("ABC")),
+        (r"^(?<m>\x{41 42 })$", "AB", Some("AB")),
+        // A repeat takes the last code point.
+        (r"^(?<m>\x{41 42}+)$", "ABB", Some("ABB")),
+        (r"^(?<m>\x{41 42}+)$", "ABAB", None),
+        // In a class a `-` between two code points is a range.
+        (r"^(?<m>[\x{41 43-45}]+)$", "ADE", Some("ADE")),
+        (r"^(?<m>[\x{41 43-45}]+)$", "B", None),
+    ] {
+        assert_eq!(
+            parse(&onig(pattern).unwrap(), input),
+            want.and_then(|m| text(&[("m", m)])),
+            "{pattern:?} on {input:?}"
+        );
+    }
+    // Each code point is 1 to 8 hex digits naming a character, or the build fails.
+    for pattern in [
+        r"\x{41 110000}",
+        r"\x{41 D800}",
+        r"\x{41 zz}",
+        r"\x{41 }",
+        r"\x{ 41}",
+        "\\x{41\t42}",
+        r"\x{41 123456789}",
+        r"\x{41-43}",
+        r"[\x{41-}]",
+        r"[\x{41-43-45}]",
+    ] {
+        assert!(
+            matches!(
+                onig(pattern),
+                Err(GrokBuildError::Expand {
+                    source: GrokError::CodePoints(_),
+                    ..
+                })
+            ),
+            "{pattern:?}"
+        );
+    }
+}
+
 #[test]
 fn the_signature_comes_from_the_literals_every_match_starts_with() {
     let g = grok(&["CEF:%{INT:v}", "LEEF:%{INT:v}"]);
