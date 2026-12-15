@@ -16,31 +16,29 @@
     reason = "a workload that fails to build is a bench bug"
 )]
 
-use grippo_testkit::corpus;
+use grippo_testkit::{corpus, json_fields};
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::ops::RangeInclusive;
 use std::process::ExitCode;
 
-use grippo::format::ndjson::Ndjson;
-use grippo::parse::{Fields, Parser};
 use grippo::record::{Json, Record, Walk, Xml};
 use instr::{Arm, Iteration};
 
 /// The widest corpus JSON records with `range` fields, each with the
 /// top-level key of its middle field.
 fn records(range: &RangeInclusive<usize>) -> Vec<(Vec<u8>, String)> {
-    let ndjson = Ndjson::new();
     let mut all: Vec<(usize, Vec<u8>, String)> = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() || !range.contains(&fields.len()) {
+        let Some(fields) = json_fields::fields(r.bytes) else {
             return;
+        };
+        if let Some(middle) = fields.get(fields.len() / 2)
+            && range.contains(&fields.len())
+        {
+            all.push((fields.len(), r.bytes.to_vec(), middle.top().to_owned()));
         }
-        let name = fields.name_at(fields.len() / 2);
-        let key = name.map(|n| n.split('.').next().unwrap_or_default().to_owned());
-        all.extend(key.map(|k| (fields.len(), r.bytes.to_vec(), k)));
     });
     all.sort_by_key(|r| std::cmp::Reverse(r.0));
     all.truncate(16);
