@@ -19,7 +19,7 @@ use aho_corasick::MatchKind;
 
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 use crate::sub::text::windows::command::{
-    Flags, JsonString, Plain, Spelling, StringWalk, Words, command_at, words,
+    Flags, JsonString, Plain, Spelling, StringWalk, Word, Words, command_at, words,
 };
 
 use super::config::CommandSpec;
@@ -476,50 +476,74 @@ fn flagged<S: Spelling>(
 ) -> Option<Range<usize>> {
     let mut named = false;
     while let Some(w) = words.next_word() {
-        if named {
-            let none = w.flags.contains(Flags::PROMPT) || w.flags.contains(Flags::EMPTY);
-            return (!none).then(|| w.secret_from(w.span.start));
+        // A `*` or `""` after a flag is no password, so a later flag may name one.
+        if std::mem::take(&mut named)
+            && !w.flags.contains(Flags::PROMPT)
+            && !w.flags.contains(Flags::EMPTY)
+        {
+            return Some(w.secret_from(w.span.start));
+        }
+        let rest = |flag: &[u8]| {
+            let (at, open) = after_flag::<S>(text, &w.span, flag)?;
+            Some((at, open, ends_word::<S>(text, &w.span, at)))
+        };
+        if let Some((at, open, _)) = glued.iter().find_map(|f| rest(f).filter(|r| !r.2)) {
+            return Some(glued_secret::<S>(text, &w, at, open));
         }
         if let Some(tail) = w.open_tail() {
             return Some(w.secret_from(tail));
         }
-        let rest = |flag: &[u8]| {
-            let at = after_flag::<S>(text, &w.span, flag)?;
-            Some((at, ends_word::<S>(text, &w.span, at)))
-        };
-        if let Some(at) = glued
-            .iter()
-            .find_map(|f| rest(f).filter(|&(_, ends)| !ends))
-            .map(|(at, _)| at)
-        {
-            let secret = w.secret_from(at);
-            return Some(secret.start..secret.end.max(single_close::<S>(text, at)));
-        }
-        named = next.iter().any(|f| rest(f).is_some_and(|(_, ends)| ends));
+        named = next.iter().any(|f| rest(f).is_some_and(|r| r.2));
     }
     None
 }
 
-/// Past the `'` closing one that opens at `at`, as a POSIX shell reads a
-/// quote glued to a flag across blanks, or `at` when none opens or closes on
-/// the line.
-fn single_close<S: Spelling>(text: &[u8], at: usize) -> usize {
-    let Some((b'\'', mut i)) = S::next(text, at) else {
-        return at;
+/// The password glued to a flag ending at `at` in `w`, read as a POSIX shell
+/// reads quotes across blanks. A quote `open` before the flag closes after
+/// the password, outside the mask, and one opening at `at` closes inside it.
+/// A quote that never closes runs to the line's end.
+fn glued_secret<S: Spelling>(text: &[u8], w: &Word, at: usize, open: Range<usize>) -> Range<usize> {
+    let secret = w.secret_from(at);
+    let quote = &text[open.clone()];
+    let end = if quote.is_empty() {
+        quote_close::<S>(text, at).map_or(secret.end, |(_, past)| secret.end.max(past))
+    } else if secret.end == w.span.end
+        && secret.end > at + quote.len()
+        && text[at..secret.end].ends_with(quote)
+    {
+        secret.end - quote.len()
+    } else {
+        quote_close::<S>(text, open.start).map_or(secret.end, |(close, _)| secret.end.max(close))
+    };
+    secret.start..end
+}
+
+/// Where the `'` or `"` opening at `open` closes on its line: the closing
+/// quote and the index past it, or the line's end for both when it never
+/// closes. `None` when no quote opens there.
+fn quote_close<S: Spelling>(text: &[u8], open: usize) -> Option<(usize, usize)> {
+    let (quote @ (b'\'' | b'"'), mut i) = S::next(text, open)? else {
+        return None;
     };
     while let Some((b, next)) = S::next(text, i) {
-        match b {
-            b'\'' => return next,
-            b'\n' | b'\r' => break,
-            _ => i = next,
+        if b == quote {
+            return Some((i, next));
         }
+        if matches!(b, b'\n' | b'\r') {
+            break;
+        }
+        i = next;
     }
-    at
+    Some((i, i))
 }
 
 /// The index past `flag` where `word`, read as `S` spells it and past a
-/// leading quote, starts with it.
-fn after_flag<S: Spelling>(text: &[u8], word: &Range<usize>, flag: &[u8]) -> Option<usize> {
+/// leading quote, starts with it, and that quote as written, empty for none.
+fn after_flag<S: Spelling>(
+    text: &[u8],
+    word: &Range<usize>,
+    flag: &[u8],
+) -> Option<(usize, Range<usize>)> {
     let mut at = word.start;
     match S::next(text, at) {
         Some((b'"' | b'\'', next)) => at = next,
@@ -530,13 +554,14 @@ fn after_flag<S: Spelling>(text: &[u8], word: &Range<usize>, flag: &[u8]) -> Opt
         }
         _ => {}
     }
+    let open = word.start..at;
     for &want in flag {
         match S::next(text, at) {
             Some((b, next)) if at < word.end && b == want => at = next,
             _ => return None,
         }
     }
-    Some(at)
+    Some((at, open))
 }
 
 /// Whether nothing but a closing quote stands in `word` from `at`.
