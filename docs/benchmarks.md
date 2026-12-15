@@ -113,7 +113,7 @@ Counted on the bench host (an Intel Core i7-1255U, one core pinned), release bui
 | Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.51 | 24 | set/swapped_miss vs hand/swapped_miss (0.97) |
 | Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 1.72 | 23 | in/lowered vs in/hand (0.97) |
 | Test an address against a list of networks | a hand-written matcher (std predicates, CIDR parsed each call) | 12.0 | 2 | set/typical vs hand/typical (1.72) |
-| Read a decimal number | std str::parse::<u64> | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
+| Read a decimal number | std `str::parse::<u64>` | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
 | Read a decimal number | std parse of a trimmed Content-Length | 1.75 | 4 | http/4 vs http-std/4 (1.71) |
 
 `scripts/how_fast.py --table how_fast.tsv` prints this table, the cycles cross-check and every loss from the TSV a run writes.
@@ -1503,161 +1503,161 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 | Set | Arm | Instructions | ns, first run | ns, second run | Fewest instructions |
 | --- | --- | --- | --- | --- | --- |
 | iso_offset | grippo-iso-grok | 362 | 24 | 23 | yes |
-|  | jiff-1.0.3-timestamp | 746 | 42 | 42 |  |
-|  | chrono-0.4.45-rfc3339 | 544 | 33 | 33 |  |
-|  | time-0.3.55-rfc3339 | 446 | 22 | 22 |  |
-|  | speedate-0.18.0 | 516 | 28 | 28 |  |
+| | jiff-1.0.3-timestamp | 746 | 42 | 42 | |
+| | chrono-0.4.45-rfc3339 | 544 | 33 | 33 | |
+| | time-0.3.55-rfc3339 | 446 | 22 | 22 | |
+| | speedate-0.18.0 | 516 | 28 | 28 | |
 | iso_z | grippo-iso-grok | 341 | 23 | 23 | yes |
-|  | jiff-1.0.3-timestamp | 707 | 42 | 42 |  |
-|  | chrono-0.4.45-rfc3339 | 495 | 32 | 32 |  |
-|  | time-0.3.55-rfc3339 | 404 | 20 | 20 |  |
-|  | speedate-0.18.0 | 460 | 27 | 27 |  |
+| | jiff-1.0.3-timestamp | 707 | 42 | 42 | |
+| | chrono-0.4.45-rfc3339 | 495 | 32 | 32 | |
+| | time-0.3.55-rfc3339 | 404 | 20 | 20 | |
+| | speedate-0.18.0 | 460 | 27 | 27 | |
 | ymd_hms_utc | grippo-java | 263 | 23 | 23 | yes |
-|  | grippo-strptime-jiff | 263 | 23 | 23 | yes |
-|  | jiff-1.0.3-strtime | 1,301 | 75 | 75 |  |
-|  | chrono-0.4.45-parse_from_str | 2,452 | 204 | 197 |  |
-|  | chrono-0.4.45-items | 1,368 | 91 | 90 |  |
-|  | time-0.3.55-description | 1,280 | 79 | 79 |  |
-|  | speedate-0.18.0 | 364 | 23 | 23 |  |
+| | grippo-strptime-jiff | 263 | 23 | 23 | yes |
+| | jiff-1.0.3-strtime | 1,301 | 75 | 75 | |
+| | chrono-0.4.45-parse_from_str | 2,452 | 204 | 197 | |
+| | chrono-0.4.45-items | 1,368 | 91 | 90 | |
+| | time-0.3.55-description | 1,280 | 79 | 79 | |
+| | speedate-0.18.0 | 364 | 23 | 23 | |
 | ymd_hms_sydney | grippo-java | 524 | 44 | 44 | yes |
-|  | grippo-strptime-jiff | 524 | 45 | 45 | yes |
-|  | jiff-1.0.3-strtime | 1,456 | 96 | 96 |  |
-|  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 2,932 | 235 | 236 |  |
-|  | chrono-0.4.45-items+chrono-tz-0.10.4 | 1,848 | 134 | 134 |  |
+| | grippo-strptime-jiff | 524 | 45 | 45 | yes |
+| | jiff-1.0.3-strtime | 1,456 | 96 | 96 | |
+| | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 2,932 | 235 | 236 | |
+| | chrono-0.4.45-items+chrono-tz-0.10.4 | 1,848 | 134 | 134 | |
 | syslog_noyear | grippo-syslog | 242 | 22 | 22 | yes |
-|  | grippo-java | 256 | 25 | 25 |  |
-|  | jiff-1.0.3-strtime | 1,060 | 67 | 62 |  |
-|  | chrono-0.4.45-items | 1,185 | 77 | 79 |  |
+| | grippo-java | 256 | 25 | 25 | |
+| | jiff-1.0.3-strtime | 1,060 | 67 | 62 | |
+| | chrono-0.4.45-items | 1,185 | 77 | 79 | |
 | clf | grippo-clf | 272 | 23 | 22 | yes |
-|  | grippo-strptime-jiff | 286 | 25 | 25 |  |
-|  | jiff-1.0.3-strtime | 1,490 | 87 | 87 |  |
-|  | chrono-0.4.45-parse_from_str | 2,933 | 245 | 246 |  |
-|  | chrono-0.4.45-items | 1,649 | 118 | 118 |  |
-|  | time-0.3.55-description | 1,675 | 111 | 111 |  |
+| | grippo-strptime-jiff | 286 | 25 | 25 | |
+| | jiff-1.0.3-strtime | 1,490 | 87 | 87 | |
+| | chrono-0.4.45-parse_from_str | 2,933 | 245 | 246 | |
+| | chrono-0.4.45-items | 1,649 | 118 | 118 | |
+| | time-0.3.55-description | 1,675 | 111 | 111 | |
 | http_date | grippo-rfc2822 | 322 | 23 | 23 | yes |
-|  | jiff-1.0.3-rfc2822 | 761 | 38 | 38 |  |
-|  | chrono-0.4.45-rfc2822 | 1,588 | 103 | 103 |  |
-|  | time-0.3.55-rfc2822 | 603 | 30 | 30 |  |
-|  | httpdate-1.0.3 | 755 | 42 | 42 |  |
+| | jiff-1.0.3-rfc2822 | 761 | 38 | 38 | |
+| | chrono-0.4.45-rfc2822 | 1,588 | 103 | 103 | |
+| | time-0.3.55-rfc2822 | 603 | 30 | 30 | |
+| | httpdate-1.0.3 | 755 | 42 | 42 | |
 | epoch_s | grippo-epoch | 170 | 16 | 16 | yes |
-|  | jiff-1.0.3-epoch | 181 | 10 | 10 |  |
-|  | chrono-0.4.45-from_timestamp | 289 | 19 | 20 |  |
-|  | time-0.3.55-epoch | 303 | 20 | 20 |  |
-|  | speedate-0.18.0 | 480 | 28 | 28 |  |
+| | jiff-1.0.3-epoch | 181 | 10 | 10 | |
+| | chrono-0.4.45-from_timestamp | 289 | 19 | 20 | |
+| | time-0.3.55-epoch | 303 | 20 | 20 | |
+| | speedate-0.18.0 | 480 | 28 | 28 | |
 | epoch_ms | grippo-epoch | 178 | 22 | 22 | yes |
-|  | jiff-1.0.3-epoch | 224 | 13 | 13 |  |
-|  | chrono-0.4.45-from_timestamp | 338 | 23 | 23 |  |
-|  | time-0.3.55-epoch | 395 | 30 | 30 |  |
-|  | speedate-0.18.0 | 525 | 33 | 33 |  |
+| | jiff-1.0.3-epoch | 224 | 13 | 13 | |
+| | chrono-0.4.45-from_timestamp | 338 | 23 | 23 | |
+| | time-0.3.55-epoch | 395 | 30 | 30 | |
+| | speedate-0.18.0 | 525 | 33 | 33 | |
 | splunk_n | grippo-percent-n | 352 | 27 | 27 | yes |
-|  | jiff-1.0.3-strtime | 1,694 | 95 | 95 |  |
-|  | chrono-0.4.45-parse_from_str | 2,796 | 225 | 235 |  |
-|  | chrono-0.4.45-items | 1,506 | 98 | 98 |  |
-|  | time-0.3.55-description | 1,486 | 93 | 93 |  |
-|  | speedate-0.18.0 | 454 | 26 | 26 |  |
-| java_z | grippo-java | 436 | 33 | 32 |  |
+| | jiff-1.0.3-strtime | 1,694 | 95 | 95 | |
+| | chrono-0.4.45-parse_from_str | 2,796 | 225 | 235 | |
+| | chrono-0.4.45-items | 1,506 | 98 | 98 | |
+| | time-0.3.55-description | 1,486 | 93 | 93 | |
+| | speedate-0.18.0 | 454 | 26 | 26 | |
+| java_z | grippo-java | 436 | 33 | 32 | |
 | zone_rotating | grippo-java | 750 | 75 | 75 | yes |
-|  | jiff-1.0.3-strtime | 1,708 | 115 | 115 |  |
-|  | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 3,035 | 237 | 237 |  |
+| | jiff-1.0.3-strtime | 1,708 | 115 | 115 | |
+| | chrono-0.4.45-parse_from_str+chrono-tz-0.10.4 | 3,035 | 237 | 237 | |
 | zone_ignored | grippo-iso-grok | 670 | 53 | 53 | yes |
-|  | jiff-1.0.3-timestamp | 1,056 | 69 | 71 |  |
-|  | chrono-0.4.45-rfc3339+chrono-tz-0.10.4 | 804 | 47 | 47 |  |
+| | jiff-1.0.3-timestamp | 1,056 | 69 | 71 | |
+| | chrono-0.4.45-rfc3339+chrono-tz-0.10.4 | 804 | 47 | 47 | |
 | any_after_3 | grippo-parse_any | 1,448 | 84 | 85 | yes |
-|  | jiff-1.0.3-strtime | 3,420 | 375 | 374 |  |
-|  | chrono-0.4.45-parse_from_str | 4,198 | 356 | 356 |  |
-|  | time-0.3.55-description | 2,352 | 153 | 154 |  |
-| epoch_int | grippo-parse_value | 78.0 | - | - |  |
-|  | jiff-1.0.3-epoch | 73.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 180 | - | - |  |
-|  | time-0.3.55-epoch | 193 | - | - |  |
-|  | speedate-0.18.0 | 318 | - | - |  |
-| epoch_float | grippo-parse_value | 111 | - | - |  |
-|  | jiff-1.0.3-epoch | 95.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 204 | - | - |  |
-|  | time-0.3.55-epoch | 244 | - | - |  |
-|  | speedate-0.18.0 | 345 | - | - |  |
-| epoch_int_ms | grippo-parse_value | 91.0 | - | - |  |
-|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 192 | - | - |  |
-|  | time-0.3.55-epoch | 251 | - | - |  |
-|  | speedate-0.18.0 | 334 | - | - |  |
-| epoch_int_us | grippo-parse_value | 93.0 | - | - |  |
-|  | jiff-1.0.3-epoch | 83.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 188 | - | - |  |
-|  | time-0.3.55-epoch | 254 | - | - |  |
-|  | speedate-0.18.0 | 331 | - | - |  |
-| epoch_int_ns | grippo-parse_value | 133 | - | - |  |
-|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 189 | - | - |  |
-|  | time-0.3.55-epoch | 206 | - | - |  |
-|  | speedate-0.18.0 | 330 | - | - |  |
-| epoch_int_auto | grippo-parse_value | 139 | - | - |  |
-|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 192 | - | - |  |
-|  | time-0.3.55-epoch | 251 | - | - |  |
-|  | speedate-0.18.0 | 334 | - | - |  |
-| epoch_uint_s | grippo-parse_value | 76.0 | - | - |  |
-|  | jiff-1.0.3-epoch | 73.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 180 | - | - |  |
-|  | time-0.3.55-epoch | 193 | - | - |  |
-|  | speedate-0.18.0 | 318 | - | - |  |
-| epoch_uint_ms | grippo-parse_value | 89.0 | - | - |  |
-|  | jiff-1.0.3-epoch | 80.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 192 | - | - |  |
-|  | time-0.3.55-epoch | 251 | - | - |  |
-|  | speedate-0.18.0 | 334 | - | - |  |
-| epoch_float_ms | grippo-parse_value | 178 | - | - |  |
-|  | jiff-1.0.3-epoch | 92.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 201 | - | - |  |
-|  | time-0.3.55-epoch | 241 | - | - |  |
-|  | speedate-0.18.0 | 342 | - | - |  |
-| epoch_float_neg | grippo-parse_value | 111 | - | - |  |
-|  | jiff-1.0.3-epoch | 95.0 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 206 | - | - |  |
-|  | time-0.3.55-epoch | 252 | - | - |  |
-|  | speedate-0.18.0 | 355 | - | - |  |
+| | jiff-1.0.3-strtime | 3,420 | 375 | 374 | |
+| | chrono-0.4.45-parse_from_str | 4,198 | 356 | 356 | |
+| | time-0.3.55-description | 2,352 | 153 | 154 | |
+| epoch_int | grippo-parse_value | 78.0 | - | - | |
+| | jiff-1.0.3-epoch | 73.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 180 | - | - | |
+| | time-0.3.55-epoch | 193 | - | - | |
+| | speedate-0.18.0 | 318 | - | - | |
+| epoch_float | grippo-parse_value | 111 | - | - | |
+| | jiff-1.0.3-epoch | 95.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 204 | - | - | |
+| | time-0.3.55-epoch | 244 | - | - | |
+| | speedate-0.18.0 | 345 | - | - | |
+| epoch_int_ms | grippo-parse_value | 91.0 | - | - | |
+| | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 192 | - | - | |
+| | time-0.3.55-epoch | 251 | - | - | |
+| | speedate-0.18.0 | 334 | - | - | |
+| epoch_int_us | grippo-parse_value | 93.0 | - | - | |
+| | jiff-1.0.3-epoch | 83.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 188 | - | - | |
+| | time-0.3.55-epoch | 254 | - | - | |
+| | speedate-0.18.0 | 331 | - | - | |
+| epoch_int_ns | grippo-parse_value | 133 | - | - | |
+| | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 189 | - | - | |
+| | time-0.3.55-epoch | 206 | - | - | |
+| | speedate-0.18.0 | 330 | - | - | |
+| epoch_int_auto | grippo-parse_value | 139 | - | - | |
+| | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 192 | - | - | |
+| | time-0.3.55-epoch | 251 | - | - | |
+| | speedate-0.18.0 | 334 | - | - | |
+| epoch_uint_s | grippo-parse_value | 76.0 | - | - | |
+| | jiff-1.0.3-epoch | 73.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 180 | - | - | |
+| | time-0.3.55-epoch | 193 | - | - | |
+| | speedate-0.18.0 | 318 | - | - | |
+| epoch_uint_ms | grippo-parse_value | 89.0 | - | - | |
+| | jiff-1.0.3-epoch | 80.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 192 | - | - | |
+| | time-0.3.55-epoch | 251 | - | - | |
+| | speedate-0.18.0 | 334 | - | - | |
+| epoch_float_ms | grippo-parse_value | 178 | - | - | |
+| | jiff-1.0.3-epoch | 92.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 201 | - | - | |
+| | time-0.3.55-epoch | 241 | - | - | |
+| | speedate-0.18.0 | 342 | - | - | |
+| epoch_float_neg | grippo-parse_value | 111 | - | - | |
+| | jiff-1.0.3-epoch | 95.0 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 206 | - | - | |
+| | time-0.3.55-epoch | 252 | - | - | |
+| | speedate-0.18.0 | 355 | - | - | |
 | value_iso | grippo-parse_value | 397 | - | - | yes |
-|  | jiff-1.0.3-timestamp | 746 | - | - |  |
-|  | chrono-0.4.45-rfc3339 | 544 | - | - |  |
-|  | time-0.3.55-rfc3339 | 446 | - | - |  |
-|  | speedate-0.18.0 | 516 | - | - |  |
-| value_epoch | grippo-parse_value | 209 | - | - |  |
-|  | jiff-1.0.3-epoch | 181 | - | - | yes |
-|  | chrono-0.4.45-from_timestamp | 289 | - | - |  |
-|  | time-0.3.55-epoch | 303 | - | - |  |
-|  | speedate-0.18.0 | 480 | - | - |  |
-| invalid_iso | grippo-iso-grok | 186 | 15 | 15 |  |
-|  | jiff-1.0.3-timestamp | 505 | 59 | 60 |  |
-|  | chrono-0.4.45-rfc3339 | 180 | 8 | 8 | yes |
-|  | time-0.3.55-rfc3339 | 342 | 17 | 17 |  |
-|  | speedate-0.18.0 | 231 | 10 | 10 |  |
-| invalid_form_iso | grippo-iso-grok | 111 | - | - |  |
-|  | jiff-1.0.3-timestamp | 413 | - | - |  |
-|  | chrono-0.4.45-rfc3339 | 89.0 | - | - | yes |
-|  | time-0.3.55-rfc3339 | 104 | - | - |  |
-|  | speedate-0.18.0 | 139 | - | - |  |
-| invalid_ymd_hms | grippo-java | 232 | 34 | 33 |  |
-|  | grippo-strptime-jiff | 232 | 34 | 34 |  |
-|  | jiff-1.0.3-strtime | 1,664 | 161 | 161 |  |
-|  | chrono-0.4.45-parse_from_str | 2,248 | 177 | 176 |  |
-|  | chrono-0.4.45-items | 1,164 | 83 | 83 |  |
-|  | time-0.3.55-description | 1,230 | 75 | 75 |  |
-|  | speedate-0.18.0 | 231 | 10 | 10 | yes |
+| | jiff-1.0.3-timestamp | 746 | - | - | |
+| | chrono-0.4.45-rfc3339 | 544 | - | - | |
+| | time-0.3.55-rfc3339 | 446 | - | - | |
+| | speedate-0.18.0 | 516 | - | - | |
+| value_epoch | grippo-parse_value | 209 | - | - | |
+| | jiff-1.0.3-epoch | 181 | - | - | yes |
+| | chrono-0.4.45-from_timestamp | 289 | - | - | |
+| | time-0.3.55-epoch | 303 | - | - | |
+| | speedate-0.18.0 | 480 | - | - | |
+| invalid_iso | grippo-iso-grok | 186 | 15 | 15 | |
+| | jiff-1.0.3-timestamp | 505 | 59 | 60 | |
+| | chrono-0.4.45-rfc3339 | 180 | 8 | 8 | yes |
+| | time-0.3.55-rfc3339 | 342 | 17 | 17 | |
+| | speedate-0.18.0 | 231 | 10 | 10 | |
+| invalid_form_iso | grippo-iso-grok | 111 | - | - | |
+| | jiff-1.0.3-timestamp | 413 | - | - | |
+| | chrono-0.4.45-rfc3339 | 89.0 | - | - | yes |
+| | time-0.3.55-rfc3339 | 104 | - | - | |
+| | speedate-0.18.0 | 139 | - | - | |
+| invalid_ymd_hms | grippo-java | 232 | 34 | 33 | |
+| | grippo-strptime-jiff | 232 | 34 | 34 | |
+| | jiff-1.0.3-strtime | 1,664 | 161 | 161 | |
+| | chrono-0.4.45-parse_from_str | 2,248 | 177 | 176 | |
+| | chrono-0.4.45-items | 1,164 | 83 | 83 | |
+| | time-0.3.55-description | 1,230 | 75 | 75 | |
+| | speedate-0.18.0 | 231 | 10 | 10 | yes |
 | invalid_syslog | grippo-syslog | 226 | 34 | 32 | yes |
-|  | grippo-java | 240 | 36 | 36 |  |
-|  | jiff-1.0.3-strtime | 1,457 | 152 | 150 |  |
-|  | chrono-0.4.45-items | 987 | 66 | 66 |  |
+| | grippo-java | 240 | 36 | 36 | |
+| | jiff-1.0.3-strtime | 1,457 | 152 | 150 | |
+| | chrono-0.4.45-items | 987 | 66 | 66 | |
 | invalid_clf | grippo-clf | 255 | 32 | 31 | yes |
-|  | grippo-strptime-jiff | 269 | 35 | 34 |  |
-|  | jiff-1.0.3-strtime | 2,057 | 210 | 208 |  |
-|  | chrono-0.4.45-parse_from_str | 2,667 | 209 | 209 |  |
-|  | chrono-0.4.45-items | 1,379 | 98 | 98 |  |
-|  | time-0.3.55-description | 1,558 | 98 | 98 |  |
+| | grippo-strptime-jiff | 269 | 35 | 34 | |
+| | jiff-1.0.3-strtime | 2,057 | 210 | 208 | |
+| | chrono-0.4.45-parse_from_str | 2,667 | 209 | 209 | |
+| | chrono-0.4.45-items | 1,379 | 98 | 98 | |
+| | time-0.3.55-description | 1,558 | 98 | 98 | |
 | invalid_http_date | grippo-rfc2822 | 273 | 33 | 33 | yes |
-|  | jiff-1.0.3-rfc2822 | 1,032 | 103 | 105 |  |
-|  | chrono-0.4.45-rfc2822 | 1,323 | 87 | 86 |  |
-|  | time-0.3.55-rfc2822 | 500 | 25 | 25 |  |
-|  | httpdate-1.0.3 | 626 | 36 | 36 |  |
+| | jiff-1.0.3-rfc2822 | 1,032 | 103 | 105 | |
+| | chrono-0.4.45-rfc2822 | 1,323 | 87 | 86 | |
+| | time-0.3.55-rfc2822 | 500 | 25 | 25 | |
+| | httpdate-1.0.3 | 626 | 36 | 36 | |
 
 Every count is from the build with the timestamp kernels, compiled strptime steps, word-at-a-time reads, count kernels, and a reader that returns its result in one slot (12 Dec 2026).
 
