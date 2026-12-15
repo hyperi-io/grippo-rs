@@ -125,9 +125,9 @@ pub struct Options {
 #[derive(Debug, Clone)]
 pub struct Descriptor {
     pub tier: Tier,
-    /// Short machine-readable reason. For `LiteralOnly` / Shape this is
-    /// `"shape:{name}"` / `"literal-only:{n}"`. For Meta this names the
-    /// disqualifying feature.
+    /// Short machine-readable reason: `"literal-only:{n}"` for `LiteralOnly`,
+    /// `"byte:{name}"` or `"literal:{name}"` for a shape, by its tier. For Meta
+    /// this names the disqualifying feature.
     pub reason: &'static str,
     /// Human-readable hint pointing at a fix (Rustc-style).
     /// Empty `""` when no hint applies (Shape / `LiteralOnly` success
@@ -1477,16 +1477,21 @@ thread_local! {
 // Reason strings for the shape tier (no hint needed -- success path).
 // ---------------------------------------------------------------------------
 
-const fn shape_reason(shape: &ShapeOp) -> &'static str {
+/// The reason's prefix is the tier the op lands on: `byte:` or `literal:`.
+fn shape_reason(shape: &ShapeOp) -> &'static str {
+    let byte = tier_for_shape(shape) == Tier::Byte;
     match shape {
-        ShapeOp::ContainsByte(_) => "shape:contains-byte",
-        ShapeOp::ByteSet(_) => "shape:byte-set",
-        ShapeOp::Contains(_) => "shape:contains-literal",
-        ShapeOp::StartsWith(_) => "shape:starts-with",
-        ShapeOp::StartClasses(_) => "shape:start-classes",
-        ShapeOp::EndsWith(_) => "shape:ends-with",
-        ShapeOp::EndRun(_) => "shape:end-run",
-        ShapeOp::ExactMatch(_) => "shape:exact-match",
+        ShapeOp::ContainsByte(_) => "byte:contains",
+        ShapeOp::ByteSet(_) => "byte:set",
+        ShapeOp::StartClasses(_) => "byte:start-classes",
+        ShapeOp::EndRun(_) => "byte:end-run",
+        ShapeOp::Contains(_) => "literal:contains",
+        ShapeOp::StartsWith(_) if byte => "byte:starts-with",
+        ShapeOp::StartsWith(_) => "literal:starts-with",
+        ShapeOp::EndsWith(_) if byte => "byte:ends-with",
+        ShapeOp::EndsWith(_) => "literal:ends-with",
+        ShapeOp::ExactMatch(_) if byte => "byte:exact",
+        ShapeOp::ExactMatch(_) => "literal:exact",
     }
 }
 

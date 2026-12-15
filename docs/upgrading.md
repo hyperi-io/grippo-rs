@@ -15,6 +15,9 @@
 - `ZoneError` is `Copy`.
 - `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
+- `EMAILLOCALPART`, and so `EMAILADDRESS`, is the grok library's ECS definition: dot-separated runs of RFC 5322 `atext`, with no cap on the number of runs. It takes a local part led by a digit, of one character, or with `'`, `!`, `#`, `%` and the rest, and no longer takes `,`, `:`, `;`, `<`, a second dot in a row or a last dot. `a@b.co` and `o'brien@example.ie` now match whole.
+- `StrMatcher::reason()` on the byte and literal tiers starts with the tier, `byte:` or `literal:`, in place of `shape:`. `shape:contains-byte` is `byte:contains`, `shape:byte-set` is `byte:set`, `shape:contains-literal` is `literal:contains`, `shape:exact-match` is `literal:exact`, and `starts-with`, `ends-with` and `exact` take `byte:` for one byte. Update any code or dashboard that matches on the old strings.
+- `StrMatcher::cost()` gives the row of the engine the plan runs: `literal`, a compare at a fixed place, for an anchored literal or start classes, where it gave `memchr` or `memmem`. A class run that ends the haystack has no row and gives `None`.
 
 ## To 0.4
 

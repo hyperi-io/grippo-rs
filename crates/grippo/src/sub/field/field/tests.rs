@@ -215,7 +215,10 @@ fn known_lines_match_as_the_regex_does() {
             "ops+alerts@mail.example.com>",
             Some("ops+alerts@mail.example.com"),
         ),
-        ("EMAILADDRESS", "a@b", None),
+        ("EMAILADDRESS", "a@b", Some("a@b")),
+        ("EMAILADDRESS", "o'b@x.ie;", Some("o'b@x.ie")),
+        ("EMAILADDRESS", "a;b@example.com", None),
+        ("EMAILADDRESS", "\"a b\"@example.com", None),
     ];
     for (name, hay, want) in rows {
         let f = field(name).unwrap();
@@ -436,6 +439,13 @@ fn pieces() -> Vec<&'static str> {
         "%eth0.1-",
         "d",
         "f",
+        "\u{17f}",
+        "\u{b}",
+        "\u{c}",
+        "\r",
+        ";",
+        "<",
+        "#!{|}~",
     ]
 }
 

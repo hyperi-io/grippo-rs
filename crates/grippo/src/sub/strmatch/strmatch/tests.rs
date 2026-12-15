@@ -24,7 +24,7 @@ use super::*;
 fn byte_tier_contains_byte() {
     let m = StrMatcher::new("x").unwrap();
     assert_eq!(m.tier(), Tier::Byte);
-    assert_eq!(m.reason(), "shape:contains-byte");
+    assert_eq!(m.reason(), "byte:contains");
     assert!(m.is_match(b"axc"));
     assert!(!m.is_match(b"abc"));
 }
@@ -33,7 +33,7 @@ fn byte_tier_contains_byte() {
 fn byte_tier_byte_set_2() {
     let m = StrMatcher::new("[ab]").unwrap();
     assert_eq!(m.tier(), Tier::Byte);
-    assert_eq!(m.reason(), "shape:byte-set");
+    assert_eq!(m.reason(), "byte:set");
     assert!(m.is_match(b"...a..."));
     assert!(m.is_match(b"...b..."));
     assert!(!m.is_match(b"...c..."));
@@ -59,11 +59,33 @@ fn byte_tier_single_byte_anchored_start() {
     assert!(!m.is_match(b"api"));
 }
 
+/// A shape's reason names the tier it lands on, so a one-byte literal reads
+/// `byte:` and a longer one `literal:`.
+#[test]
+fn a_shape_reason_is_prefixed_with_its_tier() {
+    for (pattern, tier, reason) in [
+        ("x", Tier::Byte, "byte:contains"),
+        ("[ab]", Tier::Byte, "byte:set"),
+        ("^/", Tier::Byte, "byte:starts-with"),
+        ("/$", Tier::Byte, "byte:ends-with"),
+        ("^/$", Tier::Byte, "byte:exact"),
+        ("foo", Tier::Literal, "literal:contains"),
+        ("^/api", Tier::Literal, "literal:starts-with"),
+        (r"\.log$", Tier::Literal, "literal:ends-with"),
+        ("^foo$", Tier::Literal, "literal:exact"),
+        ("foo|bar", Tier::LiteralSet, "literal-only:alternation"),
+        (r"\bfoo", Tier::Regex, "word-boundary"),
+    ] {
+        let m = StrMatcher::new(pattern).unwrap();
+        assert_eq!((m.tier(), m.reason()), (tier, reason), "{pattern:?}");
+    }
+}
+
 #[test]
 fn literal_tier_multi_byte_unanchored() {
     let m = StrMatcher::new("foo").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:contains-literal");
+    assert_eq!(m.reason(), "literal:contains");
     assert!(m.is_match(b"xfoox"));
     assert!(!m.is_match(b"xbarx"));
 }
@@ -72,7 +94,7 @@ fn literal_tier_multi_byte_unanchored() {
 fn literal_tier_starts_with_multi_byte() {
     let m = StrMatcher::new(r"^/api/v1/").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:starts-with");
+    assert_eq!(m.reason(), "literal:starts-with");
     assert!(m.is_match(b"/api/v1/orders"));
     assert!(!m.is_match(b"prefix/api/v1/orders"));
 }
@@ -117,7 +139,7 @@ fn start_class_runs_test_each_byte() {
             "{pattern}"
         );
         if tier == Tier::Byte {
-            assert_eq!(m.reason(), "shape:start-classes", "{pattern}");
+            assert_eq!(m.reason(), "byte:start-classes", "{pattern}");
         }
     }
 }
@@ -126,7 +148,7 @@ fn start_class_runs_test_each_byte() {
 fn literal_tier_ends_with_multi_byte() {
     let m = StrMatcher::new(r"\.log$").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:ends-with");
+    assert_eq!(m.reason(), "literal:ends-with");
     assert!(m.is_match(b"server.log"));
     assert!(!m.is_match(b"server.log.gz"));
 }
@@ -162,7 +184,7 @@ fn ends_with_find_does_not_panic_on_short_haystack() {
 fn literal_tier_exact_match_multi_byte() {
     let m = StrMatcher::new(r"^foo$").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
-    assert_eq!(m.reason(), "shape:exact-match");
+    assert_eq!(m.reason(), "literal:exact");
     assert!(m.is_match(b"foo"));
     assert!(!m.is_match(b"foobar"));
     assert!(!m.is_match(b"barfoo"));
@@ -7165,7 +7187,7 @@ mod line_end_cut {
             let m = StrMatcher::new(pattern).unwrap();
             assert_eq!(
                 (m.tier(), m.reason()),
-                (Tier::Byte, "shape:end-run"),
+                (Tier::Byte, "byte:end-run"),
                 "{pattern:?}"
             );
         }
@@ -7189,13 +7211,13 @@ mod line_end_cut {
         ];
         for pattern in not {
             let m = StrMatcher::new(pattern).unwrap();
-            assert_ne!(m.reason(), "shape:end-run", "{pattern:?}");
+            assert_ne!(m.reason(), "byte:end-run", "{pattern:?}");
         }
         let folded = StrMatcher::builder()
             .ascii_case_insensitive(true)
             .build(r"\w+=\S+$")
             .unwrap();
-        assert_ne!(folded.reason(), "shape:end-run");
+        assert_ne!(folded.reason(), "byte:end-run");
     }
 
     /// Each chain, under every reading of `$`, on real log lines, the fixtures'

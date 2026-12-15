@@ -37496,10 +37496,12 @@ fn steps_ciscofw110002(
         if true {
             let tried: Steps = 'pass2: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 if !h[i..].starts_with(b" ") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass2 Steps::NoMatch;
+                        break 'pass2 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 i += 1usize;
@@ -37526,13 +37528,13 @@ fn steps_ciscofw110002(
                 if i - s < 1usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass2 Steps::NoMatch;
+                        break 'pass2 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 if i == start {
                     break 'pass2 Steps::NoMatch;
                 }
-                loop2(h, i, caps, forced, w, count + 1)
+                loop2(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -38031,10 +38033,12 @@ fn steps_ciscofw302013_302014_302015_302016(
         if true {
             let tried: Steps = 'pass6: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 if !h[i..].starts_with(b" ") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass6 Steps::NoMatch;
+                        break 'pass6 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 i += 1usize;
@@ -38061,13 +38065,13 @@ fn steps_ciscofw302013_302014_302015_302016(
                 if i - s < 1usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass6 Steps::NoMatch;
+                        break 'pass6 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 if i == start {
                     break 'pass6 Steps::NoMatch;
                 }
-                loop6(h, i, caps, forced, w, count + 1)
+                loop6(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -46720,10 +46724,16 @@ fn steps_ciscofw313005(
         if true {
             let tried: Steps = 'pass20: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 if !h[i..].starts_with(b" ") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass20 Steps::NoMatch;
+                        break 'pass20 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 i += 1usize;
@@ -46750,13 +46760,17 @@ fn steps_ciscofw313005(
                 if i - s < 1usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass20 Steps::NoMatch;
+                        break 'pass20 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 if i == start {
                     break 'pass20 Steps::NoMatch;
                 }
-                loop20(h, i, caps, forced, w, count + 1)
+                loop20(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -49316,10 +49330,12 @@ fn steps_ciscofw419002(
         if true {
             let tried: Steps = 'pass3: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 if !h[i..].starts_with(b" ") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass3 Steps::NoMatch;
+                        break 'pass3 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 i += 1usize;
@@ -49346,13 +49362,13 @@ fn steps_ciscofw419002(
                 if i - s < 1usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass3 Steps::NoMatch;
+                        break 'pass3 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 if i == start {
                     break 'pass3 Steps::NoMatch;
                 }
-                loop3(h, i, caps, forced, w, count + 1)
+                loop3(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -49778,10 +49794,12 @@ fn steps_ciscofw500004(
         if true {
             let tried: Steps = 'pass1: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 if !h[i..].starts_with(b" ") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass1 Steps::NoMatch;
+                        break 'pass1 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 i += 1usize;
@@ -49808,13 +49826,13 @@ fn steps_ciscofw500004(
                 if i - s < 1usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass1 Steps::NoMatch;
+                        break 'pass1 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 if i == start {
                     break 'pass1 Steps::NoMatch;
                 }
-                loop1(h, i, caps, forced, w, count + 1)
+                loop1(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -56990,7 +57008,7 @@ fn steps_combinedapachelog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -57021,7 +57039,7 @@ fn steps_combinedapachelog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -57175,7 +57193,7 @@ fn steps_combinedapachelog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -57206,7 +57224,7 @@ fn steps_combinedapachelog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -58268,7 +58286,7 @@ fn steps_commonapachelog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -58299,7 +58317,7 @@ fn steps_commonapachelog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -58449,7 +58467,7 @@ fn steps_commonapachelog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -58480,7 +58498,7 @@ fn steps_commonapachelog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -58828,10 +58846,12 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
         if true {
             let tried: Steps = 'pass2: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 if !h[i..].starts_with(b" ") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass2 Steps::NoMatch;
+                        break 'pass2 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 i += 1usize;
@@ -58856,13 +58876,13 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 if i - s < 1usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass2 Steps::NoMatch;
+                        break 'pass2 if forced { Steps::NoMatch } else { Steps::Unsure };
                     };
                 }
                 if i == start {
                     break 'pass2 Steps::NoMatch;
                 }
-                loop2(h, i, caps, forced, w, count + 1)
+                loop2(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -92529,7 +92549,7 @@ fn steps_httpduser(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -93663,7 +93683,7 @@ fn steps_httpd_combinedlog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -93694,7 +93714,7 @@ fn steps_httpd_combinedlog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -93848,7 +93868,7 @@ fn steps_httpd_combinedlog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -93879,7 +93899,7 @@ fn steps_httpd_combinedlog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -94941,7 +94961,7 @@ fn steps_httpd_commonlog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -94972,7 +94992,7 @@ fn steps_httpd_commonlog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -95122,7 +95142,7 @@ fn steps_httpd_commonlog(
         let i0 = i;
         let s = i;
         let alphabet = crate::sub::grok::__private::Class {
-            ascii: 10633823849912963276569643790349893632u128,
+            ascii: 170141183443138071175062660299316264960u128,
             other: false,
             line: false,
         };
@@ -95153,7 +95173,7 @@ fn steps_httpd_commonlog(
                 if false {
                     return Steps::Unsure;
                 }
-            } else if (10633823849912963276569643790349893632u128 >> b) & 1 == 1 {
+            } else if (170141183443138071175062660299316264960u128 >> b) & 1 == 1 {
                 return Steps::Unsure;
             }
         }
@@ -101036,6 +101056,8 @@ fn steps_javastacktracepart(
         if count < 2usize {
             let tried: Steps = 'pass10: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 let s = i;
                 loop {
                     match h.get(i) {
@@ -101059,14 +101081,18 @@ fn steps_javastacktracepart(
                 if !h[i..].starts_with(b"/") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass10 Steps::NoMatch;
+                        break 'pass10 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 i += 1usize;
                 if i == start {
                     break 'pass10 Steps::NoMatch;
                 }
-                loop10(h, i, caps, forced, w, count + 1)
+                loop10(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -125412,6 +125438,8 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         if count < 5usize {
             let tried: Steps = 'pass12: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 let s = i;
                 loop {
                     if i - s == 2usize {
@@ -125436,20 +125464,28 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 if i - s < 2usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass12 Steps::NoMatch;
+                        break 'pass12 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 if !h[i..].starts_with(b":") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass12 Steps::NoMatch;
+                        break 'pass12 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 i += 1usize;
                 if i == start {
                     break 'pass12 Steps::NoMatch;
                 }
-                loop12(h, i, caps, forced, w, count + 1)
+                loop12(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -125573,6 +125609,8 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         if count < 5usize {
             let tried: Steps = 'pass14: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 let s = i;
                 loop {
                     if i - s == 2usize {
@@ -125597,20 +125635,28 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 if i - s < 2usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass14 Steps::NoMatch;
+                        break 'pass14 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 if !h[i..].starts_with(b":") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass14 Steps::NoMatch;
+                        break 'pass14 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 i += 1usize;
                 if i == start {
                     break 'pass14 Steps::NoMatch;
                 }
-                loop14(h, i, caps, forced, w, count + 1)
+                loop14(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -128077,6 +128123,8 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
         if count < 5usize {
             let tried: Steps = 'pass21: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 let s = i;
                 loop {
                     if i - s == 2usize {
@@ -128101,20 +128149,28 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 if i - s < 2usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass21 Steps::NoMatch;
+                        break 'pass21 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 if !h[i..].starts_with(b":") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass21 Steps::NoMatch;
+                        break 'pass21 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 i += 1usize;
                 if i == start {
                     break 'pass21 Steps::NoMatch;
                 }
-                loop21(h, i, caps, forced, w, count + 1)
+                loop21(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {
@@ -128238,6 +128294,8 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
         if count < 5usize {
             let tried: Steps = 'pass23: {
                 let start = i;
+                let outer = forced;
+                let mut forced = true;
                 let s = i;
                 loop {
                     if i - s == 2usize {
@@ -128262,20 +128320,28 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 if i - s < 2usize {
                     {
                         w.far = w.far.max(i);
-                        break 'pass23 Steps::NoMatch;
+                        break 'pass23 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 if !h[i..].starts_with(b":") {
                     {
                         w.far = w.far.max(i);
-                        break 'pass23 Steps::NoMatch;
+                        break 'pass23 if forced {
+                            Steps::NoMatch
+                        } else {
+                            Steps::Unsure
+                        };
                     };
                 }
                 i += 1usize;
                 if i == start {
                     break 'pass23 Steps::NoMatch;
                 }
-                loop23(h, i, caps, forced, w, count + 1)
+                loop23(h, i, caps, outer && forced, w, count + 1)
             };
             match tried {
                 Steps::NoMatch => {

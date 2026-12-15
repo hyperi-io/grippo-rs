@@ -733,14 +733,24 @@ impl Plan {
         }
     }
 
-    /// Whether a regex engine runs the search.
-    pub(super) fn runs_regex(&self) -> bool {
+    /// The cost table's row for the engine that runs the search. A class
+    /// run back from the end and fancy-regex have none.
+    pub(super) fn cost_row(&self) -> Option<&'static str> {
         match self {
-            Self::LiteralOnly { .. } | Self::Shape(_) => false,
-            Self::LineEnd(le) => le.inner.runs_regex(),
-            Self::Meta(_) => true,
+            Self::Shape(ShapeOp::ContainsByte(_) | ShapeOp::ByteSet(_)) => Some("memchr"),
+            Self::Shape(ShapeOp::Contains(_)) => Some("memmem"),
+            Self::Shape(
+                ShapeOp::StartsWith(_)
+                | ShapeOp::EndsWith(_)
+                | ShapeOp::ExactMatch(_)
+                | ShapeOp::StartClasses(_),
+            ) => Some("literal"),
+            Self::Shape(ShapeOp::EndRun(_)) => None,
+            Self::LiteralOnly { .. } => Some("aho_corasick"),
+            Self::Meta(_) => Some("lazy_dfa_find"),
+            Self::LineEnd(le) => le.inner.cost_row(),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(_) => true,
+            Self::Backtrack(_) => None,
         }
     }
 

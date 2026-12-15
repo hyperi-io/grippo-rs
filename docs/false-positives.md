@@ -46,46 +46,46 @@ Field scanners:
 <!-- fp:field:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `field.GREEDYDATA` | 100 | judged | | | | 2026-12-11 | names a character class, so a match says nothing of what the value is |
-| `field.NOTSPACE` | 100 | judged | | | | 2026-12-11 | names a character class, so a match says nothing of what the value is |
-| `field.SPACE` | 100 | judged | | | | 2026-12-11 | names a character class, so a match says nothing of what the value is |
-| `field.WORD` | 100 | judged | | | | 2026-12-11 | names a character class, so a match says nothing of what the value is |
-| `field.INT` | 12 | labelled | format | 18 of 59,068 | t1@d55e72d9 | 2026-12-11 | point 1, most wrong on `string` values |
-| `field.NUMBER` | 12 | labelled | format | 31 of 59,129 | t1@d55e72d9 | 2026-12-11 | point 2, most wrong on `string` values |
-| `field.POSINT` | 12 | labelled | format | 14 of 57,625 | t1@d55e72d9 | 2026-12-11 | point 1, most wrong on `string` values |
-| `field.NONNEGINT` | 12 | labelled | format | 18 of 59,068 | t1@d55e72d9 | 2026-12-11 | point 1, most wrong on `string` values |
-| `field.PORT` | 74 | labelled | format | 58,724 of 59,068 | t1@d55e72d9 | 2026-12-11 | point 69, most wrong on `status` values |
-| `field.USERNAME` | 90 | judged | format | | | 2026-12-11 | a run of letters, digits, `.`, `_` and `-` |
-| `field.IPV4` | 30 | labelled | format | 2 of 2,931 | t1@d55e72d9 | 2026-12-11 | point 0, most wrong on `string` values |
-| `field.IPV6` | 26 | labelled | format | 0 of 42 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `field.IP` | 14 | labelled | format | 2 of 2,973 | t1@d55e72d9 | 2026-12-11 | point 0, most wrong on `string` values |
-| `field.HOSTNAME` | 96 | labelled | format | 86,857 of 104,586 | t1@d55e72d9 | 2026-12-11 | point 95, most wrong on `addr4` values |
-| `field.IPORHOST` | 79 | labelled | format | 83,928 of 104,628 | t1@d55e72d9 | 2026-12-11 | point 78, most wrong on `bool` values |
-| `field.URIPROTO` | 90 | judged | format | | | 2026-12-11 | a letter, then one or more letters, digits, `+`, `-` or `.` |
-| `field.MAC` | 1 | judged | format | | | 2026-12-11 | six hex pairs joined by `:` or `-`, or three hex quads joined by dots, a form little else takes |
-| `field.UUID` | 1 | judged | format | | | 2026-12-11 | five hex groups of 8, 4, 4, 4 and 12, a form little else takes |
-| `field.QUOTEDSTRING` | 100 | judged | | | | 2026-12-11 | names a character class, so a match says nothing of what the value is |
-| `field.LOGLEVEL` | 20 | judged | format | | | 2026-12-11 | a word starting with a level name in any case, as `ERROR`, `Warn` or `errorless` |
-| `field.MONTH` | 10 | judged | format | | | 2026-12-11 | a capitalised month name or its first 3 letters, so `Mar` in `Mark` |
-| `field.MONTHDAY` | 95 | judged | format | | | 2026-12-11 | any 1 or 2 digits |
-| `field.YEAR` | 90 | judged | format | | | 2026-12-11 | any 4 digits, else any 2 |
-| `field.HOUR` | 95 | judged | format | | | 2026-12-11 | 1 or 2 digits up to 23 at the front of any number, so `2` from `24` and `12` from `123` |
-| `field.MINUTE` | 90 | judged | format | | | 2026-12-11 | 2 digits from 00 to 59 |
-| `field.SECOND` | 90 | judged | format | | | 2026-12-11 | 1 or 2 digits up to 59 and an optional fraction after `:`, `.` or `,`, so `6` from `60` |
-| `field.TIME` | 10 | judged | format | | | 2026-12-11 | 1 or 2 digits, a colon and 2 digits, then optional seconds and a fraction, with no range check |
-| `field.ISO8601_TIMEZONE` | 30 | judged | format | | | 2026-12-11 | `Z`, or a sign, an hour of 1 or 2 digits up to 23, an optional colon and minutes from 00 to 59 |
-| `field.TIMESTAMP_ISO8601` | 1 | judged | format | | | 2026-12-11 | a date, `T` or a space, and a clock |
-| `field.SYSLOGTIMESTAMP` | 1 | judged | format | | | 2026-12-11 | a month name, a day and a clock |
-| `field.HTTPDATE` | 45 | labelled | format | 0 of 20,327 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `field.BASE10NUM` | 12 | labelled | format | 31 of 59,129 | t1@d55e72d9 | 2026-12-11 | point 2, most wrong on `string` values |
-| `field.BASE16NUM` | 90 | judged | format | | | 2026-12-11 | a run of hex digits, so every decimal integer, words such as `face`, and `3` from `3.14`, after an optional sign, and an optional `0x` |
-| `field.URIPATH` | 30 | labelled | format | 0 of 20,260 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `field.URIPARAM` | 10 | judged | format | | | 2026-12-11 | a `?` then URI characters |
-| `field.UNIXPATH` | 30 | judged | format | | | 2026-12-11 | slash-led segments of letters, digits and `_%!$@:.,+~-`, ending at `?`, `#`, `=` or a space, and left to the regex at a byte past ASCII |
-| `field.WINPATH` | 20 | judged | format | | | 2026-12-11 | letters and a colon, or a backslash, then segments, each a backslash and any characters but `\`, `?` and `*` |
-| `field.JAVACLASS` | 95 | judged | format | | | 2026-12-11 | dotted identifiers of ASCII letters, digits, `$` and `_`, not led by a digit |
-| `field.EMAILLOCALPART` | 95 | judged | format | | | 2026-12-11 | a letter, then one or more letters, digits or `_+,-./:;<=` |
-| `field.EMAILADDRESS` | 5 | judged | format | | | 2026-12-11 | an EMAILLOCALPART, an at sign and a HOSTNAME |
+| `field.GREEDYDATA` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
+| `field.NOTSPACE` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
+| `field.SPACE` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
+| `field.WORD` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
+| `field.INT` | 12 | labelled | format | 18 of 59,068 | t1@d55e72d9 | 2026-12-15 | point 1, most wrong on `string` values |
+| `field.NUMBER` | 12 | labelled | format | 31 of 59,129 | t1@d55e72d9 | 2026-12-15 | point 2, most wrong on `string` values |
+| `field.POSINT` | 12 | labelled | format | 14 of 57,625 | t1@d55e72d9 | 2026-12-15 | point 1, most wrong on `string` values |
+| `field.NONNEGINT` | 12 | labelled | format | 18 of 59,068 | t1@d55e72d9 | 2026-12-15 | point 1, most wrong on `string` values |
+| `field.PORT` | 74 | labelled | format | 58,724 of 59,068 | t1@d55e72d9 | 2026-12-15 | point 69, most wrong on `status` values |
+| `field.USERNAME` | 90 | judged | format | | | 2026-12-15 | a run of letters, digits, `.`, `_` and `-` |
+| `field.IPV4` | 30 | labelled | format | 2 of 2,931 | t1@d55e72d9 | 2026-12-15 | point 0, most wrong on `string` values |
+| `field.IPV6` | 26 | labelled | format | 0 of 42 | t1@d55e72d9 | 2026-12-15 | point 0 |
+| `field.IP` | 14 | labelled | format | 2 of 2,973 | t1@d55e72d9 | 2026-12-15 | point 0, most wrong on `string` values |
+| `field.HOSTNAME` | 96 | labelled | format | 86,857 of 104,586 | t1@d55e72d9 | 2026-12-15 | point 95, most wrong on `addr4` values |
+| `field.IPORHOST` | 79 | labelled | format | 83,928 of 104,628 | t1@d55e72d9 | 2026-12-15 | point 78, most wrong on `bool` values |
+| `field.URIPROTO` | 90 | judged | format | | | 2026-12-15 | a letter, then one or more letters, digits, `+`, `-` or `.` |
+| `field.MAC` | 1 | judged | format | | | 2026-12-15 | six hex pairs joined by `:` or `-`, or three hex quads joined by dots, a form little else takes |
+| `field.UUID` | 1 | judged | format | | | 2026-12-15 | five hex groups of 8, 4, 4, 4 and 12, a form little else takes |
+| `field.QUOTEDSTRING` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
+| `field.LOGLEVEL` | 20 | judged | format | | | 2026-12-15 | a word starting with a level name in any case, as `ERROR`, `Warn` or `errorless` |
+| `field.MONTH` | 10 | judged | format | | | 2026-12-15 | a capitalised month name or its first 3 letters, so `Mar` in `Mark` |
+| `field.MONTHDAY` | 95 | judged | format | | | 2026-12-15 | any 1 or 2 digits |
+| `field.YEAR` | 90 | judged | format | | | 2026-12-15 | any 4 digits, else any 2 |
+| `field.HOUR` | 95 | judged | format | | | 2026-12-15 | 1 or 2 digits up to 23 at the front of any number, so `2` from `24` and `12` from `123` |
+| `field.MINUTE` | 90 | judged | format | | | 2026-12-15 | 2 digits from 00 to 59 |
+| `field.SECOND` | 90 | judged | format | | | 2026-12-15 | 1 or 2 digits up to 59 and an optional fraction after `:`, `.` or `,`, so `6` from `60` |
+| `field.TIME` | 10 | judged | format | | | 2026-12-15 | 1 or 2 digits, a colon and 2 digits, then optional seconds and a fraction, with no range check |
+| `field.ISO8601_TIMEZONE` | 30 | judged | format | | | 2026-12-15 | `Z`, or a sign, an hour of 1 or 2 digits up to 23, an optional colon and minutes from 00 to 59 |
+| `field.TIMESTAMP_ISO8601` | 1 | judged | format | | | 2026-12-15 | a date, `T` or a space, and a clock |
+| `field.SYSLOGTIMESTAMP` | 1 | judged | format | | | 2026-12-15 | a month name, a day and a clock |
+| `field.HTTPDATE` | 45 | labelled | format | 0 of 20,327 | t1@d55e72d9 | 2026-12-15 | point 0 |
+| `field.BASE10NUM` | 12 | labelled | format | 31 of 59,129 | t1@d55e72d9 | 2026-12-15 | point 2, most wrong on `string` values |
+| `field.BASE16NUM` | 90 | judged | format | | | 2026-12-15 | a run of hex digits, so every decimal integer, words such as `face`, and `3` from `3.14`, after an optional sign, and an optional `0x` |
+| `field.URIPATH` | 30 | labelled | format | 0 of 20,260 | t1@d55e72d9 | 2026-12-15 | point 0 |
+| `field.URIPARAM` | 10 | judged | format | | | 2026-12-15 | a `?` then URI characters |
+| `field.UNIXPATH` | 30 | judged | format | | | 2026-12-15 | slash-led segments of letters, digits and `_%!$@:.,+~-`, ending at `?`, `#`, `=` or a space, and left to the regex at a byte past ASCII |
+| `field.WINPATH` | 20 | judged | format | | | 2026-12-15 | letters and a colon, or a backslash, then segments, each a backslash and any characters but `\`, `?` and `*` |
+| `field.JAVACLASS` | 95 | judged | format | | | 2026-12-15 | dotted identifiers of ASCII letters, digits, `$` and `_`, not led by a digit |
+| `field.EMAILLOCALPART` | 95 | judged | format | | | 2026-12-15 | dot-separated runs of letters, digits and the 19 symbols of RFC 5322 `atext`, the first at most 64 long, each after at most 62, any number of runs |
+| `field.EMAILADDRESS` | 5 | judged | format | | | 2026-12-15 | an EMAILLOCALPART, an at sign and a HOSTNAME |
 <!-- fp:field:end -->
 
 Parsers:
