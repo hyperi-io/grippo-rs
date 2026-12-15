@@ -1,13 +1,13 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/scrub/scrub/command.rs
-// Purpose:   A rule that finds a secret by its place in a Windows command
+// Purpose:   A rule that finds a secret by its place in a command
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! A rule keyed on a Windows command's arguments in place of a regex: the
-//! secret is the argument at a place, or the one after a share.
+//! A rule keyed on a command's arguments in place of a regex: the secret is
+//! the argument at a place, the one after a share, or the one a flag names.
 //!
 //! Where the shell's reading and a mistyped quote or separator disagree, the
 //! rule masks what both readings take, so neither leaks what was typed as
@@ -32,6 +32,12 @@ enum Place {
     /// The argument after the first share. The lower-case switch names a
     /// password can follow with no share.
     AfterShare(Box<[Box<[u8]>]>),
+    /// The rest of an argument starting with a `glued` flag, or the argument
+    /// after a `next` flag.
+    Flags {
+        glued: Box<[Box<[u8]>]>,
+        next: Box<[Box<[u8]>]>,
+    },
 }
 
 /// One command rule, compiled.
@@ -115,6 +121,15 @@ fn is_name(word: &str) -> bool {
     !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// A flag as written: a `-`, then ASCII letters, digits, `-` and `=`.
+fn is_flag(flag: &str) -> bool {
+    flag.len() > 1
+        && flag.starts_with('-')
+        && flag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'=')
+}
+
 fn lower(word: &str) -> Box<[u8]> {
     word.to_ascii_lowercase().into_bytes().into_boxed_slice()
 }
@@ -123,14 +138,19 @@ impl CommandRule {
     /// `spec` compiled, or why it can't run. `keywords` are the rule's,
     /// folded as the keyword gate folds them.
     pub(super) fn new(spec: &CommandSpec, keywords: &[String]) -> Result<Self, String> {
+        let flagged = !spec.glued.is_empty() || !spec.next.is_empty();
+        let subcommand = (!flagged || !spec.subcommand.is_empty()).then_some(&spec.subcommand);
         if let Some(bad) = spec
             .programs
             .iter()
-            .chain([&spec.subcommand])
+            .chain(subcommand)
             .chain(&spec.after_switch)
             .find(|w| !is_name(w))
         {
             return Err(format!("{bad:?} isn't ASCII letters and digits"));
+        }
+        if let Some(bad) = spec.glued.iter().chain(&spec.next).find(|f| !is_flag(f)) {
+            return Err(format!("{bad:?} isn't a flag"));
         }
         let mut programs: Vec<Box<[u8]>> = spec.programs.iter().map(|p| lower(p)).collect();
         programs.sort_by_key(|p| std::cmp::Reverse(p.len()));
@@ -162,7 +182,13 @@ impl CommandRule {
             .collect();
         offsets.sort_unstable();
         offsets.dedup();
+        let as_written = |flags: &[String]| flags.iter().map(|f| f.as_bytes().into()).collect();
         let place = match (spec.argument, spec.after_unc) {
+            (None, false) if flagged => Place::Flags {
+                glued: as_written(&spec.glued),
+                next: as_written(&spec.next),
+            },
+            _ if flagged => return Err("it takes one of argument, afterUnc and flags".to_owned()),
             (Some(0), _) => return Err("argument counts from 1".to_owned()),
             (Some(n), false) if spec.after_switch.is_empty() => Place::Argument(n),
             (Some(_), false) => return Err("afterSwitch needs afterUnc".to_owned()),
@@ -320,7 +346,7 @@ impl CommandRule {
                 plain(q, &mut scan.head)
             };
             scan.room = scan.room.saturating_sub(read);
-            if let Some(secret) = secret {
+            if let Some(secret) = secret.filter(|r| !is_token(&text[r.clone()])) {
                 return Some((p..secret.end, secret));
             }
         }
@@ -338,6 +364,7 @@ impl CommandRule {
         let read_with = |words: &mut Words<'_, S>| match &self.place {
             Place::Argument(n) => argument(words, *n),
             Place::AfterShare(names) => after_share(text, words, names),
+            Place::Flags { glued, next } => (flagged(text, words, glued, next), false),
         };
         let mut read = words::<S>(text, q, starts, false);
         let (secret, doubtful) = read_with(&mut read);
@@ -351,6 +378,13 @@ impl CommandRule {
         let (other, _) = read_with(&mut split);
         (union(secret, other), cost + (split.read_to() - q))
     }
+}
+
+/// Whether `secret` is a token a scrub wrote, `[RULE_REDACTED]` or a hashed
+/// `[RULE_<hex>]`, so a scrubbed line scrubs to itself.
+fn is_token(secret: &[u8]) -> bool {
+    let token = |b: &u8| matches!(b, b'A'..=b'Z' | b'0'..=b'9' | b'a'..=b'f' | b'_');
+    matches!(secret, [b'[', inner @ .., b']'] if inner.contains(&b'_') && inner.iter().all(token))
 }
 
 /// The span over both secrets, or the one there is.
@@ -415,6 +449,85 @@ fn argument<S: Spelling>(words: &mut Words<'_, S>, n: usize) -> (Option<Range<us
         }
     }
     (None, doubtful)
+}
+
+/// The secret a flag names: the rest of the first argument starting with a
+/// `glued` flag, or the argument after a `next` flag.
+fn flagged<S: Spelling>(
+    text: &[u8],
+    words: &mut Words<'_, S>,
+    glued: &[Box<[u8]>],
+    next: &[Box<[u8]>],
+) -> Option<Range<usize>> {
+    let mut named = false;
+    while let Some(w) = words.next_word() {
+        if named {
+            let none = w.flags.contains(Flags::PROMPT) || w.flags.contains(Flags::EMPTY);
+            return (!none).then(|| w.secret_from(w.span.start));
+        }
+        if let Some(tail) = w.open_tail() {
+            return Some(w.secret_from(tail));
+        }
+        let rest = |flag: &[u8]| {
+            let at = after_flag::<S>(text, &w.span, flag)?;
+            Some((at, ends_word::<S>(text, &w.span, at)))
+        };
+        if let Some(at) = glued
+            .iter()
+            .find_map(|f| rest(f).filter(|&(_, ends)| !ends))
+            .map(|(at, _)| at)
+        {
+            let secret = w.secret_from(at);
+            return Some(secret.start..secret.end.max(single_close::<S>(text, at)));
+        }
+        named = next.iter().any(|f| rest(f).is_some_and(|(_, ends)| ends));
+    }
+    None
+}
+
+/// Past the `'` closing one that opens at `at`, as a POSIX shell reads a
+/// quote glued to a flag across blanks, or `at` when none opens or closes on
+/// the line.
+fn single_close<S: Spelling>(text: &[u8], at: usize) -> usize {
+    let Some((b'\'', mut i)) = S::next(text, at) else {
+        return at;
+    };
+    while let Some((b, next)) = S::next(text, i) {
+        match b {
+            b'\'' => return next,
+            b'\n' | b'\r' => break,
+            _ => i = next,
+        }
+    }
+    at
+}
+
+/// The index past `flag` where `word`, read as `S` spells it and past a
+/// leading quote, starts with it.
+fn after_flag<S: Spelling>(text: &[u8], word: &Range<usize>, flag: &[u8]) -> Option<usize> {
+    let mut at = word.start;
+    match S::next(text, at) {
+        Some((b'"' | b'\'', next)) => at = next,
+        Some((b'\\', next)) => {
+            if let Some((b'"', past)) = S::next(text, next) {
+                at = past;
+            }
+        }
+        _ => {}
+    }
+    for &want in flag {
+        match S::next(text, at) {
+            Some((b, next)) if at < word.end && b == want => at = next,
+            _ => return None,
+        }
+    }
+    Some(at)
+}
+
+/// Whether nothing but a closing quote stands in `word` from `at`.
+fn ends_word<S: Spelling>(text: &[u8], word: &Range<usize>, at: usize) -> bool {
+    at >= word.end
+        || S::next(text, at).is_some_and(|(b, next)| matches!(b, b'"' | b'\'') && next >= word.end)
 }
 
 /// Whether `word`, read as `S` spells it and past a leading quote, is a

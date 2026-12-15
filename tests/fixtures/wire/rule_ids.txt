@@ -224,6 +224,8 @@ grippo-private-key-unterminated secret
 grippo-github-app-installation-token secret
 grippo-slack-rotated-access-token secret
 grippo-slack-refresh-token secret
+grippo-mysql-password-flag secret
+grippo-sqlcmd-password-flag secret
 credit-card pii
 iban pii
 email pii

@@ -249,11 +249,11 @@ fn a_config_key_grippo_does_not_know_fails_the_read() {
 #[test]
 fn whole_default_set_builds() {
     let s = Scrubber::bundled().unwrap();
-    // gitleaks' 222 rules, 5 of them gated on a file path, and grippo's 4, then
+    // gitleaks' 222 rules, 5 of them gated on a file path, and grippo's 6, then
     // the PII checks and the credential-field rule's field and text rows.
     let secret = s.rules().filter(|r| r.layer == Layer::Secret).count();
-    assert_eq!(secret, 221);
-    assert_eq!(s.len(), 221 + PII_RULES.len() + 2);
+    assert_eq!(secret, 223);
+    assert_eq!(s.len(), 223 + PII_RULES.len() + 2);
     assert_eq!(s.skipped().len(), 5);
     assert!(
         s.skipped()
@@ -2366,8 +2366,8 @@ fn a_scrubber_lists_the_rules_it_runs() {
     let config = RuleConfig::bundled().unwrap();
     let known: Vec<RuleId> = known_rules(&config).collect();
     let count = |s: &Scrubber, layer: Layer| s.rules().filter(|r| r.layer == layer).count();
-    // gitleaks' 217 and grippo's 4.
-    assert_eq!(count(&s, Layer::Secret), 221);
+    // gitleaks' 217 and grippo's 6.
+    assert_eq!(count(&s, Layer::Secret), 223);
     assert_eq!(count(&s, Layer::Pii), PII_RULES.len());
     assert_eq!((count(&s, Layer::Field), count(&s, Layer::Text)), (1, 1));
     assert!(s.rules().all(|r| known.contains(&r)));
@@ -5281,6 +5281,112 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// curl's `-u`, `--user`, `-U` and `--proxy-user` name a `user:password`
+/// whose password alone masks, as an argument and in an argv list running
+/// curl. A user with no `:` stays, and so does another program's list.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_curl_user_flag_masks_the_password_after_the_colon() {
+    let s = Scrubber::new(&RuleConfig::default()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let m = CREDENTIAL_MASK;
+    let mut argument = |flag: Option<&str>, value: &str| {
+        s.scrub_argument_with(flag, value.as_bytes(), &mut scratch, &mut report)
+            .map(|v| String::from_utf8(v).unwrap())
+    };
+    for (flag, value, want) in [
+        (Some("-u"), "admin:hunter2xyz", Some(format!("admin:{m}"))),
+        (
+            Some("--user"),
+            "admin:hunter2xyz",
+            Some(format!("admin:{m}")),
+        ),
+        (Some("-U"), "proxy:hunter2xyz", Some(format!("proxy:{m}"))),
+        (Some("--proxy-user"), "p:hunter2xyz", Some(format!("p:{m}"))),
+        (
+            None,
+            "--user=admin:hunter2xyz",
+            Some(format!("--user=admin:{m}")),
+        ),
+        (Some("-u"), "root", None),
+        (Some("-u"), "admin:", None),
+    ] {
+        assert_eq!(argument(flag, value), want, "{flag:?} {value}");
+    }
+    for (argv, want) in [
+        (
+            serde_json::json!(["curl", "-u", "admin:hunter2xyz", "https://x.example"]),
+            serde_json::json!(["curl", "-u", format!("admin:{m}"), "https://x.example"]),
+        ),
+        (
+            serde_json::json!(["/usr/bin/curl", "--proxy-user", "p:hunter2xyz", "-s"]),
+            serde_json::json!(["/usr/bin/curl", "--proxy-user", format!("p:{m}"), "-s"]),
+        ),
+        (
+            serde_json::json!(["mysql", "-u", "root", "db"]),
+            serde_json::json!(["mysql", "-u", "root", "db"]),
+        ),
+        (
+            serde_json::json!(["docker", "run", "-u", "1000:1000", "img"]),
+            serde_json::json!(["docker", "run", "-u", "1000:1000", "img"]),
+        ),
+    ] {
+        let mut record = serde_json::json!({ "argv": argv });
+        s.scrub_value_with(&mut record, &mut scratch, &mut report);
+        assert_eq!(record["argv"], want);
+    }
+}
+
+/// A Kubernetes Secret masks every member of its `data` and `stringData`, a
+/// `ConfigMap` none, and a name/value pair masks in JSON, from every source.
+#[cfg(all(
+    feature = "scrub-json",
+    feature = "parse",
+    feature = "format-syslog",
+    feature = "format-cef"
+))]
+#[test]
+fn a_kubernetes_secret_masks_its_data_from_every_source() {
+    use crate::sub::scrub::parse::Hint;
+
+    let mask = CREDENTIAL_MASK;
+    assert_every_source(&[(
+        "a Kubernetes Secret's data is every value, and a ConfigMap's none",
+        &[
+            (
+                "items",
+                br#"[{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "db"},
+                          "type": "Opaque", "data": {"username": "YWRtaW4=", "host": "ZGI="},
+                          "stringData": {"url": "postgres://db"}},
+                         {"kind": "Secret", "data": {"token": "aHVudGVyMg=="}},
+                         {"kind": "ConfigMap", "data": {"host": "db", "port": "5432"}}]"#,
+                Hint::Json,
+            ),
+            (
+                "Environment",
+                br#"[{"Name": "DB_PASSWORD", "Value": "hunter2Zx9"}]"#,
+                Hint::Json,
+            ),
+        ],
+        &[
+            (
+                "/items",
+                serde_json::json!([
+                    {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "db"},
+                     "type": "Opaque", "data": {"username": mask, "host": mask},
+                     "stringData": {"url": mask}},
+                    {"kind": "Secret", "data": {"token": mask}},
+                    {"kind": "ConfigMap", "data": {"host": "db", "port": "5432"}}
+                ]),
+            ),
+            (
+                "/Environment",
+                serde_json::json!([{"Name": "DB_PASSWORD", "Value": mask}]),
+            ),
+        ],
+    )]);
 }
 
 /// A credential pair holding its value reads a list as a command line, and a

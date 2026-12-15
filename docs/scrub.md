@@ -386,7 +386,7 @@ Each call scrubs one kind of record by those rules.
 
 A number's text is read as `serde_json` writes it, so `1.5e3` and `1500.0` are the same value. A list or object is hashed as canonical JSON written from its walk, an object's members in key order, so its token is the same from a `Value`, raw JSON, fields and XML. Raw bytes skip the value tree: the bench's `json_record_indicative` group sets them against a parse, `scrub_value_with` and a serialise.
 
-`scrub_record_with` is where another format plugs in. XML does: an element's local name is its key and an attribute's is `@name`, so `<password>` and `secret="..."` mask as the JSON keys `password` and `@secret` do. Text and attributes are scrubbed as strings, since XML has no numbers. An attribute isn't read as a pair name, so `<Data Name="Password">x</Data>` is scrubbed by its text alone. Give the record keyed rules, `Xml::new(doc).with_keyed(&[Keyed::new("Event.EventData.Data", "Name")])`, and that element is the key `Password`: `scrub_record_with` masks it as it masks `{"Password":"x"}`, and `splice_text` writes the edits back ([xml.md](xml.md#as-a-record)).
+`scrub_record_with` is where another format plugs in. XML does: an element's local name is its key and an attribute's is `@name`, so `<password>` and `secret="..."` mask as the JSON keys `password` and `@secret` do. Text and attributes are scrubbed as strings, since XML has no numbers. An attribute isn't read as a pair name, except that `scrub_xml_with` keys a Windows event's `Data` by its `Name`: `<Data Name="Password">x</Data>` under `Event.EventData`, under a root `EventData` or as the root masks as `{"Password":"x"}` does. Elsewhere give the record keyed rules, `Xml::new(doc).with_keyed(&[Keyed::new("Event.EventData.Data", "Name")])`, and that element is the key `Password`: `scrub_record_with` masks it as it masks `{"Password":"x"}`, and `splice_text` writes the edits back ([xml.md](xml.md#as-a-record)).
 
 ## What a value is read under
 
@@ -394,9 +394,10 @@ A number's text is read as `serde_json` writes it, so `1.5e3` and `1500.0` are t
 
 - The PII checks read every key of the path, so `{"card": {"number": ...}}` is a card as `{"card": ...}` is. An id or count word counts only in the last key.
 - A member that names its object's kind, a key `type`, `kind`, `object`, `method`, `brand`, `scheme`, `class` or `category` or ending in one, sets an anchor word it holds above every other member: `{"payment_method": "card", "number": ...}` masks the number.
-- A key ending in `name`, `key`, `field` or `header` names a pair's value and one ending in `value`, `values` or `val` holds it, in any case, as `ParameterKey` and `ParameterValue` do. An object of one of each reads the value under the name, so `{"name": "DB_PASSWORD", "value": ...}` masks as `{"DB_PASSWORD": ...}` does. With more of either, every value reads under the first name that is a credential. With no credential name, a lone `value` still reads under a lone `name`, so `{"name": "card", "displayName": "Visa", "value": ...}` is a card. A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks. With no name, a kind member such as `type` or `kind` naming a credential names every value, so `{"type": "password", "value": ...}` masks.
+- A key ending in `name`, `key`, `field` or `header` names a pair's value and one ending in `value`, `values` or `val` holds it, in any case, as `ParameterKey` and `ParameterValue` do. An object of one of each reads the value under the name, so `{"name": "DB_PASSWORD", "value": ...}` masks as `{"DB_PASSWORD": ...}` does. With more of either, every value reads under the first name that is a credential. With no credential name, a lone `value` still reads under a lone `name`, so `{"name": "card", "displayName": "Visa", "value": ...}` is a card. A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks. With no name, a kind member such as `type` or `kind` naming a credential names every value, so `{"type": "password", "value": ...}` masks. These are read in structured input only, so `[{"Name":"DB_PASSWORD","Value":"x"}]` masks as a JSON field and passes through `scrub_text`.
+- An object whose `kind` is `Secret`, as a Kubernetes Secret is, has every member of its `data` and `stringData` masked, keys kept. `metadata`, `type` and a ConfigMap's `data` stay as they are.
 - A key ending in `Label` names the sibling keyed as the rest of it, so CEF's `cs1Label=Password cs1=...` masks `cs1`. A value both a label and a pair's name name masks when either is a credential.
-- In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db`, so a list of field names such as `["password", "username"]` names none.
+- In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. In a list running curl, the `user:password` after `-u`, `--user`, `-U` or `--proxy-user` masks its password alone, as `scrub_argument_with` masks it after those flags from any program. A bare word names the next item only in a list holding a flag such as `--db`, so a list of field names such as `["password", "username"]` names none.
 
 `scrub_text_with` reads none of these as a pair, nor YAML text `api:\n  hash: h` or CSV text under a header row, though a rule can still match across a list item's `","`. Nor does it pair a flag with the next item of a JSON string list, so `{"argv":["mysql","--password","x"]}` comes back unchanged: parse the JSON first. Each scrubs through the record path once a parser has named its fields.
 
@@ -473,6 +474,13 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 - `Scrubber::rules()` lists the rules a built scrubber runs, and `ScrubRules::rules()` the rules compiled. A rule left out by id, by a skip or by the layers isn't in either. `FIELD_RULE` shows under both `field` and `text`.
 - `Scrubber::skipped()` gives each `Skipped` a `target`, `SkipTarget::Rule(id)` or `SkipTarget::FieldPath(path)`. `ScrubRules::skipped()` lists the rules alone.
 
+## Command rules in the bundled set
+
+Two of grippo's bundled rules read a command's words through the `[rules.command]` table the opt-in rules below use, with `glued` and `next` flags.
+
+- `grippo-mysql-password-flag` masks the password `mysql`, `mysqldump` and `mariadb` take straight after `-p` or `--password=`, so `mysql -P 3306 -u root -phunter2 db` masks `hunter2` and keeps the port. `-p'two words'` masks through its closing quote. A bare `-p` prompts and masks nothing.
+- `grippo-sqlcmd-password-flag` masks the password `sqlcmd` and `bcp` take after `-P`, glued or as the next argument. An empty `""` is no password, and `-p` prints statistics.
+
 ## Opt-in rules
 
 These rules aren't in the bundled set. `RuleSpec::opt_in(id)` returns one by id to push onto a config's `rules`, `BUNDLED` or your own, and it runs under its id as any rule does. The TOML below is the same rule, to append to a config file's `[[rules]]`.
@@ -480,12 +488,13 @@ These rules aren't in the bundled set. `RuleSpec::opt_in(id)` returns one by id 
 The two `net` rules read the command's words instead of matching a regex, through a `[rules.command]` table:
 
 - `programs` names the commands, with or without `.exe`, at any path, in any case. A digit, or an `n`, `r` or `t` in either case, escaped or not, before one doesn't hide it, as in the `00035net use` a script cuts its command from, a JSON string's `\r\nnet use` or the `p4ssinternet use` of a password run into the next command. So `internet use` and `dotnet use` start a command too, and a word after a share that follows one masks: masking a word costs less than leaking a password. Inside a JSON string a blank between it and `subcommand` may be an escape. A line opening on `"` is read for JSON strings, and so is one opening on `{` or `[` when a quote, a bracket, `-`, a digit, `true`, `false` or `null` comes next, so a `[INFO]` prefix reads as text. A `{` or `[` a quote follows starts JSON anywhere on the line, so a syslog prefix doesn't hide the record after it. Only a line opening on `{` or `[` and then a quote, a bracket, `true`, `false` or `null` is taken as JSON. Any other line read for JSON strings may be text, so what either reading takes masks. The text reading stops where the next command starts, since that command reads its own secret.
-- `argument = n` masks the nth argument after `subcommand`, switches not counted. `afterUnc = true` masks the argument after the first `\\host\share`, or after one of the `afterSwitch` switches when no share comes first. A rule takes one of the two.
+- `argument = n` masks the nth argument after `subcommand`, switches not counted. `afterUnc = true` masks the argument after the first `\\host\share`, or after one of the `afterSwitch` switches when no share comes first. `glued` masks the rest of the first argument starting with one of its flags, and `next` the argument after one, each flag written with its dashes and compared with case. A rule with flags may leave `subcommand` empty and reads them anywhere after the program. A rule takes one of `argument`, `afterUnc` and flags.
 - A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no password. A `*` or `""` after a share reads on to the password after it.
 - A line break ends the command, raw or escaped in a JSON string, unless `^` or a backtick stands right before it outside a quoted run. Inside one the break ends the run, as cmd ends it. A JSON string's closing quote ends it too.
 - A bare `&` or `|` ends a password, as cmd starts the next command there. A share or user name runs on through them, and any value runs on through `;`, unless another command the rule reads follows. A `;` or escaped line break just before that command masks with the value.
 - A quote left open stops at the line break or the next command, and masks from its first blank to its end.
 - `""` and `\"` inside a double-quoted run read as the C runtime reads them, and so does a `"` mid-word that a later `"` closes, unless a `,`, `:`, quote or bracket stands before it. Where a closed quote after the switch holds a blank, the rule masks what the quote read as open would take too.
+- A token a scrub wrote, as `[RULE_REDACTED]`, is no password, so a scrubbed line scrubs to itself.
 - A rule's read of a text is bounded at four times its length and 1 KiB. Past the bound each command masks from its first word to the end of the text, or of the JSON string it is in. A command with no word after its subcommand masks nothing.
 
 `windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A drive such as `x:` after the switch masks with the password, or alone when none follows. An `http://` or `https://` target is a share, so `net use /user:bob https://host/dav p4ss` masks `p4ss`, with the target JSON-escaped or left open too. A second drive-shaped word is the password.
@@ -565,11 +574,9 @@ argument = 2
 
 These pass through the default policy. Issue [#21](https://github.com/hyperi-io/grippo-rs/issues/21) tracks them.
 
-- Text named by an XML attribute, `<Data Name="Password">x</Data>`.
-- `curl -u user:pw` in an argv list or through `scrub_argument_with`. The text layer masks it.
-- Names that don't end in a credential term, such as `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID` and `SECRET_KEY_BASE`. Add the ones you see through `credential_terms`.
-- The short flags `-pX` and `-P X`.
-- A Kubernetes Secret's `stringData` and `data` members in an audit record.
+- Text named by an XML attribute outside a Windows event's `Data`, through `scrub_xml_with`.
+- Names that don't end in a credential term past the default list, which holds `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID`, `SECRET_KEY_BASE` and others products use. Add the ones you see through `credential_terms`.
+- A short password flag of a program no bundled command rule reads.
 
 ## Separators, escapes and terms
 

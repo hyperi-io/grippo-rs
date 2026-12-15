@@ -2980,8 +2980,7 @@ mod xml_text {
     /// becomes the element's key, never a value, so the record fails closed
     /// and the key never comes back, as XML, under a layer, and with its
     /// `EventData` mounted as JSON, where the key is a member's name, alone
-    /// and under another plan. Read unkeyed, it's an attribute's value and
-    /// masked.
+    /// and under another plan. `scrub_xml_with` keys `Data` by `Name` itself.
     #[test]
     fn a_secret_a_keyed_rule_names_an_element_by_fails_closed() {
         use crate::record::Xml;
@@ -3030,7 +3029,7 @@ mod xml_text {
             count("composed EventData unopened", inner.opened() == 0);
             let out = s.scrub_xml_with(doc.as_bytes(), &mut scratch, &mut report);
             count(
-                "unkeyed xml",
+                "scrub_xml_with",
                 holds_key(&out.unwrap_or_else(|| doc.as_bytes().to_vec())),
             );
         });

@@ -1628,6 +1628,42 @@ impl Scrubber {
         at.map(|at| at.min(name.len()))
     }
 
+    /// `value` with its password masked where it is `user:password` after one
+    /// of [`USER_FLAGS`], or `--user=` or `--proxy-user=` and that pair.
+    fn user_flag(
+        &self,
+        flag: Option<&str>,
+        value: &[u8],
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        if flag.is_some_and(|f| USER_FLAGS.contains(&f)) {
+            return self.user_password(value, scratch, report);
+        }
+        let at = [&b"--user="[..], b"--proxy-user="]
+            .iter()
+            .find_map(|f| value.starts_with(f).then_some(f.len()))?;
+        let mut out = value[..at].to_vec();
+        out.extend(self.user_password(&value[at..], scratch, report)?);
+        Some(out)
+    }
+
+    /// `user:password` with the password masked as a credential, `None`
+    /// with no `:` or nothing to mask.
+    fn user_password(
+        &self,
+        value: &[u8],
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> Option<Vec<u8>> {
+        let colon = memchr::memchr(b':', value)?;
+        let term = self.credentials.any_term()?;
+        let masked = self.scrub_field_with(&[term], &value[colon + 1..], scratch, report)?;
+        let mut out = value[..=colon].to_vec();
+        out.extend(masked);
+        Some(out)
+    }
+
     /// Scrub one argument of a command line, `flag` the argument before it.
     ///
     /// The flag is read as a record's lists read the item before one. A
@@ -1645,6 +1681,11 @@ impl Scrubber {
     /// `“hunter`, is masked whole whatever named the flag. Anything else goes
     /// to [`Scrubber::scrub_text_with`]. The flag and the argument are the
     /// unit a [`LogFp`] exemption reads.
+    ///
+    /// After `-u`, `--user`, `-U` or `--proxy-user`, as curl takes them, a
+    /// `user:password` has its password masked alone, and so has an argument
+    /// `--user=user:password`. Any program's flag of those names reads so, so
+    /// `docker --user 1000:1000` masks the group.
     pub fn scrub_argument_with(
         &self,
         flag: Option<&str>,
@@ -1652,6 +1693,9 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
+        if let Some(out) = self.user_flag(flag, value, scratch, report) {
+            return Some(out);
+        }
         let named = flag.and_then(|f| flag_name(&self.credentials, f, true));
         if let Some(FlagName {
             name,
@@ -3091,6 +3135,9 @@ impl Scrubber {
         }
     }
 }
+
+/// The flags curl takes `user:password` after, as in `curl -u bob:pw`.
+const USER_FLAGS: [&str; 4] = ["-u", "--user", "-U", "--proxy-user"];
 
 /// What opens a command-line flag: `-` and `/`, PowerShell's dashes, and the
 /// full-width ones Windows maps to `-` and `/` for a program that reads its

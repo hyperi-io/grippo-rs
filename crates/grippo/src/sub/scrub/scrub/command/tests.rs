@@ -3,7 +3,7 @@ use std::ops::{Range, RangeInclusive};
 use super::super::config::CommandSpec;
 use super::super::rule::compile;
 use super::super::tests::{opt_in_rule, scrubs_in_linear_time};
-use super::super::{FindKind, GITLEAKS, RuleConfig, RuleSpec, Scrubber};
+use super::super::{BUNDLED, FindKind, GITLEAKS, RuleConfig, RuleSpec, Scrubber};
 use super::{CommandRule, CommandScan};
 use crate::sub::strmatch::strmatch::dense::Deferred;
 
@@ -1216,10 +1216,27 @@ fn a_command_spec_that_cannot_run_is_rejected() {
         (
             CommandSpec {
                 after_unc: true,
-                ..base
+                ..base.clone()
             },
             &[],
             "one of argument and afterUnc",
+        ),
+        (
+            CommandSpec {
+                next: words(&["-P"]),
+                ..base.clone()
+            },
+            &[],
+            "one of argument, afterUnc and flags",
+        ),
+        (
+            CommandSpec {
+                argument: None,
+                glued: words(&["p"]),
+                ..base
+            },
+            &[],
+            "isn't a flag",
         ),
     ] {
         let keywords = words(keywords);
@@ -1993,5 +2010,55 @@ fn a_pretty_printed_member_masks_each_command() {
             (0..compact.len()).all(|i| !compact[i] || member[i + 4]),
             "{line}"
         );
+    }
+}
+
+/// A flag names the password a database client takes: mysql's `-p` and
+/// `--password=` with it glued on, sqlcmd's `-P` glued or before it. mysql's
+/// bare `-p` prompts, its `-P` is a port, and sqlcmd's `-p` prints statistics.
+#[test]
+fn a_flag_names_the_password_a_client_takes() {
+    let mut config = RuleConfig::default();
+    let bundled = RuleConfig::from_toml(BUNDLED).unwrap();
+    config.rules.extend(
+        bundled
+            .rules
+            .into_iter()
+            .filter(|r| r.command.as_ref().is_some_and(|c| !c.glued.is_empty())),
+    );
+    assert_eq!(config.rules.len(), 2);
+    let s = Scrubber::new(&config).unwrap();
+    for (text, want) in [
+        ("mysql -P 3306 -u root -phunter2xyz db", &["hunter2xyz"][..]),
+        ("mysql -u root -p db", &[]),
+        ("mysql -u root db", &[]),
+        (
+            "/usr/bin/mysqldump --user=root --password=hunter2xyz db",
+            &["hunter2xyz"],
+        ),
+        ("mariadb -h db -p'hunter 2xyz' db", &["'hunter 2xyz'"]),
+        ("MYSQL.EXE -u root \"-phunter2xyz\"", &["hunter2xyz\""]),
+        ("mysqladmin -phunter2xyz", &[]),
+        ("sqlcmd -S host -U sa -P hunter2xyz", &["hunter2xyz"]),
+        ("sqlcmd -S host -U sa -Phunter2xyz -p", &["hunter2xyz"]),
+        (
+            "bcp db.dbo.t out t.dat -S host -U sa -P \"hunter2xyz\"",
+            &["\"hunter2xyz\""],
+        ),
+        ("sqlcmd -S host -U sa -P \"\"", &[]),
+        ("sqlcmd -S host -p -U sa", &[]),
+        ("psql -p 5432 -U bob", &[]),
+        (
+            r#"{"cmd":"mysql -u root -phunter2xyz db","n":1}"#,
+            &["hunter2xyz"],
+        ),
+    ] {
+        let got: Vec<&str> = finds(&s, text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(got, want, "{text}");
+        // A scrubbed line scrubs to itself.
+        let once = scrubbed(&s, text);
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let twice = s.scrub_text_with(once.as_bytes(), &mut scratch, &mut report);
+        assert_eq!(twice, None, "{once}");
     }
 }

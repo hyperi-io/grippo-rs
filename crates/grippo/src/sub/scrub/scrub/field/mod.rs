@@ -135,6 +135,20 @@ pub const SENSITIVE_FIELDS: &[&str] = &[
     "db_password",
     "database_password",
     "connection_string",
+    // Names products give credentials whole, with no credential term at their end
+    "SecretString",
+    "dbpass",
+    "rootpass",
+    "adminpwd",
+    "userpw",
+    "authtoken",
+    "x-csrftoken",
+    "PHPSESSID",
+    "laravel_session",
+    "SECRET_KEY_BASE",
+    "x-functions-key",
+    "otp",
+    "recovery_code",
     // Personal data
     "ssn",
     "credit_card",
@@ -237,6 +251,24 @@ const ANYWHERE: [&str; 6] = [
     "authorisation",
 ];
 
+/// Names in [`SENSITIVE_FIELDS`] a product gives a credential whole, which a
+/// shorter name never abbreviates, so `user` isn't read as `userpw`.
+const WHOLE: [&str; 13] = [
+    "SecretString",
+    "dbpass",
+    "rootpass",
+    "adminpwd",
+    "userpw",
+    "authtoken",
+    "x-csrftoken",
+    "PHPSESSID",
+    "laravel_session",
+    "SECRET_KEY_BASE",
+    "x-functions-key",
+    "otp",
+    "recovery_code",
+];
+
 /// Words that, after one of [`ANYWHERE`], say a name is about the credential
 /// rather than the credential itself, as in `PasswordLastSet`,
 /// `password_min_length` and `authorization_endpoint`.
@@ -318,6 +350,8 @@ pub struct CredentialMatcher {
     starts: Prefixes,
     /// The terms among [`ANYWHERE`], which count as any whole word of a name.
     anywhere: Vec<String>,
+    /// The terms among [`WHOLE`], which no shorter name abbreviates.
+    whole: Vec<String>,
 }
 
 impl CredentialMatcher {
@@ -366,11 +400,18 @@ impl CredentialMatcher {
             .filter(|term| ANYWHERE.contains(&term.as_str()))
             .cloned()
             .collect();
+        let mut buf = String::new();
+        let whole = WHOLE
+            .iter()
+            .map(|name| spelled(name, &mut buf))
+            .filter(|name| terms.contains(name))
+            .collect();
         Self {
             terms,
             by_last,
             starts,
             anywhere,
+            whole,
         }
     }
 
@@ -501,6 +542,7 @@ impl CredentialMatcher {
                 self.terms.iter().find(|t| {
                     t.len() >= SUFFIX_MIN
                         && t.len() > prefix.len()
+                        && !self.whole.contains(t)
                         && t.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
                 })
             })

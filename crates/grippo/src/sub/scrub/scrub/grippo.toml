@@ -32,3 +32,22 @@ id = "grippo-slack-refresh-token"
 description = "A Slack refresh token issued under token rotation. https://docs.slack.dev/authentication/using-token-rotation"
 regex = '''\bxoxe-1-[A-Za-z0-9-]{20,}'''
 keywords = ["xoxe-"]
+
+[[rules]]
+id = "grippo-mysql-password-flag"
+description = "The password mysql, mariadb and mysqldump take with no space after -p or --password=, where -p alone prompts and -P is the port. https://dev.mysql.com/doc/refman/8.4/en/connection-options.html"
+keywords = ["mysql", "mariadb"]
+
+[rules.command]
+programs = ["mysql", "mysqldump", "mariadb"]
+glued = ["-p", "--password="]
+
+[[rules]]
+id = "grippo-sqlcmd-password-flag"
+description = "The password sqlcmd and bcp take after -P, where -p prints statistics. https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility"
+keywords = ["sqlcmd", "bcp"]
+
+[rules.command]
+programs = ["sqlcmd", "bcp"]
+glued = ["-P"]
+next = ["-P"]

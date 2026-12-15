@@ -1307,6 +1307,41 @@ fn non_ascii_credential_names_read_the_same_in_fields_and_in_text() {
     assert!(is_credential_name("\u{e9}Password", ""));
     assert!(is_credential_name("db_PASSWORD", ""));
     assert!(!is_credential_name("caf\u{e9}", ""));
+    // Names products give credentials whole, in any case and with `-` or `_`.
+    for name in [
+        "SecretString",
+        "dbpass",
+        "DBPASS",
+        "rootpass",
+        "adminpwd",
+        "userpw",
+        "authtoken",
+        "x-csrftoken",
+        "X_CSRFTOKEN",
+        "PHPSESSID",
+        "laravel_session",
+        "SECRET_KEY_BASE",
+        "x-functions-key",
+        "x_functions_key",
+        "otp",
+        "recovery_code",
+    ] {
+        assert!(is_credential_name(name, ""), "{name}");
+        let text = format!("{name}=hunter2xyz next");
+        assert_eq!(masked(&text), format!("{name}={MASK} next"), "{name}");
+    }
+    for name in ["otp_enabled", "session", "functions", "string"] {
+        assert!(!is_credential_name(name, ""), "{name}");
+    }
+    // No shorter name abbreviates one, as a switch does a parameter.
+    for name in WHOLE {
+        assert!(SENSITIVE_FIELDS.contains(&name), "{name}");
+    }
+    let matcher = CredentialMatcher::default_terms();
+    for name in ["user", "root", "admin", "recovery", "laravel"] {
+        assert_eq!(matcher.parameter_term(name), None, "{name}");
+    }
+    assert!(matcher.parameter_term("Passw").is_some());
 }
 
 /// Every space the masking rules read, in the naughty strings' own list and

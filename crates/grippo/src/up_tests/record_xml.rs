@@ -260,6 +260,26 @@ mod scrub {
             br#"<Event><EventData><Data Name="Password">kept-value</Data></EventData></Event>"#;
         let mut report = s.report();
         assert_eq!(masked(&s, Xml::new(doc), &mut report).len(), 0);
+        // `scrub_xml_with` keys a Windows event's `Data` by its `Name`.
+        let m = "[CREDENTIAL_FIELD_REDACTED]";
+        let mut scratch = s.scratch();
+        for (doc, want) in [
+            (
+                &doc[..],
+                format!(r#"<Event><EventData><Data Name="Password">{m}</Data></EventData></Event>"#),
+            ),
+            (
+                br#"<EventData><Data Name="Password">hunter2xyz</Data><Data Name="LogonType">3</Data></EventData>"#,
+                format!(r#"<EventData><Data Name="Password">{m}</Data><Data Name="LogonType">3</Data></EventData>"#),
+            ),
+            (
+                br#"<Data Name="Password">hunter2xyz</Data>"#,
+                format!(r#"<Data Name="Password">{m}</Data>"#),
+            ),
+        ] {
+            let out = s.scrub_xml_with(doc, &mut scratch, &mut report);
+            assert_eq!(out.as_deref(), Some(want.as_bytes()), "{want}");
+        }
     }
 
     /// Under a scope, a keyed element is read by its keyed name: its text is
