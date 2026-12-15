@@ -26,7 +26,7 @@ python3 scripts/corpus_fetch.py --only loghub-2k
 env GRIPPO_CORPUS=/data/corpus cargo nextest run --all-features
 ```
 
-The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers` fuzz target from the committed tier.
+The cache is `$GRIPPO_CORPUS`, else `~/.cache/grippo-corpus`. loghub asks anyone who uses its logs to cite it: Jieming Zhu, Shilin He, Pinjia He, Jinyang Liu and Michael R. Lyu, 'Loghub: A Large Collection of System Log Datasets for AI-driven Log Analytics', ISSRE 2023. Its notice stays with the cache, never in git. `python3 fuzz/seed_from_corpus.py` seeds the `parsers`, `factory` and `framers` fuzz targets from the committed tier.
 
 ## Logs we produce
 
@@ -96,6 +96,10 @@ Each test also feeds the parser two mutations of every record, a stray 0xff in t
 It's a bug in the parser. Keep the line.
 
 Fix the parser, and add the line as a hand-written case beside the fix so the reason is on record. If the fix has to wait, put the line in an `#[ignore]` test whose reason names the bug and the source line, and let the corpus loop skip that one record. Never trim the line out of the corpus and never loosen the check to make it pass.
+
+## Hostile input
+
+`crates/grippo/tests/hostile_input.rs` runs every format, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states. Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran.
 
 ## Gaps
 

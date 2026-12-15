@@ -10,14 +10,10 @@
 //! buffer, so a second one in a record adds no allocation call to a parse into
 //! warm buffers.
 
-#![allow(unsafe_code, reason = "a counting global allocator over System")]
 #![allow(
     clippy::unwrap_used,
     reason = "an input that fails to parse is a test bug"
 )]
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 
 use grippo::format::cef::Cef;
 use grippo::format::csv::{Csv, CsvConfig};
@@ -29,37 +25,7 @@ use grippo::format::query::Query;
 use grippo::format::xml::Xml;
 use grippo::grok::Grok;
 use grippo::parse::{FieldBuffers, Parser};
-
-thread_local! {
-    static CALLS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// [`System`], counting the calls each thread makes to allocate or grow.
-struct Counting;
-
-fn count() {
-    let _ = CALLS.try_with(|n| n.set(n.get() + 1));
-}
-
-// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
-        // SAFETY: the caller's contract for `alloc` is passed on as it came.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `System`, as every allocation here does.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count();
-        // SAFETY: the caller's contract for `realloc` is passed on as it came.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use grippo_testkit::alloc::{self, Counting};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -74,9 +40,7 @@ fn calls(parser: &dyn Parser, input: &str) -> usize {
         buffers = fields.close();
     }
     let mut fields = buffers.open(input);
-    let before = CALLS.with(Cell::get);
-    parser.parse(input, &mut fields).unwrap();
-    CALLS.with(Cell::get) - before
+    alloc::calls_by(|| parser.parse(input, &mut fields).unwrap()).1
 }
 
 /// A parser, an input with one value to rewrite, and one with two of them.

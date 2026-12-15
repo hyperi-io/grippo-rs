@@ -11,46 +11,13 @@
 //! A document past the cap is refused before it is held.
 
 #![cfg(any(feature = "format-ndjson", feature = "format-otlp"))]
-#![allow(unsafe_code, reason = "a counting global allocator over System")]
 #![allow(clippy::unwrap_used, reason = "a failed unwrap is a failed test")]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use grippo::framing::{FrameError, FrameState, FramingConfig, FramingPlan};
-
-thread_local! {
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-}
-
-/// [`System`], counting the bytes each thread asks it for.
-struct Counting;
-
-fn count(bytes: usize) {
-    let _ = ALLOCATED.try_with(|n| n.set(n.get() + bytes));
-}
-
-// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
-        // SAFETY: the caller's contract for `alloc` is passed on as it came.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `System`, as every allocation here does.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size);
-        // SAFETY: the caller's contract for `realloc` is passed on as it came.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use grippo_testkit::alloc::{self, Counting};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -72,11 +39,11 @@ fn list(open: &str, item: &str, n: usize, close: &str) -> Vec<u8> {
 /// The bytes `plan` allocates framing `input`, and its result.
 fn framed(plan: &FramingPlan, input: &[u8]) -> (usize, Result<usize, FrameError>) {
     let mut out = Vec::new();
-    let before = ALLOCATED.with(Cell::get);
-    let got = plan
-        .frame(input, &mut FrameState::default(), Instant::now(), &mut out)
-        .map(|()| out.len());
-    (ALLOCATED.with(Cell::get) - before, got)
+    let (got, used) = alloc::requested_by(|| {
+        plan.frame(input, &mut FrameState::default(), Instant::now(), &mut out)
+            .map(|()| out.len())
+    });
+    (used, got)
 }
 
 /// The cap every refusal below is read against.

@@ -21,13 +21,14 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use fancy_regex::Regex;
 use grippo::expr::{EvalError, Outcome, Program};
-use grippo::field::field;
+use grippo::field::{Field, Scan, field};
 use grippo::scrub::Scrubber;
 use grippo::scrub::field::url_userinfos;
 use grippo::strmatch::StrMatcher;
 use grippo_testkit::corpus::{self, Mode, Unit};
+use regex_automata::meta::Regex;
+use regex_automata::{Anchored, Input};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -182,25 +183,45 @@ fn strmatch_digests() -> Value {
     entry(all.len(), rows)
 }
 
+/// Byte spans of `field` in `text` as the binding's `find_all` reads them:
+/// the field's scan at each char, its regex anchored there where it defers.
+fn field_spans(field: &Field, text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let end = match (field.scan)(text.as_bytes(), at) {
+            Scan::Match(end) => Some(end),
+            Scan::NoMatch => None,
+            Scan::Defer => Regex::new(field.regex)
+                .unwrap()
+                .find(Input::new(text).range(at..).anchored(Anchored::Yes))
+                .map(|m| m.end()),
+        };
+        match end {
+            Some(end) if end > at => {
+                spans.push((at, end));
+                at = end;
+            }
+            _ => at += text[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    spans
+}
+
 fn field_digests() -> Value {
-    let regexes: Vec<Regex> = FIELDS
-        .iter()
-        .map(|name| Regex::new(field(name).unwrap().regex).unwrap())
-        .collect();
+    let fields: Vec<&Field> = FIELDS.iter().map(|name| field(name).unwrap()).collect();
     let all = records(&TEXT_TAGS);
     let mut rows = BTreeMap::new();
     for (key, texts) in &all {
         let mut feed = Feed(Sha256::new());
         for text in texts {
-            for re in &regexes {
+            for f in &fields {
                 let mut at = (0, 0);
-                let spans: Vec<(usize, usize)> = re
-                    .find_iter(text)
-                    .filter_map(Result::ok)
-                    .filter(|m| m.end() > m.start())
-                    .map(|m| {
-                        let start = char_at(text, m.start(), &mut at);
-                        (start, char_at(text, m.end(), &mut at))
+                let spans: Vec<(usize, usize)> = field_spans(f, text)
+                    .into_iter()
+                    .map(|(start, end)| {
+                        let start = char_at(text, start, &mut at);
+                        (start, char_at(text, end, &mut at))
                     })
                     .collect();
                 feed.number(spans.len());

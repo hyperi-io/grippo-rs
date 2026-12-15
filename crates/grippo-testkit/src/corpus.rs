@@ -135,6 +135,7 @@ pub enum Unit {
 #[derive(Debug)]
 pub struct Source {
     pub id: String,
+    pub url: String,
     pub licence: String,
     /// The licence text under `LICENSES/`, for a committed source.
     pub licence_file: Option<String>,
@@ -281,6 +282,7 @@ fn read_source(s: &toml::Value) -> Source {
         .map(|f| read_file(f, &id))
         .collect();
     Source {
+        url: text(s, "url", &id).to_owned(),
         licence: text(s, "licence", &id).to_owned(),
         licence_file: s
             .get("licence_file")
@@ -818,6 +820,7 @@ fn a_local_tier_that_lacks_a_file_names_it() {
     let real = &committed.files[0];
     let local = Source {
         id: committed.id.clone(),
+        url: String::new(),
         licence: String::new(),
         licence_file: None,
         notice: None,
@@ -904,6 +907,150 @@ fn committed_sources_carry_a_licence_we_may_ship() {
             s.id
         );
     }
+}
+
+/// The licence text for each repository a fixture row quotes under a licence
+/// other than Apache-2.0, whose text is grippo's own LICENSE.
+const FIXTURE_LICENCES: [(&str, &str); 32] = [
+    (
+        "github.com/PyCQA/pycodestyle",
+        "LICENSES/pycodestyle-MIT.txt",
+    ),
+    ("github.com/composer/composer", "LICENSES/composer-MIT.txt"),
+    ("github.com/composer/semver", "LICENSES/semver-MIT.txt"),
+    (
+        "github.com/django/django",
+        "LICENSES/django-BSD-3-Clause.txt",
+    ),
+    ("github.com/eslint/eslint", "LICENSES/eslint-MIT.txt"),
+    ("github.com/expressjs/express", "LICENSES/express-MIT.txt"),
+    (
+        "github.com/jessesquires/template-jekyll-site",
+        "LICENSES/template-jekyll-site-MIT.txt",
+    ),
+    (
+        "github.com/laravel/framework",
+        "LICENSES/laravel-framework-MIT.txt",
+    ),
+    ("github.com/moment/moment", "LICENSES/moment-MIT.txt"),
+    ("github.com/nvm-sh/nvm", "LICENSES/nvm-MIT.txt"),
+    (
+        "github.com/pallets/click",
+        "LICENSES/click-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/pallets/flask",
+        "LICENSES/flask-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/pallets/jinja",
+        "LICENSES/jinja-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/pallets/werkzeug",
+        "LICENSES/werkzeug-BSD-3-Clause.txt",
+    ),
+    ("github.com/psf/black", "LICENSES/black-MIT.txt"),
+    ("github.com/pydantic/pydantic", "LICENSES/pydantic-MIT.txt"),
+    ("github.com/pyenv/pyenv", "LICENSES/pyenv-MIT.txt"),
+    ("github.com/pypa/pip", "LICENSES/pip-MIT.txt"),
+    ("github.com/pypa/setuptools", "LICENSES/setuptools-MIT.txt"),
+    ("github.com/pytest-dev/pytest", "LICENSES/pytest-MIT.txt"),
+    ("github.com/rbenv/rbenv", "LICENSES/rbenv-MIT.txt"),
+    (
+        "github.com/scrapy/scrapy",
+        "LICENSES/scrapy-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/sebastianbergmann/phpunit",
+        "LICENSES/phpunit-BSD-3-Clause.txt",
+    ),
+    (
+        "github.com/sqlalchemy/sqlalchemy",
+        "LICENSES/sqlalchemy-MIT.txt",
+    ),
+    ("github.com/symfony/symfony", "LICENSES/symfony-MIT.txt"),
+    ("github.com/tj/git-extras", "LICENSES/git-extras-MIT.txt"),
+    (
+        "github.com/trimstray/nginx-admins-handbook",
+        "LICENSES/nginx-admins-handbook-MIT.txt",
+    ),
+    ("github.com/twigphp/Twig", "LICENSES/Twig-BSD-3-Clause.txt"),
+    (
+        "github.com/validatorjs/validator.js",
+        "LICENSES/validator.js-MIT.txt",
+    ),
+    ("github.com/vuejs/core", "LICENSES/vue-core-MIT.txt"),
+    ("github.com/webpack/webpack", "LICENSES/webpack-MIT.txt"),
+    ("github.com/yt-dlp/yt-dlp", "LICENSES/yt-dlp-Unlicense.txt"),
+];
+
+/// The string `key` holds in a one-line JSON object, for a value with no
+/// escapes in it, such as a URL or a licence id.
+fn json_text<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let after = &line[line.find(&format!("\"{key}\""))? + key.len() + 2..];
+    let value = after.trim_start().strip_prefix(':')?.trim_start();
+    let value = value.strip_prefix('"')?;
+    value.find('"').map(|end| &value[..end])
+}
+
+/// A URL's host and first two path segments, `github.com/owner/repo`.
+fn repository(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let parts: Vec<&str> = rest.split('/').take(3).collect();
+    (parts.len() == 3).then(|| parts.join("/"))
+}
+
+#[test]
+fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
+    let root = crate::repo();
+    let manifest: BTreeMap<String, &str> = MANIFEST
+        .iter()
+        .filter_map(|s| Some((repository(&s.url)?, s.licence_file.as_deref()?)))
+        .collect();
+    let mut dirs = vec![root.join("tests/fixtures")];
+    let (mut missing, mut used) = (BTreeSet::new(), BTreeSet::new());
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("fixture dir") {
+            let path = entry.expect("fixture entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "jsonl") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a fixture is UTF-8");
+            for line in text.lines() {
+                let Some(repo) = json_text(line, "source").and_then(repository) else {
+                    continue;
+                };
+                let licence = json_text(line, "licence").unwrap_or_default();
+                let file = FIXTURE_LICENCES
+                    .iter()
+                    .find(|(r, _)| *r == repo)
+                    .map(|&(_, file)| file)
+                    .or_else(|| manifest.get(&repo).copied())
+                    .or_else(|| (licence == "Apache-2.0").then_some("LICENSE"));
+                let fits = file.is_some_and(|file| {
+                    root.join(file).is_file()
+                        && (file == "LICENSE" || file.ends_with(&format!("-{licence}.txt")))
+                });
+                if fits {
+                    used.insert(repo);
+                } else {
+                    missing.insert(format!("{repo} ({licence}) in {}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no licence text for {missing:#?}");
+    let unused: Vec<&str> = FIXTURE_LICENCES
+        .iter()
+        .map(|&(repo, _)| repo)
+        .filter(|repo| !used.contains(*repo))
+        .collect();
+    assert!(unused.is_empty(), "no fixture row quotes {unused:?}");
 }
 
 #[test]

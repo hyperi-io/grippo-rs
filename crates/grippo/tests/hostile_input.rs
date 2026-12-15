@@ -11,7 +11,6 @@
 //! passes when its call returns, `Ok` or a typed `Err`, and the most bytes it
 //! held live at once stay under the bound the row states.
 
-#![allow(unsafe_code, reason = "a counting global allocator over System")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -55,64 +54,10 @@
     )
 )]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-thread_local! {
-    /// Bytes this thread holds: its allocations less its frees.
-    static LIVE: Cell<isize> = const { Cell::new(0) };
-    /// The most [`LIVE`] has been since the last reset.
-    static PEAK: Cell<isize> = const { Cell::new(0) };
-    /// Every byte this thread has asked for, reallocations included.
-    static REQUESTED: Cell<usize> = const { Cell::new(0) };
-}
-
-/// [`System`], counting each thread's live, peak and requested bytes.
-struct Counting;
-
-fn count(grew: usize, shrank: usize) {
-    let _ = REQUESTED.try_with(|n| n.set(n.get().saturating_add(grew)));
-    let Ok(live) = LIVE.try_with(|live| {
-        let now = live
-            .get()
-            .saturating_add_unsigned(grew)
-            .saturating_sub_unsigned(shrank);
-        live.set(now);
-        now
-    }) else {
-        return;
-    };
-    let _ = PEAK.try_with(|peak| peak.set(peak.get().max(live)));
-}
-
-// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size(), 0);
-        // SAFETY: the caller's contract for `alloc` is passed on as it came.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count(layout.size(), 0);
-        // SAFETY: the caller's contract for `alloc_zeroed` is passed on as it came.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count(0, layout.size());
-        // SAFETY: `ptr` came from `System`, as every allocation here does.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size, layout.size());
-        // SAFETY: the caller's contract for `realloc` is passed on as it came.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use grippo_testkit::alloc::{self, Counting};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -131,13 +76,8 @@ fn try_on_worker<T: Send + 'static>(
         .name(row.to_owned())
         .stack_size(WORKER_STACK)
         .spawn(move || {
-            let before = LIVE.with(Cell::get);
-            PEAK.with(|peak| peak.set(before));
-            let asked = REQUESTED.with(Cell::get);
-            let out = call();
-            let peak = PEAK.with(Cell::get) - before;
-            let requested = REQUESTED.with(Cell::get) - asked;
-            (out, peak.unsigned_abs(), requested)
+            let ((out, peak), requested) = alloc::requested_by(|| alloc::peak_of(call));
+            (out, peak, requested)
         })
         .unwrap()
         .join()
@@ -157,6 +97,9 @@ fn on_worker<T: Send + 'static>(
 
 /// What a parser may allocate on any input, however short: its setup.
 const SETUP: usize = 64 << 10;
+
+/// The most a grok pattern's lazy DFA cache holds, as `grok::parser` sizes it.
+const GROK_CACHE: usize = 2 << 20;
 
 /// One hostile row: its name, its input, the allocation bound as a multiple
 /// of the input's length, and a floor, [`SETUP`] or a fixed cap.
@@ -211,18 +154,30 @@ impl Row {
     }
 }
 
+/// Growth checks this process skipped for want of an instruction count.
+static NO_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// An error when `work` at 8 times the size costs more than 12 times the
 /// instructions it costs at the size, net of the empty input: linear work
-/// costs 8 times, work that rereads its input from each position 64. Prints
-/// and passes where the kernel gives no full count.
+/// costs 8 times, work that rereads its input from each position 64. Where
+/// the kernel gives no full count it is skipped and counted, and with
+/// `GRIPPO_REQUIRE_PMU` set it is an error.
 fn linear(name: &str, work: impl Fn(usize), size: usize) -> Result<(), String> {
     let count = |n: usize| grippo_testkit::instructions::user_instructions(|| work(n));
     work(0);
     let counted = (|| Ok::<_, String>((count(0)?, count(size)?, count(8 * size)?)))();
     let (base, once, eight) = match counted {
         Ok(counts) => counts,
+        Err(why) if std::env::var_os("GRIPPO_REQUIRE_PMU").is_some() => {
+            return Err(format!(
+                "{name}: no instruction count under GRIPPO_REQUIRE_PMU, {why}"
+            ));
+        }
         Err(why) => {
-            eprintln!("hostile {name}: no instruction count, {why}");
+            let skipped = NO_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            eprintln!(
+                "hostile {name}: SKIPPED, no instruction count, {why}. {skipped} growth checks skipped so far"
+            );
             return Ok(());
         }
     };
@@ -823,12 +778,58 @@ fn allowance(chain: &str, row: &Row) -> Row {
     }
 }
 
-/// The stock formats and the parsers a caller registers by hand.
+/// `name` as the stock factories build it from `settings`.
+#[cfg(feature = "parse")]
+fn configured(
+    stock: &grippo::format::Formats,
+    name: &str,
+    settings: Option<&serde_json::Value>,
+) -> Arc<dyn grippo::parse::Parser> {
+    use grippo::parse::Resolve;
+
+    stock
+        .resolve(name, settings)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// The stock formats, the parsers a caller registers by hand, and an instance
+/// of each format that builds only from settings.
 #[cfg(feature = "parse")]
 fn all_formats() -> grippo::format::Formats {
     use grippo::parse::Parser;
 
+    let stock = grippo::format::Formats::stock();
     let extra: Vec<Arc<dyn Parser>> = vec![
+        #[cfg(feature = "format-kv")]
+        Arc::new(grippo::format::kv::Kv::logfmt()),
+        #[cfg(feature = "grok")]
+        configured(
+            &stock,
+            "grok:syslog",
+            Some(&serde_json::json!({"patterns": [
+                r"%{SYSLOGTIMESTAMP:ts} %{SYSLOGHOST:host} %{DATA:program}(?:\[%{POSINT:pid}\])?: %{GREEDYDATA:message}"
+            ]})),
+        ),
+        #[cfg(feature = "format-otlp")]
+        configured(
+            &stock,
+            "otlp:record",
+            Some(&serde_json::json!({"message": "opentelemetry.proto.logs.v1.LogRecord"})),
+        ),
+        #[cfg(feature = "format-protobuf")]
+        configured(
+            &stock,
+            "protobuf:logs",
+            Some(&serde_json::json!({
+                "descriptors": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    include_bytes!("../src/sub/framing/frame/otlp_logs.binpb"),
+                ),
+                "message": "opentelemetry.proto.logs.v1.LogsData",
+            })),
+        ),
+        #[cfg(feature = "decode-text")]
+        configured(&stock, "charset:windows-1252", None),
         #[cfg(feature = "format-yaml")]
         Arc::new(grippo::format::yaml::Yaml::new()),
         #[cfg(feature = "format-toml")]
@@ -849,7 +850,7 @@ fn all_formats() -> grippo::format::Formats {
             .unwrap(),
         ),
     ];
-    let mut formats = grippo::format::Formats::stock();
+    let mut formats = stock;
     for parser in extra {
         formats.register(parser).unwrap();
     }
@@ -900,17 +901,28 @@ fn every_format_returns_on_hostile_data() {
         let (plan, records) = (Arc::clone(&plan), Arc::clone(&records));
         let name = format!("{chain} corpus");
         let each = allowance(chain, &Row::new("a corpus record", Vec::new(), 64));
+        let lazy_dfa = chain.starts_with("grok:") || chain.contains("auto");
         let ran = try_on_worker(&name, move || {
             let mut over = Vec::new();
             for (k, record) in records.iter().enumerate() {
-                let before = LIVE.with(Cell::get);
-                PEAK.with(|peak| peak.set(before));
-                let mut out = Fields::new();
-                let _ = plan.parse(record, &mut out);
-                drop(out);
-                let used = (PEAK.with(Cell::get) - before).unsigned_abs();
-                if used > (each.per_byte * record.len()).max(each.floor) {
-                    over.push(format!("record {k}: {used} bytes for {}", record.len()));
+                let peak = || {
+                    alloc::peak_of(|| {
+                        let _ = plan.parse(record, &mut Fields::new());
+                    })
+                    .1
+                };
+                let bound = (each.per_byte * record.len()).max(each.floor);
+                let used = peak();
+                if used <= bound {
+                    continue;
+                }
+                // A grok lazy DFA's cache grows as a thread meets new states, to GROK_CACHE.
+                let warm = (lazy_dfa && used <= GROK_CACHE).then(peak);
+                if warm.is_none_or(|warm| warm > bound) {
+                    over.push(format!(
+                        "record {k}: {used} bytes for {}, {warm:?} warm",
+                        record.len()
+                    ));
                 }
             }
             over
@@ -924,6 +936,15 @@ fn every_format_returns_on_hostile_data() {
         }
     }
     eprintln!("hostile formats needing settings: {skipped:?}");
+    // A format that builds only from settings runs as an instance instead.
+    let unbuilt: Vec<&String> = skipped
+        .iter()
+        .filter(|why| {
+            let format = why.split(':').next().unwrap_or_default();
+            !chains.iter().any(|c| c.starts_with(&format!("{format}:")))
+        })
+        .collect();
+    assert!(unbuilt.is_empty(), "no instance runs {unbuilt:#?}");
     assert!(broke.is_empty(), "{broke:#?}");
 }
 
