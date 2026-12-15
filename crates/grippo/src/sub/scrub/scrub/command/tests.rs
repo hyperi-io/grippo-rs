@@ -2089,6 +2089,7 @@ fn a_flag_names_the_password_a_client_takes() {
         ("mysql -p'hunter 2xyz", &["'hunter 2xyz"]),
         ("mysql -p\"hunter 2xyz", &["\"hunter 2xyz"]),
         ("mysql -u root -p[MY_PASS] db", &["[MY_PASS]"]),
+        ("mysql --password=\"hunter2xyz\" db", &["\"hunter2xyz\""]),
         ("sqlcmd -S h -U sa -P [a_b]", &["[a_b]"]),
         ("sqlcmd -S h -U sa -P \"\" -P hunter2xyz", &["hunter2xyz"]),
         ("sqlcmd -S h -U sa -P * -P hunter2xyz", &["hunter2xyz"]),

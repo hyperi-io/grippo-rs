@@ -384,9 +384,13 @@ impl CommandRule {
 }
 
 /// Whether `secret` is a token a scrub wrote, `[<STEM>_REDACTED]` or a hashed
-/// `[<STEM>_<32 hex>]` with a rule id upper-cased as its stem, so a scrubbed
-/// line scrubs to itself.
+/// `[<STEM>_<32 hex>]` with a rule id upper-cased as its stem, in the quotes a
+/// field mask writes or bare, so a scrubbed line scrubs to itself.
 fn is_token(secret: &[u8]) -> bool {
+    let secret = [&b"\\\""[..], b"\"", b"'"]
+        .iter()
+        .find_map(|q| secret.strip_prefix(*q)?.strip_suffix(*q))
+        .unwrap_or(secret);
     let Some(inner) = secret.strip_prefix(b"[").and_then(|s| s.strip_suffix(b"]")) else {
         return false;
     };
