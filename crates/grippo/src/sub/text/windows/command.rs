@@ -568,10 +568,14 @@ impl<S: Spelling> Words<'_, S> {
     }
 
     /// Whether a quote whose next byte is at `i` closes a string the command
-    /// sits in.
+    /// sits in. A letter or digit straight after its `,`, `}`, `]` or `:`, as
+    /// in `pa",zz`, carries the word on.
     fn closes(&self, i: usize) -> bool {
         match self.at(i) {
-            None | Some((b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']' | b':', _)) => true,
+            None | Some((b' ' | b'\t' | b'\r' | b'\n', _)) => true,
+            Some((b',' | b'}' | b']' | b':', j)) => {
+                !self.byte(j).is_some_and(|b| b.is_ascii_alphanumeric())
+            }
             Some((b'\\', j)) => self.byte(j) == Some(b'"'),
             Some(_) => false,
         }

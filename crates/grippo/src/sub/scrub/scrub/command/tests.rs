@@ -163,6 +163,18 @@ fn net_user_masks_the_password_after_the_name() {
         Net::Use,
         &[(r"net use x: \\s\s [dead_beef]", Some("[dead_beef]"))],
     );
+    // With no `"` before the command on its line, a `"` closes no string around it.
+    let s = Net::Use.alone();
+    for (text, want) in [
+        (r#"net use x: \\h\x pa",zz"#, r"net use x: \\h\x [M]"),
+        (r#"net use x: \\h\x pa"}zz"#, r"net use x: \\h\x [M]"),
+        (
+            r#"msg="net use x: \\h\x pa", k=1"#,
+            r#"msg="net use x: \\h\x [M]", k=1"#,
+        ),
+    ] {
+        assert_eq!(masked(&s, text), (want.to_owned(), 1), "{text}");
+    }
 }
 
 /// `text` as the body of a JSON string.
