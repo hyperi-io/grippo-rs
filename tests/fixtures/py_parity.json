@@ -867,7 +867,7 @@
       },
       "kubernetes-website/content/en/docs/tasks/run-application/run-single-instance-stateful-application.md": {
         "records": 1,
-        "sha256": "c8fd971397684b2c90d219e93b0b06877e0c66dbe58f2911ea1f6a3dfc95be93"
+        "sha256": "1c28e07902cd232c489259cf019670f1cb04e0bedfec4207a3bad89f4d5fa9f6"
       },
       "logtriage/samples/apache-error/benign/apache_error_normal.log": {
         "records": 10,
