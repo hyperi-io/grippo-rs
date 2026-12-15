@@ -13,6 +13,31 @@
 //! matcher and parser reports the [`Tier`] it runs on, and the regex
 //! engine runs only when no native route covers the pattern.
 //!
+//! # Quick start
+//!
+//! Build a parser once per source, then run it on each line. Grok needs the
+//! `grok` feature, and [docs/feature-flags.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/feature-flags.md)
+//! lists the rest.
+//!
+//! ```
+//! # #[cfg(feature = "grok")] {
+//! use grippo::Tier;
+//! use grippo::grok::Grok;
+//! use grippo::parse::{Fields, Parsed, Parser};
+//!
+//! let grok = Grok::builder("grok:app")
+//!     .pattern("^%{TIMESTAMP_ISO8601:ts} %{WORD:level} %{GREEDYDATA:msg}$")
+//!     .build()?;
+//! assert_eq!(grok.tier(), Tier::Field);
+//!
+//! let mut out = Fields::new();
+//! let parsed = grok.parse(b"2026-12-16T01:02:03Z WARN disk full", &mut out)?;
+//! assert_eq!(parsed, Parsed::Done);
+//! assert_eq!(out.len(), 3);
+//! # }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! # Sync by default, tokio when you ask
 //!
 //! grippo is sync. It takes `&[u8]` and `&str`, loads no files and opens no

@@ -565,6 +565,7 @@ impl FramingPlan {
     /// input has framed whole.
     ///
     /// ```
+    /// # #[cfg(feature = "framing")] {
     /// use std::time::Instant;
     /// use grippo::framing::{FrameState, FramingConfig, FramingPlan};
     ///
@@ -576,6 +577,7 @@ impl FramingPlan {
     ///     bytes += frame.bytes.len();
     /// })?;
     /// assert_eq!(bytes, 7);
+    /// # }
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
