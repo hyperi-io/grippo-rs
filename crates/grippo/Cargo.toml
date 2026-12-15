@@ -290,10 +290,14 @@ required-features = ["grok"]
 name = "grok_lines"
 required-features = ["grok"]
 
-# Instruction-count workloads: docs/performance.md, scripts/bench_optimised.py --instructions.
+# Instruction-count workloads: docs/benchmarks.md, scripts/bench_optimised.py --instructions.
 [[example]]
 name = "instr_json_frame"
 required-features = ["framing", "format-ndjson"]
+
+[[example]]
+name = "instr_hostile"
+required-features = ["framing", "format-kv", "record", "decode-snappy", "format-yaml"]
 
 [[example]]
 name = "instr_detect"
@@ -310,8 +314,20 @@ name = "instr_find_agree"
 required-features = ["format-ndjson", "record"]
 
 [[example]]
+name = "instr_paths_small"
+required-features = ["format-ndjson", "record", "json"]
+
+[[example]]
 name = "instr_xml_reads"
 required-features = ["xml", "record"]
+
+[[example]]
+name = "instr_xml_fields"
+required-features = ["format-xml", "record"]
+
+[[example]]
+name = "instr_xml_repeats"
+required-features = ["format-xml", "record"]
 
 [[example]]
 name = "instr_syslog"
@@ -326,6 +342,10 @@ name = "instr_strmatch"
 required-features = ["strmatch"]
 
 [[example]]
+name = "instr_line_end_d"
+required-features = ["backtracking"]
+
+[[example]]
 name = "instr_grok_list"
 required-features = ["grok"]
 
@@ -335,7 +355,11 @@ required-features = ["format-csv"]
 
 [[example]]
 name = "instr_logfmt"
-required-features = ["format-kv"]
+required-features = ["format-kv", "format-query", "format-prometheus"]
+
+[[example]]
+name = "instr_pairs"
+required-features = ["format-kv", "format-query", "format-syslog", "grok"]
 
 [[example]]
 name = "instr_w3c"
@@ -375,6 +399,10 @@ required-features = ["expr"]
 
 [[example]]
 name = "instr_one"
+required-features = ["expr"]
+
+[[example]]
+name = "instr_int"
 required-features = ["expr"]
 
 [[example]]

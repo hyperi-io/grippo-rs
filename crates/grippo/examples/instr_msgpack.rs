@@ -11,8 +11,9 @@
 //!
 //! - `grippo`: `Msgpack` reading a map.
 //! - `rmpv`: the crate's `ValueRef` walked into the same sink by the same
-//!   rules, a map's keys under its prefix through `key_part`, an array's
-//!   elements under its key, `nil` writing nothing.
+//!   rules, a map's keys under its prefix through `key_part`, an array of two
+//!   or more scalars as its elements under its key, any other array and an
+//!   empty map as one JSON field of their text, `nil` writing nothing.
 //!
 //! Before either arm runs, the two are held to the same fields, map by map.
 //! Run `instr_msgpack grippo 2000` under `perf stat -e instructions:u`, or
@@ -29,6 +30,8 @@ mod bounds;
 mod count;
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/json_text.rs"]
+mod json_text;
 
 use std::borrow::Cow;
 use std::hint::black_box;
@@ -42,6 +45,7 @@ use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
 use grippo::path::key_part;
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
+use json_text::JsonText;
 use rmpv::{Integer, Value, ValueRef};
 
 const fn is_map(bytes: &[u8]) -> bool {
@@ -141,6 +145,47 @@ fn key<'a>(k: &ValueRef<'a>) -> Cow<'a, str> {
     }
 }
 
+/// `value` as JSON text.
+fn json(out: &mut JsonText, value: ValueRef<'_>) {
+    match value {
+        ValueRef::Nil => out.raw("null"),
+        ValueRef::Boolean(b) => out.raw(if b { "true" } else { "false" }),
+        ValueRef::Integer(n) => out.number(integer(n)),
+        ValueRef::F32(f) => out.float(f64::from(f)),
+        ValueRef::F64(f) => out.float(f),
+        ValueRef::String(s) => out.string(s.as_bytes()),
+        ValueRef::Binary(b) | ValueRef::Ext(_, b) => out.string(b),
+        ValueRef::Array(items) => out.array(items, json),
+        ValueRef::Map(entries) => out.object(
+            entries.into_iter().map(|(k, v)| (key(&k).into_owned(), v)),
+            json,
+        ),
+    }
+}
+
+/// A list or an empty map below the root, as one field of its JSON text.
+fn whole(
+    name: Option<&str>,
+    value: ValueRef<'_>,
+    bounds: &mut Bounds,
+    out: &mut dyn FieldSink<'_>,
+) {
+    let Some(name) = name else { return };
+    bounds.charge(name);
+    let mut text = JsonText::default();
+    json(&mut text, value);
+    out.field(name, FieldValue::owned(text.finish(), Hint::Json));
+}
+
+/// Whether an array is written element by element: it holds two or more
+/// values, and none is a `nil`, an array or a map.
+fn each_scalar(items: &[ValueRef<'_>]) -> bool {
+    items.len() >= 2
+        && items
+            .iter()
+            .all(|i| !matches!(i, ValueRef::Nil | ValueRef::Array(_) | ValueRef::Map(_)))
+}
+
 /// `value` under `name`, the root map having none.
 fn walk<'a>(
     name: Option<&str>,
@@ -149,7 +194,7 @@ fn walk<'a>(
     out: &mut dyn FieldSink<'a>,
 ) {
     match value {
-        ValueRef::Map(entries) => {
+        ValueRef::Map(entries) if !entries.is_empty() => {
             bounds.open(name);
             if let Some(name) = name {
                 out.push_prefix(name);
@@ -164,13 +209,14 @@ fn walk<'a>(
             }
             bounds.close(name);
         }
-        ValueRef::Array(items) => {
+        ValueRef::Array(items) if each_scalar(&items) => {
             bounds.open(None);
             for item in items {
                 walk(name, item, bounds, out);
             }
             bounds.close(None);
         }
+        list @ (ValueRef::Array(_) | ValueRef::Map(_)) => whole(name, list, bounds, out),
         scalar => {
             let Some(name) = name else { return };
             if !matches!(scalar, ValueRef::Nil) {

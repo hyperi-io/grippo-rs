@@ -12,7 +12,9 @@
 Local sources land in the cache, $GRIPPO_CORPUS or ~/.cache/grippo-corpus,
 at <cache>/<id>/<path>, with `.lines` added where the row extracts. Each
 download is checked against the row's sha256 and a mismatch stops the run.
-A file already in the cache is skipped.
+Each run rebuilds every file from the upstream copy kept in the cache, which is
+downloaded again when it no longer has the row's sha256, and rewrites only a
+file that differs.
 
     scripts/corpus_fetch.py                 every local source
     scripts/corpus_fetch.py --only loghub-2k
@@ -28,17 +30,26 @@ scripts/windows_lab.py. It has no upstream, so --check only re-hashes its files.
 import argparse
 import gzip
 import hashlib
+import http.client
+import io
 import json
 import os
 import re
+import shlex
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CORPUS = ROOT / "tests" / "corpus"
+ATTEMPTS = 3
+STALL_SECONDS = 60
+RETRY_WAIT_SECONDS = 10
 
 
 def cache_dir() -> Path:
@@ -114,14 +125,123 @@ def ex_nasa_anon(data: bytes) -> list[str]:
     return out
 
 
+def ex_lines(data: bytes) -> list[str]:
+    """Return each line as it stands."""
+    return data.decode("utf-8").splitlines()
+
+
+def ex_json_array(data: bytes) -> list[str]:
+    """Return each member of a JSON array, written compact on one line."""
+    return [
+        json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        for record in json.loads(data)
+    ]
+
+
+def valid_date(text: str) -> bool:
+    """Whether the YYYY-MM-DD at the head of `text` is a day of the proleptic
+    Gregorian calendar, a year before 1 and a leading `-` included."""
+    m = re.match(r"(-?\d+)-(\d\d)-(\d\d)", text)
+    year, month, day = (int(g) for g in m.groups())
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    return 1 <= month <= 12 and 1 <= day <= days[month - 1]
+
+
+def ex_dfdatetime_pairs(data: bytes) -> list[str]:
+    """`class<TAB>count<TAB>text`: each count a dfdatetime test pairs with a
+    date text, from the text to the count or the count to the text. A count
+    that isn't a plain number and a text with an offset are left out."""
+    plain = r"-?\d+(?:\.\d+)?"
+    when = re.compile(r"\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?")
+    out = []
+    name = count = text = None
+    for line in data.decode("utf-8").splitlines():
+        if m := re.match(r"class (\w+)Test\(", line):
+            name = None if m.group(1).endswith("Epoch") else m.group(1)
+        elif re.match(r"\s*def test", line):
+            count = text = None
+        elif "timestamp=" in line and "_timestamp" not in line:
+            m = re.search(rf"(?<![\w.])timestamp=({plain})\)?\s*$", line)
+            count = m.group(1) if m and "time_zone_offset" not in line else None
+        elif m := re.search(r'assertEqual\(date_time_string, "([^"]+)"\)', line):
+            if name and count and when.fullmatch(m.group(1)):
+                out.append(f"{name}\t{count}\t{m.group(1)}")
+        elif m := re.search(r'CopyFromDateTimeString\("([^"]+)"\)', line):
+            text = m.group(1) if when.fullmatch(m.group(1)) else None
+        elif m := re.search(rf"assertEqual\(\w+\._timestamp, ({plain})\)", line):
+            if name and text:
+                out.append(f"{name}\t{m.group(1)}\t{text}")
+    return out
+
+
+def ex_xlrd_serials(data: bytes) -> list[str]:
+    """`system<TAB>serial<TAB>text`: an Excel serial taken from an Excel file,
+    the date system it is in (1900 or 1904) and the date xlrd's test expects."""
+    out = []
+    system = "1900"
+    for line in data.decode("utf-8").splitlines():
+        if re.match(r"\s*def test", line):
+            system = "1904" if "1904" in line else "1900"
+        elif m := re.match(
+            r"\s*\('(\d{4}-\d\d-\d\d(?:T[\d:.]+)?)',\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\)",
+            line,
+        ):
+            out.append(f"{system}\t{m.group(2)}\t{m.group(1)}")
+    return out
+
+
+def ex_sqlite_julianday(data: bytes) -> list[str]:
+    """`text<TAB>julian day`: each `julianday('<date>')` check in SQLite's date
+    tests whose answer is a number and whose date is a real day."""
+    out = []
+    for line in data.decode("utf-8").splitlines():
+        m = re.match(
+            r"datetest \S+ \{?julianday\('(-?\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?)'\)\}?"
+            r"\s+\{?(-?\d+(?:\.\d+)?)\}?\s*$",
+            line,
+        )
+        if m and valid_date(m.group(1)):
+            out.append(f"{m.group(1)}\t{m.group(2)}")
+    return out
+
+
+def ex_jdcal_gcal2jd(data: bytes) -> list[str]:
+    """`date<TAB>JD offset<TAB>MJD`: the day jdcal's test converts with
+    gcal2jd, the Julian day offset and the Modified Julian day it expects."""
+    pat = (
+        r"r = gcal2jd\((\d+), (\d+), (\d+)\)\s+"
+        r"assert round\(r\[0\], 12\) == ([\d.]+)\s+"
+        r"assert round\(r\[1\], 12\) == ([\d.]+)"
+    )
+    return [
+        f"{int(y):04d}-{int(m):02d}-{int(d):02d}\t{jd}\t{mjd}"
+        for y, m, d, jd, mjd in re.findall(pat, data.decode("utf-8"))
+    ]
+
+
+def ex_cldr_windows_zones(data: bytes) -> list[str]:
+    """`Windows name<TAB>IANA id`: each territory 001 row of CLDR's
+    windowsZones.xml, the zone a Windows name stands for everywhere else."""
+    pat = r'<mapZone other="([^"]+)" territory="001" type="([^"]+)"/>'
+    return [f"{a}\t{b}" for a, b in re.findall(pat, data.decode("utf-8"))]
+
+
 # The `keep = "extract NAME"` rules, one record a line.
 EXTRACT = {
+    "dfdatetime-pairs": ex_dfdatetime_pairs,
+    "xlrd-serials": ex_xlrd_serials,
+    "sqlite-julianday": ex_sqlite_julianday,
+    "jdcal-gcal2jd": ex_jdcal_gcal2jd,
+    "cldr-windows-zones": ex_cldr_windows_zones,
     "uap-ua-strings": ex_uap,
     "cri-strings": ex_cri,
     "go-string-list": ex_go_strings,
     "py-parse-args": ex_py_parse,
     "cel-exprs": ex_cel,
     "nasa-anon": ex_nasa_anon,
+    "lines": ex_lines,
+    "json-array": ex_json_array,
 }
 
 # Extracts whose repeated lines are real records, kept as they come.
@@ -130,11 +250,16 @@ KEEP_REPEATS = {"nasa-anon"}
 
 def kept(data: bytes, row: dict) -> bytes:
     """The bytes a row keeps: all, all drop A-B (lines A to B, from 1),
-    head N lines, or extract NAME [head N]. An upstream .gz is read unpacked.
-    Packing for `gzip = true` is left to the caller."""
+    head N lines, or extract NAME [grep TEXT] [head N], grep keeping the
+    records holding TEXT. Words split as a shell does, so TEXT can be quoted.
+    An upstream .gz is read unpacked, and an upstream .zip as its members
+    joined. Packing for `gzip = true` is left to the caller."""
     if row["path"].endswith(".gz"):
         data = gzip.decompress(data)
-    words = row["keep"].split()
+    if row["path"].endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            data = b"".join(z.read(name) for name in z.namelist())
+    words = shlex.split(row["keep"])
     if words[0] == "all":
         if words[1:2] == ["drop"]:
             first, last = (int(n) for n in words[2].split("-"))
@@ -147,8 +272,11 @@ def kept(data: bytes, row: dict) -> bytes:
         lines = [x for x in EXTRACT[words[1]](data) if x]
         if words[1] not in KEEP_REPEATS:
             lines = list(dict.fromkeys(lines))
-        if len(words) == 4:
-            lines = lines[: int(words[3])]
+        options = dict(zip(words[2::2], words[3::2], strict=True))
+        if "grep" in options:
+            lines = [x for x in lines if options["grep"] in x]
+        if "head" in options:
+            lines = lines[: int(options["head"])]
         return ("\n".join(lines) + "\n").encode("utf-8", "surrogateescape")
     raise SystemExit(f"unknown keep {row['keep']!r}")
 
@@ -176,14 +304,36 @@ def url_of(source: dict, row: dict) -> str:
 
 def download(url: str) -> bytes:
     """The body at `url`, an https URL from the manifest. Any other scheme,
-    file:// above all, is refused."""
+    file:// above all, is refused.
+
+    A connect or read that stalls for STALL_SECONDS, a dropped connection and an
+    HTTP 429 or 5xx are tried again, ATTEMPTS times in all with a growing wait.
+    The timeout bounds each socket operation, so a slow download that keeps
+    moving is never cut off.
+    """
     if urllib.parse.urlparse(url).scheme != "https":
         raise SystemExit(f"{url}: only https URLs are fetched")
     req = urllib.request.Request(url, headers={"User-Agent": "grippo-corpus-fetch"})
-    # The scheme check above is what this rule asks for.
-    resp = urllib.request.urlopen(req, timeout=300)  # nosemgrep
-    with resp as r:
-        return r.read()
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            # The scheme check above is what this rule asks for.
+            with urllib.request.urlopen(req, timeout=STALL_SECONDS) as r:  # nosemgrep
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if (e.code != 429 and e.code < 500) or attempt == ATTEMPTS:
+                raise OSError(f"HTTP {e.code} from {url} on attempt {attempt}") from e
+            why = f"HTTP {e.code}"
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == ATTEMPTS:
+                raise OSError(f"{e} on {url}, after {ATTEMPTS} attempts") from e
+            why = str(e) or type(e).__name__
+        wait = RETRY_WAIT_SECONDS * attempt
+        print(
+            f"retry {url}: attempt {attempt} failed ({why}), next in {wait}s",
+            file=sys.stderr,
+        )
+        time.sleep(wait)
+    raise AssertionError("unreachable: the last attempt returns or raises")
 
 
 def own_intact(source: dict, row: dict) -> bool:
@@ -195,20 +345,28 @@ def own_intact(source: dict, row: dict) -> bool:
     return hashlib.sha256(data).hexdigest() == row["sha256"]
 
 
-def fetch(source: dict, row: dict, cache: Path) -> bytes:
+def cached(source: dict, row: dict, cache: Path) -> bytes | None:
+    """Return the kept upstream copy, if it still has the row's sha256."""
     raw = cache / source["id"] / "upstream" / row["path"]
-    if raw.is_file():
-        data = raw.read_bytes()
-    else:
-        data = download(url_of(source, row))
+    if not raw.is_file():
+        return None
+    data = raw.read_bytes()
+    return data if hashlib.sha256(data).hexdigest() == row["sha256"] else None
+
+
+def fetch(source: dict, row: dict, cache: Path) -> bytes:
+    data = cached(source, row, cache)
+    if data is not None:
+        return data
+    data = download(url_of(source, row))
     digest = hashlib.sha256(data).hexdigest()
     if digest != row["sha256"]:
         raise SystemExit(
             f"{source['id']}/{row['path']}: sha256 {digest}, manifest {row['sha256']}"
         )
-    if not raw.is_file():
-        raw.parent.mkdir(parents=True, exist_ok=True)
-        raw.write_bytes(data)
+    raw = cache / source["id"] / "upstream" / row["path"]
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    raw.write_bytes(data)
     return data
 
 
@@ -244,13 +402,14 @@ def main() -> int:
                     failed += 1
                 continue
             dest = (CORPUS if committed else cache) / source["id"] / stored(row)
-            if not committed and dest.is_file():
-                continue
             try:
                 data = kept(fetch(source, row, cache), row)
             except (OSError, SystemExit) as e:
                 print(f"FAIL {source['id']}/{row['path']}: {e}", file=sys.stderr)
                 failed += 1
+                # A cached file the current row could not rebuild may be stale.
+                if not committed:
+                    dest.unlink(missing_ok=True)
                 continue
             if committed:
                 have = dest.read_bytes()
@@ -263,10 +422,14 @@ def main() -> int:
                     )
                     failed += 1
                 continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
             if row.get("gzip"):
                 data = gzip.compress(data, compresslevel=9, mtime=0)
-            dest.write_bytes(data)
+            if dest.is_file() and dest.read_bytes() == data:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            part = dest.with_name(dest.name + ".part")
+            part.write_bytes(data)
+            part.replace(dest)
             print(f"fetched {source['id']}/{stored(row)}")
     return 1 if failed else 0
 
