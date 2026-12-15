@@ -34,7 +34,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-use grippo::convert;
 use grippo::expr::{Options, Outcome, Program, ProgramSet};
 use grippo::format::{self, ndjson::Ndjson};
 use grippo::json::Compare;
@@ -42,8 +41,9 @@ use grippo::parse::{Fields, ParsePlan, ParseStatus, Parser};
 use grippo::path::Path;
 use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
 use grippo_testkit::corpus;
+use grippo_testkit::json_fields::{self, Field, Kind as JsonKind};
 
-use crate::sinks::{Count, Kind, Schema};
+use crate::sinks::Count;
 use crate::sizes;
 use bench_harness::{Arm, Iteration, select, select_all};
 
@@ -52,6 +52,8 @@ use bench_harness::{Arm, Iteration, select, select_all};
 struct Flat {
     raw: Vec<&'static [u8]>,
     parsed: Vec<Fields<'static>>,
+    /// The first record's fields, read from its JSON.
+    head: Vec<Field>,
     first: String,
     column: String,
     thresholds: Vec<i64>,
@@ -65,31 +67,60 @@ fn is_ident(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// `text` as an integer the way CEL's `int()` reads a field: `0x` then hex digits, else an
+/// optional sign and decimal digits, blanks trimmed.
+fn int_text(text: &str) -> Option<i64> {
+    let text = text.trim();
+    match text.strip_prefix("0x") {
+        Some(hex) if !hex.starts_with(['+', '-']) => {
+            i64::try_from(u64::from_str_radix(hex, 16).ok()?).ok()
+        }
+        Some(_) => None,
+        None => text.parse().ok(),
+    }
+}
+
+/// The flat records sharing the most common first field, picked and read from their JSON so every
+/// build picks the same ones.
 fn flat() -> Flat {
-    let ndjson = Ndjson::new();
-    let mut by_first: BTreeMap<String, Vec<&'static [u8]>> = BTreeMap::new();
+    let mut by_first: BTreeMap<String, Vec<(&'static [u8], Vec<Field>)>> = BTreeMap::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() {
+        let Some(fields) = json_fields::fields(r.bytes) else {
+            return;
+        };
+        if !json_fields::is_flat(&fields) || !(12..=20).contains(&fields.len()) {
             return;
         }
-        if fields.iter().any(|(name, _)| name.contains('.')) || !(12..=20).contains(&fields.len()) {
-            return;
+        let first = fields[0].path();
+        if is_ident(&first) {
+            let bytes: &'static [u8] = Vec::leak(r.bytes.to_vec());
+            by_first.entry(first).or_default().push((bytes, fields));
         }
-        let first = fields.name_at(0).unwrap_or_default().to_owned();
-        if !is_ident(&first) {
-            return;
-        }
-        by_first
-            .entry(first)
-            .or_default()
-            .push(Vec::leak(r.bytes.to_vec()));
     });
-    let (first, raw) = by_first
+    let (first, records) = by_first
         .into_iter()
         .max_by_key(|(_, records)| records.len())
         .expect("the corpus has flat JSON records");
+    let int_of = |fields: &[Field], name: &str| {
+        let field = fields.iter().find(|f| f.path() == name)?;
+        matches!(field.kind, JsonKind::Number | JsonKind::String).then(|| int_text(&field.text))?
+    };
+    let head = records[0].1.clone();
+    let column = head
+        .iter()
+        .map(Field::path)
+        .filter(|name| is_ident(name))
+        .find(|name| records.iter().all(|(_, f)| int_of(f, name).is_some()))
+        .expect("the records share an integer column");
+    let mut values: Vec<i64> = records
+        .iter()
+        .filter_map(|(_, f)| int_of(f, &column))
+        .collect();
+    values.sort_unstable();
+    let thresholds = (1..=12).map(|i| values[values.len() * i / 13]).collect();
+    let raw: Vec<&'static [u8]> = records.into_iter().map(|(bytes, _)| bytes).collect();
     select_all(&raw);
+    let ndjson = Ndjson::new();
     let parsed: Vec<Fields<'static>> = raw
         .iter()
         .map(|bytes| {
@@ -98,24 +129,10 @@ fn flat() -> Flat {
             f
         })
         .collect();
-    let schema = Schema::infer(parsed.iter());
-    let column = parsed[0]
-        .iter()
-        .map(|(name, _)| name)
-        .filter(|name| is_ident(name) && schema.kind(name) == Kind::Int)
-        .find(|name| parsed.iter().all(|f| f.get(name).is_some()))
-        .expect("the records share an integer column")
-        .to_owned();
-    let mut values: Vec<i64> = parsed
-        .iter()
-        .filter_map(|f| f.get(&column))
-        .filter_map(|v| convert::parse_int(std::str::from_utf8(&v.bytes).ok()?).ok())
-        .collect();
-    values.sort_unstable();
-    let thresholds = (1..=12).map(|i| values[values.len() * i / 13]).collect();
     Flat {
         raw,
         parsed,
+        head,
         first,
         column,
         thresholds,
@@ -351,13 +368,19 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
     sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
         let source = Source::new(kind);
         let flat = &source.flat;
-        let field = if family == "rowslast" {
-            flat.parsed[0].iter().last().unwrap().0.to_owned()
+        let at = if family == "rowslast" {
+            flat.head.len() - 1
         } else {
-            flat.first.clone()
+            0
         };
-        let seen = flat.parsed[0].get(&field).expect("the field");
-        let seen = String::from_utf8_lossy(&seen.bytes).into_owned();
+        let field = flat.head[at].path();
+        // A key written twice reads its first value.
+        let seen = flat
+            .head
+            .iter()
+            .find(|f| f.path() == field)
+            .expect("the field");
+        let seen = seen.text.clone();
         let path = Path::from_keys([field]).expect("a path");
         let literals = std::iter::once(seen).chain((1..8).map(|i| format!("zz_{i}")));
         let mut builder = Reads::builder();
@@ -422,14 +445,11 @@ fn big_syslog() -> Vec<u8> {
 
 /// Each flat JSON record of the corpus with `fields` fields.
 fn records_with(fields: std::ops::RangeInclusive<usize>, longest: usize) -> Vec<Vec<u8>> {
-    let ndjson = Ndjson::new();
     let mut out = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut parsed = Fields::new();
         if r.bytes.len() <= longest
-            && ndjson.parse(r.bytes, &mut parsed).is_ok()
-            && fields.contains(&parsed.len())
-            && !parsed.iter().any(|(name, _)| name.contains('.'))
+            && json_fields::fields(r.bytes)
+                .is_some_and(|f| json_fields::is_flat(&f) && fields.contains(&f.len()))
         {
             out.push(r.bytes.to_vec());
         }
@@ -502,7 +522,6 @@ fn size_arm(name: &'static str) -> Arm {
 /// most distinct values come first, taken while the paths read, prefixes
 /// included, stay at 60 or fewer, under `MAX_SET_FIELDS`.
 fn corpus_rules() -> Vec<String> {
-    let ndjson = Ndjson::new();
     let plain = |v: &str| {
         (1..=64).contains(&v.len())
             && v.bytes()
@@ -510,19 +529,10 @@ fn corpus_rules() -> Vec<String> {
     };
     let mut values: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() {
-            return;
-        }
-        for (name, value) in fields.iter() {
-            match std::str::from_utf8(&value.bytes) {
-                Ok(value) if name.split('.').all(is_ident) && plain(value) => {
-                    values
-                        .entry(name.to_owned())
-                        .or_default()
-                        .insert(value.to_owned());
-                }
-                _ => {}
+        for field in json_fields::fields(r.bytes).unwrap_or_default() {
+            let scalar = !matches!(field.kind, JsonKind::Array | JsonKind::Object);
+            if scalar && field.keys.iter().all(|k| is_ident(k)) && plain(&field.text) {
+                values.entry(field.path()).or_default().insert(field.text);
             }
         }
     });

@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 pub mod corpus;
 pub mod fp;
 pub mod instructions;
+pub mod json_fields;
 pub mod windows_text;
 pub mod xml_docs;
 

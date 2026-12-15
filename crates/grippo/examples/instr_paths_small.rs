@@ -7,8 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Named fields read from the corpus's JSON records, in three sets by field count: `json-small`
-//! (3 to 11 fields, about 270 bytes), `json-mid` and `json-wide`. A field is a leaf of the
-//! record's JSON, with an array or an empty object as one.
+//! (3 to 11 fields, about 270 bytes), `json-mid` and `json-wide`, counting the fields the NDJSON
+//! reader writes by default.
 //!
 //! A pick says which fields: `get4` the last four a record holds that are a string or a number,
 //! `first4` and `last4` the first and last four members whatever they hold, `get1f` and `get1l`
@@ -45,7 +45,7 @@
     reason = "sonic-rs's unchecked reads are the floor the checked rows are read against"
 )]
 
-use grippo_testkit::corpus;
+use grippo_testkit::{corpus, json_fields};
 #[path = "common/instr.rs"]
 mod instr;
 
@@ -101,20 +101,9 @@ fn inputs(set: &Set) -> Vec<&'static [u8]> {
     all
 }
 
-/// The leaves of a JSON object record, counting an array or an empty object as one, or `None` for
-/// any other record. The count comes from the JSON and not the reader under test, so builds that
-/// split a record into fields differently still pick the same records.
+/// The record's field count from its JSON, so every build picks the same records.
 fn field_count(bytes: &[u8]) -> Option<usize> {
-    fn leaves(v: &serde_json::Value) -> usize {
-        match v {
-            serde_json::Value::Object(map) if !map.is_empty() => map.values().map(leaves).sum(),
-            _ => 1,
-        }
-    }
-    match serde_json::from_slice::<serde_json::Value>(bytes).ok()? {
-        v @ serde_json::Value::Object(_) => Some(leaves(&v)),
-        _ => None,
-    }
+    json_fields::fields(bytes).map(|f| f.len())
 }
 
 /// The top-level keys of each record in record order that a path can name as written, and

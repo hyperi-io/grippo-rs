@@ -51,6 +51,7 @@
 )]
 
 use grippo_testkit::corpus;
+use grippo_testkit::json_fields;
 #[path = "common/cold.rs"]
 mod cold;
 #[path = "common/instr.rs"]
@@ -59,10 +60,8 @@ mod instr;
 use std::ops::{Range, RangeInclusive};
 use std::process::ExitCode;
 
-use grippo::format::ndjson::Ndjson;
-use grippo::parse::{Fields, Parser};
 use grippo::record::ReadPlan;
-use grippo::record::{Found, Json, Kind, Miss, Reads, Record, Slot, Walk};
+use grippo::record::{Found, Json, Miss, Reads, Record, Slot};
 use instr::{Arm, Iteration};
 use sonic_rs::{JsonValueTrait, PointerTree};
 
@@ -73,42 +72,55 @@ type Case = (Vec<u8>, String, Option<String>, Option<String>, Vec<String>);
 
 /// The corpus JSON records with `range` fields, the widest first.
 fn records(range: &RangeInclusive<usize>) -> Vec<Case> {
-    let ndjson = Ndjson::new();
     let mut all: Vec<(usize, Case)> = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() || !range.contains(&fields.len()) {
-            return;
-        }
-        let name = fields.name_at(fields.len() / 2);
-        let Some(key) = name.map(|n| n.split('.').next().unwrap_or_default().to_owned()) else {
+        let Some(fields) = json_fields::fields(r.bytes) else {
             return;
         };
-        let json = Json::new(r.bytes);
-        let (mut number, mut nested) = (None, None);
-        let mut root_keys = Vec::new();
-        let _ = json.walk(|node| {
-            let name = node.key.as_deref().map(str::to_owned);
-            if node.depth == 0 {
-                root_keys.extend(name.clone());
-                if !matches!(node.kind, Kind::Map | Kind::List) && number.is_none() {
-                    number = name;
-                }
-            } else if nested.is_none() {
-                nested = name;
-            }
-        });
-        let nested = nested.filter(|k| !root_keys.contains(k));
-        if root_keys.is_empty() {
+        let Some(middle) = fields.get(fields.len() / 2) else {
+            return;
+        };
+        if !range.contains(&fields.len()) {
             return;
         }
+        let Some(members) = json_fields::members(r.bytes) else {
+            return;
+        };
+        let root_keys: Vec<String> = members.iter().map(|(k, _)| k.clone()).collect();
+        let number = members
+            .iter()
+            .find(|(_, v)| !v.get().starts_with(['{', '[']))
+            .map(|(k, _)| k.clone());
+        let nested = members
+            .iter()
+            .find_map(|(_, v)| below_root(v))
+            .filter(|k| !root_keys.contains(k));
         all.push((
             fields.len(),
-            (r.bytes.to_vec(), key, number, nested, root_keys),
+            (
+                r.bytes.to_vec(),
+                middle.top().to_owned(),
+                number,
+                nested,
+                root_keys,
+            ),
         ));
     });
     all.sort_by_key(|r| std::cmp::Reverse(r.0));
     all.into_iter().map(|(_, case)| case).collect()
+}
+
+/// The first key a value holds at any depth, in document order.
+fn below_root(value: &serde_json::value::RawValue) -> Option<String> {
+    let text = value.get();
+    if text.starts_with('{') {
+        return json_fields::members(text.as_bytes())?
+            .into_iter()
+            .next()
+            .map(|(k, _)| k);
+    }
+    let items: Vec<&serde_json::value::RawValue> = serde_json::from_str(text).ok()?;
+    items.into_iter().find_map(below_root)
 }
 
 #[derive(Clone, Copy)]
