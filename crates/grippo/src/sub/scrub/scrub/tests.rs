@@ -5285,7 +5285,8 @@ fn a_flag_names_its_argument_alike_in_a_list_and_a_command_line() {
 
 /// curl's `-u`, `--user`, `-U` and `--proxy-user` name a `user:password`
 /// whose password alone masks, as an argument and in an argv list running
-/// curl. A user with no `:` stays, and so does another program's list.
+/// curl, there glued too. A user with no `:` stays, and so does another
+/// program's list.
 #[cfg(feature = "scrub-json")]
 #[test]
 fn a_curl_user_flag_masks_the_password_after_the_colon() {
@@ -5312,6 +5313,9 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
         ),
         (Some("-u"), "root", None),
         (Some("-u"), "admin:", None),
+        // A glued flag is a PowerShell `-Name:value` pair outside a curl list.
+        (None, "-Uri:https://x.example/a", None),
+        (None, "-UserAgent:Mozilla/5.0", None),
     ] {
         assert_eq!(argument(flag, value), want, "{flag:?} {value}");
     }
@@ -5340,6 +5344,18 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
             serde_json::json!(["curl", "--proxy-user=p:hunter2xyz"]),
             serde_json::json!(["curl", format!("--proxy-user=p:{m}")]),
         ),
+        (
+            serde_json::json!(["curl", "-uadmin:hunter2xyz", "-Up:hunter2xyz"]),
+            serde_json::json!(["curl", format!("-uadmin:{m}"), format!("-Up:{m}")]),
+        ),
+        (
+            serde_json::json!(["env", "A=1", "curl", "-u", "admin:hunter2xyz"]),
+            serde_json::json!(["env", "A=1", "curl", "-u", format!("admin:{m}")]),
+        ),
+        (
+            serde_json::json!(["mysql", "-uroot:x1", "db"]),
+            serde_json::json!(["mysql", "-uroot:x1", "db"]),
+        ),
     ] {
         // Scoped to the list, the password still masks.
         let only = ScrubRules::new(&RuleConfig::default())
@@ -5350,6 +5366,57 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
             let (mut scratch, mut report) = (s.scratch(), s.report());
             s.scrub_value_with(&mut record, &mut scratch, &mut report);
             assert_eq!(record["argv"], want);
+        }
+    }
+}
+
+/// curl's password and a Secret's data mask whatever the credential terms,
+/// and only an exception on their own path keeps them.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_curl_password_and_secret_data_mask_whatever_the_terms() {
+    let m = CREDENTIAL_MASK;
+    let record = serde_json::json!({
+        "kind": "Secret",
+        "data": {"token": "aHVudGVyMg=="},
+        "argv": ["curl", "-u", "admin:hunter2xyz"],
+    });
+    let masked = serde_json::json!({
+        "kind": "Secret",
+        "data": {"token": m},
+        "argv": ["curl", "-u", format!("admin:{m}")],
+    });
+    let none: &[&str] = &[];
+    for (terms, except, want) in [
+        (Some(none), none, &masked),
+        (Some(&["tenant"][..]), none, &masked),
+        (None, &["data.password", "password"][..], &masked),
+        (None, &["data.token", "argv"][..], &record),
+    ] {
+        let s = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| {
+                let b = rules.policy().except_fields(except.iter().copied());
+                match terms {
+                    Some(t) => b.credential_terms(
+                        field::CredentialMatcher::new(t.iter().copied()).unwrap(),
+                    ),
+                    None => b,
+                }
+                .build()
+            })
+            .unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let mut got = record.clone();
+        s.scrub_value_with(&mut got, &mut scratch, &mut report);
+        assert_eq!(&got, want, "{terms:?} {except:?}");
+        if want == &masked {
+            let out =
+                s.scrub_argument_with(Some("-u"), b"admin:hunter2xyz", &mut scratch, &mut report);
+            assert_eq!(
+                out,
+                Some(format!("admin:{m}").into_bytes()),
+                "{terms:?} {except:?}"
+            );
         }
     }
 }

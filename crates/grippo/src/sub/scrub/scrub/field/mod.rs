@@ -550,11 +550,6 @@ impl CredentialMatcher {
             .map(String::as_str)
     }
 
-    /// A term this matcher reads as a credential, to name a value no name of its own reaches.
-    pub(super) fn any_term(&self) -> Option<&str> {
-        self.terms.first().map(String::as_str)
-    }
-
     pub(crate) fn name_match(&self, name: &str, parent: &str, buf: &mut Spellings) -> NameMatch {
         // A name spells a term from its own letters alone, and a parent counts
         // only under a bare name, which a plain name can rule out by its letters.
