@@ -458,7 +458,7 @@ fn specs() -> Vec<Case> {
         move |n| grown(head, "lorem ipsum ", tail, n)
     };
     let access = |n| grown(ACCESS.0, "Mozilla ", ACCESS.1, n);
-    let combined = r#"%h %l %u [%t] "%r" %>s %b "%{Referer}i" "%{User-agent}i""#;
+    let combined = r#"%h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-agent}i""#;
     let dissect: Box<dyn Parser> = Box::new(format::access::apache(combined).unwrap());
     let grok = |pattern: &str| -> Box<dyn Parser> {
         let g = Grok::builder("costs").pattern(pattern).build().unwrap();

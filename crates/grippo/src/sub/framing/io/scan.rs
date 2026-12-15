@@ -16,7 +16,7 @@ use std::ops::Range;
 
 use memchr::memchr;
 
-use super::{StreamFrame, frame_of};
+use super::{StreamFrame, frame_of, split};
 use crate::sub::framing::frame::{
     CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit, space,
 };
@@ -434,9 +434,18 @@ impl Scanner {
             return 0;
         };
         let at = match self.split {
-            StreamSplit::Lf => self.lines(buf, mark, each, b'\n', self.strip),
-            StreamSplit::Nul => self.lines(buf, mark, each, 0, false),
-            StreamSplit::OctetCounted => self.run(buf, mark, each, Self::counted_front),
+            StreamSplit::Lf => self.ended(
+                mark,
+                split::delimited(&buf[mark..], b'\n', self.strip, self.max, each),
+            ),
+            StreamSplit::Nul => self.ended(
+                mark,
+                split::delimited(&buf[mark..], 0, false, self.max, each),
+            ),
+            StreamSplit::OctetCounted => self.ended(
+                mark,
+                split::counted(&buf[mark..], self.strip, self.max, self.limit, each),
+            ),
             StreamSplit::JsonConcat => {
                 self.run(buf, mark, each, |s, rest| s.json_front(false, rest))
             }
@@ -505,69 +514,12 @@ impl Scanner {
         }
     }
 
-    /// The LF or NUL lines from `at` in `buf`, a loop of its own because a
-    /// line costs too few instructions to go through [`run`](Self::run).
+    /// Where a split's run from `mark` stopped, keeping the search past its
+    /// last record for the next step.
     #[inline]
-    fn lines<'b>(
-        &mut self,
-        buf: &'b [u8],
-        mut at: usize,
-        mut each: impl FnMut(&'b [u8]),
-        delimiter: u8,
-        strip: bool,
-    ) -> usize {
-        let max = self.max;
-        loop {
-            let Some(i) = memchr(delimiter, &buf[at..]) else {
-                // The next step starts its search past the bytes this one searched.
-                self.seen = buf.len() - at;
-                return at;
-            };
-            let line = &buf[at..at + i];
-            if line.len() > max {
-                return at;
-            }
-            at += i + 1;
-            let line = match line {
-                [line @ .., b'\r'] if strip => trim_crs(line),
-                _ => line,
-            };
-            if !line.is_empty() {
-                each(line);
-            }
-        }
-    }
-
-    /// The octet-counted frame or LF line at the front of `rest`.
-    fn counted_front<'b>(&mut self, rest: &'b [u8]) -> Front<'b> {
-        match head(rest, self.limit) {
-            Head::Counted { count, body } => match usize::try_from(count) {
-                Ok(len) if len <= self.max && rest.len() - body >= len => {
-                    Front::Record(&rest[body..body + len], body + len)
-                }
-                _ => Front::Stop(0),
-            },
-            Head::More => Front::Stop(0),
-            Head::Line => {
-                let Some(i) = memchr(b'\n', rest) else {
-                    self.seen = rest.len();
-                    return Front::Stop(0);
-                };
-                if i > self.max {
-                    return Front::Stop(0);
-                }
-                let stop = if self.strip {
-                    before_crs(rest, 0, i)
-                } else {
-                    i
-                };
-                if stop > 0 {
-                    Front::Record(&rest[..stop], i + 1)
-                } else {
-                    Front::Pass(i + 1)
-                }
-            }
-        }
+    const fn ended(&mut self, mark: usize, (at, seen): split::Stop) -> usize {
+        self.seen = seen;
+        mark + at
     }
 
     /// The JSON value at the front of `rest`, after the white space, and
@@ -702,21 +654,24 @@ impl Scanner {
         !matches!(self.skip, Skip::Off)
     }
 
+    /// Whether a new scanner whose start has ruled out a byte order mark
+    /// would frame the next bytes as this one does.
+    pub(crate) const fn idle(&self) -> bool {
+        self.at_rest() && !self.junk && !matches!(self.bom, Bom::Maybe)
+    }
+
+    /// Rule out a byte order mark at the stream's start, as bytes before the
+    /// next ones did.
+    pub(crate) const fn rule_bom(&mut self) {
+        if matches!(self.bom, Bom::Maybe) {
+            self.settle();
+        }
+    }
+
     /// The stream's start has ruled a byte order mark in or out.
     const fn settle(&mut self) {
         self.bom = Bom::Ruled;
         self.line = self.line_split;
-    }
-
-    /// Start a new stream, as [`Self::new`] does.
-    pub(crate) fn reset(&mut self) {
-        self.restart();
-        self.consumed = 0;
-        self.partial = 0;
-        if self.bom == Bom::Ruled {
-            self.bom = Bom::Maybe;
-            self.line = None;
-        }
     }
 
     /// Forget the frame in progress after a cut, keeping the count.
@@ -1393,15 +1348,6 @@ fn give<'b>(step: ScanStep, buf: &'b [u8], f: &mut impl FnMut(StreamFrame<&'b [u
         f(frame);
     }
     consume
-}
-
-/// `line` with the `\r`s at its end dropped.
-#[inline]
-const fn trim_crs(mut line: &[u8]) -> &[u8] {
-    while let [rest @ .., b'\r'] = line {
-        line = rest;
-    }
-    line
 }
 
 /// Whether a number or literal that ended at `end` has whitespace after it.

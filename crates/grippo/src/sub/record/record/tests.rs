@@ -1361,14 +1361,23 @@ impl<'a, R: Record<'a>, const EAGER: usize, const ONE: bool> Record<'a> for Spy<
         reads: &super::Reads,
         wanted: &super::Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         if ONE {
             self.asked.passes.set(self.asked.passes.get() + 1);
-            Record::find_some(self.record, reads, wanted, |i, found| {
+            let mut given = vec![false; reads.len()];
+            let skipped = Record::find_some(self.record, reads, wanted, |i, found| {
                 assert!(wanted.has(i), "path {i} was not wanted");
+                given[i] = true;
                 self.asked.answer(reads, i);
                 out(i, found);
             });
+            // A path the source skipped as missing counts as answered.
+            if skipped {
+                for i in (0..reads.len()).filter(|&i| wanted.has(i) && !given[i]) {
+                    self.asked.answer(reads, i);
+                    out(i, Err(Miss::MissingRoot));
+                }
+            }
         } else if wanted.is_all() {
             self.find_all(reads, out);
         } else {
@@ -1376,6 +1385,7 @@ impl<'a, R: Record<'a>, const EAGER: usize, const ONE: bool> Record<'a> for Spy<
                 out(i, self.find(path));
             }
         }
+        false
     }
 
     fn find_below<K: AsRef<str>>(self, at: R::At, path: &[K]) -> Result<R::At, Miss> {
@@ -2063,10 +2073,11 @@ impl<'a> Record<'a> for Split {
         reads: &super::Reads,
         wanted: &super::Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         (0..reads.len())
             .filter(|&i| wanted.has(i))
             .for_each(|i| out(i, Ok(3)));
+        false
     }
 
     fn find_below<K: AsRef<str>>(self, _: u8, _: &[K]) -> Result<u8, Miss> {

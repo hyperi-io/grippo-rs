@@ -27,8 +27,8 @@ use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
 use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
-    Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num, place, run, scope, today,
-    year_for,
+    FormatError, RangeError, Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num,
+    place, run, scope, today, year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
@@ -112,8 +112,8 @@ impl JavaPattern {
     }
 
     /// `exact` reads each `S` run as exactly that many digits.
-    pub(super) fn build(pattern: &str, exact: bool) -> Result<Self, TimeError> {
-        let refuse = |part: String| TimeError::Pattern {
+    pub(super) fn build(pattern: &str, exact: bool) -> Result<Self, FormatError> {
+        let refuse = |part: String| FormatError::Pattern {
             pattern: pattern.to_owned(),
             part,
         };
@@ -708,7 +708,7 @@ const fn miss() -> TimeError {
 
 /// The error for a section that read to a context error and whose skip didn't read either:
 /// the skip's own context error, else the section's.
-fn context_or(skipped: TimeError, taken: TimeError) -> TimeError {
+const fn context_or(skipped: TimeError, taken: TimeError) -> TimeError {
     if skipped.is_context() { skipped } else { taken }
 }
 
@@ -719,7 +719,7 @@ enum Miss {
     Shape,
     Zone,
     /// A number outside the range strtime holds the unit to.
-    Range(Field, i16),
+    Range(Field),
 }
 
 impl From<Miss> for TimeError {
@@ -727,10 +727,7 @@ impl From<Miss> for TimeError {
         match miss {
             Miss::Shape => Self::Shape("a timestamp in the Java pattern"),
             Miss::Zone => Self::Shape("a zone the Java pattern reads"),
-            Miss::Range(field, n) => Self::range(jiff::Error::from_args(format_args!(
-                "{} {n} is out of range",
-                field.name()
-            ))),
+            Miss::Range(field) => Self::Range(RangeError::of(field)),
         }
     }
 }
@@ -738,9 +735,7 @@ impl From<Miss> for TimeError {
 /// `n` where it lies in the values of `field`.
 #[inline]
 fn bound<T: TryFrom<i64>>(field: Field, n: i64) -> Result<T, Miss> {
-    field
-        .check(n)
-        .ok_or_else(|| Miss::Range(field, i16::try_from(n).unwrap_or(i16::MAX)))
+    field.check(n).ok_or(Miss::Range(field))
 }
 
 /// Up to `width` digits after any ASCII whitespace, as strtime reads a number,

@@ -286,19 +286,25 @@ pub trait Record<'a>: Copy {
     /// set together skips the paths not wanted where that saves a read. The
     /// default is [`Record::find_all`] where every path is wanted, and a
     /// [`Record::find_in`] for each path wanted otherwise.
+    ///
+    /// Returns `true` where a wanted path `out` got no call for is
+    /// [`Miss::MissingRoot`], so the caller fills those in one pass. The
+    /// default calls `out` for every wanted path and returns `false`.
     #[doc(hidden)]
     fn find_some<F: FnMut(usize, Result<Self::At, Miss>)>(
         self,
         reads: &Reads,
         wanted: &Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         if wanted.is_all() {
-            return self.find_all(reads, out);
+            self.find_all(reads, out);
+            return false;
         }
         for i in (0..reads.len()).filter(|&i| wanted.has(i)) {
             out(i, self.find_in(reads, i));
         }
+        false
     }
 
     /// The raw JSON bytes this record reads, and how a value's JSON text in

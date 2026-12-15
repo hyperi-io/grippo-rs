@@ -19,13 +19,13 @@ use jiff::tz::{Offset, TimeZone};
 use super::answers::kind;
 use super::kernel::probe;
 use super::{
-    Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, ZoneError, ZoneRead,
-    parse as parse_with, year_for,
+    FormatError, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, ZoneError,
+    ZoneRead, parse as parse_with, year_for,
 };
 use crate::sub::field::steps;
 
 /// Each directive of `format`, `%` through its letter, cut as the build cut it.
-pub(super) fn specs(format: &str) -> Result<Vec<&str>, TimeError> {
+pub(super) fn specs(format: &str) -> Result<Vec<&str>, FormatError> {
     let mut out = Vec::new();
     let mut rest = format;
     while let Some(at) = rest.find('%') {
@@ -34,7 +34,7 @@ pub(super) fn specs(format: &str) -> Result<Vec<&str>, TimeError> {
             .char_indices()
             .find(|&(_, c)| c.is_ascii_alphabetic() || matches!(c, '%' | '+'))
             .map(|(i, c)| i + c.len_utf8())
-            .ok_or_else(|| TimeError::Directive(rest[at..].to_owned()))?;
+            .ok_or_else(|| FormatError::Directive(rest[at..].to_owned()))?;
         out.push(&rest[at..=at + len]);
         rest = &tail[len..];
     }

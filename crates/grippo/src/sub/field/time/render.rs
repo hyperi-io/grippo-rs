@@ -13,7 +13,7 @@ use jiff::civil::Date;
 use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::{Offset, TimeZone};
 
-use super::{JavaPattern, StrftimeFormat, StrptimeDialect, TimeError, TimeFormat};
+use super::{FormatError, JavaPattern, StrftimeFormat, StrptimeDialect, TimeError, TimeFormat};
 
 /// How many fraction digits [`RenderFormat::Rfc3339`] writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,19 +68,19 @@ impl RenderFormat {
     ///
     /// # Errors
     ///
-    /// [`TimeError::Directive`] for a directive jiff can't write, and for any
+    /// [`FormatError::Directive`] for a directive jiff can't write, and for any
     /// format in [`StrptimeDialect::Chrono`], which only reads, and
-    /// [`TimeError::Pattern`] for a Java-style pattern that doesn't build.
-    pub fn strftime(dialect: StrptimeDialect, format: &str) -> Result<Self, TimeError> {
+    /// [`FormatError::Pattern`] for a Java-style pattern that doesn't build.
+    pub fn strftime(dialect: StrptimeDialect, format: &str) -> Result<Self, FormatError> {
         let built = match TimeFormat::translate(dialect, format)? {
             TimeFormat::Java(pattern) => return Ok(Self::Java(pattern)),
             TimeFormat::Strptime(translated) => translated,
-            _ => return Err(TimeError::Directive(format.to_owned())),
+            _ => return Err(FormatError::Directive(format.to_owned())),
         };
         let mut out = String::new();
         BrokenDownTime::from(&Timestamp::UNIX_EPOCH.to_zoned_datetime(TimeZone::UTC))
             .format(built.as_str().as_bytes(), &mut out)
-            .map_err(|_| TimeError::Directive(format.to_owned()))?;
+            .map_err(|_| FormatError::Directive(format.to_owned()))?;
         Ok(Self::Strftime(StrftimeFormat::new(
             built.as_str().to_owned(),
         )))
@@ -121,7 +121,7 @@ pub fn render_into(
         RenderFormat::Strftime(fmt) => {
             BrokenDownTime::from(&ts.to_zoned_datetime(zone.clone()))
                 .format(fmt.as_str().as_bytes(), out)
-                .map_err(TimeError::read)?;
+                .map_err(TimeError::write)?;
         }
         RenderFormat::Java(pattern) => pattern.print(ts, zone, out),
     }

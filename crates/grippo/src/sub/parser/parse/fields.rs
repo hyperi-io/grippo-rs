@@ -19,7 +19,7 @@ use std::hash::{BuildHasher as _, BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::str::Utf8Error;
 
-use super::sink::{FieldSink, PrefixStack, SinkMark};
+use super::sink::{FieldSink, PrefixStack, Scope, SinkMark};
 use super::{FieldValue, Hint};
 use crate::sub::core::lease::Lease;
 use crate::sub::parser::number::{Number, NumberText};
@@ -1155,6 +1155,20 @@ impl<'a> FieldSink<'a> for Fields<'a> {
     }
 
     fn pop_prefix(&mut self) {
+        self.b.prefixes.pop();
+    }
+
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.b.prefixes.push(name);
+        match scope {
+            Scope::First => {}
+            Scope::Repeat => self.repeat(),
+            Scope::Filled => self.repeat_filled(),
+        }
+        self.b.prefixes.dot();
+    }
+
+    fn pop_scope(&mut self) {
         self.b.prefixes.pop();
     }
 

@@ -16,17 +16,25 @@
 //! `crates/grippo/benches/class_run.rs` measures one against the other by run length.
 //!
 //! The base64 and hex decoders' vector steps live here too, in [`base64`]
-//! and [`hex`], the bounded pool of search caches and scratch in [`pool`], and
+//! and [`hex`], the bounded pool of search caches and scratch in [`pool`], when
+//! an engine upgrade pays for its build in [`payback`], and
 //! where a quoted string's text stops in [`quoted`], where a value ends by
 //! words of eight bytes in [`word`], a short name in lower case on the
-//! stack in [`lower`], and a run of ASCII digits read as a number in [`digits`].
+//! stack in [`lower`], a run of ASCII digits read as a number in [`digits`], a float of epoch
+//! seconds as a count of microseconds in [`float`], a string written as JSON in [`json`], and
+//! which of two ways to do a job costs less of late in [`route`].
 
 pub mod base64;
 pub mod digits;
+#[cfg(feature = "time")]
+pub mod float;
 pub mod hex;
+pub mod json;
 pub mod lower;
+pub(crate) mod payback;
 pub mod pool;
 pub mod quoted;
+pub(crate) mod route;
 pub mod word;
 
 /// Why a base64 or hex decode failed.

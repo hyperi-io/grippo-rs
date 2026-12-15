@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use super::{RenderFormat, StrptimeDialect, TimeError, TimeFormat};
+use super::{FormatError, RenderFormat, StrptimeDialect, TimeFormat};
 
 /// Formats a caller gets as text at run time, such as a format argument read
 /// per record, each built the first time its text is seen and shared after.
@@ -61,7 +61,7 @@ impl FormatCache {
         &self,
         dialect: StrptimeDialect,
         text: &str,
-    ) -> Result<Arc<TimeFormat>, TimeError> {
+    ) -> Result<Arc<TimeFormat>, FormatError> {
         self.parse.get(dialect, text, self.limit, || {
             TimeFormat::strptime(dialect, text)
         })
@@ -76,7 +76,7 @@ impl FormatCache {
         &self,
         dialect: StrptimeDialect,
         text: &str,
-    ) -> Result<Arc<RenderFormat>, TimeError> {
+    ) -> Result<Arc<RenderFormat>, FormatError> {
         self.render.get(dialect, text, self.limit, || {
             RenderFormat::strftime(dialect, text)
         })
@@ -113,8 +113,8 @@ impl<T> Shelf<T> {
         dialect: StrptimeDialect,
         text: &str,
         limit: usize,
-        make: impl FnOnce() -> Result<T, TimeError>,
-    ) -> Result<Arc<T>, TimeError> {
+        make: impl FnOnce() -> Result<T, FormatError>,
+    ) -> Result<Arc<T>, FormatError> {
         let found = |shelf: &Built<T>| {
             shelf
                 .get(text)?

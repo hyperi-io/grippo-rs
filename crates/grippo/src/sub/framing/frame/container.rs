@@ -284,7 +284,7 @@ pub(super) fn frame<'a>(
     input: &'a [u8],
     joins: &mut Joins,
     now: Instant,
-    out: &mut Vec<Frame<'a>>,
+    out: &mut impl Extend<Frame<'a>>,
 ) {
     let mut rest = input;
     while !rest.is_empty() {
@@ -303,7 +303,7 @@ fn piece<'a>(
     line: &'a [u8],
     joins: &mut Joins,
     now: Instant,
-    out: &mut Vec<Frame<'a>>,
+    out: &mut impl Extend<Frame<'a>>,
 ) {
     let read = match c.format {
         ContainerFormat::Cri => cri(line),
@@ -313,7 +313,7 @@ fn piece<'a>(
         // A line that can't join stands where it came: after the lines it
         // could have interrupted.
         interrupt(c, line, joins, out);
-        out.push(Frame::new(line));
+        out.extend([Frame::new(line)]);
         return;
     };
     let later = tags_in(&line[piece.tag.clone()]);
@@ -323,11 +323,11 @@ fn piece<'a>(
         && (run.projected() + piece.message.len() + later.text.len() > c.max_bytes
             || run.tag_count + later.count > MAX_TAGS)
     {
-        out.push(run.release(false));
+        out.extend([run.release(false)]);
     }
     if run.latest.is_none() {
         if piece.last || line.len() > c.max_bytes || later.count > MAX_TAGS {
-            out.push(Frame::new(line));
+            out.extend([Frame::new(line)]);
         } else {
             run.begin(line, &piece, order, now);
             joins.begun += 1;
@@ -336,7 +336,7 @@ fn piece<'a>(
     }
     run.add(&line[piece.message.clone()], &line[piece.tag.clone()], now);
     if piece.last {
-        out.push(run.release(true));
+        out.extend([run.release(true)]);
     }
 }
 
@@ -345,19 +345,24 @@ fn piece<'a>(
 /// whichever stream that one is on, so a stream with nothing more to say still
 /// has its line released by the traffic on the other. The check allocates
 /// nothing. Releasing a line builds its record, which can allocate once.
-fn expire(c: &ContainerConfig, joins: &mut Joins, now: Instant, out: &mut Vec<Frame<'_>>) {
+fn expire<'a>(
+    c: &ContainerConfig,
+    joins: &mut Joins,
+    now: Instant,
+    out: &mut impl Extend<Frame<'a>>,
+) {
     let late = [
         joins.runs[0].waited_out(c, now),
         joins.runs[1].waited_out(c, now),
     ];
     match late {
         [false, false] => {}
-        [true, false] => out.push(joins.runs[0].release(false)),
-        [false, true] => out.push(joins.runs[1].release(false)),
+        [true, false] => out.extend([joins.runs[0].release(false)]),
+        [false, true] => out.extend([joins.runs[1].release(false)]),
         [true, true] => {
             let first = usize::from(joins.runs[0].order > joins.runs[1].order);
-            out.push(joins.runs[first].release(false));
-            out.push(joins.runs[1 - first].release(false));
+            out.extend([joins.runs[first].release(false)]);
+            out.extend([joins.runs[1 - first].release(false)]);
         }
     }
 }
@@ -365,7 +370,12 @@ fn expire(c: &ContainerConfig, joins: &mut Joins, now: Instant, out: &mut Vec<Fr
 /// Release the lines held that a line which isn't a piece could have joined:
 /// those of its stream, or of both when it names none. The earliest comes out
 /// first.
-fn interrupt(c: &ContainerConfig, line: &[u8], joins: &mut Joins, out: &mut Vec<Frame<'_>>) {
+fn interrupt<'a>(
+    c: &ContainerConfig,
+    line: &[u8],
+    joins: &mut Joins,
+    out: &mut impl Extend<Frame<'a>>,
+) {
     let named = match c.format {
         ContainerFormat::Cri => cri_stream(line).map(|(stream, _)| stream),
         ContainerFormat::JsonFile => json_stream(line),
@@ -379,10 +389,14 @@ fn interrupt(c: &ContainerConfig, line: &[u8], joins: &mut Joins, out: &mut Vec<
 }
 
 /// Release the lines held on `streams`, earliest first.
-fn release_in_order(joins: &mut Joins, mut streams: Vec<usize>, out: &mut Vec<Frame<'_>>) {
+fn release_in_order<'a>(
+    joins: &mut Joins,
+    mut streams: Vec<usize>,
+    out: &mut impl Extend<Frame<'a>>,
+) {
     streams.sort_by_key(|&stream| joins.runs[stream].order);
     for stream in streams {
-        out.push(joins.runs[stream].release(false));
+        out.extend([joins.runs[stream].release(false)]);
     }
 }
 
@@ -392,7 +406,7 @@ pub(super) fn flush(
     c: &ContainerConfig,
     joins: &mut Joins,
     now: Option<Instant>,
-    out: &mut Vec<Frame<'static>>,
+    out: &mut impl Extend<Frame<'static>>,
 ) {
     let streams: Vec<usize> = (0..2)
         .filter(|&stream| {

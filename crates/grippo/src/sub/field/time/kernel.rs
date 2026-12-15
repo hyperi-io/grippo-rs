@@ -31,6 +31,7 @@ use super::{
 };
 use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
+use crate::sub::kernel::kernel::float;
 
 /// The instant a kernel placed, in 24 bytes where a [`Stamp`] takes 32. It becomes a stamp where
 /// the answer ends, so the stamp's other fields are written once.
@@ -480,16 +481,14 @@ fn at(local: i64, nanos: i32, off: Offset) -> Option<Timestamp> {
     stamp_of(local - i64::from(off.seconds()), nanos)
 }
 
-/// `second` and `nanos` (0 to 999,999,999) as a timestamp, or none outside jiff's range. The range is
-/// tested here, so the constructor's own test folds away and the path holds no call: the two-part
-/// constructors stay calls of 25 to 35 instructions where their caller is large.
+/// `second` and `nanos` (0 to 999,999,999) as a timestamp, or none outside jiff's range. The bounds
+/// are `Timestamp`'s own, so they can't drift from the constructor. The range is tested here, so the
+/// constructor's own test folds away and the path holds no call: the two-part constructors stay
+/// calls of 25 to 35 instructions where their caller is large.
 #[inline(always)]
 pub(super) fn stamp_of(second: i64, nanos: i32) -> Option<Timestamp> {
-    /// `Timestamp::MIN.as_second()`, which isn't a `const fn`.
-    const MIN: i64 = -377_705_023_201;
-    /// `Timestamp::MAX.as_second()`.
-    const MAX: i64 = 253_402_207_200;
-    if !(MIN..=MAX).contains(&second) || !(0..=999_999_999).contains(&nanos) {
+    let (min, max) = (Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
+    if !(min..=max).contains(&second) || !(0..=999_999_999).contains(&nanos) {
         return None;
     }
     Some(Timestamp::constant(second, nanos))
@@ -501,23 +500,30 @@ pub(super) fn stamp_of(second: i64, nanos: i32) -> Option<Timestamp> {
 /// Howard Hinnant's `days_from_civil` (<https://howardhinnant.github.io/date_algorithms.html>): the
 /// year runs from 1 March so the leap day ends it, and a table gives each month's start. The year
 /// is moved up 10,000, whole 400-year eras, so the divisions are of an unsigned number and the
-/// era split folds into three divisions of the year.
+/// era split folds into three divisions of the year. The three offsets wrap at the ends of `i64`
+/// into a number the range test refuses.
 #[inline(always)]
 pub(super) fn day_of(year: i64, month: i64, day: i64) -> Result<i64, Refusal> {
     /// Days from 1 March to the first of each month, January and February in the year before.
     const MONTH_START: [u32; 12] = [306, 337, 0, 31, 61, 92, 122, 153, 184, 214, 245, 275];
     /// Days from 0000-03-01 to 1970-01-01 and to the 10,000 years the year is moved up.
     const SHIFTED_EPOCH: u32 = 719_468 + 25 * 146_097;
-    let Some(m) = usize::try_from(month - 1).ok().filter(|&m| m < 12) else {
+    let Some(m) = usize::try_from(month.wrapping_sub(1))
+        .ok()
+        .filter(|&m| m < 12)
+    else {
         return Err(Refusal::Date);
     };
-    let Some(d) = u32::try_from(day - 1).ok().filter(|&d| d < 31) else {
+    let Some(d) = u32::try_from(day.wrapping_sub(1)).ok().filter(|&d| d < 31) else {
         return Err(Refusal::Date);
     };
     if d >= 28 && day > super::last_day(year, month) {
         return Err(Refusal::Date);
     }
-    let Some(y) = u32::try_from(year + 9_999).ok().filter(|&y| y <= 19_998) else {
+    let Some(y) = u32::try_from(year.wrapping_add(9_999))
+        .ok()
+        .filter(|&y| y <= 19_998)
+    else {
         return Err(Refusal::Other);
     };
     let y = y + 1 - u32::from(m < 2);
@@ -664,19 +670,19 @@ fn head16(b: &[u8; 16], date: u8) -> Option<(i64, i64, i64, i64, i64)> {
 /// Where the digits of a fraction start in a text whose seconds end at 19, after the mark.
 pub(super) const FRACTION_AT: usize = 20;
 
-/// The nanoseconds of the fraction digits at [`FRACTION_AT`], the first nine, and how many digits
-/// there are, or none with no digit.
+/// The nanoseconds of the fraction digits at `at`, the first nine, and how many digits there are, or
+/// none with no digit.
 ///
 /// The first eight digits are one word read there, or the last eight bytes of `h` shifted down
 /// where fewer remain. The first lane that isn't a digit ends them, and the shift fills with
 /// zeros, which aren't digits.
 #[inline(always)]
-pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
-    if h.len() <= FRACTION_AT {
+pub(super) fn fraction(h: &[u8], at: usize) -> Option<(i32, usize)> {
+    if h.len() <= at {
         return None;
     }
-    let from = FRACTION_AT.min(h.len() - 8);
-    let word = u64::from_le_bytes(*h[from..].first_chunk::<8>()?) >> (8 * (FRACTION_AT - from));
+    let from = at.min(h.len().checked_sub(8)?);
+    let word = u64::from_le_bytes(*h[from..].first_chunk::<8>()?) >> (8 * (at - from));
     let lanes = word ^ digits::ZEROS;
     let n = digits::not_digits(lanes).trailing_zeros() / 8;
     if n == 0 {
@@ -690,7 +696,7 @@ pub(super) fn fraction(h: &[u8]) -> Option<(i32, usize)> {
         return Some((value, n));
     }
     // A ninth digit counts and the digits after it are dropped.
-    let more = &h[FRACTION_AT + 8..];
+    let more = &h[at + 8..];
     let extra = more.iter().take_while(|b| b.is_ascii_digit()).count();
     let ninth = more
         .first()
@@ -816,62 +822,24 @@ fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
     }
 }
 
-/// `a` as a whole part and the places of a fraction counted in `1 / pow`, where the decimal that
-/// many places long is what `{}` prints for `a`: [`band_count`] split by `pow`.
-#[inline(always)]
-fn band(a: f64, pow: u64) -> Option<(u64, u64)> {
-    let m = u64::try_from(band_count(a, pow)?).ok()?;
-    Some((m / pow, m % pow))
-}
-
-/// `a` as a count of `1 / pow`, where the decimal that many places long is what `{}` prints for
-/// `a`.
-///
-/// `m` and `pow` are exact doubles below 2^53, so the division gives the double nearest the
-/// decimal `m / pow`, and it equals `a` only where that decimal reads back as `a`. Doubles in a
-/// band are closer together than `1 / pow`, so at most one multiple of `1 / pow` reads back as `a`,
-/// and `{}` prints the shortest decimal that does, which is that one. A wrong `m` from the
-/// rounding only fails the test, as an odd whole double from 2^52 up does, and the general reader
-/// takes it.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::float_cmp,
-    clippy::suboptimal_flops,
-    reason = "m and pow are below 2^53 so every cast is exact, the comparison is the test, and mul_add is a libm call on a build with no FMA"
-)]
-#[inline(always)]
-fn band_count(a: f64, pow: u64) -> Option<i64> {
-    let p = pow as f64;
-    let m = (a * p + 0.5) as i64;
-    if m as f64 / p != a {
-        return None;
-    }
-    Some(m)
-}
-
 /// `f` as sign, whole part, fraction and the places the fraction has, where the text `{}` prints
 /// for it is that decimal. None for NaN, an infinity, a double with more places than its band
 /// keeps and a double from 2^53 up, which the general reader takes.
 ///
 /// A band keeps 6 places below 2^33, 3 below 2^43 and none below 2^53. In each, doubles are
-/// closer together than the last place.
+/// closer together than the last place, so at most one count reads back as `f`.
 #[inline(always)]
 fn decimal_of(f: f64) -> Option<(bool, u64, u64, usize)> {
     let a = f.abs();
-    let (whole, frac, places) = if a < 8_589_934_592.0 {
-        let (whole, frac) = band(a, 1_000_000)?;
-        (whole, frac, 6)
-    } else if a < 8_796_093_022_208.0 {
-        let (whole, frac) = band(a, 1_000)?;
-        (whole, frac, 3)
-    } else if a < 9_007_199_254_740_992.0 {
-        let (whole, frac) = band(a, 1)?;
-        (whole, frac, 0)
+    let (count, pow, places) = if let Some(m) = float::micros(a) {
+        (m, 1_000_000, 6)
+    } else if let Some(m) = float::thousandths(a) {
+        (m, 1_000, 3)
     } else {
-        return None;
+        (float::whole(a)?, 1, 0)
     };
-    Some((f.is_sign_negative(), whole, frac, places))
+    let count = u64::try_from(count).ok()?;
+    Some((f.is_sign_negative(), count / pow, count % pow, places))
 }
 
 /// An integer a record holds, as the instant [`parse_value`](super::parse_value) reads from its
@@ -914,12 +882,15 @@ pub(super) fn count_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
     at_scale(neg, whole, digits, frac)
 }
 
-/// [`count_int`] for a count in seconds, milliseconds or microseconds: the signed count goes
-/// straight to jiff's constructor for the unit. None for any other unit, which [`count_int`]
-/// reads, and for a count past jiff's range.
+/// [`count_int`] for a count a caller holds with its unit: seconds, milliseconds and microseconds by
+/// jiff's constructor for the unit, and nanoseconds and `Auto` behind a bit test. None for any other
+/// unit, for a count past jiff's range, for a negative nanosecond count and for the 18-digit `Auto`
+/// count, which [`count_int`] and the general reader name.
 ///
 /// The hints put the seconds test first and keep the range test of each unit behind its own unit
-/// test, so a count in another unit pays for none of them.
+/// test, so a count in another unit pays for none of them. Nanoseconds and `Auto` aren't arms of
+/// the match, because a fourth and fifth arm make the compiler turn the tests into a jump table
+/// that costs the milliseconds and microseconds counts five instructions.
 #[inline(always)]
 pub(super) fn whole_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
     if !on() {
@@ -937,7 +908,7 @@ pub(super) fn whole_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
         }
         _ => {
             std::hint::cold_path();
-            None
+            rest_int(unit, n)
         }
     }
 }
@@ -961,52 +932,152 @@ pub(super) fn whole_uint(unit: EpochUnit, n: u64) -> Option<Timestamp> {
         }
         _ => {
             std::hint::cold_path();
+            rest_int(unit, i64::try_from(n).ok()?)
+        }
+    }
+}
+
+/// The units [`whole_int`] reads past its three arms, as the bits of a mask.
+const REST: u32 = (1 << EpochUnit::Nanos as u32) | (1 << EpochUnit::Auto as u32);
+
+/// The instant of a count in nanoseconds or sized by `Auto`, and none for any other unit.
+#[inline(always)]
+fn rest_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
+    if (1_u32 << (unit as u32)) & REST == 0 {
+        return None;
+    }
+    if matches!(unit, EpochUnit::Nanos) {
+        nanos_whole(n)
+    } else {
+        sized(n)
+    }
+}
+
+/// `n` nanoseconds since 1970-01-01, where `n` isn't negative: every such count is inside jiff's
+/// range. None for a negative count, which [`count_int`] reads.
+#[inline(always)]
+fn nanos_whole(n: i64) -> Option<Timestamp> {
+    if n < 0 {
+        std::hint::cold_path();
+        return None;
+    }
+    stamp_of(n / 1_000_000_000, i32::try_from(n % 1_000_000_000).ok()?)
+}
+
+/// A count under [`EpochUnit::Auto`]: the unit its size implies, read by that unit's constructor.
+#[inline(always)]
+fn sized(n: i64) -> Option<Timestamp> {
+    match second_digits(EpochUnit::Auto, n < 0, n.unsigned_abs())? {
+        0 => seconds(n),
+        3 => millis(n),
+        6 => micros(n),
+        _ => nanos_whole(n),
+    }
+}
+
+/// [`gate_float`] by a unit, for a caller that has no reader to hold the count: seconds first, then
+/// milliseconds, and any other unit is left to [`count_float`]. The unit is tested as two compares
+/// where the gate jumps on a count.
+#[inline(always)]
+pub(super) fn whole_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    match unit {
+        EpochUnit::Seconds => float_seconds(f),
+        EpochUnit::Millis => {
+            std::hint::cold_path();
+            float_millis(f)
+        }
+        _ => {
+            std::hint::cold_path();
             None
         }
     }
 }
 
-/// [`count_float`] for seconds: a short decimal is a count of microseconds, milliseconds or seconds
-/// by its band, and the constructor of that size builds it. None for any other unit, which
-/// [`count_float`] reads.
+/// A float of seconds below 2^33 with six places or fewer, as the count of microseconds it is.
 #[inline(always)]
-pub(super) fn whole_float(unit: EpochUnit, f: f64) -> Option<Timestamp> {
-    if !on() || !matches!(unit, EpochUnit::Seconds) {
-        return None;
-    }
-    let a = f.abs();
-    // The sign rides on the half that rounds the count, so a negative float is read by the same
-    // test as a positive one and needs no negation after it.
-    let half = 0.5_f64.copysign(f);
-    if a < 8_589_934_592.0 {
-        micros(band_signed(f, half, 1_000_000)?)
-    } else if a < 8_796_093_022_208.0 {
-        millis(band_signed(f, half, 1_000)?)
-    } else if a < 9_007_199_254_740_992.0 {
-        seconds(band_signed(f, half, 1)?)
-    } else {
-        None
+fn float_seconds(f: f64) -> Option<Timestamp> {
+    Timestamp::from_microsecond(float::micros(f)?).ok()
+}
+
+/// A float of milliseconds with three places or fewer, as the count of microseconds it is.
+#[inline(always)]
+fn float_millis(f: f64) -> Option<Timestamp> {
+    Timestamp::from_microsecond(float::thousandths(f)?).ok()
+}
+
+/// What a reader whose first format is a count reads a number by, worked out when the reader is
+/// built. Every variant has an arm in each gate, so the jump on it tests no range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Count {
+    None,
+    Seconds,
+    Millis,
+    Micros,
+    Nanos,
+    Auto,
+}
+
+impl Count {
+    pub(super) const fn of(unit: EpochUnit) -> Self {
+        match unit {
+            EpochUnit::Seconds => Self::Seconds,
+            EpochUnit::Millis => Self::Millis,
+            EpochUnit::Micros => Self::Micros,
+            EpochUnit::Nanos => Self::Nanos,
+            EpochUnit::Auto => Self::Auto,
+            _ => Self::None,
+        }
     }
 }
 
-/// [`band_count`] for `f` of either sign: the count of `1 / pow` that rounds half away from zero,
-/// where `half` is 0.5 with `f`'s sign. The same count as [`band_count`] of `f`'s magnitude, negated.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::float_cmp,
-    clippy::suboptimal_flops,
-    reason = "m and pow are below 2^53 so every cast is exact, and the comparison is the test"
-)]
+/// An integer a reader holds under `count`, as the instant [`count_int`] reads. None leaves it to
+/// the reader's walk.
 #[inline(always)]
-fn band_signed(f: f64, half: f64, pow: u64) -> Option<i64> {
-    let p = pow as f64;
-    let m = (f * p + half) as i64;
-    // The count reads back as `f` only where it is the decimal `{}` prints.
-    if m as f64 / p != f {
+pub(super) fn gate_int(count: Count, n: i64) -> Option<Timestamp> {
+    if !on() {
         return None;
     }
-    Some(m)
+    match count {
+        Count::None => None,
+        Count::Seconds => seconds(n),
+        Count::Millis => millis(n),
+        Count::Micros => micros(n),
+        Count::Nanos => nanos_whole(n),
+        Count::Auto => sized(n),
+    }
+}
+
+/// [`gate_int`] for an unsigned integer.
+#[inline(always)]
+pub(super) fn gate_uint(count: Count, n: u64) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    match count {
+        Count::None => None,
+        Count::Seconds => seconds(i64::try_from(n).ok()?),
+        Count::Millis => millis(i64::try_from(n).ok()?),
+        Count::Micros => micros(i64::try_from(n).ok()?),
+        Count::Nanos => nanos_whole(i64::try_from(n).ok()?),
+        Count::Auto => sized(i64::try_from(n).ok()?),
+    }
+}
+
+/// [`gate_int`] for a float, which the gate takes where it is a short decimal of seconds below
+/// 2^33 or of milliseconds below 2^43.
+#[inline(always)]
+pub(super) fn gate_float(count: Count, f: f64) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    match count {
+        Count::Seconds => float_seconds(f),
+        Count::Millis => float_millis(f),
+        Count::None | Count::Micros | Count::Nanos | Count::Auto => None,
+    }
 }
 
 /// [`count_int`], [`count_uint`] and [`count_float`] for a value of any kind: none for anything
@@ -1021,12 +1092,19 @@ pub(super) fn count_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestam
     }
 }
 
-/// The instant of the epoch count `h`, where it is 8 to 16 digits to the end of the text: two
-/// eight-digit words, the first eight bytes and the last eight, which overlap where there are
-/// fewer than sixteen. None leaves any other text to the general reader: a sign, a fraction or
-/// a count of another length.
-#[inline]
-pub(super) fn count_text(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+/// The first eight digits of `h` as digit values, one to a byte, or none where `h` is shorter or a
+/// byte isn't a digit.
+#[inline(always)]
+pub(super) fn head_lanes(h: &[u8]) -> Option<u64> {
+    digit_lanes(h.first_chunk::<8>()?)
+}
+
+/// The number `h` spells, where it is 8 to 16 digits to the end of the text and `head` is
+/// [`head_lanes`] of it: the first eight bytes and the last eight, which overlap where there are
+/// fewer than sixteen. None leaves any other text to the general reader: a sign, a fraction or a
+/// count of another length.
+#[inline(always)]
+pub(super) fn digits_8_16(head: u64, h: &[u8]) -> Option<u64> {
     if !on() {
         return None;
     }
@@ -1034,14 +1112,121 @@ pub(super) fn count_text(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
     if !(8..=16).contains(&len) {
         return None;
     }
-    let head = digit_lanes(h.first_chunk::<8>()?)?;
     // The last word's first `16 - len` lanes are the head's last, so they are cleared.
     let tail = digit_lanes(h.last_chunk::<8>()?)?
         & u64::MAX
             .checked_shl(u32::try_from(8 * (16 - len)).ok()?)
             .unwrap_or(0);
-    let whole = digits::value(head) * POW10[len - 8] + digits::value(tail);
+    Some(digits::value(head) * POW10[len - 8] + digits::value(tail))
+}
+
+/// The instant of the epoch count `h` that [`digits_8_16`] reads.
+#[allow(
+    clippy::inline_always,
+    reason = "a second caller made the compiler keep it out of line, which cost `read_epoch` 32 instructions"
+)]
+#[inline(always)]
+pub(super) fn count_text(head: u64, h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+    let whole = digits_8_16(head, h)?;
     at_whole(whole, second_digits(unit, false, whole)?)
+}
+
+/// The instant of the epoch count `h` with a fraction, where `head` is [`head_lanes`] of it and the
+/// whole part is 8 to 15 digits with no sign: the first eight digits are `head`, the next word holds
+/// the rest of them and the point, and the digits after it are in that word too where the text is
+/// 16 bytes or fewer, or are read by [`fraction`]. A unit keeps the places of the fraction that are
+/// finer than itself, to the nanosecond, as the general reader does. None leaves any other text to
+/// [`count_text_fraction`] and the general reader.
+#[allow(
+    clippy::inline_always,
+    reason = "`epoch_fraction` is its one caller, and a call between them copies the instant through memory"
+)]
+#[inline(always)]
+pub(super) fn count_fraction(head: u64, h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let len = h.len();
+    // Eight digits, a point and a digit at the least.
+    if len < 10 {
+        return None;
+    }
+    // The bytes from 8 on, eight of them or the last eight shifted down where fewer remain. The
+    // shift fills with zeros, which aren't digits.
+    let word = if len <= 16 {
+        u64::from_le_bytes(*h.last_chunk::<8>()?) >> (8 * (16 - len))
+    } else {
+        u64::from_le_bytes(*h[8..].first_chunk::<8>()?)
+    };
+    let lanes = word ^ digits::ZEROS;
+    let more = digits::not_digits(lanes).trailing_zeros() / 8;
+    if more >= 8 || (lanes >> (8 * more)) & 0xFF != u64::from(b'.' ^ b'0') {
+        return None;
+    }
+    // The digits before the point as the last of a word, with zeros ahead of them.
+    let kept = lanes & !(u64::MAX << (8 * more));
+    let tail = kept.checked_shl(8 * (8 - more)).unwrap_or(0);
+    let shift = 8 * more;
+    let more = usize::try_from(more).ok()?;
+    let whole = digits::value(head) * POW10[more] + digits::value(tail);
+    let at = 8 + more + 1;
+    let (frac, places) = if len <= 16 {
+        let rest = ((word >> shift) >> 8) ^ digits::ZEROS;
+        let n = digits::not_digits(rest).trailing_zeros() / 8;
+        if n == 0 {
+            return None;
+        }
+        (
+            digits::value(rest & (u64::MAX >> (64 - 8 * n))) * 10,
+            usize::try_from(n).ok()?,
+        )
+    } else {
+        let (frac, places) = fraction(h, at)?;
+        (u64::try_from(frac).ok()?, places)
+    };
+    if at + places != len {
+        return None;
+    }
+    let (second, nanos) = match second_digits(unit, false, whole)? {
+        0 => (whole, frac),
+        3 => (whole / 1_000, whole % 1_000 * 1_000_000 + frac / 1_000),
+        6 => (
+            whole / 1_000_000,
+            whole % 1_000_000 * 1_000 + frac / 1_000_000,
+        ),
+        _ => (whole / 1_000_000_000, whole % 1_000_000_000),
+    };
+    stamp_of(i64::try_from(second).ok()?, i32::try_from(nanos).ok()?)
+}
+
+/// The instant of the epoch count `h` with a fraction: an optional `-`, up to 19 whole digits, a
+/// point and the digits of the fraction, to the end of the text. A unit keeps the places of the
+/// fraction that are finer than itself, to the nanosecond, and drops the rest as the general reader
+/// does. None leaves any other text to it: a `+`, an exponent, a point with no digit after it and
+/// every error.
+#[inline(never)]
+pub(super) fn count_text_fraction(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+    if !on() {
+        return None;
+    }
+    let (neg, text) = match h {
+        [b'-', rest @ ..] => (true, rest),
+        _ => (false, h),
+    };
+    let point = text.iter().position(|&b| b == b'.')?;
+    let mag = digits::read(&text[..point])?;
+    let places = second_digits(unit, neg, mag)?;
+    let fraction = &text[point + 1..];
+    let (kept, dropped) = fraction.split_at(fraction.len().min(9 - places));
+    let frac = if kept.is_empty() {
+        0
+    } else {
+        digits::read(kept)?
+    };
+    if fraction.is_empty() || !dropped.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    at_scale(neg, mag, places, frac * POW10[9 - places - kept.len()])
 }
 
 #[inline(never)]
@@ -1086,7 +1271,7 @@ fn ymd_hms_fraction(
     let Some(mut w) = head19(head, date, split) else {
         return general(format, input, d);
     };
-    let Some((nanos, n)) = fraction(input) else {
+    let Some((nanos, n)) = fraction(input, FRACTION_AT) else {
         return general(format, input, d);
     };
     let fits = match digits {

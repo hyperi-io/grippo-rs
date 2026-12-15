@@ -111,7 +111,7 @@ impl Linear {
             (_, true) => -days.saturating_add(sub),
             (_, false) => days.saturating_add(sub),
         };
-        Timestamp::from_nanosecond(self.origin.saturating_add(offset)).map_err(TimeError::read)
+        Timestamp::from_nanosecond(self.origin.saturating_add(offset)).map_err(TimeError::instant)
     }
 }
 

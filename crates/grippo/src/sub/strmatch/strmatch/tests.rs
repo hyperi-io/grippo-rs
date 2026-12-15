@@ -7429,7 +7429,7 @@ mod walk {
     use aho_corasick::{AhoCorasick, Match, MatchKind};
     use proptest::prelude::*;
 
-    use super::scan::{Density, LiteralScan, Trace, WALK_AFTER, Walker, dfa_bytes};
+    use super::scan::{Density, LiteralScan, Trace, Walker, dfa_bytes};
     use super::{StrMatcher, StrMatcherSet};
     use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
 
@@ -7874,21 +7874,21 @@ mod walk {
         assert_eq!(trace.switches, clusters, "{n} matches {trace:?}");
     }
 
-    /// Test 5: a scan builds no walker before [`WALK_AFTER`] fills, and 8
-    /// threads crossing it build one between them.
+    /// Test 5: one pass over the sshd head doesn't pay for the walker, 8
+    /// threads searching it again build one between them, and a job dense
+    /// throughout builds it on its first pass.
     #[test]
-    fn the_walker_waits_for_its_fills() {
+    fn the_walker_waits_until_it_pays() {
         let [hay, _] = heads("own-syslog", "3164/sshd.log", 4096);
         let words = words(&file_bytes("own-syslog", "3164/sshd.log"), 32);
         let scan = LiteralScan::new(&words, false).unwrap();
         let want: Vec<(usize, usize)> =
             scan.find_iter(&hay).map(|m| (m.start(), m.end())).collect();
         assert!(!scan.walker_built());
-        let passes = usize::try_from(WALK_AFTER).unwrap();
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
-                    for _ in 0..passes {
+                    for _ in 0..1024 {
                         let got: Vec<(usize, usize)> =
                             scan.find_iter(&hay).map(|m| (m.start(), m.end())).collect();
                         assert_eq!(got, want);
@@ -7903,6 +7903,78 @@ mod walk {
         let mut it = scan.find_iter(&hay);
         assert_eq!(it.fold_on(0, |n, _| n + 1), want.len());
         assert!(it.trace().switches > 0, "{:?}", it.trace());
+        let long = hay.repeat(16);
+        let scan = LiteralScan::new(&words, false).unwrap();
+        let mut it = scan.find_iter(&long);
+        assert_eq!(it.fold_on(0, |n, _| n + 1), want.len() * 16);
+        assert!(scan.walker_built());
+        assert!(it.trace().switches > 0, "{:?}", it.trace());
+    }
+
+    /// One dense line ahead of 64 KiB with no match buys no walker: the
+    /// text ahead counts only once an eighth of the build is owed.
+    #[test]
+    fn one_dense_line_buys_no_walker() {
+        let words = words(&file_bytes("own-syslog", "3164/sshd.log"), 64);
+        let [hay, _] = heads("own-syslog", "3164/sshd.log", 4096);
+        let line = hay.split_inclusive(|&b| b == b'\n').next().unwrap();
+        let text = [line, &vec![b'~'; 64 * 1024]].concat();
+        let scan = LiteralScan::new(&words, false).unwrap();
+        let mut it = scan.find_iter(&text);
+        let _ = it.fold_on(0, |n, _| n + 1);
+        assert!(!scan.walker_built());
+    }
+
+    /// Hostile sets search as aho-corasick does and never panic: a walker
+    /// past its budget or past Teddy's 64 patterns is never built, and 64
+    /// literals sharing a 4 KiB prefix price their walker past what a 64 KiB
+    /// job saves.
+    #[test]
+    fn hostile_sets_buy_no_walker_they_cannot_afford() {
+        let prefix = "p".repeat(4096);
+        let shared: Vec<String> = (0..64).map(|i| format!("{prefix}{i:02}")).collect();
+        let chain: Vec<String> = (1..=40).map(|n| "a".repeat(n)).collect();
+        let many: Vec<String> = (0..5000).map(|i| format!("w{i}x")).collect();
+        let cases: [(&str, Vec<String>); 8] = [
+            ("2", vec!["ab".into(), "cd".into()]),
+            (
+                "64 one byte",
+                (0..64u8)
+                    .map(|b| char::from(b'!' + b).to_string())
+                    .collect(),
+            ),
+            ("64", (0..64).map(|i| format!("k{i:02}")).collect()),
+            ("65", (0..65).map(|i| format!("k{i:02}")).collect()),
+            ("5000", many),
+            ("shared 4 KiB prefix", shared),
+            ("prefix chain", chain),
+            ("twice", vec!["dup".into(), "dup".into(), "other".into()]),
+        ];
+        for (name, set) in cases {
+            let mut text = Vec::new();
+            for w in set.iter().cycle().take(4096) {
+                text.extend_from_slice(w.as_bytes());
+                text.push(b' ');
+                if text.len() >= 64 * 1024 {
+                    break;
+                }
+            }
+            let ac = AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostFirst)
+                .build(&set)
+                .unwrap();
+            let spans = |it: &mut dyn Iterator<Item = Match>| -> Vec<(usize, usize)> {
+                it.map(|m| (m.start(), m.end())).collect()
+            };
+            let want = spans(&mut ac.find_iter(&text));
+            let Some(scan) = LiteralScan::new(&set, false) else {
+                continue;
+            };
+            assert_eq!(spans(&mut scan.find_iter(&text)), want, "{name}");
+            if matches!(name, "65" | "5000" | "shared 4 KiB prefix") {
+                assert!(!scan.walker_built(), "{name}");
+            }
+        }
     }
 
     /// Test 6: three matches close together then a long gap fill once, and
@@ -8000,5 +8072,429 @@ mod walk {
             let by_next: Found = std::iter::from_fn(|| it.next()).map(triple).collect();
             assert_eq!(by_next, want, "{hay:?}");
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 14. A plain word list skips the regex parser
+// ---------------------------------------------------------------------------
+
+mod word_list {
+    use proptest::prelude::*;
+
+    use super::{StrMatcher, StrMatcherBuilder};
+    use crate::sub::strmatch::shared_tests::corpus::{file_bytes, words};
+    use crate::sub::strmatch::strmatch::classify::{Options, WORDS_OFF, word_list_taken};
+    use crate::sub::strmatch::strmatch::plan::Plan;
+    use crate::sub::strmatch::strmatch::{Dialect, Tier};
+
+    /// `pattern` built by `builder` on the parse route alone.
+    fn parsed(builder: &StrMatcherBuilder, pattern: &str) -> Option<StrMatcher> {
+        WORDS_OFF.with(|off| off.set(true));
+        let built = builder.build(pattern);
+        WORDS_OFF.with(|off| off.set(false));
+        built.ok()
+    }
+
+    fn literals(m: &StrMatcher) -> Option<Vec<Vec<u8>>> {
+        match &m.plan {
+            Plan::LiteralOnly { literals, .. } => {
+                Some(literals.iter().map(|l| l.to_vec()).collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the fast route built `pattern`, and every difference between
+    /// it and the parse route on `hays`.
+    fn differences(builder: &StrMatcherBuilder, pattern: &str, hays: &[&[u8]]) -> Vec<String> {
+        let (fast, slow) = (builder.build(pattern).ok(), parsed(builder, pattern));
+        let (Some(fast), Some(slow)) = (fast, slow) else {
+            return vec![format!("{pattern:?}: one route refused")];
+        };
+        let mut out = Vec::new();
+        let mut differ = |what: &str, same: bool| {
+            if !same {
+                out.push(format!("{pattern:?}: {what}"));
+            }
+        };
+        differ("tier", fast.tier() == slow.tier());
+        differ("reason", fast.reason() == slow.reason());
+        differ("hint", fast.hint() == slow.hint());
+        differ("non_empty", fast.never_empty() == slow.never_empty());
+        differ("boundary_safe", fast.boundary_safe == slow.boundary_safe);
+        differ("java_empty", fast.java_empty == slow.java_empty);
+        differ(
+            "groups",
+            fast.group_count == slow.group_count && fast.slot_count == slow.slot_count,
+        );
+        differ("literals", literals(&fast) == literals(&slow));
+        for hay in hays {
+            let spans = |m: &StrMatcher| -> Vec<(usize, usize)> {
+                m.find_iter(hay).map(|f| (f.start, f.end)).collect()
+            };
+            differ("find_iter", spans(&fast) == spans(&slow));
+        }
+        out
+    }
+
+    fn heads() -> Vec<Vec<u8>> {
+        [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ]
+        .iter()
+        .map(|(source, path)| {
+            let log = file_bytes(source, path);
+            log[..log.len().min(16 * 1024)].to_vec()
+        })
+        .collect()
+    }
+
+    /// Every word list of the corpus logs, and hostile ones, classifies and
+    /// matches the same on both routes, under every dialect.
+    #[test]
+    fn the_fast_route_matches_the_parse_route() {
+        let heads = heads();
+        let hays: Vec<&[u8]> = heads.iter().map(Vec::as_slice).collect();
+        let mut lists: Vec<String> = Vec::new();
+        for (source, path) in [
+            ("own-syslog", "3164/sshd.log"),
+            ("own-nginx", "access.log"),
+            ("logtriage", "samples/f5-asm/malicious/f5_asm_attacks.log"),
+        ] {
+            let log = file_bytes(source, path);
+            for n in [2, 17, 32, 64, 65, 256] {
+                lists.push(words(&log, n).join("|"));
+            }
+        }
+        lists.extend([
+            "ab|cd".into(),
+            "a|bc".into(),
+            "a|b|cd".into(),
+            "cd|a|b".into(),
+            "a|cd|b|e|fg".into(),
+            format!(
+                "{}|cd",
+                ('a'..='q').map(String::from).collect::<Vec<_>>().join("|")
+            ),
+            "dup|dup|other".into(),
+            "a|aa|aaa|aaaa".into(),
+            "user=root|uid=0|GET /|<script>|a&b|x~y|50%|'q'|\"q\"|k:v,w;z@h!".into(),
+            (0..3000)
+                .map(|i| format!("w{i}x"))
+                .collect::<Vec<_>>()
+                .join("|"),
+            (0..64)
+                .map(|i| format!("{}{i:02}", "p".repeat(4096)))
+                .collect::<Vec<_>>()
+                .join("|"),
+        ]);
+        let builders = [
+            StrMatcher::builder(),
+            StrMatcher::builder().dialect(Dialect::Java),
+            StrMatcher::builder().dialect(Dialect::JavaScript),
+        ];
+        for builder in &builders {
+            for list in &lists {
+                let diffs = differences(builder, list, &hays);
+                assert!(diffs.is_empty(), "{diffs:?}");
+            }
+        }
+    }
+
+    /// Patterns the fast route has to leave to the parser.
+    #[test]
+    fn anything_else_takes_the_parse_route() {
+        let off = |builder: &StrMatcherBuilder, pattern: &str| {
+            let fast = builder.build(pattern);
+            let slow = parsed(builder, pattern);
+            match (fast, slow) {
+                (Ok(f), Some(s)) => f.tier() == s.tier() && f.reason() == s.reason(),
+                (Err(_), None) => true,
+                _ => false,
+            }
+        };
+        let plain = StrMatcher::builder();
+        for pattern in [
+            "a.c|def",
+            "abc|d+",
+            "abc|(def)",
+            "abc||def",
+            "|abc|def",
+            "abc|def|",
+            "abc|d\\ef",
+            "^abc|def",
+            "abc|def$",
+            "abc|d[e]f",
+            "abc|d#f",
+            "abc|d\u{e9}f",
+            "a|b|c",
+            "abc",
+            "abc|d?f",
+            "abc|d*f",
+            "abc|d{2}f",
+            "(?i)abc|def",
+        ] {
+            assert!(off(&plain, pattern), "{pattern:?}");
+            let p = word_list_taken(pattern, Options::default());
+            assert!(!p, "{pattern:?} took the fast route");
+        }
+        for builder in [
+            StrMatcher::builder().ascii_case_insensitive(true),
+            StrMatcher::builder().ascii_classes(true),
+            StrMatcher::builder().dialect(Dialect::Pcre),
+            StrMatcher::builder().dialect(Dialect::Python),
+        ] {
+            assert!(off(&builder, "abc|def"));
+        }
+        let taken = word_list_taken("abc|def", Options::default());
+        assert!(taken);
+        assert_eq!(plain.build("abc|def").unwrap().tier(), Tier::LiteralSet);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Allow-list strings, `|` included, classify and match the same on
+        /// both routes, wherever both build.
+        #[test]
+        fn allow_list_strings_agree(
+            pattern in "[a-zA-Z0-9_:/=,;@%'\"<>!&~ |-]{1,40}",
+            hay in "[a-zA-Z0-9_:/=,;@%'\"<>!&~ -]{0,200}",
+        ) {
+            let builder = StrMatcher::builder();
+            if builder.build(&pattern).is_ok() || parsed(&builder, &pattern).is_some() {
+                let diffs = differences(&builder, &pattern, &[hay.as_bytes()]);
+                prop_assert!(diffs.is_empty(), "{:?}", diffs);
+            }
+        }
+    }
+}
+
+/// The regex tier's dense DFA, bought through `Payback` once the bytes
+/// searched repay its build.
+mod dense_upgrade {
+    use super::line_end_cut::{corpus_lines, dialects, fixture};
+    use super::*;
+    use crate::sub::strmatch::shared_tests::corpus::file_bytes;
+    use crate::sub::strmatch::strmatch::cached::CachedRegex;
+
+    const KV: &str = r"([^=]+)=([^;]+)(;|$)";
+
+    fn regex(m: &StrMatcher) -> &CachedRegex {
+        let Plan::Meta(regex) = &m.plan else {
+            panic!("{} isn't on the Regex tier", m.tier());
+        };
+        regex
+    }
+
+    fn spans(m: &StrMatcher, hay: &[u8]) -> (Vec<Match>, Vec<Vec<Option<Match>>>, bool) {
+        let found = m.find_iter(hay).collect();
+        let groups = m
+            .captures_iter(hay)
+            .map(|c| (0..c.group_len()).map(|i| c.get(i)).collect())
+            .collect();
+        (found, groups, m.is_match(hay))
+    }
+
+    /// Every fixture pattern with an upgrade finds the same spans, groups and
+    /// answer on the lazy regex and, forced, on the dense one, over the
+    /// fixture's haystacks, real log lines, invalid UTF-8 and the empty
+    /// haystack.
+    #[test]
+    fn the_dense_regex_finds_what_the_lazy_one_finds() {
+        let mut hays: Vec<Vec<u8>> = corpus_lines().into_iter().map(String::into_bytes).collect();
+        hays.extend([
+            Vec::new(),
+            b"a=\xff\xfe;b=\xc3".to_vec(),
+            b"\x80key=value\n".to_vec(),
+        ]);
+        let mut upgraded = 0_usize;
+        for (dialect, text) in dialects() {
+            let (patterns, fixture_hays) = fixture(text);
+            let builder = StrMatcher::builder().dialect(dialect);
+            for pattern in &patterns {
+                let Ok(m) = builder.build(pattern) else {
+                    continue;
+                };
+                let Plan::Meta(regex) = &m.plan else { continue };
+                let Some(upgrade) = regex.upgrade() else {
+                    continue;
+                };
+                let all: Vec<&[u8]> = fixture_hays
+                    .iter()
+                    .map(String::as_bytes)
+                    .chain(hays.iter().map(Vec::as_slice))
+                    .collect();
+                let lazy: Vec<_> = all.iter().map(|hay| spans(&m, hay)).collect();
+                assert!(
+                    upgrade.get().is_none(),
+                    "{dialect:?} {pattern:?} bought early"
+                );
+                if upgrade.force().is_none() {
+                    continue;
+                }
+                upgraded += 1;
+                for (hay, lazy) in all.iter().zip(lazy) {
+                    assert_eq!(
+                        spans(&m, hay),
+                        lazy,
+                        "{dialect:?} {pattern:?} on {:?}",
+                        String::from_utf8_lossy(hay)
+                    );
+                }
+            }
+        }
+        println!("{upgraded} patterns upgraded");
+        assert!(upgraded >= 100, "{upgraded} patterns upgraded");
+    }
+
+    /// The kv pattern stays lazy for its first lines of a firewall log and
+    /// buys the dense DFA within about 700 of them, after which every search
+    /// runs on it.
+    #[test]
+    fn the_kv_dense_dfa_waits_until_it_pays() {
+        let log = file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
+        let line: Vec<u8> = log
+            .split(|&b| b == b'\n')
+            .max_by_key(|l| l.len())
+            .unwrap()
+            .to_vec();
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(KV)
+            .unwrap();
+        let upgrade = regex(&m).upgrade().expect("the kv pattern has an upgrade");
+        // 33 NFA states.
+        assert_eq!(upgrade.terms().cost, 33 * 55_000 + 100_000);
+        let want = m.find_iter(&line).count();
+        let first = m.find(&line);
+        let mut lines = 0;
+        while upgrade.get().is_none() {
+            assert_eq!(m.find_iter(&line).count(), want);
+            assert_eq!(m.find(&line), first);
+            lines += 1;
+            assert!(lines < 2_000, "not bought after {lines} lines");
+        }
+        assert!(
+            (300..=1_000).contains(&lines),
+            "bought after {lines} lines: {upgrade:?}"
+        );
+        let bought: *const _ = upgrade.get().unwrap();
+        for _ in 0..lines {
+            assert_eq!(m.find_iter(&line).count(), want);
+            assert_eq!(m.find(&line), first);
+        }
+        assert!(std::ptr::eq(upgrade.get().unwrap(), bought), "bought twice");
+    }
+
+    /// A search counts towards the dense upgrade only the bytes it read, so
+    /// early matches in a large haystack buy nothing, and misses still do.
+    #[test]
+    fn an_early_match_in_a_large_haystack_buys_nothing() {
+        let build = || {
+            StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(KV)
+                .unwrap()
+        };
+        let mut hay = b"a=1;".to_vec();
+        hay.resize(300 * 1024, b'x');
+        let m = build();
+        let r = regex(&m);
+        for _ in 0..100 {
+            assert_eq!(
+                r.search(&regex_automata::Input::new(&hay)).map(|f| f.end()),
+                Some(4)
+            );
+        }
+        assert!(
+            r.upgrade().unwrap().get().is_none(),
+            "bought on early matches"
+        );
+        // A `Plan` find counts the whole haystack before it searches, so its early matches buy.
+        let m = build();
+        for _ in 0..100 {
+            assert_eq!(m.find(&hay).map(|f| f.end), Some(4));
+        }
+        assert!(regex(&m).upgrade().unwrap().get().is_some());
+        let miss = vec![b'x'; 300 * 1024];
+        let searches: [fn(&StrMatcher, &[u8]) -> bool; 3] = [
+            |m: &StrMatcher, h: &[u8]| m.find(h).is_some(),
+            |m: &StrMatcher, h: &[u8]| regex(m).search(&regex_automata::Input::new(h)).is_some(),
+            |m: &StrMatcher, h: &[u8]| regex(m).is_match(h),
+        ];
+        for search in searches {
+            let m = build();
+            assert!(!search(&m, &miss));
+            assert!(
+                regex(&m).upgrade().unwrap().get().is_some(),
+                "a miss didn't count"
+            );
+        }
+    }
+
+    /// A search that found the upgrade unbuilt, settling after another thread
+    /// built it, leaves the bought regex to be picked.
+    #[test]
+    fn a_late_settle_keeps_the_bought_regex() {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(KV)
+            .unwrap();
+        let r = regex(&m);
+        let line = b"a=1;b=2;c=3";
+        let first = m.find(line);
+        assert!(r.upgrade().unwrap().force().is_some());
+        assert!(std::ptr::eq(r.settle_pick(None), r));
+        assert!(!std::ptr::eq(r.engine(0), r), "the bought regex is picked");
+        assert_eq!(m.find(line), first);
+        assert_eq!(m.find_iter(line).count(), 3);
+    }
+
+    /// A pattern whose NFA is past meta's dense state limit, a literal and a
+    /// pattern meta builds with no DFA get no upgrade, and a small one does.
+    #[test]
+    fn only_a_dense_dfa_meta_would_build_is_deferred() {
+        for (pattern, deferred) in [
+            (r"\w{50}", false),
+            (
+                r"(?:key|token|secret)\s*[:=]\s*([A-Za-z0-9_\-]{16,64})",
+                false,
+            ),
+            (r"[a-z]+@[a-z]+\.com", true),
+            (KV, true),
+        ] {
+            let m = StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .build(pattern)
+                .unwrap();
+            let Plan::Meta(regex) = &m.plan else { continue };
+            assert_eq!(regex.upgrade().is_some(), deferred, "{pattern}");
+        }
+    }
+
+    /// Eight threads searching one matcher past its price build the dense
+    /// regex once, and each finds the same matches throughout.
+    #[test]
+    fn eight_threads_buy_one_dense_regex() {
+        let m = StrMatcher::builder()
+            .dialect(Dialect::Pcre)
+            .build(KV)
+            .unwrap();
+        let hay = b"a=1;b=2;c=3;dd=44;eee=555;".repeat(64);
+        let want = m.find_iter(&hay).count();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..400 {
+                        assert_eq!(m.find_iter(&hay).count(), want);
+                    }
+                });
+            }
+        });
+        assert!(regex(&m).upgrade().unwrap().get().is_some());
     }
 }

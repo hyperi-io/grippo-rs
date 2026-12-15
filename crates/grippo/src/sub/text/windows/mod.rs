@@ -40,6 +40,8 @@ use std::iter::{FusedIterator, repeat_n};
 use std::marker::PhantomData;
 use std::ops::Range;
 
+#[cfg(feature = "scrub")]
+pub(crate) mod command;
 pub mod powershell;
 
 /// One argument: where it sits in the line, and the text the program gets.

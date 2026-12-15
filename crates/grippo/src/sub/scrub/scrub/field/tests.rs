@@ -2246,7 +2246,9 @@ fn reference_never_closes(value: &[char], start: usize, multiline: bool) -> usiz
 /// first quote no `\` escapes, else at its next quote, else where
 /// [`reference_never_closes`] says. `mask` gives the replacement for an
 /// opening quote, given whether a quote closes it, and whether the value may
-/// cross a line. `None` when no quote opens the value.
+/// cross a line. `None` when no quote opens the value, or when a doubled quote
+/// opens it and text that ends no value follows, or another closes it, which
+/// `a_doubled_quote_value_is_masked_to_its_close` covers.
 fn reference_quoted(
     value: &str,
     skip: fn(char) -> bool,
@@ -2255,6 +2257,15 @@ fn reference_quoted(
     let chars: Vec<char> = value.chars().collect();
     let start = chars.iter().take_while(|&&c| skip(c)).count();
     let quote = *chars.get(start).filter(|c| matches!(c, '"' | '\''))?;
+    if quote == '"' && chars.get(start + 1) == Some(&'"') {
+        let rest = &chars[start + 2..];
+        let runs_on = rest
+            .first()
+            .is_some_and(|c| !c.is_whitespace() && !matches!(c, ',' | '"' | '\''));
+        if runs_on || rest.windows(2).any(|pair| pair == ['"', '"']) {
+            return None;
+        }
+    }
     let (_, multiline) = mask(quote, true);
     let closed = reference_escaped_end(&chars, start, multiline)
         .or_else(|| reference_plain_end(&chars, start, multiline));
@@ -3040,6 +3051,31 @@ fn a_name_that_may_spell_a_term_reads_the_same_when_told_it_is_plain() {
             matcher.may_name_in(name, false),
             matcher.may_name_in(name, true),
             "{name}"
+        );
+    }
+}
+
+/// ASCII text with a backslash and no escape reads as its skeleton's lower-cased letters and digits.
+#[test]
+fn ascii_text_with_a_backslash_reads_as_its_skeleton_spells_it() {
+    let matcher = CredentialMatcher::default_terms();
+    for text in [
+        r"C:\Users\bob\AppData\Local\cache.db",
+        r"C:\ProgramData\Vault\PASSWORD.txt",
+        r"\\srv\share\api_token",
+        r"D:\logs\app\2026-12-13.log opened for read",
+        r"a\tb\nc\x41",
+        r"C:\secrets\",
+    ] {
+        let spelt: String = skeleton(text)
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        assert_eq!(
+            matcher.may_name_in(text, false),
+            matcher.starts.may_hold(spelt.bytes()),
+            "{text}"
         );
     }
 }
@@ -4034,4 +4070,65 @@ fn a_backslash_keeps_a_delimiter_in_the_value_in_text_and_in_a_json_string() {
         }
     }
     assert!(left.is_empty(), "{}", left.join("\n"));
+}
+
+/// An empty quoted value keeps the pair after it, and a stray quote earlier
+/// on the line never makes a value's opening quote read as a close.
+#[test]
+fn an_empty_quoted_value_keeps_the_next_pair() {
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let out = |text: &str| {
+        s.scrub_text(text.as_bytes())
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    // The token is joined at run time, so the source holds nothing a scanner flags.
+    let token = format!(
+        r#"token_foo={}" password=" a='hunter2'""#,
+        ["Zq8Lm", "3Np7Rt2"].concat()
+    );
+    for text in [
+        r#"{"note":"'","m":"password: ' a=\"hunter2\"'"}"#,
+        r#"x=" ' " password: ' a="hunter2"'"#,
+        &token,
+        r#"{"m":"say \"hi password=\" a='hunter2'\""}"#,
+        r#"x='password: ' a="hunter2"'"#,
+    ] {
+        assert!(!out(text).contains("hunter2"), "{text}: {}", out(text));
+    }
+    // A quote with an even count after it closes the key's string, so the
+    // value is empty and the next pair stays.
+    for text in [
+        r#"msg="password: " other=visible"#,
+        r#"msg="password: " other="visible""#,
+    ] {
+        assert!(out(text).contains("other="), "{text}: {}", out(text));
+        assert!(out(text).contains("visible"), "{text}: {}", out(text));
+    }
+}
+
+/// The key's string is read as the text's strings read it: escapes, an
+/// apostrophe inside a word and a blank before the quote included.
+#[test]
+fn an_empty_quoted_value_reads_the_strings() {
+    let s = crate::sub::scrub::scrub::Scrubber::bundled().unwrap();
+    let out = |text: &str| {
+        s.scrub_text(text.as_bytes())
+            .map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap())
+    };
+    for text in [
+        r#"{"m":"msg=\"password: \" a=\"hunter2\"\""}"#,
+        r#"{"m":"say \"hi msg=\"password: \" a='hunter2' b=\"x\""}"#,
+    ] {
+        assert!(!out(text).contains("hunter2"), "{text}: {}", out(text));
+    }
+    for text in [
+        r#"msg='password: ' other="it's visible""#,
+        r#"msg="password: " a="x\\" other=visible"#,
+        r#"msg= "password: " other=visible"#,
+        r#"msg="password: " other=visible note='x"#,
+    ] {
+        assert!(out(text).contains("visible"), "{text}: {}", out(text));
+    }
+    // A string the key's own `\"` opens counts no quote before the key.
+    assert!(out(r#"msg=\"password: \" other=visible""#).contains("msg="));
 }

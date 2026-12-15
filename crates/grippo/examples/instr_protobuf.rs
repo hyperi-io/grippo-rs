@@ -13,10 +13,16 @@
 //! - `grippo`: `Protobuf::otlp` reading a `LogRecord`.
 //! - `prost-reflect`: the crate's `DynamicMessage` walked into the same sink
 //!   by OTLP/JSON's naming: JSON field names, ids in hex, other bytes in
-//!   base64, enums as numbers, a map's keys in order.
+//!   base64, enums as numbers, a map's keys in order. A repeated field of two
+//!   or more scalars is its elements under its name, and any other repeated
+//!   field and an empty message are one JSON field of their text, 64-bit
+//!   integers in it as strings.
 //! - `decode`: prost-reflect's decode alone, with no walk, to split the
 //!   `prost-reflect` arm's cost. It does less than grippo, so it is no
 //!   comparison.
+//! - `frame`: `FramingPlan` cutting each export of the corpus into its log
+//!   records, each with its resource and scope as context, a new state each
+//!   export.
 //!
 //! Before either arm runs, the two are held to the same fields, record by
 //! record. Run `instr_protobuf grippo 100000` under
@@ -34,22 +40,26 @@ mod bounds;
 mod count;
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/json_text.rs"]
+mod json_text;
 
 use std::borrow::Cow;
 use std::hint::black_box;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bounds::Bounds;
 use count::{Collect, Count};
 use grippo::format::protobuf::Protobuf;
-use grippo::framing::otlp_pool;
+use grippo::framing::{FrameState, FramingConfig, FramingPlan, otlp_pool};
 use grippo::number::Number;
 use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
 use grippo::path::key_part;
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
+use json_text::JsonText;
 use prost_reflect::prost::Message as _;
 use prost_reflect::{DynamicMessage, MapKey, MessageDescriptor, Value};
 
@@ -92,21 +102,15 @@ fn ids_to_base64(value: &mut serde_json::Value) {
     }
 }
 
-/// Each `LogRecord` of the OTLP logs corpus, JSON and YAML, encoded.
-fn records() -> Vec<Vec<u8>> {
-    let mut records = Vec::new();
+/// Each export of the OTLP logs corpus, JSON and YAML, as a `LogsData`.
+fn exports() -> Vec<DynamicMessage> {
+    let mut exports = Vec::new();
     let mut add = |mut json: serde_json::Value| {
         ids_to_base64(&mut json);
-        let data =
+        exports.push(
             DynamicMessage::deserialize(descriptor("opentelemetry.proto.logs.v1.LogsData"), json)
-                .unwrap();
-        for resource in list(&data, "resource_logs") {
-            for scope in list(&resource, "scope_logs") {
-                for record in list(&scope, "log_records") {
-                    records.push(record.encode_to_vec());
-                }
-            }
-        }
+                .unwrap(),
+        );
     };
     corpus::for_each_record("otlp-logs", |r| {
         add(serde_json::from_slice(r.bytes).unwrap());
@@ -114,6 +118,21 @@ fn records() -> Vec<Vec<u8>> {
     corpus::for_each_record("otlp-logs-yaml", |r| {
         add(noyalib::from_str(std::str::from_utf8(r.bytes).unwrap()).unwrap());
     });
+    exports
+}
+
+/// Each `LogRecord` of the OTLP logs corpus, encoded.
+fn records() -> Vec<Vec<u8>> {
+    let mut records = Vec::new();
+    for data in exports() {
+        for resource in list(&data, "resource_logs") {
+            for scope in list(&resource, "scope_logs") {
+                for record in list(&scope, "log_records") {
+                    records.push(record.encode_to_vec());
+                }
+            }
+        }
+    }
     records
 }
 
@@ -147,6 +166,56 @@ fn map_key(key: &MapKey) -> String {
     }
 }
 
+/// `value` as JSON text. `id` when it is a trace, span or parent span id.
+fn json(out: &mut JsonText, value: &Value, id: bool) {
+    match value {
+        Value::Bool(b) => out.raw(if *b { "true" } else { "false" }),
+        Value::I32(n) | Value::EnumNumber(n) => out.number(Number::Int(i64::from(*n))),
+        Value::I64(n) => out.quoted(Number::Int(*n)),
+        Value::U32(n) => out.number(Number::Int(i64::from(*n))),
+        Value::U64(n) => out.quoted(Number::from_u64(*n)),
+        Value::F32(f) => out.float(f64::from(*f)),
+        Value::F64(f) => out.float(*f),
+        Value::String(s) => out.string(s.as_bytes()),
+        Value::Bytes(b) if id => out.string(&hex(b)),
+        Value::Bytes(b) => out.string(STANDARD.encode(b).as_bytes()),
+        Value::Message(m) => out.object(
+            m.fields().map(|(field, item)| {
+                let id = matches!(field.name(), "trace_id" | "span_id" | "parent_span_id");
+                (field.json_name().to_owned(), (item, id))
+            }),
+            |out, (item, id)| json(out, item, id),
+        ),
+        Value::List(items) => out.array(items, |out, item| json(out, item, id)),
+        Value::Map(entries) => {
+            let mut sorted: Vec<(&MapKey, &Value)> = entries.iter().collect();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            out.object(
+                sorted.into_iter().map(|(key, item)| (map_key(key), item)),
+                |out, item| json(out, item, false),
+            );
+        }
+    }
+}
+
+/// A repeated field or an empty message below the root, as one field of its
+/// JSON text.
+fn whole(name: &str, value: &Value, id: bool, bounds: &mut Bounds, out: &mut dyn FieldSink<'_>) {
+    bounds.charge(name);
+    let mut text = JsonText::default();
+    json(&mut text, value, id);
+    out.field(name, FieldValue::owned(text.finish(), Hint::Json));
+}
+
+/// Whether a repeated field is written element by element: it holds two or
+/// more values, and none is a message, a list or a map.
+fn each_scalar(items: &[Value]) -> bool {
+    items.len() >= 2
+        && items
+            .iter()
+            .all(|i| !matches!(i, Value::Message(_) | Value::List(_) | Value::Map(_)))
+}
+
 /// `value` under `name`. `id` when it is a trace, span or parent span id.
 fn walk(name: &str, value: &Value, id: bool, bounds: &mut Bounds, out: &mut dyn FieldSink<'_>) {
     if !matches!(value, Value::Message(_) | Value::List(_) | Value::Map(_)) {
@@ -171,6 +240,7 @@ fn walk(name: &str, value: &Value, id: bool, bounds: &mut Bounds, out: &mut dyn 
                 FieldValue::owned(STANDARD.encode(b).into_bytes(), Hint::Text),
             );
         }
+        Value::Message(m) if m.fields().next().is_none() => whole(name, value, id, bounds, out),
         Value::Message(m) => {
             bounds.open(Some(name));
             out.push_prefix(name);
@@ -180,13 +250,14 @@ fn walk(name: &str, value: &Value, id: bool, bounds: &mut Bounds, out: &mut dyn 
             out.pop_prefix();
             bounds.close(Some(name));
         }
-        Value::List(items) => {
+        Value::List(items) if each_scalar(items) => {
             bounds.open(None);
             for item in items {
                 walk(name, item, id, bounds, out);
             }
             bounds.close(None);
         }
+        Value::List(_) => whole(name, value, id, bounds, out),
         Value::Map(entries) => {
             let mut sorted: Vec<(&MapKey, &Value)> = entries.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -281,6 +352,29 @@ fn main() -> ExitCode {
                     black_box(DynamicMessage::decode(record.clone(), bytes.as_slice()).unwrap());
                 }
                 records.len() as u64
+            });
+            iteration
+        }),
+        Arm::new("frame", || {
+            let plan = FramingPlan::new(FramingConfig::OtlpProtobuf).unwrap();
+            let exports: Vec<Vec<u8>> = exports()
+                .iter()
+                .map(DynamicMessage::encode_to_vec)
+                .collect();
+            let now = Instant::now();
+            let iteration: Iteration = Box::new(move |_| {
+                let (mut frames, mut sum) = (Vec::new(), 0);
+                for export in &exports {
+                    frames.clear();
+                    let mut state = FrameState::default();
+                    plan.frame(black_box(export), &mut state, now, &mut frames)
+                        .unwrap();
+                    sum += frames
+                        .iter()
+                        .map(|f| (f.bytes.len() + f.context.len()) as u64)
+                        .sum::<u64>();
+                }
+                sum
             });
             iteration
         }),

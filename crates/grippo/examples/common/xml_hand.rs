@@ -14,6 +14,7 @@
 
 use std::borrow::Cow;
 
+use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 use serde_json::{Map, Value};
@@ -124,18 +125,52 @@ impl<T: Tree> Default for Open<T> {
     }
 }
 
+/// Each of an element's attributes as an `@` key and its value, namespace
+/// declarations left out. A key is the local name, except that a prefixed
+/// attribute whose key repeats another takes its qualified name, until no key
+/// repeats.
+fn each_attribute(start: &BytesStart<'_>, mut put: impl FnMut(String, String)) {
+    let value = |a: &Attribute<'_>| {
+        quick_xml::escape::unescape(&a.value).map_or_else(|_| a.value.to_string(), Cow::into_owned)
+    };
+    let attributes = start
+        .attributes()
+        .flatten()
+        .filter(|a| a.key.as_namespace_binding().is_none());
+    if !start.attributes_raw().contains(':') {
+        for a in attributes {
+            put(format!("@{}", a.key.local_name().as_ref()), value(&a));
+        }
+        return;
+    }
+    let mut all: Vec<(String, String, String)> = attributes
+        .map(|a| {
+            let local = format!("@{}", a.key.local_name().as_ref());
+            (local, format!("@{}", a.key.as_ref()), value(&a))
+        })
+        .collect();
+    loop {
+        let moving: Vec<usize> = (0..all.len())
+            .filter(|&i| all[i].0 != all[i].1)
+            .filter(|&i| (0..all.len()).any(|j| j != i && all[j].0 == all[i].0))
+            .collect();
+        if moving.is_empty() {
+            break;
+        }
+        for i in moving {
+            let entry = &mut all[i];
+            entry.0.clone_from(&entry.1);
+        }
+    }
+    for (key, _, value) in all {
+        put(key, value);
+    }
+}
+
 fn open<T: Tree>(start: &BytesStart<'_>) -> Open<T> {
     let name = start.local_name().as_ref().to_owned();
     let mut map = T::Map::default();
-    for a in start.attributes().flatten() {
-        if a.key.as_namespace_binding().is_some() {
-            continue;
-        }
-        let value = quick_xml::escape::unescape(&a.value)
-            .map_or_else(|_| a.value.to_string(), Cow::into_owned);
-        let key = a.key.local_name().as_ref().to_owned();
-        T::put(&mut map, format!("@{key}"), T::text(value));
-    }
+    each_attribute(start, |key, value| T::put(&mut map, key, T::text(value)));
     Open {
         name,
         map,
@@ -263,16 +298,10 @@ fn stream_open(out: &mut Vec<u8>, stack: &mut Vec<Level>, start: &BytesStart<'_>
     parent.child = true;
     key(out, parent, start.local_name().as_ref());
     let mut level = Level::default();
-    for a in start.attributes().flatten() {
-        if a.key.as_namespace_binding().is_some() {
-            continue;
-        }
-        let value = quick_xml::escape::unescape(&a.value)
-            .map_or_else(|_| a.value.to_string(), Cow::into_owned);
-        let name = format!("@{}", a.key.local_name().as_ref());
+    each_attribute(start, |name, value| {
         key(out, &mut level, &name);
         serde_json::to_writer(&mut *out, &value).unwrap();
-    }
+    });
     stack.push(level);
 }
 

@@ -31,7 +31,7 @@ use std::borrow::Cow;
 
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
 use crate::sub::signature::signature::Signature;
 
 pub use settings::IniConfig;
@@ -179,8 +179,7 @@ fn ini(text: &str, out: &mut dyn FieldSink<'_>) -> Result<(), ParseError> {
     for (section, pairs) in sections {
         let prefix = (section != NO_SECTION).then(|| key_part(Cow::Borrowed(&section)));
         if let Some(prefix) = &prefix {
-            out.push_prefix(prefix);
-            out.push_prefix(".");
+            out.push_scope(prefix, Scope::First);
         }
         for (key, value) in pairs {
             if let Some(value) = value {
@@ -189,8 +188,7 @@ fn ini(text: &str, out: &mut dyn FieldSink<'_>) -> Result<(), ParseError> {
             }
         }
         if prefix.is_some() {
-            out.pop_prefix();
-            out.pop_prefix();
+            out.pop_scope();
         }
     }
     Ok(())

@@ -1115,6 +1115,28 @@ impl SignatureSet {
         &self,
         span: &[u8],
         scratch: &mut SignatureScratch,
+        f: impl FnMut(SignatureMatch),
+    ) {
+        self.matches::<true>(span, scratch, f);
+    }
+
+    /// Call `f` once for every signature that fires on `span`, in input order,
+    /// at the hit [`Self::for_each_match`] gives one that doesn't report every hit.
+    pub(crate) fn for_each_first_match(
+        &self,
+        span: &[u8],
+        scratch: &mut SignatureScratch,
+        f: impl FnMut(SignatureMatch),
+    ) {
+        self.matches::<false>(span, scratch, f);
+    }
+
+    /// [`Self::for_each_match`], with every hit of a signature that asks for
+    /// them reported when `EVERY` holds.
+    fn matches<const EVERY: bool>(
+        &self,
+        span: &[u8],
+        scratch: &mut SignatureScratch,
         mut f: impl FnMut(SignatureMatch),
     ) {
         if !self.fits(scratch) {
@@ -1147,7 +1169,7 @@ impl SignatureSet {
                 reach[k] = reach[k].max(m.reach);
             }
         }
-        let direct = literals <= DIRECT_LITERALS && !self.every_hit;
+        let direct = literals <= DIRECT_LITERALS && !(EVERY && self.every_hit);
         let mut escape = KeyEscape::default();
         if direct {
             // The anchored ones touched above, then the ones that need none.
@@ -1178,7 +1200,7 @@ impl SignatureSet {
                 }
             }
         }
-        self.report(scratch, &mut f, |scratch, i| {
+        self.report(scratch, &mut f, EVERY, |scratch, i| {
             let m = &self.metas[i];
             if direct || m.has_any_of {
                 Some((0, scratch.trigger[i]))
@@ -1188,20 +1210,24 @@ impl SignatureSet {
         });
     }
 
-    /// Call `f` for each ready signature in input order: every hit of one that
-    /// reports them, else where `fired` says it fired, as a span and offset.
+    /// Call `f` for each ready signature in input order: with `every`, every
+    /// hit of one that reports them, else where `fired` says it fired, as a
+    /// span and offset.
     fn report(
         &self,
         scratch: &mut SignatureScratch,
         f: &mut impl FnMut(SignatureMatch),
+        every: bool,
         fired: impl Fn(&SignatureScratch, usize) -> Option<(usize, usize)>,
     ) {
         scratch.ready.sort_unstable();
-        prepare_hits(&mut scratch.hits);
+        if every {
+            prepare_hits(&mut scratch.hits);
+        }
         let mut hits = 0;
         for &sig in &scratch.ready {
             let i = sig as usize;
-            if self.metas[i].every_hit {
+            if every && self.metas[i].every_hit {
                 report_hits(&scratch.hits, &mut hits, sig, f);
             } else if let Some((span, at)) = fired(scratch, i) {
                 f(SignatureMatch { index: i, at, span });
@@ -1281,7 +1307,7 @@ impl SignatureSet {
                 }
             }
         }
-        self.report(scratch, &mut f, |scratch, i| {
+        self.report(scratch, &mut f, true, |scratch, i| {
             let m = &self.metas[i];
             if m.has_any_of {
                 return Some((scratch.trigger_span[i], scratch.trigger[i]));

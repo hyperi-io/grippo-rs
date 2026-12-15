@@ -11,7 +11,40 @@ Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than th
 
 grippo is a Rust library for parsing, matching, filtering and scrubbing data from any source: logs, events, JSON, XML, or a format you compose yourself. It tells you how each rule will run before you run it.
 
-grippo is a consolidation and port of the parser optimisation code from HyperI's dfe-transform-elastic and other dfe components and the lessons learned building it. [docs/origins.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/origins.md) has the approach and why.
+grippo is a consolidation and port of the parser optimisation code from HyperI's [dfe-transform-elastic](https://github.com/hyperi-io/dfe-transform-elastic) and other dfe components and the lessons learned building it. [docs/origins.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/origins.md) has the approach and why.
+
+## How fast
+
+Used to run this on regex, grok or a format crate? grippo does the same job in fewer instructions. Averages, against what you'd otherwise use:
+
+| Job | What you'd use | grippo, N times fewer instructions on average |
+| --- | --- | --- |
+| Run a grok pattern | regex `captures` | 2.53 |
+| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.70 |
+| Run a grok pattern | the `grok` crate | 19.7 |
+| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.7 |
+| Run a list of grok patterns | one regex a pattern | 2.39 |
+| Match a regex | the regex crate | 1.75 |
+| Find any of a word list | a regex alternation | 2.29 |
+| Find any of a word list | aho-corasick | 1.90 |
+| Parse a timestamp | jiff | 2.20 |
+| Parse a timestamp | chrono | 3.28 |
+| Read CSV | the csv crate | 5.11 |
+| Read W3C log lines | the csv crate | 14.4 |
+| Read an HTTP message | httparse | 1.18 |
+| Read a user agent | ua-parser | 1.24 |
+| Write parsed fields as JSON | serde_json `Value` built by hand | 1.70 |
+| Split a stream into records | serde_json | 5.98 |
+| Split a stream into records | rmp-serde | 2.32 |
+| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 1.72 |
+| Pick the first of 986 CEL rules that matches | hand-written sonic-rs reads and a `HashMap` | 1.51 |
+| Test an address against a list of networks | a hand-written matcher | 12.0 |
+| Read a decimal number | `str::parse` | 1.73 |
+| Read INI, TOML, MessagePack or protobuf | the crate grippo wraps for each | 1.00 to 1.05 |
+
+N is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows.
+
+Counted on the bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 13 Dec 2026. [docs/performance.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md) has where grippo still loses and the how and why, [docs/benchmarks.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/benchmarks.md) the method and every row.
 
 ## Primitives, and what they cost
 
@@ -141,7 +174,7 @@ Compiled stock grok patterns on our bench host (28 Nov 2026), against a DFA in f
 
 PCRE2-JIT alone is quicker on a hit, but a line that fails late costs it 3.8 us, which is why it gets a DFA in front. Measure on your own lines before you plan capacity.
 
-[docs/grok.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) and [docs/strmatch.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) have the detail. [docs/performance.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md) has the method, the misses and the firewall line.
+[docs/grok.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) and [docs/strmatch.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) have the detail. [docs/benchmarks.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/benchmarks.md) has the method, the misses and the firewall line.
 
 ## Formats and nesting
 
@@ -222,7 +255,7 @@ codegen-units = 1
 
 [docs/build-optimisation.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/build-optimisation.md) has the full recipe.
 
-## Documentation
+## Docs, help and licence
 
 - API reference: <https://docs.rs/grippo>
 - [docs/architecture.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md): the parts, the crates and how a record moves through them. [docs/upgrading.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md) has what changed in 0.4.
@@ -231,8 +264,6 @@ codegen-units = 1
 - [docs/testing.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/testing.md): the real-world corpus every test runs over, and how to add a source.
 
 The default features are `strmatch` and `parse`, and [docs/feature-flags.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/feature-flags.md) lists the rest.
-
-## Help, contributing and licence
 
 A bug or a question goes in an [issue](https://github.com/hyperi-io/grippo-rs/issues). [CONTRIBUTING.md](https://github.com/hyperi-io/grippo-rs/blob/main/CONTRIBUTING.md) has the commands that test a change. Security reports follow [SECURITY.md](https://github.com/hyperi-io/grippo-rs/blob/main/SECURITY.md).
 

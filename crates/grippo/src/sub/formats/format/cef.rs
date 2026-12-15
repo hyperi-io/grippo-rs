@@ -13,7 +13,6 @@
 //! before the next unescaped `key=`, so it may hold spaces. `\=`, `\\`, `\n`
 //! and `\r` are escaped in a value.
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 use memchr::memchr2;
@@ -85,19 +84,9 @@ fn header_ends(span: &[u8]) -> Option<[usize; 7]> {
     Some(ends)
 }
 
-/// `bytes` with `\x` for each `x` that `map` gives a byte for read as that
-/// byte, borrowed when it holds no backslash.
-fn unescape(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
-    if bytes.contains(&b'\\') {
-        unescaped(bytes, map)
-    } else {
-        FieldValue::borrowed(bytes, Hint::Text)
-    }
-}
-
-/// [`unescape`] of `bytes` known to hold a backslash.
-fn unescaped(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
-    let mut out = Vec::with_capacity(bytes.len());
+/// Appends `bytes` to `out` with `\x` for each `x` that `map` gives a byte for
+/// read as that byte.
+fn unescape_into(bytes: &[u8], map: fn(u8) -> Option<u8>, out: &mut Vec<u8>) {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\'
@@ -111,9 +100,26 @@ fn unescaped(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
         out.push(bytes[i]);
         i += 1;
     }
-    FieldValue {
-        bytes: Cow::Owned(out),
-        hint: Hint::Text,
+}
+
+/// Writes `bytes` unescaped under `name` in the sink's buffer.
+fn write_escaped(out: &mut dyn FieldSink<'_>, name: &str, bytes: &[u8], map: fn(u8) -> Option<u8>) {
+    out.field_with(name, Hint::Text, bytes.len(), &mut |buf| {
+        unescape_into(bytes, map, buf);
+    });
+}
+
+/// Writes `bytes` under `name`, borrowed when it holds no backslash.
+fn write_unescaped<'a>(
+    out: &mut dyn FieldSink<'a>,
+    name: &str,
+    bytes: &'a [u8],
+    map: fn(u8) -> Option<u8>,
+) {
+    if bytes.contains(&b'\\') {
+        write_escaped(out, name, bytes, map);
+    } else {
+        out.field(name, FieldValue::borrowed(bytes, Hint::Text));
     }
 }
 
@@ -317,7 +323,7 @@ impl Parser for Cef {
         };
         let mut start = 4;
         for (name, end) in HEADER.iter().zip(ends) {
-            out.field(name, unescape(&input[start..end], header_escape));
+            write_unescaped(out, name, &input[start..end], header_escape);
             start = end + 1;
         }
         let (from, tail) = extension(input, &ends);
@@ -327,12 +333,11 @@ impl Parser for Cef {
             let name = keys.key(pair.key).unwrap_or_default();
             let name = key_part_flagged(name, pair.quoted);
             let value = &ext[pair.value];
-            let value = if pair.escaped {
-                unescaped(value, value_escape)
+            if pair.escaped {
+                write_escaped(out, &name, value, value_escape);
             } else {
-                FieldValue::borrowed(value, Hint::Text)
-            };
-            out.field(&name, value);
+                out.field(&name, FieldValue::borrowed(value, Hint::Text));
+            }
         }
         Ok(Parsed::Done)
     }
@@ -340,7 +345,19 @@ impl Parser for Cef {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use super::*;
+
+    /// `bytes` unescaped, borrowed when it holds no backslash.
+    fn unescape(bytes: &[u8], map: fn(u8) -> Option<u8>) -> FieldValue<'_> {
+        if !bytes.contains(&b'\\') {
+            return FieldValue::borrowed(bytes, Hint::Text);
+        }
+        let mut out = Vec::with_capacity(bytes.len());
+        unescape_into(bytes, map, &mut out);
+        FieldValue::owned(out, Hint::Text)
+    }
     use crate::sub::core::path::key_part;
     use crate::sub::parser::parse::{Fields, SinkMark};
 

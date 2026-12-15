@@ -18,6 +18,7 @@
 
 mod classes;
 mod closed;
+mod command;
 mod config;
 pub mod field;
 #[cfg(feature = "scrub-json")]
@@ -45,7 +46,9 @@ use crate::sub::kernel::kernel::pool::Guard;
 use regex_automata::util::captures::Captures;
 use thiserror::Error;
 
-pub use config::{AllowlistConfig, BUNDLED, GITLEAKS, PiiConfig, RuleConfig, RuleSpec};
+pub use config::{
+    AllowlistConfig, BUNDLED, CommandSpec, GITLEAKS, PiiConfig, RuleConfig, RuleSpec,
+};
 pub use logfp::{LogFp, UnknownLogFp};
 pub use policy::PolicyBuilder;
 pub use record::JsonBytes;
@@ -171,6 +174,10 @@ pub enum SkipReason {
     /// other than a whole last segment.
     #[error("the field path is malformed")]
     BadFieldPath,
+    /// Its command rule names no program, mixes its two places, or sits
+    /// beside a regex.
+    #[error("the command rule is malformed: {0}")]
+    BadCommand(String),
     /// Its secret group is past the last group its regex has.
     #[error("secret group {group} is past the regex's {groups} groups")]
     NoSecretGroup {
@@ -587,6 +594,8 @@ pub struct ScrubScratch {
     joined: String,
     /// Where a rule's keywords start in the text it runs over.
     keyword_hits: Vec<usize>,
+    /// Each keyword hit of a rule that reads them, as the rule and the start.
+    gate_hits: Vec<(usize, usize)>,
     caps: Vec<Captures>,
     found: Vec<Hit>,
     number: String,
@@ -647,7 +656,12 @@ impl ScrubScratch {
             named: Vec::new(),
             joined: String::new(),
             keyword_hits: Vec::new(),
-            caps: c.rules.iter().map(|r| r.regex.create_captures()).collect(),
+            gate_hits: Vec::new(),
+            caps: c
+                .rules
+                .iter()
+                .map(|r| r.matcher.create_captures())
+                .collect(),
             found: Vec::new(),
             number: String::new(),
             spellings: field::Spellings::default(),
@@ -672,6 +686,7 @@ impl ScrubScratch {
     fn trim(&mut self) {
         lease::trim(&mut self.lower);
         lease::trim(&mut self.spaced);
+        lease::trim(&mut self.gate_hits);
         lease::trim(&mut self.spliced);
         lease::trim(&mut self.found);
         lease::trim(&mut self.named);
@@ -1594,7 +1609,7 @@ impl Scrubber {
         let named = &mut scratch.named;
         named.clear();
         c.keywords
-            .for_each_match(&scratch.lower, &mut scratch.hits, |m| {
+            .for_each_first_match(&scratch.lower, &mut scratch.hits, |m| {
                 let rule = c.keyed[m.index];
                 if c.crosses[rule] {
                     at = at.max(Some(m.at));
@@ -2624,8 +2639,14 @@ impl Scrubber {
     /// joined. Where a rule matches joined, or a rule with `^` or `$` can run,
     /// each name is read on its own, so no match runs across two.
     /// The mask is no secret, even when a rule matches it, so a scrubbed
-    /// record scrubs again unchanged.
-    pub(super) fn names_hold_secret(&self, names: Names, scratch: &mut ScrubScratch) -> bool {
+    /// record scrubs again unchanged. Each name is read, so each secret an
+    /// observed rule finds goes in `observed` with its rule.
+    pub(super) fn names_hold_secret(
+        &self,
+        names: Names,
+        scratch: &mut ScrubScratch,
+        observed: &mut Vec<(usize, Vec<u8>)>,
+    ) -> bool {
         let joined = &names.lines.lines;
         let held = !joined.is_empty() && {
             scratch.run.clear();
@@ -2635,12 +2656,67 @@ impl Scrubber {
                 false
             });
             let anchored = scratch.run.iter().any(|&i| self.compiled().anchored[i]);
-            (matched || anchored)
-                && names
-                    .each()
-                    .any(|n| n != self.pair_token.as_bytes() && self.holds_secret(n, scratch))
+            let mut held = false;
+            if matched || anchored {
+                for n in names.each() {
+                    held |= n != self.pair_token.as_bytes()
+                        && self.name_holds_secret(n, scratch, observed);
+                }
+            }
+            held
         };
         scratch.names = names;
+        held
+    }
+
+    /// [`Scrubber::names_hold_secret`], each observed secret counted.
+    pub(super) fn names_hold_secret_counted(
+        &self,
+        names: Names,
+        scratch: &mut ScrubScratch,
+        report: &mut Report,
+    ) -> bool {
+        let mut observed = Vec::new();
+        let held = self.names_hold_secret(names, scratch, &mut observed);
+        self.count_observed(observed, report);
+        held
+    }
+
+    /// Counts each secret of `observed` once under its rule, however many
+    /// names held it.
+    pub(super) fn count_observed(&self, mut observed: Vec<(usize, Vec<u8>)>, report: &mut Report) {
+        if observed.is_empty() {
+            return;
+        }
+        self.own(report);
+        observed.sort_unstable();
+        observed.dedup();
+        for (rule, _) in observed {
+            report.add(rule, FindKind::Observed);
+        }
+    }
+
+    /// Whether the secret layer finds a secret it would mask in `name`, each
+    /// secret an observed rule finds put in `observed` with its rule.
+    fn name_holds_secret(
+        &self,
+        name: &[u8],
+        scratch: &mut ScrubScratch,
+        observed: &mut Vec<(usize, Vec<u8>)>,
+    ) -> bool {
+        let mut held = false;
+        self.scan(name, scratch, |rule, outcome| {
+            if let Outcome::Found { secret, .. } = outcome
+                && !secret.is_empty()
+            {
+                if self.observes(rule) {
+                    observed.push((rule, name[secret].to_vec()));
+                } else {
+                    held = true;
+                }
+            }
+            false
+        });
         held
     }
 
@@ -2887,8 +2963,8 @@ impl Scrubber {
         held
     }
 
-    /// `text` with each run of overlapping secrets replaced by one token,
-    /// named for the rule whose secret starts first, the longest on a tie.
+    /// `text` with each run of overlapping or touching secrets replaced by one
+    /// token, named for the rule whose secret starts first, the longest on a tie.
     fn redact(&self, text: &[u8], found: &mut [Hit], written: &mut Written) -> Vec<u8> {
         found.sort_unstable_by(|a, b| {
             (a.secret.start, b.secret.end, a.rule).cmp(&(b.secret.start, a.secret.end, b.rule))
@@ -2900,7 +2976,7 @@ impl Scrubber {
             let first = &found[i];
             let mut end = first.secret.end;
             let mut j = i + 1;
-            while j < found.len() && found[j].secret.start < end {
+            while j < found.len() && found[j].secret.start <= end {
                 end = end.max(found[j].secret.end);
                 j += 1;
             }
@@ -2966,10 +3042,15 @@ impl Scrubber {
                 return;
             }
             scratch.run.extend_from_slice(&c.unkeyed);
-            let (keyed, run) = (&c.keyed, &mut scratch.run);
+            let (keyed, run, gate) = (&c.keyed, &mut scratch.run, &mut scratch.gate_hits);
+            gate.clear();
             c.keywords
                 .for_each_match(&scratch.lower, &mut scratch.hits, |m| {
-                    run.push(keyed[m.index]);
+                    let rule = keyed[m.index];
+                    run.push(rule);
+                    if c.rules[rule].reads_hits() {
+                        gate.push((rule, m.at));
+                    }
                 });
             scratch.run.sort_unstable();
             scratch.run.dedup();
@@ -2983,9 +3064,20 @@ impl Scrubber {
         } else {
             ascii_spaces(text, &mut scratch.spaced)
         };
+        // A keyword starts in ASCII text where it starts in the fold.
+        let located = ascii && !matches!(pick, Pick::Only(_));
         for &i in &scratch.run {
+            let hits = (located && c.rules[i].reads_hits()).then(|| {
+                let gate = &scratch.gate_hits;
+                let from = gate.partition_point(|h| h.0 < i);
+                &gate[from..from + gate[from..].partition_point(|h| h.0 == i)]
+            });
             c.rules[i].run(
-                read,
+                if c.rules[i].reads_commands() {
+                    text
+                } else {
+                    read
+                },
                 Allows {
                     config: &c.global,
                     policy: &self.global,
@@ -2993,7 +3085,7 @@ impl Scrubber {
                 },
                 self.allow_marker == AllowMarker::Honour,
                 &mut scratch.caps[i],
-                &mut scratch.keyword_hits,
+                (&mut scratch.keyword_hits, hits),
                 |o| on(i, o),
             );
         }

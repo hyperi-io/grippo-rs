@@ -114,7 +114,7 @@ impl IsoProfile {
 }
 
 /// Read `h` as `p` says. A text that is neither a date and time joined at byte 10 nor a date
-/// alone is [`not_iso`], a jump, so it pays for no frame.
+/// alone is [`not_iso`], which the caller's frame holds, so it pays for no call.
 #[allow(
     clippy::inline_always,
     reason = "the entry is a byte test and a jump, and a call that stays costs more than it does"
@@ -130,8 +130,11 @@ pub(super) fn parse(h: &[u8], d: &TimeDefaults, p: IsoProfile) -> Result<Stamp, 
 }
 
 /// The refusal of a text that is neither a date and time joined at byte 10 nor a date alone.
-#[cold]
-#[inline(never)]
+#[allow(
+    clippy::inline_always,
+    reason = "the refusal is a store of a constant, and a call that stays costs more"
+)]
+#[inline(always)]
 const fn not_iso() -> Result<Stamp, TimeError> {
     Err(TimeError::Shape("an ISO 8601 timestamp"))
 }
@@ -255,7 +258,7 @@ fn tail(h: &[u8], p: IsoProfile) -> Option<(i64, i32, Option<Offset>)> {
 )]
 #[inline(always)]
 fn fraction(h: &[u8]) -> Option<(i32, &[u8])> {
-    let (nanos, digits) = kernel::fraction(h)?;
+    let (nanos, digits) = kernel::fraction(h, kernel::FRACTION_AT)?;
     Some((nanos, &h[kernel::FRACTION_AT + digits..]))
 }
 

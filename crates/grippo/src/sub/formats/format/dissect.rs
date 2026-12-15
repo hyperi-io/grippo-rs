@@ -109,6 +109,8 @@ pub struct Dissect {
     lead: Vec<u8>,
     keys: Vec<Key>,
     joiner: Vec<u8>,
+    /// Some key is joined.
+    joins: bool,
     signature: Signature,
     /// [`DissectConfig::trim_line_end`].
     trim: bool,
@@ -162,6 +164,7 @@ impl Dissect {
             key.joined = appended.contains(&key.name);
             key.finder = memmem::Finder::new(&key.then).into_owned();
         }
+        let joins = keys.iter().any(|key| key.joined);
         let mut sig = Signature::builder();
         if !lead.is_empty() {
             sig = sig.anchored([lead.clone()]);
@@ -173,10 +176,46 @@ impl Dissect {
             lead,
             keys,
             joiner: config.append_separator.as_bytes().to_vec(),
+            joins,
             signature,
             trim: config.trim_line_end,
             line_breaks: p.iter().any(|&b| b == b'\r' || b == b'\n'),
         })
+    }
+
+    /// Writes each joined name last, in the order its first key sits. Its
+    /// value is that key's, then each later `+` key's, after the joiner.
+    /// A key that isn't a `+` and repeats a name makes a field of its own.
+    fn write_joined<'a>(
+        &self,
+        line: &'a [u8],
+        spans: &[Range<usize>],
+        out: &mut dyn FieldSink<'a>,
+    ) {
+        let joins = |key: &Key| key.joined && key.name.is_some() && key.role == Role::Field;
+        for (i, key) in self.keys.iter().enumerate() {
+            let Some(name) = key.name.as_deref().filter(|_| joins(key)) else {
+                continue;
+            };
+            let named = |other: &Key| joins(other) && other.name.as_deref() == Some(name);
+            let first = !self.keys[..i].iter().any(named);
+            if key.append && !first {
+                continue;
+            }
+            let own = &line[spans[i].clone()];
+            out.field_with(name, Hint::Text, own.len(), &mut |buf| {
+                buf.extend_from_slice(own);
+                if !first {
+                    return;
+                }
+                for (other, span) in self.keys.iter().zip(spans).skip(i + 1) {
+                    if other.append && named(other) {
+                        buf.extend_from_slice(&self.joiner);
+                        buf.extend_from_slice(&line[span.clone()]);
+                    }
+                }
+            });
+        }
     }
 
     /// Match `line` whole. A miss writes nothing to `out`.
@@ -212,7 +251,6 @@ impl Dissect {
         if pos != line.len() {
             return Parsed::NoMatch;
         }
-        let mut written: Vec<(&str, Vec<u8>)> = Vec::new();
         for (key, span) in self.keys.iter().zip(spans.iter()) {
             let Some(name) = key.name.as_deref() else {
                 continue;
@@ -230,19 +268,12 @@ impl Dissect {
                     continue;
                 }
             }
-            if key.append
-                && let Some((_, joined)) = written.iter_mut().find(|(n, _)| *n == name)
-            {
-                joined.extend_from_slice(&self.joiner);
-                joined.extend_from_slice(value);
-            } else if key.joined {
-                written.push((name, value.to_vec()));
-            } else {
+            if !key.joined {
                 out.field(name, FieldValue::borrowed(value, Hint::Text));
             }
         }
-        for (name, joined) in written {
-            out.field(name, FieldValue::owned(joined, Hint::Text));
+        if self.joins {
+            self.write_joined(line, spans, out);
         }
         Parsed::Done
     }
@@ -627,5 +658,11 @@ mod tests {
         let names: Vec<&str> = f.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["a", "b", "t"]);
         assert_eq!(f[2].1, "x y");
+
+        // A repeat of the name with no `+` is a field of its own.
+        let d = dissect("%{t} %{+t} %{t}");
+        let (_, f) = run(&d, "x y z");
+        let rows: Vec<(&str, &str)> = f.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        assert_eq!(rows, [("t", "x y"), ("t", "z")]);
     }
 }

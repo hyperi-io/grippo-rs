@@ -20,15 +20,14 @@
 //! `logfmt`.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
 use std::ops::Range;
 #[cfg(feature = "format-kv-patterns")]
 use std::sync::Arc;
 
-use memchr::memmem::{self, Finder};
+use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
-use crate::sub::core::path::{KeyRun, key_part};
+use crate::sub::core::path::{KeyRun, key_part, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldBuffers, FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, quoted_span,
@@ -689,12 +688,60 @@ fn delimiter(which: &'static str, pattern: &str) -> Result<StrMatcher, KvConfigE
     Ok(m)
 }
 
-/// The delimiters of [`KvReading::Line`], as searchers built once.
+/// The delimiters of [`KvReading::Line`]: their scan and each byte's class.
 #[derive(Debug, Clone)]
 struct Line {
-    pair: Finder<'static>,
-    separator: Finder<'static>,
-    whitespace: KvWhitespace,
+    scan: LineScan,
+    /// [`STOP`], [`QUOTE`] and [`NAME`] by byte.
+    class: [u8; 256],
+    /// The pair delimiter ends in whitespace, so blanks after it can still
+    /// sit between a key and its separator.
+    pair_ends_blank: bool,
+}
+
+/// The scan of [`Line`]: one-byte delimiters as [`Byte`], others as [`Text`].
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Line is boxed whole, and a box a variant would add a load to every byte's lookup"
+)]
+enum LineScan {
+    Byte(Byte),
+    Text(Text),
+}
+
+/// The byte can start the pair delimiter or the separator.
+const STOP: u8 = 1;
+/// The byte opens a quoted key or value.
+const QUOTE: u8 = 2;
+/// The byte is `.`, `[`, `]` or `"`, which [`key_part`] quotes a key for.
+const NAME: u8 = 4;
+
+impl Line {
+    fn new(pair: &[u8], separator: &[u8], quotes: &[u8]) -> Self {
+        let mut class = [0; 256];
+        class[usize::from(pair[0])] |= STOP;
+        class[usize::from(separator[0])] |= STOP;
+        for &q in quotes {
+            class[usize::from(q)] |= QUOTE;
+        }
+        for b in *b".[]\"" {
+            class[usize::from(b)] |= NAME;
+        }
+        let scan = match (pair, separator) {
+            (&[p], &[s]) => LineScan::Byte(Byte::new(Some(p), s)),
+            _ => LineScan::Text(Text::new(Some(pair), separator)),
+        };
+        let pair_ends_blank = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|p| p.chars().next_back())
+            .is_some_and(char::is_whitespace);
+        Self {
+            scan,
+            class,
+            pair_ends_blank,
+        }
+    }
 }
 
 impl Default for Kv {
@@ -755,11 +802,9 @@ impl Kv {
             _ if patterned => Delimiters::Pattern(Arc::new(Patterns::new(config, &quotes)?)),
             #[cfg(not(feature = "format-kv-patterns"))]
             _ if patterned => return Err(KvConfigError::PatternsOff),
-            (KvReading::Line, Some(pair), _) => Delimiters::Line(Box::new(Line {
-                pair: Finder::new(pair).into_owned(),
-                separator: Finder::new(separator).into_owned(),
-                whitespace: config.whitespace,
-            })),
+            (KvReading::Line, Some(pair), _) => {
+                Delimiters::Line(Box::new(Line::new(pair, separator, &quotes)))
+            }
             (_, None | Some([_]), &[separator]) => {
                 Delimiters::Byte(Box::new(Byte::new(pair.map(|p| p[0]), separator)))
             }
@@ -947,10 +992,10 @@ impl Kv {
                 Delimiters::Text(d) => {
                     !d.pair.as_deref().is_some_and(holds) && !holds(&d.separator)
                 }
-                Delimiters::Line(d) => {
+                Delimiters::Line(_) => {
                     std::str::from_utf8(value).is_ok_and(|t| !t.is_empty() && t.trim() == t)
-                        && !holds(d.pair.needle())
-                        && !holds(d.separator.needle())
+                        && !holds(&self.pair)
+                        && !holds(&self.separator)
                 }
                 // An odd escape run at the end would escape the delimiter
                 // after the value, and a value of escape bytes alone joins
@@ -971,8 +1016,8 @@ impl Kv {
         match &self.delimiters {
             Delimiters::Byte(d) => d.separator_at(value, 0) + d.pair_at(value, 0) > 0,
             Delimiters::Text(d) => d.separator_at(value, 0) + d.pair_at(value, 0) > 0,
-            Delimiters::Line(d) => {
-                value.starts_with(d.separator.needle()) || value.starts_with(d.pair.needle())
+            Delimiters::Line(_) => {
+                value.starts_with(&self.separator) || value.starts_with(&self.pair)
             }
             #[cfg(feature = "format-kv-patterns")]
             Delimiters::Pattern(p) => {
@@ -994,9 +1039,9 @@ impl Kv {
         match &self.delimiters {
             Delimiters::Byte(d) => d.value_ends(input, i),
             Delimiters::Text(d) => d.value_ends(input, i),
-            Delimiters::Line(d) => {
-                delimiter_at(input, d.pair.needle(), i).is_some()
-                    || input[i..].iter().all(|&b| matches!(b, b' ' | b'\t'))
+            Delimiters::Line(_) => {
+                delimiter_at(input, &self.pair, i).is_some()
+                    || input[i..].iter().all(|&b| is_blank(b))
             }
             #[cfg(feature = "format-kv-patterns")]
             Delimiters::Pattern(p) => p.pair_at(input, i) > 0,
@@ -1013,7 +1058,10 @@ impl Kv {
         match &self.delimiters {
             Delimiters::Byte(d) => self.read(&**d, input, out),
             Delimiters::Text(d) => self.read(&**d, input, out),
-            Delimiters::Line(line) => self.line(line, input, out),
+            Delimiters::Line(line) => match &line.scan {
+                LineScan::Byte(d) => self.line(d, line, input, out),
+                LineScan::Text(d) => self.line(d, line, input, out),
+            },
             #[cfg(feature = "format-kv-patterns")]
             Delimiters::Pattern(p) => self.read_patterned(p, input, out),
         }
@@ -1058,10 +1106,7 @@ impl Kv {
                     && i > start
                     && let Some(name) = keys.key(start..i)
                 {
-                    out.field(
-                        &key_part(Cow::Borrowed(name)),
-                        FieldValue::borrowed(b"true", Hint::Bool),
-                    );
+                    out.field(&key_part(Cow::Borrowed(name)), TRUE);
                     any = true;
                 }
                 continue;
@@ -1151,10 +1196,7 @@ impl Kv {
                     && let Some(name) = keys.key(start..ends)
                     && !name.is_empty()
                 {
-                    out.field(
-                        &key_part(Cow::Borrowed(name)),
-                        FieldValue::borrowed(b"true", Hint::Bool),
-                    );
+                    out.field(&key_part(Cow::Borrowed(name)), TRUE);
                     any = true;
                 }
                 i = ends;
@@ -1183,9 +1225,12 @@ impl Kv {
     }
 
     /// One line under [`KvReading::Line`]. A failure rolls back what it
-    /// wrote.
-    fn line<'a>(
+    /// wrote. Out of line, so `parse_record` stays small enough to inline the
+    /// pairs readings.
+    #[inline(never)]
+    fn line<'a, D: Scan>(
         &self,
+        d: &D,
         line: &Line,
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
@@ -1193,21 +1238,15 @@ impl Kv {
         let mark = out.mark();
         let read = if let Ok(text) = std::str::from_utf8(input) {
             out.input_text(text);
-            self.read_line(line, text, &mut |name, value| {
-                let name = key_part(Cow::Borrowed(name));
-                match value {
-                    Some(raw) => raw.write(&name, out, undo_line_escapes),
-                    None => out.field(&name, FieldValue::borrowed(b"true", Hint::Bool)),
-                }
+            self.read_line(d, line, text, &mut |name, value| match value {
+                Some(raw) => raw.write(name, out, undo_line_escapes),
+                None => out.field(name, TRUE),
             })
         } else {
             let text = String::from_utf8_lossy(input);
-            self.read_line(line, &text, &mut |name, value| {
-                let name = key_part(Cow::Borrowed(name));
-                match value {
-                    Some(raw) => raw.write_copy(&name, out, undo_line_escapes),
-                    None => out.field(&name, FieldValue::borrowed(b"true", Hint::Bool)),
-                }
+            self.read_line(d, line, &text, &mut |name, value| match value {
+                Some(raw) => raw.write_copy(name, out, undo_line_escapes),
+                None => out.field(name, TRUE),
             })
         };
         read.map(|()| Parsed::Done).map_err(|(offset, reason)| {
@@ -1219,271 +1258,526 @@ impl Kv {
         })
     }
 
-    /// Writes each pair of `text` through `emit`, a key with no value as
-    /// `None`, or gives the offset where the line stopped reading.
-    fn read_line<'s>(
+    /// Writes each pair of `text` through `emit` as a field name and its
+    /// value, a key with no value as `None`, or gives the offset where the
+    /// line stopped reading.
+    fn read_line<'s, D: Scan>(
         &self,
+        d: &D,
         line: &Line,
         text: &'s str,
         emit: &mut impl FnMut(&str, Option<Raw<'s>>),
     ) -> Result<(), (usize, &'static str)> {
-        let mut bare: Vec<Cow<'s, str>> = Vec::new();
-        let mut valued = false;
-        self.pairs(line, text, |key, value| match value {
-            Some(value) => {
-                valued = true;
-                emit(&key, Some(value));
+        let walk = Walk {
+            text,
+            h: text.as_bytes(),
+            d,
+            line,
+            kv: self,
+        };
+        // A key with a value anywhere on the line drops its `true`. The valued
+        // keys after the first bare one are kept as they go by, and only the
+        // pairs before it are read again.
+        let mut bare: Vec<LineKey<'s>> = Vec::new();
+        let mut valued: Vec<LineKey<'s>> = Vec::new();
+        let (mut before, mut end) = (0, 0);
+        walk.pairs(|pair| {
+            if let Some(value) = pair.value {
+                if !bare.is_empty() {
+                    valued.push(pair.key);
+                }
+                emit(&pair.key.name(), Some(value));
+            } else {
+                if bare.is_empty() {
+                    before = end;
+                }
+                bare.push(pair.key);
             }
-            None => bare.push(key),
+            end = pair.end;
         })?;
         if bare.is_empty() {
             return Ok(());
         }
-        // A key with a value anywhere on the line drops its `true`, so the
-        // valued keys take a second read of a line that has a bare one.
-        let mut written: HashSet<Cow<'s, str>> = HashSet::new();
-        if valued {
-            self.pairs(line, text, |key, value| {
-                if value.is_some() {
-                    written.insert(key);
+        if before > 0 {
+            walk.pairs_to(before, |pair| {
+                if pair.value.is_some() {
+                    valued.push(pair.key);
                 }
-            })?;
+            });
         }
-        for key in bare {
-            if written.insert(key.clone()) {
-                emit(&key, None);
+        for (n, &key) in bare.iter().enumerate() {
+            if !valued.iter().chain(&bare[..n]).any(|&k| k.same(key)) {
+                emit(&key.name(), None);
             }
         }
         Ok(())
     }
+}
 
-    /// Every pair of `text` in order, or where the line stopped reading.
-    fn pairs<'s>(
-        &self,
-        line: &Line,
-        text: &'s str,
-        mut each: impl FnMut(Cow<'s, str>, Option<Raw<'s>>),
-    ) -> Result<(), (usize, &'static str)> {
-        let mut cursor = Cursor {
-            text,
-            line,
-            kv: self,
-            next_pair: None,
-            next_separator: None,
-            before_separator: None,
-        };
-        let (key, value, mut i) = cursor
-            .pair(0)
-            .ok_or((0, "a key=value line that starts with no pair"))?;
-        each(key, value);
-        let h = text.as_bytes();
-        while let Some(j) = delimiter_at(h, line.pair.needle(), i)
-            && let Some((key, value, end)) = cursor.pair(j)
-        {
-            each(key, value);
-            i = end;
+/// How a key's field name is made.
+#[derive(Clone, Copy)]
+enum KeyKind {
+    /// Plain text, holding a byte [`key_part`] quotes for when `true`.
+    Plain(bool),
+    /// Quoted, its escapes to undo when `true`.
+    Quoted(bool),
+}
+
+/// A key's text in the line, between its quotes when it has them.
+#[derive(Clone, Copy)]
+struct LineKey<'s> {
+    raw: &'s str,
+    kind: KeyKind,
+}
+
+impl<'s> LineKey<'s> {
+    /// The key as written, escapes undone.
+    fn text(self) -> Cow<'s, str> {
+        match self.kind {
+            KeyKind::Quoted(true) => unescape(self.raw),
+            KeyKind::Plain(_) | KeyKind::Quoted(false) => Cow::Borrowed(self.raw),
         }
-        let rest = &text[i..];
-        let left = rest.trim_start();
-        if left.is_empty() {
-            Ok(())
-        } else {
-            Err((
-                i + rest.len() - left.len(),
-                "text after the last key=value pair",
-            ))
+    }
+
+    /// Whether the two keys read as the same text.
+    fn same(self, other: Self) -> bool {
+        match (self.kind, other.kind) {
+            (KeyKind::Quoted(true), _) | (_, KeyKind::Quoted(true)) => self.text() == other.text(),
+            _ => self.raw == other.raw,
+        }
+    }
+
+    /// The key as one part of a field name.
+    #[inline]
+    fn name(self) -> Cow<'s, str> {
+        match self.kind {
+            KeyKind::Plain(false) => Cow::Borrowed(self.raw),
+            KeyKind::Plain(true) => key_part_flagged(self.raw, true),
+            KeyKind::Quoted(_) => key_part(self.text()),
         }
     }
 }
 
 /// A key, its value or `None` for a bare key, and where the pair ends.
-type Pair<'s> = (Cow<'s, str>, Option<Raw<'s>>, usize);
+#[derive(Clone, Copy)]
+struct LinePair<'s> {
+    key: LineKey<'s>,
+    value: Option<Raw<'s>>,
+    end: usize,
+}
 
-/// A first match at or after `.0`, `None` when there's none, kept because
-/// a key can read to a separator far down the line on every pair.
-type Next = Option<(usize, Option<usize>)>;
+/// What ended a scan for the separator or the pair delimiter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Separator,
+    Pair,
+    End,
+}
 
 /// One line's reading under [`KvReading::Line`]. Positions are byte offsets
 /// at character boundaries: every one is an ASCII byte or a delimiter's
 /// edge.
-struct Cursor<'s, 'k> {
+struct Walk<'s, 'k, D> {
     text: &'s str,
+    h: &'s [u8],
+    d: &'k D,
     line: &'k Line,
     kv: &'k Kv,
-    next_pair: Next,
-    next_separator: Next,
-    /// A separator's offset and where the whitespace before it starts.
-    before_separator: Option<(usize, usize)>,
 }
 
-impl<'s> Cursor<'s, '_> {
+impl<'s, D: Scan> Walk<'s, '_, D> {
+    /// Every pair of the line in order, or where the line stopped reading.
+    fn pairs(&self, each: impl FnMut(LinePair<'s>)) -> Result<(), (usize, &'static str)> {
+        let i = self
+            .pairs_to(self.h.len(), each)
+            .ok_or((0, "a key=value line that starts with no pair"))?;
+        let left = space_end(self.text, i, self.h.len());
+        if left < self.h.len() {
+            return Err((left, "text after the last key=value pair"));
+        }
+        Ok(())
+    }
+
+    /// The pairs that end by `to`, in order, and where the last one ends, or
+    /// `None` when the line starts with no pair.
+    fn pairs_to(&self, to: usize, mut each: impl FnMut(LinePair<'s>)) -> Option<usize> {
+        let mut pair = self.pair(0)?;
+        let mut i = 0;
+        while pair.end <= to {
+            each(pair);
+            i = pair.end;
+            let Some(next) = delimiter_at(self.h, &self.kv.pair, i).and_then(|j| self.pair(j))
+            else {
+                break;
+            };
+            pair = next;
+        }
+        Some(i)
+    }
+
     /// A pair at `i`: spaces and tabs, a key, the separator unless the key
     /// stands alone, and a value. A bare key's value is read and dropped.
-    fn pair(&mut self, i: usize) -> Option<Pair<'s>> {
-        let h = self.text.as_bytes();
-        let i = i + run(h, i, |b| b == b' ' || b == b'\t');
+    fn pair(&self, i: usize) -> Option<LinePair<'s>> {
+        let i = i + run(self.h, i, is_blank);
+        if let Some(pair) = self.plain_pair(i) {
+            return Some(pair);
+        }
         let (key, i) = self.key(i)?;
         let after = self.separator(i);
         if after.is_none() && !self.kv.standalone {
             return None;
         }
         let (value, end) = self.value(after.unwrap_or(i));
-        Some((key, after.map(|_| value), end))
+        Some(LinePair {
+            key,
+            value: after.map(|_| value),
+            end,
+        })
     }
 
-    /// A key at `i`: quoted, else plain to the separator, else, for a bare
-    /// key, plain to the pair delimiter. An empty one fails, quoted or not.
-    fn key(&mut self, i: usize) -> Option<(Cow<'s, str>, usize)> {
-        let line = self.line;
-        let separator = line.separator.needle();
-        let (key, end) = if self.kv.standalone {
-            self.quoted(i, &[separator, line.pair.needle()])
-                .or_else(|| self.key_to_separator(i))
-                .unwrap_or_else(|| {
-                    let (text, end) = self.plain_to_pair(i);
-                    (Cow::Borrowed(text), end)
-                })
-        } else {
-            self.quoted(i, &[separator])
-                .unwrap_or_else(|| self.plain_to_separator(i))
+    /// The pair at `i` as most are, read in one pass: a plain key that starts
+    /// and ends on a word byte and runs to the separator, nothing blank around
+    /// the separator, and a value that is plain with word bytes at its edges
+    /// or quoted and closed right before a pair delimiter or the end. `None`
+    /// for any other pair, which [`Self::key`] and [`Self::value`] read.
+    #[inline]
+    fn plain_pair(&self, i: usize) -> Option<LinePair<'s>> {
+        let (h, class, scan) = (self.h, &self.line.class, self.d);
+        let first = *h.get(i)?;
+        let lead = class[usize::from(first)];
+        if !is_word(first) || lead & (STOP | QUOTE) != 0 {
+            return None;
+        }
+        let (k, stop, seen) = self.next_stop(i + 1, true);
+        if stop != Stop::Separator || !is_word(h[k - 1]) {
+            return None;
+        }
+        let at = k + scan.separator_at(h, k);
+        // Lenient whitespace skips blanks before it matches a separator, so
+        // one that starts on a blank is the slow path's to read.
+        let lenient = self.kv.config.whitespace == KvWhitespace::Lenient;
+        if lenient && (is_blank(h[k]) || h.get(at).is_some_and(|&b| is_blank(b))) {
+            return None;
+        }
+        let (value, end) = match h.get(at) {
+            None => (Raw::plain(&h[at..]), at),
+            Some(_) if scan.pair_at(h, at) > 0 => (Raw::plain(&h[at..at]), at),
+            Some(&quote) if class[usize::from(quote)] & QUOTE != 0 => {
+                let (close, escaped) = quote_end(h, at + 1, quote);
+                let end = close + 1;
+                if close >= h.len() || (end < h.len() && scan.pair_at(h, end) == 0) {
+                    return None;
+                }
+                (
+                    Raw {
+                        inner: &h[at + 1..close],
+                        escaped,
+                    },
+                    end,
+                )
+            }
+            Some(&byte) if is_word(byte) => {
+                let short = h.len().min(at + SHORT);
+                let mut end = at + 1;
+                while end < short && !scan.value_ends(h, end) {
+                    end += 1;
+                }
+                if end == short {
+                    end = self.pair_from(short);
+                }
+                if !is_word(h[end - 1]) {
+                    return None;
+                }
+                (Raw::plain(&h[at..end]), end)
+            }
+            Some(_) => return None,
         };
-        (!key.is_empty()).then_some((key, end))
+        let key = LineKey {
+            raw: &self.text[i..k],
+            kind: KeyKind::Plain((lead | seen) & NAME != 0),
+        };
+        Some(LinePair {
+            key,
+            value: Some(value),
+            end,
+        })
     }
 
-    /// A bare-key line's key plain to the separator, when that holds no pair
-    /// delimiter once trimmed.
-    fn key_to_separator(&mut self, i: usize) -> Option<(Cow<'s, str>, usize)> {
-        let end = self.find_separator(i).unwrap_or(self.text.len());
-        let segment = &self.text[i..end];
-        let start = i + segment.len() - segment.trim_start().len();
-        let blank = match self.before_separator {
-            Some((at, blank)) if at == end => blank,
-            _ => {
-                let blank = self.text[..end].trim_end().len();
-                self.before_separator = Some((end, blank));
-                blank
+    /// A key at `i` and where it ends: quoted, else plain to the separator,
+    /// else, for a bare key, plain to the pair delimiter. An empty one
+    /// fails, quoted or not.
+    fn key(&self, i: usize) -> Option<(LineKey<'s>, usize)> {
+        let (key, end) = if self.kv.standalone {
+            self.quoted_key(i, &[&self.kv.separator, &self.kv.pair])
+                .unwrap_or_else(|| self.bare_key(i))
+        } else {
+            self.quoted_key(i, &[&self.kv.separator])
+                .unwrap_or_else(|| self.key_to_separator(i))
+        };
+        (!key.raw.is_empty()).then_some((key, end))
+    }
+
+    /// A key that may stand alone: plain to the first separator when no pair
+    /// delimiter sits inside it once trimmed, else plain to the first pair
+    /// delimiter. No scan reads past the first pair delimiter but for the
+    /// blanks after one that ends in whitespace.
+    fn bare_key(&self, i: usize) -> (LineKey<'s>, usize) {
+        let h = self.h;
+        let lead = space_end(self.text, i, h.len());
+        let mut first_pair = None;
+        let mut seen = 0;
+        let mut k = i;
+        let (separator, scanned) = loop {
+            let (at, stop, bits) = self.next_stop(k, true);
+            seen |= bits;
+            match stop {
+                // A pair delimiter in the blanks before the key starts.
+                Stop::Pair if at < lead => {
+                    first_pair.get_or_insert(at);
+                    seen |= self.line.class[usize::from(h[at])];
+                    k = at + 1;
+                }
+                Stop::Pair => {
+                    let first = *first_pair.get_or_insert(at);
+                    match self.past_pair(at) {
+                        Some(separator) => break (separator, at),
+                        None => return self.key_to(i, first),
+                    }
+                }
+                Stop::Separator | Stop::End => break (at, at),
             }
         };
-        let stop = blank.max(i);
-        if start >= stop {
+        let start = lead.min(separator);
+        let stop = trim_end_at(self.text, separator, i);
+        if start < stop {
+            let exact = (start == i && stop == scanned).then_some(seen);
+            return (self.plain_key(start, stop, exact), separator);
+        }
+        let end = first_pair.unwrap_or_else(|| self.pair_from((separator + 1).min(h.len())));
+        self.key_to(i, end)
+    }
+
+    /// Where the separator a key at or before the pair delimiter at `p` reads
+    /// to starts, with `h.len()` for none, or `None` when the trimmed key
+    /// would hold that pair delimiter.
+    fn past_pair(&self, p: usize) -> Option<usize> {
+        let h = self.h;
+        let end = p + self.kv.pair.len();
+        // A separator that starts inside the pair delimiter ends the key first.
+        if let Some(s) = (p + 1..end).find(|&q| self.d.separator_at(h, q) > 0) {
+            return Some(s);
+        }
+        if !self.line.pair_ends_blank {
             return None;
         }
-        let pair = self.line.pair.needle().len();
-        if self.find_pair(start).is_some_and(|at| at + pair <= stop) {
-            return None;
+        let mut q = end;
+        loop {
+            if q >= h.len() || self.d.separator_at(h, q) > 0 {
+                return Some(q);
+            }
+            let c = self.text[q..].chars().next()?;
+            if !c.is_whitespace() {
+                return None;
+            }
+            q += c.len_utf8();
         }
-        Some((Cow::Borrowed(&self.text[start..stop]), end))
+    }
+
+    /// A key that can't stand alone: plain to the first separator, past any
+    /// pair delimiter, or to the end.
+    fn key_to_separator(&self, i: usize) -> (LineKey<'s>, usize) {
+        let (separator, _, seen) = self.next_stop(i, false);
+        let (start, stop) = trim(self.text, i, separator);
+        let exact = (start == i && stop == separator).then_some(seen);
+        (self.plain_key(start, stop, exact), separator)
+    }
+
+    /// Plain text from `i` to `end`, trimmed, as a key ending at `end`.
+    fn key_to(&self, i: usize, end: usize) -> (LineKey<'s>, usize) {
+        let (start, stop) = trim(self.text, i, end);
+        (self.plain_key(start, stop, None), end)
+    }
+
+    /// The plain key `start..end`, given the class bits of exactly its bytes
+    /// when a scan has them.
+    fn plain_key(&self, start: usize, end: usize, seen: Option<u8>) -> LineKey<'s> {
+        let class = &self.line.class;
+        let bits = seen.unwrap_or_else(|| {
+            self.h[start..end]
+                .iter()
+                .fold(0, |bits, &b| bits | class[usize::from(b)])
+        });
+        LineKey {
+            raw: &self.text[start..end],
+            kind: KeyKind::Plain(bits & NAME != 0),
+        }
+    }
+
+    /// The first separator, or pair delimiter when `pairs`, at or after `k`,
+    /// which it is, and the class bits of the bytes before it.
+    #[inline]
+    fn next_stop(&self, mut k: usize, pairs: bool) -> (usize, Stop, u8) {
+        let (h, class) = (self.h, &self.line.class);
+        let mut seen = 0;
+        while let Some(&b) = h.get(k) {
+            let c = class[usize::from(b)];
+            if c & STOP != 0 {
+                if self.d.separator_at(h, k) > 0 {
+                    return (k, Stop::Separator, seen);
+                }
+                if pairs && self.d.pair_at(h, k) > 0 {
+                    return (k, Stop::Pair, seen);
+                }
+            }
+            seen |= c;
+            k += 1;
+        }
+        (h.len(), Stop::End, seen)
+    }
+
+    /// The first pair delimiter at or after `i`, or the end.
+    #[inline]
+    fn pair_from(&self, i: usize) -> usize {
+        let (h, first) = (self.h, self.kv.pair[0]);
+        let mut k = i;
+        while let Some(n) = memchr::memchr(first, &h[k..]) {
+            k += n;
+            if self.d.pair_at(h, k) > 0 {
+                return k;
+            }
+            k += 1;
+        }
+        h.len()
     }
 
     /// Where the separator, and under [`KvWhitespace::Lenient`] the spaces
     /// and tabs around it, end at `i`.
     fn separator(&self, i: usize) -> Option<usize> {
-        let h = self.text.as_bytes();
-        let separator = self.line.separator.needle();
-        let blank = |b: u8| b == b' ' || b == b'\t';
-        match self.line.whitespace {
-            KvWhitespace::Strict => h[i..].starts_with(separator).then(|| i + separator.len()),
-            KvWhitespace::Lenient => {
-                let j = i + run(h, i, blank);
-                h[j..].starts_with(separator).then(|| {
-                    let k = j + separator.len();
-                    k + run(h, k, blank)
-                })
-            }
+        let h = self.h;
+        let lenient = self.kv.config.whitespace == KvWhitespace::Lenient;
+        let blanks = |k| if lenient { k + run(h, k, is_blank) } else { k };
+        let i = blanks(i);
+        let n = self.d.separator_at(h, i);
+        (n > 0).then(|| blanks(i + n))
+    }
+
+    /// A value at `i` and where it ends: quoted, else plain to the pair
+    /// delimiter, trimmed.
+    fn value(&self, i: usize) -> (Raw<'s>, usize) {
+        if let Some((close, escaped)) = self.quoted(i, &[&self.kv.pair]) {
+            let inner = &self.h[i + 1..close];
+            return (Raw { inner, escaped }, close + 1);
         }
+        let end = self.pair_from(i);
+        let (start, stop) = trim(self.text, i, end);
+        (Raw::plain(&self.h[start..stop]), end)
     }
 
-    /// A value at `i`: quoted, else plain to the pair delimiter.
-    fn value(&mut self, i: usize) -> (Raw<'s>, usize) {
-        let line = self.line;
-        if let Some((inner, escaped, next)) = self.quoted_text(i, &[line.pair.needle()]) {
-            return (
-                Raw {
-                    inner: inner.as_bytes(),
-                    escaped,
-                },
-                next,
-            );
-        }
-        let (text, end) = self.plain_to_pair(i);
-        (Raw::plain(text.as_bytes()), end)
+    /// A quoted key at `i` and where its closing quote ends, on the terms of
+    /// [`Self::quoted`].
+    fn quoted_key(&self, i: usize, terms: &[&[u8]]) -> Option<(LineKey<'s>, usize)> {
+        let (close, escaped) = self.quoted(i, terms)?;
+        let raw = &self.text[i + 1..close];
+        let kind = KeyKind::Quoted(escaped);
+        Some((LineKey { raw, kind }, close + 1))
     }
 
-    /// Plain text from `i` to the pair delimiter or the end, trimmed.
-    fn plain_to_pair(&mut self, i: usize) -> (&'s str, usize) {
-        let end = self.find_pair(i).unwrap_or(self.text.len());
-        (self.text[i..end].trim(), end)
+    /// Where the quote that opens at `i` closes, and whether a backslash is
+    /// inside. `None` unless that quote is followed by one of `terms` or by
+    /// spaces and tabs to the end.
+    #[inline]
+    fn quoted(&self, i: usize, terms: &[&[u8]]) -> Option<(usize, bool)> {
+        let quote = *self
+            .h
+            .get(i)
+            .filter(|&&b| self.line.class[usize::from(b)] & QUOTE != 0)?;
+        self.closed(i, quote, terms)
     }
 
-    /// Plain text from `i` to the separator or the end, trimmed.
-    fn plain_to_separator(&mut self, i: usize) -> (Cow<'s, str>, usize) {
-        let end = self.find_separator(i).unwrap_or(self.text.len());
-        (Cow::Borrowed(self.text[i..end].trim()), end)
-    }
-
-    /// A quoted key at `i`, escapes undone, when its closing quote is
-    /// followed by one of `terms` or by spaces and tabs to the end.
-    fn quoted(&self, i: usize, terms: &[&[u8]]) -> Option<(Cow<'s, str>, usize)> {
-        let (inner, escaped, next) = self.quoted_text(i, terms)?;
-        let key = if escaped {
-            unescape(inner)
-        } else {
-            Cow::Borrowed(inner)
-        };
-        Some((key, next))
-    }
-
-    /// The text of a quoted key or value at `i` between its quotes, whether a
-    /// backslash is in it, and where its closing quote ends. `None` unless
-    /// that quote is followed by one of `terms` or by spaces and tabs to the
-    /// end.
-    fn quoted_text(&self, i: usize, terms: &[&[u8]]) -> Option<(&'s str, bool, usize)> {
-        let h = self.text.as_bytes();
-        let quote = *h.get(i).filter(|&&b| self.kv.is_quote(b))?;
+    /// [`Self::quoted`] for the `quote` at `i`, out of line as most keys and
+    /// values aren't quoted.
+    #[inline(never)]
+    fn closed(&self, i: usize, quote: u8, terms: &[&[u8]]) -> Option<(usize, bool)> {
+        let h = self.h;
         let (close, escaped) = quote_end(h, i + 1, quote);
         if close >= h.len() {
             return None;
         }
         let next = close + 1;
-        let ends = next + run(h, next, |b| b == b' ' || b == b'\t') == h.len()
+        let ends = next + run(h, next, is_blank) == h.len()
             || terms.iter().any(|t| delimiter_at(h, t, next).is_some());
-        if !ends {
-            return None;
-        }
-        Some((&self.text[i + 1..close], escaped, next))
-    }
-
-    fn find_pair(&mut self, i: usize) -> Option<usize> {
-        next_at(
-            &self.line.pair,
-            self.text.as_bytes(),
-            &mut self.next_pair,
-            i,
-        )
-    }
-
-    fn find_separator(&mut self, i: usize) -> Option<usize> {
-        next_at(
-            &self.line.separator,
-            self.text.as_bytes(),
-            &mut self.next_separator,
-            i,
-        )
+        ends.then_some((close, escaped))
     }
 }
 
-/// The first match of `finder` at or after `i`, from `cache` when it holds
-/// the answer.
-fn next_at(finder: &Finder<'_>, h: &[u8], cache: &mut Next, i: usize) -> Option<usize> {
-    if let Some((from, at)) = *cache
-        && from <= i
-        && at.is_none_or(|at| at >= i)
-    {
-        return at;
+/// A space or a tab.
+const fn is_blank(b: u8) -> bool {
+    matches!(b, b' ' | b'\t')
+}
+
+/// An ASCII byte [`char::is_whitespace`] holds, `\x0B` included.
+const fn is_space(b: u8) -> bool {
+    matches!(b, b'\t'..=b'\r' | b' ')
+}
+
+/// How far [`Walk::plain_pair`] reads a value a byte at a time before memchr
+/// finds the rest.
+const SHORT: usize = 16;
+
+/// An ASCII byte that isn't whitespace, so no trim drops it.
+const fn is_word(b: u8) -> bool {
+    b.is_ascii() && !is_space(b)
+}
+
+/// `a..b` of `text` without the whitespace [`str::trim`] drops, read by bytes
+/// unless an edge is past ASCII.
+fn trim(text: &str, a: usize, b: usize) -> (usize, usize) {
+    let h = text.as_bytes();
+    if a < b && is_word(h[a]) && is_word(h[b - 1]) {
+        return (a, b);
     }
-    let at = finder.find(&h[i..]).map(|j| i + j);
-    *cache = Some((i, at));
-    at
+    let (mut a, mut b) = (a, b);
+    while a < b && is_space(h[a]) {
+        a += 1;
+    }
+    while b > a && is_space(h[b - 1]) {
+        b -= 1;
+    }
+    if a < b && !(h[a].is_ascii() && h[b - 1].is_ascii()) {
+        let t = &text[a..b];
+        let rest = t.trim_start();
+        a += t.len() - rest.len();
+        b = a + rest.trim_end().len();
+    }
+    (a, b)
+}
+
+/// Where the whitespace [`str::trim_start`] drops from `text[i..end]` ends.
+fn space_end(text: &str, i: usize, end: usize) -> usize {
+    let h = text.as_bytes();
+    let mut j = i;
+    while j < end && is_space(h[j]) {
+        j += 1;
+    }
+    if j < end && !h[j].is_ascii() {
+        let t = &text[j..end];
+        j += t.len() - t.trim_start().len();
+    }
+    j
+}
+
+/// Where `text[..s]` ends without its trailing whitespace, and `floor` at
+/// the least.
+fn trim_end_at(text: &str, s: usize, floor: usize) -> usize {
+    let h = text.as_bytes();
+    let mut j = s;
+    while j > floor && is_space(h[j - 1]) {
+        j -= 1;
+    }
+    if j > floor && !h[j - 1].is_ascii() {
+        j = floor + text[floor..j].trim_end().len();
+    }
+    j
 }
 
 /// How many bytes from `i` pass `f`.
@@ -1493,15 +1787,16 @@ fn run(h: &[u8], i: usize, f: impl Fn(u8) -> bool) -> usize {
 
 /// Where a delimiter `term` ends at `i`: a run of spaces when it's a space,
 /// `term` as written when it starts with one, else any spaces then `term`.
+#[inline]
 fn delimiter_at(h: &[u8], term: &[u8], i: usize) -> Option<usize> {
-    if term.first() == Some(&b' ') && term != b" " {
-        return h[i..].starts_with(term).then_some(i + term.len());
-    }
-    let j = i + run(h, i, |b| b == b' ');
-    if term == b" " {
-        (j > i).then_some(j)
-    } else {
-        h[j..].starts_with(term).then_some(j + term.len())
+    let spaces = |at| at + run(h, at, |b| b == b' ');
+    match term {
+        b" " => Some(spaces(i)).filter(|&j| j > i),
+        [b' ', ..] => h[i..].starts_with(term).then_some(i + term.len()),
+        _ => {
+            let j = spaces(i);
+            h[j..].starts_with(term).then_some(j + term.len())
+        }
     }
 }
 
@@ -1695,6 +1990,9 @@ impl Parser for Kv {
     }
 }
 
+/// The value of a key that stands alone.
+const TRUE: FieldValue<'static> = FieldValue::borrowed(b"true", Hint::Bool);
+
 /// Appends a value's bytes to a buffer with its escapes undone.
 type Undo = fn(&[u8], &mut Vec<u8>);
 
@@ -1837,6 +2135,298 @@ fn assert_keys_read_beside_broken_utf8(p: &Kv, line: &[u8]) {
         let mut want = vec![(key.to_owned(), value.to_vec())];
         want.extend(fields.iter().cloned());
         assert_eq!((outcome.as_str(), got), ("Ok(Done)", want), "{shown}");
+    }
+}
+
+/// The line reading as a memmem search per delimiter, each first match kept
+/// for the next query it answers: the walk [`Walk`] is held to.
+#[cfg(test)]
+mod reference {
+    use std::borrow::Cow;
+    use std::collections::HashSet;
+
+    use memchr::memmem::Finder;
+
+    use super::{
+        Delimiters, Kv, KvWhitespace, Raw, delimiter_at, key_part, quote_end, run,
+        undo_line_escapes, unescape,
+    };
+
+    /// A key, its value or `None` for a bare key, and where the pair ends.
+    type Pair<'s> = (Cow<'s, str>, Option<Raw<'s>>, usize);
+
+    /// A first match at or after `.0`, `None` when there's none.
+    type Next = Option<(usize, Option<usize>)>;
+
+    /// What a line reads as: each field's name, bytes and whether it's a
+    /// bare key's `true`, or the offset and reason it stopped.
+    pub(super) type Read = Result<Vec<(String, Vec<u8>, bool)>, (usize, &'static str)>;
+
+    struct Finders {
+        pair: Finder<'static>,
+        separator: Finder<'static>,
+        whitespace: KvWhitespace,
+    }
+
+    /// What `kv`, a line reader, makes of `input`.
+    pub(super) fn read(kv: &Kv, input: &[u8]) -> Read {
+        let finders = Finders {
+            pair: Finder::new(&kv.pair).into_owned(),
+            separator: Finder::new(&kv.separator).into_owned(),
+            whitespace: kv.config.whitespace,
+        };
+        let text = String::from_utf8_lossy(input);
+        let mut fields = Vec::new();
+        read_line(kv, &finders, &text, &mut |name, value| {
+            let name = key_part(Cow::Borrowed(name)).into_owned();
+            fields.push(match value {
+                Some(raw) => {
+                    let mut bytes = Vec::new();
+                    if raw.escaped {
+                        undo_line_escapes(raw.inner, &mut bytes);
+                    } else {
+                        bytes.extend_from_slice(raw.inner);
+                    }
+                    (name, bytes, false)
+                }
+                None => (name, b"true".to_vec(), true),
+            });
+        })
+        .map(|()| fields)
+        .map_err(|(offset, reason)| (offset.min(input.len()), reason))
+    }
+
+    fn read_line<'s>(
+        kv: &Kv,
+        line: &Finders,
+        text: &'s str,
+        emit: &mut impl FnMut(&str, Option<Raw<'s>>),
+    ) -> Result<(), (usize, &'static str)> {
+        let mut bare: Vec<Cow<'s, str>> = Vec::new();
+        let mut valued = false;
+        pairs(kv, line, text, |key, value| match value {
+            Some(value) => {
+                valued = true;
+                emit(&key, Some(value));
+            }
+            None => bare.push(key),
+        })?;
+        let mut written: HashSet<Cow<'s, str>> = HashSet::new();
+        if valued && !bare.is_empty() {
+            pairs(kv, line, text, |key, value| {
+                if value.is_some() {
+                    written.insert(key);
+                }
+            })?;
+        }
+        for key in bare {
+            if written.insert(key.clone()) {
+                emit(&key, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn pairs<'s>(
+        kv: &Kv,
+        line: &Finders,
+        text: &'s str,
+        mut each: impl FnMut(Cow<'s, str>, Option<Raw<'s>>),
+    ) -> Result<(), (usize, &'static str)> {
+        let mut cursor = Cursor {
+            text,
+            line,
+            kv,
+            next_pair: None,
+            next_separator: None,
+            before_separator: None,
+        };
+        let (key, value, mut i) = cursor
+            .pair(0)
+            .ok_or((0, "a key=value line that starts with no pair"))?;
+        each(key, value);
+        let h = text.as_bytes();
+        while let Some(j) = delimiter_at(h, line.pair.needle(), i)
+            && let Some((key, value, end)) = cursor.pair(j)
+        {
+            each(key, value);
+            i = end;
+        }
+        let rest = &text[i..];
+        let left = rest.trim_start();
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err((
+                i + rest.len() - left.len(),
+                "text after the last key=value pair",
+            ))
+        }
+    }
+
+    struct Cursor<'s, 'k> {
+        text: &'s str,
+        line: &'k Finders,
+        kv: &'k Kv,
+        next_pair: Next,
+        next_separator: Next,
+        /// A separator's offset and where the whitespace before it starts.
+        before_separator: Option<(usize, usize)>,
+    }
+
+    impl<'s> Cursor<'s, '_> {
+        fn pair(&mut self, i: usize) -> Option<Pair<'s>> {
+            let h = self.text.as_bytes();
+            let i = i + run(h, i, |b| b == b' ' || b == b'\t');
+            let (key, i) = self.key(i)?;
+            let after = self.separator(i);
+            if after.is_none() && !self.kv.standalone {
+                return None;
+            }
+            let (value, end) = self.value(after.unwrap_or(i));
+            Some((key, after.map(|_| value), end))
+        }
+
+        fn key(&mut self, i: usize) -> Option<(Cow<'s, str>, usize)> {
+            let line = self.line;
+            let separator = line.separator.needle();
+            let (key, end) = if self.kv.standalone {
+                self.quoted(i, &[separator, line.pair.needle()])
+                    .or_else(|| self.key_to_separator(i))
+                    .unwrap_or_else(|| {
+                        let (text, end) = self.plain_to_pair(i);
+                        (Cow::Borrowed(text), end)
+                    })
+            } else {
+                self.quoted(i, &[separator])
+                    .unwrap_or_else(|| self.plain_to_separator(i))
+            };
+            (!key.is_empty()).then_some((key, end))
+        }
+
+        fn key_to_separator(&mut self, i: usize) -> Option<(Cow<'s, str>, usize)> {
+            let end = self.find_separator(i).unwrap_or(self.text.len());
+            let segment = &self.text[i..end];
+            let start = i + segment.len() - segment.trim_start().len();
+            let blank = match self.before_separator {
+                Some((at, blank)) if at == end => blank,
+                _ => {
+                    let blank = self.text[..end].trim_end().len();
+                    self.before_separator = Some((end, blank));
+                    blank
+                }
+            };
+            let stop = blank.max(i);
+            if start >= stop {
+                return None;
+            }
+            let pair = self.line.pair.needle().len();
+            if self.find_pair(start).is_some_and(|at| at + pair <= stop) {
+                return None;
+            }
+            Some((Cow::Borrowed(&self.text[start..stop]), end))
+        }
+
+        fn separator(&self, i: usize) -> Option<usize> {
+            let h = self.text.as_bytes();
+            let separator = self.line.separator.needle();
+            let blank = |b: u8| b == b' ' || b == b'\t';
+            match self.line.whitespace {
+                KvWhitespace::Strict => h[i..].starts_with(separator).then(|| i + separator.len()),
+                KvWhitespace::Lenient => {
+                    let j = i + run(h, i, blank);
+                    h[j..].starts_with(separator).then(|| {
+                        let k = j + separator.len();
+                        k + run(h, k, blank)
+                    })
+                }
+            }
+        }
+
+        fn value(&mut self, i: usize) -> (Raw<'s>, usize) {
+            let line = self.line;
+            if let Some((inner, escaped, next)) = self.quoted_text(i, &[line.pair.needle()]) {
+                return (
+                    Raw {
+                        inner: inner.as_bytes(),
+                        escaped,
+                    },
+                    next,
+                );
+            }
+            let (text, end) = self.plain_to_pair(i);
+            let raw = Raw {
+                inner: text.as_bytes(),
+                escaped: false,
+            };
+            (raw, end)
+        }
+
+        fn plain_to_pair(&mut self, i: usize) -> (&'s str, usize) {
+            let end = self.find_pair(i).unwrap_or(self.text.len());
+            (self.text[i..end].trim(), end)
+        }
+
+        fn plain_to_separator(&mut self, i: usize) -> (Cow<'s, str>, usize) {
+            let end = self.find_separator(i).unwrap_or(self.text.len());
+            (Cow::Borrowed(self.text[i..end].trim()), end)
+        }
+
+        fn quoted(&self, i: usize, terms: &[&[u8]]) -> Option<(Cow<'s, str>, usize)> {
+            let (inner, escaped, next) = self.quoted_text(i, terms)?;
+            let key = if escaped {
+                unescape(inner)
+            } else {
+                Cow::Borrowed(inner)
+            };
+            Some((key, next))
+        }
+
+        fn quoted_text(&self, i: usize, terms: &[&[u8]]) -> Option<(&'s str, bool, usize)> {
+            let h = self.text.as_bytes();
+            let quote = *h.get(i).filter(|&&b| self.kv.is_quote(b))?;
+            let (close, escaped) = quote_end(h, i + 1, quote);
+            if close >= h.len() {
+                return None;
+            }
+            let next = close + 1;
+            let ends = next + run(h, next, |b| b == b' ' || b == b'\t') == h.len()
+                || terms.iter().any(|t| delimiter_at(h, t, next).is_some());
+            if !ends {
+                return None;
+            }
+            Some((&self.text[i + 1..close], escaped, next))
+        }
+
+        fn find_pair(&mut self, i: usize) -> Option<usize> {
+            next_at(
+                &self.line.pair,
+                self.text.as_bytes(),
+                &mut self.next_pair,
+                i,
+            )
+        }
+
+        fn find_separator(&mut self, i: usize) -> Option<usize> {
+            next_at(
+                &self.line.separator,
+                self.text.as_bytes(),
+                &mut self.next_separator,
+                i,
+            )
+        }
+    }
+
+    fn next_at(finder: &Finder<'_>, h: &[u8], cache: &mut Next, i: usize) -> Option<usize> {
+        if let Some((from, at)) = *cache
+            && from <= i
+            && at.is_none_or(|at| at >= i)
+        {
+            return at;
+        }
+        let at = finder.find(&h[i..]).map(|j| i + j);
+        *cache = Some((i, at));
+        at
     }
 }
 
@@ -2122,6 +2712,37 @@ mod tests {
         // Off by default: the flag writes nothing.
         let (_, got) = pairs(&Kv::default(), "a=1 trusted").unwrap();
         assert_eq!(got.len(), 1);
+        // logfmt writes a bare key once, last, and not at all when the key
+        // has a value before or after it.
+        let rows = [
+            (
+                "Jan 15 host a=1 b=2",
+                vec![
+                    ("a", "1"),
+                    ("b", "2"),
+                    ("Jan", "true"),
+                    ("15", "true"),
+                    ("host", "true"),
+                ],
+            ),
+            (
+                "a=1 a b c=3 b c",
+                vec![("a", "1"), ("c", "3"), ("b", "true")],
+            ),
+            (
+                r#"x "q\"k" y "q\"k"=1 x"#,
+                vec![("q\"k", "1"), ("x", "true"), ("y", "true")],
+            ),
+            (r#"k "k"=2"#, vec![("k", "2")]),
+        ];
+        for (line, want) in rows {
+            let (_, got) = pairs(&Kv::logfmt(), line).unwrap();
+            let want: Vec<(String, String)> = want
+                .iter()
+                .map(|(k, v)| (key_part(Cow::Borrowed(*k)).into_owned(), (*v).to_owned()))
+                .collect();
+            assert_eq!(got, want, "{line}");
+        }
     }
 
     #[test]
@@ -2733,17 +3354,38 @@ mod tests {
         assert!((0..out.len()).all(|i| !out.lent_at(i)));
     }
 
-    /// 100,000 bare keys before one far separator: a search per pair from
-    /// each key to it would take minutes here.
+    /// 100,000 bare keys before one far separator, and 100,000 spaces before
+    /// a pair delimiter that starts with one: a search per pair or per space
+    /// to the far end would take minutes here.
     #[test]
     fn the_line_reading_stays_linear_on_bare_keys() {
-        let p = line_reader("=", " ", KvWhitespace::Lenient, true);
-        let mut line = "k ".repeat(100_000);
-        line.push_str(&" ".repeat(100_000));
-        line.push_str("=v");
-        let got = object(&p, line.as_bytes()).unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got.get("k"), Some(&Value::String("v".to_owned())));
+        let n = 100_000;
+        let spaces = " ".repeat(n);
+        let rows = [
+            (
+                " ",
+                format!("{}{spaces}=v", "k ".repeat(n)),
+                r#"{"k": "v"}"#,
+            ),
+            (" | ", format!("{}k=v", "k | ".repeat(n)), r#"{"k": "v"}"#),
+            (" | ", format!("k{spaces} | k=v"), r#"{"k": "v"}"#),
+            (
+                " | ",
+                format!("a=1{spaces} | b=2"),
+                r#"{"a": "1", "b": "2"}"#,
+            ),
+            (
+                " ",
+                format!("k \u{a0}{}x=v", "\t".repeat(n)),
+                r#"{"k": true, "x": "v"}"#,
+            ),
+        ];
+        for (pair, line, want) in rows {
+            let p = line_reader("=", pair, KvWhitespace::Lenient, true);
+            let got = object(&p, line.as_bytes()).unwrap();
+            let want: BTreeMap<String, Value> = serde_json::from_str(want).unwrap();
+            assert_eq!(got, want, "{pair:?}");
+        }
     }
 
     /// Each `parse_key_value` row of a consumer's config survey, in the file
@@ -2799,8 +3441,118 @@ mod tests {
 mod line_reading {
     use proptest::prelude::*;
 
+    use super::reference::{self, Read};
     use super::{Kv, KvConfig, KvReading, KvWhitespace};
-    use crate::sub::parser::parse::{Fields, Parsed, Parser};
+    use crate::sub::parser::parse::{Fields, Hint, ParseError, Parsed, Parser};
+    use grippo_testkit::corpus;
+
+    /// The delimiters the line reading is held to its reference under, as
+    /// separator and pair delimiter: the first four are the ones every line
+    /// reads under, the rest a pair delimiter of several bytes, one that
+    /// starts or ends with a space, one past ASCII, one holding the
+    /// separator, and a separator that starts with a tab.
+    const DELIMITERS: [(&str, &str); 10] = [
+        ("=", " "),
+        (":", ","),
+        ("=", "\n"),
+        ("--", "||"),
+        ("=", " | "),
+        ("=", ", "),
+        ("=", " ;"),
+        ("=>", "\u{a0}"),
+        ("=", "a="),
+        ("\t=", " "),
+    ];
+
+    fn reader(separator: &str, pair: &str, standalone: bool, strict: bool) -> Kv {
+        Kv::new(&KvConfig {
+            pair: Some(pair.to_owned()),
+            separator: separator.to_owned(),
+            extra_quotes: "'".to_owned(),
+            standalone,
+            reading: KvReading::Line,
+            whitespace: if strict {
+                KvWhitespace::Strict
+            } else {
+                KvWhitespace::Lenient
+            },
+            ..KvConfig::default()
+        })
+        .unwrap()
+    }
+
+    /// What `p` makes of `line`, in the reference's terms. A failure writes
+    /// nothing.
+    fn walked(p: &Kv, line: &[u8]) -> Read {
+        let mut out = Fields::new();
+        match p.parse(line, &mut out) {
+            Ok(_) => Ok(out
+                .iter()
+                .map(|(n, v)| (n.to_owned(), v.bytes.to_vec(), v.hint == Hint::Bool))
+                .collect()),
+            Err(ParseError::Malformed { offset, reason }) => {
+                assert!(out.is_empty(), "{out:?}");
+                Err((offset, reason))
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    /// `line` and its variants with broken and multi-byte UTF-8 read as the
+    /// reference reads them.
+    fn assert_reads_as_the_reference(p: &Kv, line: &[u8]) {
+        for line in std::iter::once(line.to_vec()).chain(corpus::utf8_variants(line)) {
+            assert_eq!(
+                walked(p, &line),
+                reference::read(p, &line),
+                "{:?}",
+                String::from_utf8_lossy(&line)
+            );
+        }
+    }
+
+    #[test]
+    fn corpus_lines_read_as_the_reference() {
+        let readers = [
+            Kv::logfmt(),
+            reader("=", " ", true, false),
+            reader("=", " ", false, false),
+            reader("=", " | ", true, true),
+        ];
+        let lines = corpus::for_each_record("logfmt", |r| {
+            for p in &readers {
+                assert_reads_as_the_reference(p, r.bytes);
+            }
+        });
+        assert!(lines > 0);
+    }
+
+    /// A separator that starts on a blank, under lenient whitespace, reads
+    /// as the reference reads it.
+    #[test]
+    fn a_separator_starting_on_a_blank_reads_as_the_reference() {
+        let p = reader("\t=", " ", true, false);
+        for line in ["[\t=a ", "k\t=v", "a=b c\t=d", "k\t= v"] {
+            assert_reads_as_the_reference(&p, line.as_bytes());
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+
+        /// Any line reads as the reference reads it: the same fields, or the
+        /// same error at the same offset.
+        #[test]
+        fn a_line_reads_as_the_reference(
+            text in r#"[a=: ,"'\\\t\nx\u{a0}.|;>\[\]\r\x0B\u{2003}\u{e9}-]{0,40}"#,
+            config in 0_usize..DELIMITERS.len() * 4,
+        ) {
+            let (separator, pair) = DELIMITERS[config % DELIMITERS.len()];
+            let mode = config / DELIMITERS.len();
+            let p = reader(separator, pair, mode < 2, mode % 2 == 1);
+            assert_reads_as_the_reference(&p, text.as_bytes());
+        }
+    }
 
     proptest! {
         /// Any line in any reader either reads, writing one field a key at
@@ -2810,17 +3562,8 @@ mod line_reading {
             text in r#"[a=: ,"'\\\t\nx\u{a0}]{0,40}"#,
             config in 0_usize..8,
         ) {
-            let (separator, pair) = [("=", " "), (":", ","), ("=", "\n"), ("--", "||")][config % 4];
-            let p = Kv::new(&KvConfig {
-                pair: Some(pair.to_owned()),
-                separator: separator.to_owned(),
-                extra_quotes: "'".to_owned(),
-                standalone: config < 4,
-                reading: KvReading::Line,
-                whitespace: if config % 2 == 0 { KvWhitespace::Lenient } else { KvWhitespace::Strict },
-                ..KvConfig::default()
-            })
-            .unwrap();
+            let (separator, pair) = DELIMITERS[config % 4];
+            let p = reader(separator, pair, config < 4, config % 2 == 1);
             let mut out = Fields::new();
             match p.parse(text.as_bytes(), &mut out) {
                 Ok(parsed) => {

@@ -38,6 +38,7 @@ use crate::sub::core::fold::ends_with_fold;
 
 pub use paths::{Paths, Raw, Slot, Slots, Values, XmlKind, XmlPath, XmlPathError};
 pub use stream::XmlRecords;
+pub(crate) use stream::{Kept, qualified};
 
 /// Which elements are records, written `auto` or a slash path.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

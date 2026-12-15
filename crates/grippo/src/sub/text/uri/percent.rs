@@ -120,8 +120,56 @@ pub enum PercentError {
 /// [`PercentError::BadEscape`] under [`BadEscape::Error`], and
 /// [`PercentError::Utf8`] under [`Utf8::Error`].
 pub fn decode(text: &str, mode: Mode) -> Result<Cow<'_, str>, PercentError> {
-    let bytes = text.as_bytes();
     let mut out: Vec<u8> = Vec::new();
+    if !unescape(text, mode, &mut out)? {
+        return Ok(Cow::Borrowed(text));
+    }
+    match String::from_utf8(out) {
+        Ok(decoded) => Ok(Cow::Owned(decoded)),
+        Err(bad) => match mode.utf8 {
+            Utf8::Error => Err(PercentError::Utf8 {
+                valid_up_to: bad.utf8_error().valid_up_to(),
+            }),
+            Utf8::Replace => Ok(Cow::Owned(
+                String::from_utf8_lossy(bad.as_bytes()).into_owned(),
+            )),
+        },
+    }
+}
+
+/// [`decode`] appended to `out` in place of a new string, and whether `text`
+/// changed. `out` is left as it was when it didn't, and when this errors.
+///
+/// # Errors
+///
+/// As [`decode`].
+pub(crate) fn decode_into(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentError> {
+    let start = out.len();
+    if !unescape(text, mode, out)? {
+        return Ok(false);
+    }
+    // Everything before `start` is the caller's, so only the new tail is read.
+    if let Err(bad) = std::str::from_utf8(&out[start..]) {
+        match mode.utf8 {
+            Utf8::Error => {
+                let valid_up_to = bad.valid_up_to();
+                out.truncate(start);
+                return Err(PercentError::Utf8 { valid_up_to });
+            }
+            Utf8::Replace => {
+                let raw = out.split_off(start);
+                out.extend_from_slice(String::from_utf8_lossy(&raw).as_bytes());
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Appends the decoded bytes of `text` to `out` and returns `true`, or leaves
+/// `out` alone and returns `false` where nothing changes.
+fn unescape(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentError> {
+    let bytes = text.as_bytes();
+    let start = out.len();
     let mut copied = 0;
     let mut at = 0;
     while at < bytes.len() {
@@ -133,7 +181,7 @@ pub fn decode(text: &str, mode: Mode) -> Result<Cow<'_, str>, PercentError> {
         let Some(offset) = found else { break };
         let i = at + offset;
         if bytes[i] == b'+' {
-            if out.capacity() == 0 {
+            if out.len() == start {
                 out.reserve(bytes.len());
             }
             out.extend_from_slice(&bytes[copied..i]);
@@ -146,7 +194,7 @@ pub fn decode(text: &str, mode: Mode) -> Result<Cow<'_, str>, PercentError> {
         let low = bytes.get(i + 2).copied().and_then(hex);
         match (high, low) {
             (Some(high), Some(low)) => {
-                if out.capacity() == 0 {
+                if out.len() == start {
                     out.reserve(bytes.len());
                 }
                 out.extend_from_slice(&bytes[copied..i]);
@@ -155,26 +203,19 @@ pub fn decode(text: &str, mode: Mode) -> Result<Cow<'_, str>, PercentError> {
                 at = i + 3;
             }
             _ => match mode.bad_escape {
-                BadEscape::Error => return Err(PercentError::BadEscape { at: i }),
+                BadEscape::Error => {
+                    out.truncate(start);
+                    return Err(PercentError::BadEscape { at: i });
+                }
                 BadEscape::Keep => at = i + 1,
             },
         }
     }
     if copied == 0 {
-        return Ok(Cow::Borrowed(text));
+        return Ok(false);
     }
     out.extend_from_slice(&bytes[copied..]);
-    match String::from_utf8(out) {
-        Ok(decoded) => Ok(Cow::Owned(decoded)),
-        Err(bad) => match mode.utf8 {
-            Utf8::Error => Err(PercentError::Utf8 {
-                valid_up_to: bad.utf8_error().valid_up_to(),
-            }),
-            Utf8::Replace => Ok(Cow::Owned(
-                String::from_utf8_lossy(bad.as_bytes()).into_owned(),
-            )),
-        },
-    }
+    Ok(true)
 }
 
 /// The value of one ASCII hex digit.

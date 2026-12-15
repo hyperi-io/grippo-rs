@@ -111,16 +111,21 @@ impl Scrubber {
                     may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
                 }
             });
-            let mut held = self.names_hold_secret(names, scratch);
+            let mut observed = Vec::new();
+            let mut held = self.names_hold_secret(names, scratch, &mut observed);
             let read =
                 self.scrub_events(&mut events, &ValueReads, scratch, report, |at, out, _| {
                     edits.push((at.0, out));
                 });
             // A Value's reads can't fail.
             debug_assert!(read.is_ok());
-            if scoped {
-                (held, may_mask) = self.read_keys_mask(&events, &edits, scratch);
+            // Keys below a value replaced whole go with it, so an observed
+            // find is read again without them.
+            if scoped || (!observed.is_empty() && !edits.is_empty()) {
+                observed.clear();
+                (held, may_mask) = self.read_keys_mask(&events, &edits, scratch, &mut observed);
             }
+            self.count_observed(observed, report);
             let rekey = (held || may_mask) && self.count_renames(root, &edits, scratch, report)?;
             Ok::<_, Collide>((edits, rekey))
         })
@@ -129,7 +134,7 @@ impl Scrubber {
 
     /// Whether a key of `events` read as a name, below no value `edits`
     /// replaced whole, holds a secret, and whether the text or PII layers
-    /// may change one.
+    /// may change one, each observed secret put in `observed`.
     #[cold]
     #[inline(never)]
     fn read_keys_mask(
@@ -137,6 +142,7 @@ impl Scrubber {
         events: &[Event<'_, (usize, &Value)>],
         edits: &[(usize, Vec<u8>)],
         scratch: &mut ScrubScratch,
+        observed: &mut Vec<(usize, Vec<u8>)>,
     ) -> (bool, bool) {
         let left = surviving(events, edits.iter().map(|(at, _)| *at), Vec::new());
         let mut names = self.take_names(scratch);
@@ -147,7 +153,7 @@ impl Scrubber {
                 may_mask = may_mask || self.key_may_mask(key.as_bytes(), &mut scratch.keys);
             }
         }
-        (self.names_hold_secret(names, scratch), may_mask)
+        (self.names_hold_secret(names, scratch, observed), may_mask)
     }
 
     /// The key `key` of an object at `path` becomes: the mask when it holds a

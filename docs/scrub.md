@@ -475,26 +475,46 @@ s.scrub_text_with(text, &mut scratch, &mut report);
 
 ## Opt-in rules
 
-These rules aren't in the bundled set. Append one to your config's `[[rules]]`, `BUNDLED` or your own, and it runs under its id as any rule does.
+These rules aren't in the bundled set. `RuleSpec::opt_in(id)` returns one by id to push onto a config's `rules`, `BUNDLED` or your own, and it runs under its id as any rule does. The TOML below is the same rule, to append to a config file's `[[rules]]`.
 
-`windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A digit or an escaped `\n`, `\r` or `\t` before `net` doesn't hide it, as in the `00035net use` a script cuts its command from or a JSON string's `\r\nnet use`. The share may be quoted. A bare password may start with `\` and stops at `&`, `|`, `<` or `>`. A switch, `*`, `&&`, a redirect such as `2>nul`, an empty `""` or the next line is no password.
+The two `net` rules read the command's words instead of matching a regex, through a `[rules.command]` table:
+
+- `programs` names the commands, with or without `.exe`, at any path, in any case. A digit, or an `n`, `r` or `t` in either case, escaped or not, before one doesn't hide it, as in the `00035net use` a script cuts its command from, a JSON string's `\r\nnet use` or the `p4ssinternet use` of a password run into the next command. So `internet use` and `dotnet use` start a command too, and a word after a share that follows one masks: masking a word costs less than leaking a password. Inside a JSON string a blank between it and `subcommand` may be an escape. A line opening on `"` is read for JSON strings, and so is one opening on `{` or `[` when a quote, a bracket, `-`, a digit, `true`, `false` or `null` comes next, so a `[INFO]` prefix reads as text. A `{` or `[` a quote follows starts JSON anywhere on the line, so a syslog prefix doesn't hide the record after it. Only a line opening on `{` or `[` and then a quote, a bracket, `true`, `false` or `null` is taken as JSON. Any other line read for JSON strings may be text, so what either reading takes masks. The text reading stops where the next command starts, since that command reads its own secret.
+- `argument = n` masks the nth argument after `subcommand`, switches not counted. `afterUnc = true` masks the argument after the first `\\host\share`, or after one of the `afterSwitch` switches when no share comes first. A rule takes one of the two.
+- A switch, `*`, an empty `""` or `''`, `&&` and a redirect such as `2>nul` are no password. A `*` or `""` after a share reads on to the password after it.
+- A line break ends the command, raw or escaped in a JSON string, unless `^` or a backtick stands right before it outside a quoted run. Inside one the break ends the run, as cmd ends it. A JSON string's closing quote ends it too.
+- A bare `&` or `|` ends a password, as cmd starts the next command there. A share or user name runs on through them, and any value runs on through `;`, unless another command the rule reads follows. A `;` or escaped line break just before that command masks with the value.
+- A quote left open stops at the line break or the next command, and masks from its first blank to its end.
+- `""` and `\"` inside a double-quoted run read as the C runtime reads them, and so does a `"` mid-word that a later `"` closes, unless a `,`, `:`, quote or bracket stands before it. Where a closed quote after the switch holds a blank, the rule masks what the quote read as open would take too.
+- A rule's read of a text is bounded at four times its length and 1 KiB. Past the bound each command masks from its first word to the end of the text, or of the JSON string it is in. A command with no word after its subcommand masks nothing.
+
+`windows-net-use-password` masks the password `net use` takes after its share or its `/user:` (or `/u:`) switch, quoted or bare, in a command line, a script block or a JSON string holding either. A drive such as `x:` after the switch masks with the password, or alone when none follows. An `http://` or `https://` target is a share, so `net use /user:bob https://host/dav p4ss` masks `p4ss`, with the target JSON-escaped or left open too. A second drive-shaped word is the password.
 
 ```toml
 [[rules]]
 id = "windows-net-use-password"
 description = "The password net use takes after its share or /user: switch"
-regex = '''(?i)(?:\b|\d|\\[nrt])net(?:\.exe)?\\?"?[ \t]+use\b[^\r\n]*?[ \t](?:\\\\[^\s"]+|\\?"\\\\[^"\r\n]*"|/u(?:ser)?:\S+)[ \t]+(?:(\\?"[^"\r\n]+"|(?:\\[^\s"]|[0-9]*[^\s"/*\\&|<>0-9])[^\s"&|<>]*)|([0-9]+)(?:[\s"&|<]|$))'''
 keywords = ["net"]
+
+[rules.command]
+programs = ["net", "net1"]
+subcommand = "use"
+afterUnc = true
+afterSwitch = ["user", "u"]
 ```
 
-`windows-net-user-password` masks the password `net user` (or `net1 user`) takes after the user name, in double or single quotes or bare, in a command line, a script block or a JSON string holding either. Switches such as `/add` may come before the name. A switch, `*`, `&&`, a redirect such as `2>nul` or the next line is no password, so `net user bob /active:yes` and `net user bob *` are left, though `*secret` masks. A number of two digits or more before `>`, as in `1234>out.txt`, is masked, because one digit there is the handle `>` redirects. A `;`, as PowerShell reads it, and in a JSON string an escaped line break or quote end the name and the password, so `{"c":"net user bob p4ss\nnext"}` keeps `\nnext` and `net user bob a;net user carol b` masks `a` and `b`. A password holding a `;` or a raw `\n`, `\r` or `\t` masks only to it. It reads `net user` in prose too, so a comment such as `net user since the password ...` masks `the`.
+`windows-net-user-password` masks the password `net user` (or `net1 user`) takes after the user name, in double or single quotes or bare. Switches such as `/add` may come before the name. `net user bob /active:yes` and `net user bob *` are left, though `*secret` masks. It reads `net user` in prose too, so a comment such as `net user since the password ...` masks `the`.
 
 ```toml
 [[rules]]
 id = "windows-net-user-password"
 description = "The password net user takes after the user name"
-regex = '''(?i)(?:\b|\d|\\[nrt])net1?(?:\.exe)?\\?"?[ \t]+user(?:[ \t]+/(?:[^\s";\\]|\\[^\s"nrt])+)*[ \t]+(?:\\?"[^"\r\n]+"|'(?:[^'\r\n]|'')+'|(?:[^\s"/*&|<>;\\]|\\[^\s"nrt])(?:[^\s"&|<>;\\]|\\[^\s"nrt])*)[ \t]+(?:(\\?"[^"\r\n]+"|'(?:[^'\r\n]|'')+'|\*(?:[^\s"&|<>;\\]|\\[^\s"nrt])+|[0-9]+\*(?:[^\s"&|<>;\\]|\\[^\s"nrt])*|(?:\\[^\s"nrt]|[0-9]*(?:[^\s"/*\\&|<>;0-9]|\\[^\s"nrt]))(?:[^\s"&|<>;\\]|\\[^\s"nrt])*)|([0-9]+)(?:[\s"&|<;]|\\[nrt"]|$)|([0-9]{2,})>)'''
 keywords = ["net"]
+
+[rules.command]
+programs = ["net", "net1"]
+subcommand = "user"
+argument = 2
 ```
 
 ## Where a text value ends
@@ -502,6 +522,7 @@ keywords = ["net"]
 - A value ends where its pair does: at a `,` or `;` before the next key, so `Server=db;Password=x;Database=app` keeps `;Database=app`, at a `)` or `]` closing what the pair sits in, and at the `"` closing a string the pair sits in, so `{"env":"PGPASSWORD=x","n":1}` stays JSON. A `,` or `;` with no key after it carries the value on.
 - A `[` or `{` value runs to its balanced close, past spaces, line breaks and the brackets in its strings, so `{"password": ["x", "y"]}`, `password: {current: x}` and a pretty-printed list mask whole. Its mask takes the key's quotes, so `{"password":["x"]}` becomes `{"password":"[MASK]"}`, the token the field path writes. One that doesn't close within 4,096 bytes masks to the close of the string holding it, else to the end of its line. Outside a string, a `[` or `{` ending its line opens a pretty-printed value, read to its close however long, and masked to the end of the text when it doesn't close.
 - Where the end is unsure, more is masked. A bracket or quote the value opens, and a character after `\`, end nothing, so `f(password=ab(c)d)` masks `ab(c)d`. The one exception is a `\"` closing a `\"` string the pair sits in, as in `msg=\"bad password: x\"` inside a JSON string. After `:`, a `,` before white space ends a value its brackets keep open, so `pin: x[1, 2]` keeps `, 2]`, but a value a `[` opens masks to its close, so `credentials: [Cred(user=x, source=null)]` masks whole. The next key may be in any script, quoted, or before any spelling of `:` or `=`.
+- A quote right after a credential key that closes the quote the key opened, with another pair after it, ends an empty value, so `msg="password: " other=visible` keeps `other=visible`. Where the quote is left open on the rest of the line it opens the value instead, so `x='password: ' a="hunter2"'` masks `hunter2`. Inside a JSON string a `\"` string left open after it masks to the close of that string.
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal (`true`, `false`, `yes`, `no`, `on`, `off`, `0` or `1`, in any case, quoted or bare) holds one bit and stays, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
 - `PWD=` in a sudo entry, `TTY=pts/0 ; PWD=/var/www/app ; USER=root`, is the working directory and is left alone. A `PWD=` anywhere else, a connection string's `Uid=sa;PWD=...;` included, is a password.
@@ -576,6 +597,7 @@ The gitleaks v8.30.1 default rules agree with gitleaks on all 6,306 of that rele
 - A rule reads a space of another script, U+00A0, U+3000 and the rest, as `\s`, so a secret that must end at white space is found before one. gitleaks' `\s` is ASCII only.
 - Rules gated on a file path are left out, as text has no path.
 - A `gitleaks:allow` on a line is ignored by default, because whoever writes a line controls it. `AllowMarker::Honour` restores gitleaks' behaviour.
+- A rule reads on from the end of each secret it finds, so the text a match reads after its secret can start the next match.
 - A find an allowlist or the entropy gate leaves hides nothing. gitleaks reads on past its end, and grippo from a character past its start, so `api_hash=...` inside an allowlisted `token_note=api_hash=...` is found. A match giving the same secret again is passed over. Those reads cover at most four times the text and 1 KiB, and a find past that is masked, so the work stays linear.
 - A config key grippo doesn't know fails the read, so a misspelt `condition` can't widen an allowlist. gitleaks' own `title`, `minVersion`, `description` and `tags` read and do nothing, and `[extend]` isn't supported. An older config's one `[rules.allowlist]` reads as the rule's first allowlist.
 

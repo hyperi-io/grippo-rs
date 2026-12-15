@@ -286,8 +286,9 @@ impl Plan {
     /// Find the first match per this plan, returning byte offsets.
     #[inline]
     pub(super) fn find(&self, hay: &[u8]) -> Option<Match> {
+        // The engine is picked here, so the search inlines at its size with no upgrade.
         if let Self::Meta(r) = self {
-            return r.find(hay).map(|m| Match {
+            return r.engine(hay.len()).find_picked(hay).map(|m| Match {
                 start: m.start(),
                 end: m.end(),
             });
@@ -296,7 +297,7 @@ impl Plan {
             && let Ok(hay) = le.plain(hay)
             && let Self::Meta(r) = &le.inner
         {
-            return r.find(hay).map(|m| Match {
+            return r.engine(hay.len()).find_picked(hay).map(|m| Match {
                 start: m.start(),
                 end: m.end(),
             });
@@ -311,7 +312,7 @@ impl Plan {
         match self {
             Self::LiteralOnly { scan, start, .. } => match_set_find(scan, *start, hay),
             Self::Shape(op) => match_shape_find(op, hay),
-            Self::Meta(r) => r.find(hay).map(|m| Match {
+            Self::Meta(r) => r.engine(hay.len()).find_picked(hay).map(|m| Match {
                 start: m.start(),
                 end: m.end(),
             }),
@@ -467,7 +468,7 @@ impl Plan {
     /// one resumes a character on.
     pub(super) fn for_each_match_java(&self, hay: &[u8], f: impl FnMut(Match) -> bool) -> bool {
         if let Self::Meta(r) = self {
-            let mut lease = r.lease();
+            let mut lease = r.lease(hay.len());
             return each_java(
                 hay,
                 |at| {
@@ -501,7 +502,7 @@ impl Plan {
             },
             Self::Shape(op) => each_shape(op, hay, &mut f),
             Self::Meta(r) => {
-                let mut lease = r.lease();
+                let mut lease = r.lease(hay.len());
                 let (mut input, mut last) = (Input::new(hay), None);
                 while let Some(m) = next_regex(&mut lease, &mut input, &mut last) {
                     if !f(m) {
@@ -540,7 +541,7 @@ impl Plan {
     ) -> bool {
         match self {
             Self::Meta(r) => {
-                let (mut lease, mut input) = (r.lease(), Input::new(hay));
+                let (mut lease, mut input) = (r.lease(hay.len()), Input::new(hay));
                 while let Some(m) = lease.search(&input) {
                     let end = m.end();
                     if !f(Match {
@@ -615,7 +616,7 @@ impl Plan {
         };
         let kind = match plan {
             Self::Meta(regex) if regex.is_once() => {
-                let found = regex.find(hay).map(|m| Match {
+                let found = regex.engine(hay.len()).find_picked(hay).map(|m| Match {
                     start: m.start(),
                     end: m.end(),
                 });
@@ -941,7 +942,7 @@ impl<'m, 'h> Matches<'m, 'h> {
     /// plan's caller 22 instructions a search.
     #[inline(never)]
     fn regex(regex: &'m CachedRegex, hay: &'h [u8], non_empty: bool) -> Self {
-        let (lease, input) = (regex.lease(), Input::new(hay));
+        let (lease, input) = (regex.lease(hay.len()), Input::new(hay));
         if non_empty {
             Self {
                 kind: Kind::RegexRun { lease, input },
@@ -964,7 +965,7 @@ impl<'m, 'h> Matches<'m, 'h> {
     #[cold]
     #[inline(never)]
     fn start_java(&mut self, regex: &'m CachedRegex, hay: &'h [u8]) -> Option<Match> {
-        let mut lease = regex.lease();
+        let mut lease = regex.lease(hay.len());
         let mut input = Input::new(hay);
         let first = next_java(&mut lease, &mut input);
         self.kind = Kind::JavaRun { lease, input };
@@ -1285,9 +1286,10 @@ impl LineEnd {
     pub(super) fn each_at(&self, hay: &[u8], t: usize, f: &mut impl FnMut(Match) -> bool) {
         let (mut lease, mut eol) = match &self.java {
             JavaEnd::Regex { .. } if matches!(self.rule, EndRule::Ordered { .. }) => (None, None),
-            JavaEnd::Regex { find, eol, .. } => {
-                (Some(find.lease()), eol.as_ref().map(|eol| eol.lease()))
-            }
+            JavaEnd::Regex { find, eol, .. } => (
+                Some(find.lease(hay.len())),
+                eol.as_ref().map(|eol| eol.lease(hay.len())),
+            ),
             JavaEnd::Literals { .. } => (None, None),
         };
         let mut it = Searcher::new(Input::new(hay));

@@ -145,9 +145,10 @@ fn text_of(value: FieldValue<'_>, trim: bool) -> Cow<'_, str> {
     }
 }
 
-fn trimmed(value: FieldValue<'_>) -> FieldValue<'_> {
-    let bytes: &[u8] = &value.bytes;
-    let (from, to) = std::str::from_utf8(bytes).map_or_else(
+/// Where `bytes` lies once its surrounding whitespace is cut: `str::trim`'s on
+/// UTF-8, ASCII whitespace on other bytes.
+fn trim_bounds(bytes: &[u8]) -> (usize, usize) {
+    std::str::from_utf8(bytes).map_or_else(
         |_| {
             let from = bytes.len() - bytes.trim_ascii_start().len();
             (from, from + bytes.trim_ascii().len())
@@ -156,7 +157,12 @@ fn trimmed(value: FieldValue<'_>) -> FieldValue<'_> {
             let from = text.len() - text.trim_start().len();
             (from, from + text.trim().len())
         },
-    );
+    )
+}
+
+fn trimmed(value: FieldValue<'_>) -> FieldValue<'_> {
+    let bytes: &[u8] = &value.bytes;
+    let (from, to) = trim_bounds(bytes);
     if (from, to) == (0, bytes.len()) {
         return value;
     }
@@ -423,12 +429,13 @@ impl Csv {
         let mut values = Vec::new();
         if self.strip_nul && memchr::memchr(0, input).is_some() {
             let kept: Vec<u8> = input.iter().copied().filter(|&b| b != 0).collect();
-            self.split(&kept, |_, value| {
-                values.push(Cow::Owned(text_of(value, trim).into_owned()));
-            })
+            self.split(
+                &kept,
+                each(|_, value| values.push(Cow::Owned(text_of(value, trim).into_owned()))),
+            )
             .map_err(|e| e.moved(|at| nul_offset(input, at) + skip))?;
         } else {
-            self.split(input, |_, value| values.push(text_of(value, trim)))
+            self.split(input, each(|_, value| values.push(text_of(value, trim))))
                 .map_err(|e| e.moved(|at| at + skip))?;
         }
         Ok(values)
@@ -496,12 +503,10 @@ impl Csv {
         let mark = out.mark();
         let read = if self.strip_nul && memchr::memchr(0, input).is_some() {
             let kept: Vec<u8> = input.iter().copied().filter(|&b| b != 0).collect();
-            self.fields_as::<SKIP_SPACE>(&kept, take, |name, value| {
-                out.field_copy(name, &value.bytes, value.hint);
-            })
-            .map_err(|e| e.moved(|at| nul_offset(input, at)))
+            self.fields_as::<SKIP_SPACE, _>(&kept, take, Copied(&mut *out))
+                .map_err(|e| e.moved(|at| nul_offset(input, at)))
         } else {
-            self.fields_as::<SKIP_SPACE>(input, take, |name, value| out.field(name, value))
+            self.fields_as::<SKIP_SPACE, _>(input, take, Whole(&mut *out))
         };
         if read.is_err() {
             out.rollback(mark);
@@ -511,11 +516,11 @@ impl Csv {
 
     /// The part of `input` that `take` says, split into named fields and
     /// counted.
-    fn fields_as<'b, const SKIP_SPACE: bool>(
+    fn fields_as<'b, const SKIP_SPACE: bool, W: Writes<'b>>(
         &self,
         input: &'b [u8],
         take: Take,
-        mut write: impl FnMut(&str, FieldValue<'b>),
+        write: W,
     ) -> Result<usize, CsvError> {
         let span = match take {
             Take::First => self.first_span::<SKIP_SPACE>(input),
@@ -524,19 +529,15 @@ impl Csv {
         let start = span.start;
         let expected =
             (take != Take::Header && self.ragged == Ragged::Error).then_some(self.header.len());
-        let mut namer = Namer::default();
-        let trim = self.trim.applies(take == Take::Header);
+        let named = Named {
+            csv: self,
+            expected,
+            trim: self.trim.applies(take == Take::Header),
+            namer: Namer::default(),
+            write,
+        };
         let got = self
-            .split_as::<SKIP_SPACE, _>(&input[span], |column, value| {
-                if expected.is_none_or(|n| column < n) {
-                    let value = if trim { trimmed(value) } else { value };
-                    let name = self
-                        .header
-                        .part(column)
-                        .map_or_else(|| namer.name(self.columns, column), |part| part);
-                    write(name, value);
-                }
-            })
+            .split_as::<SKIP_SPACE, _>(&input[span], named)
             .map_err(|e| e.moved(|at| at + start))?;
         match expected {
             Some(expected) if got > 0 && got != expected => {
@@ -562,11 +563,7 @@ impl Csv {
     /// Split one record, handing each field to `emit` with its column, and
     /// return how many. Line ends after the record outside quotes are left
     /// out, and an empty record gives 0.
-    fn split<'b>(
-        &self,
-        line: &'b [u8],
-        emit: impl FnMut(usize, FieldValue<'b>),
-    ) -> Result<usize, CsvError> {
+    fn split<'b>(&self, line: &'b [u8], emit: impl Cells<'b>) -> Result<usize, CsvError> {
         if self.skip_initial_space {
             return self.split_skipping(line, emit);
         }
@@ -576,17 +573,13 @@ impl Csv {
     /// [`Self::split`] under `skip_initial_space`, out of line so the default
     /// split inlines as it would alone.
     #[inline(never)]
-    fn split_skipping<'b>(
-        &self,
-        line: &'b [u8],
-        emit: impl FnMut(usize, FieldValue<'b>),
-    ) -> Result<usize, CsvError> {
+    fn split_skipping<'b>(&self, line: &'b [u8], emit: impl Cells<'b>) -> Result<usize, CsvError> {
         self.split_as::<true, _>(line, emit)
     }
 
     /// [`Self::split`], built once for each `skip_initial_space`, so the
     /// default costs no test a field.
-    fn split_as<'b, const SKIP_SPACE: bool, E: FnMut(usize, FieldValue<'b>)>(
+    fn split_as<'b, const SKIP_SPACE: bool, E: Cells<'b>>(
         &self,
         line: &'b [u8],
         mut emit: E,
@@ -606,14 +599,14 @@ impl Csv {
             if SKIP_SPACE {
                 i = Self::content_start(&line[..content], i);
             }
-            let (value, next) = if line[i..content].first() == Some(&self.quote) {
-                self.quoted(line, content, i)?
+            let next = if line[i..content].first() == Some(&self.quote) {
+                self.quoted(line, content, i, column, &mut emit)?
             } else {
                 let end =
                     memchr::memchr(self.delimiter, &line[i..content]).map_or(content, |n| i + n);
-                (FieldValue::borrowed(&line[i..end], Hint::Text), end)
+                emit.cell(column, FieldValue::borrowed(&line[i..end], Hint::Text));
+                end
             };
-            emit(column, value);
             column += 1;
             if next >= content {
                 return Ok(column);
@@ -622,14 +615,16 @@ impl Csv {
         }
     }
 
-    /// The quoted field opening at `start`: its value, and where it ends,
-    /// at a delimiter or at `content` or past it.
-    fn quoted<'b>(
+    /// The quoted field opening at `start`, handed to `emit` as column
+    /// `column`, and where it ends: at a delimiter or at `content` or past it.
+    fn quoted<'b, E: Cells<'b>>(
         &self,
         line: &'b [u8],
         content: usize,
         start: usize,
-    ) -> Result<(FieldValue<'b>, usize), CsvError> {
+        column: usize,
+        emit: &mut E,
+    ) -> Result<usize, CsvError> {
         let quote = self.quote;
         let mut doubled = false;
         let mut j = start + 1;
@@ -648,22 +643,44 @@ impl Csv {
         let Some(close) = close else {
             return match self.quoting {
                 Quoting::Strict => Err(CsvError::Unclosed { offset: start }),
-                Quoting::Lenient => Ok((unquoted(&line[start + 1..], quote, doubled), line.len())),
+                Quoting::Lenient => {
+                    Self::inner(emit, column, &line[start + 1..], quote, doubled);
+                    Ok(line.len())
+                }
             };
         };
-        let value = unquoted(&line[start + 1..close], quote, doubled);
+        let inner = &line[start + 1..close];
         let after = close + 1;
         if after >= content || line[after] == self.delimiter {
-            return Ok((value, after));
+            Self::inner(emit, column, inner, quote, doubled);
+            return Ok(after);
         }
         if self.quoting == Quoting::Strict {
             return Err(CsvError::AfterQuote { offset: after });
         }
         let end =
             memchr::memchr(self.delimiter, &line[after..content]).map_or(content, |n| after + n);
-        let mut joined = value.bytes.into_owned();
+        let mut joined = unquoted(inner, quote, doubled).bytes.into_owned();
         joined.extend_from_slice(&line[after..end]);
-        Ok((FieldValue::owned(joined, Hint::Text), end))
+        emit.cell(column, FieldValue::owned(joined, Hint::Text));
+        Ok(end)
+    }
+
+    /// A quoted field's inner bytes, handed to `emit` as they are when no
+    /// quote in them is doubled.
+    #[inline]
+    fn inner<'b, E: Cells<'b>>(
+        emit: &mut E,
+        column: usize,
+        inner: &'b [u8],
+        quote: u8,
+        doubled: bool,
+    ) {
+        if doubled {
+            emit.doubled(column, inner, quote);
+        } else {
+            emit.cell(column, FieldValue::borrowed(inner, Hint::Text));
+        }
     }
 
     /// Scan `chunk` from `from` to the next line end outside quotes, keeping
@@ -790,12 +807,123 @@ fn unquoted(inner: &[u8], quote: u8, doubled: bool) -> FieldValue<'_> {
         return FieldValue::borrowed(inner, Hint::Text);
     }
     let mut owned = Vec::with_capacity(inner.len());
-    let mut k = 0;
-    while k < inner.len() {
-        owned.push(inner[k]);
-        k += if inner[k] == quote { 2 } else { 1 };
-    }
+    unquote_into(inner, quote, &mut owned);
     FieldValue::owned(owned, Hint::Text)
+}
+
+/// Appends `inner` to `out` with each doubled quote made one.
+fn unquote_into(inner: &[u8], quote: u8, out: &mut Vec<u8>) {
+    let mut rest = inner;
+    while let Some(n) = memchr::memchr(quote, rest) {
+        out.extend_from_slice(&rest[..=n]);
+        rest = &rest[(n + 2).min(rest.len())..];
+    }
+    out.extend_from_slice(rest);
+}
+
+/// Takes the columns of a record as `Csv::split_as` reads them.
+trait Cells<'b> {
+    /// A column's value.
+    fn cell(&mut self, column: usize, value: FieldValue<'b>);
+
+    /// A quoted column whose `inner` bytes hold doubled quotes, each to be
+    /// read as one.
+    fn doubled(&mut self, column: usize, inner: &'b [u8], quote: u8);
+}
+
+/// A closure that takes each column's value, a doubled quote made one.
+struct Each<F>(F);
+
+/// `each` as [`Each`], so the compiler reads the closure's arguments from the
+/// bound.
+const fn each<'b, F: FnMut(usize, FieldValue<'b>)>(each: F) -> Each<F> {
+    Each(each)
+}
+
+impl<'b, F: FnMut(usize, FieldValue<'b>)> Cells<'b> for Each<F> {
+    fn cell(&mut self, column: usize, value: FieldValue<'b>) {
+        (self.0)(column, value);
+    }
+
+    fn doubled(&mut self, column: usize, inner: &'b [u8], quote: u8) {
+        (self.0)(column, unquoted(inner, quote, true));
+    }
+}
+
+/// Where a record's named values go.
+trait Writes<'b> {
+    fn value(&mut self, name: &str, value: FieldValue<'b>);
+
+    /// A quoted value with doubled quotes in `inner`, made one in place.
+    fn doubled(&mut self, name: &str, inner: &[u8], quote: u8);
+}
+
+/// Writes `inner` with each doubled quote made one in the sink's buffer.
+fn write_doubled(out: &mut dyn FieldSink<'_>, name: &str, inner: &[u8], quote: u8) {
+    out.field_with(name, Hint::Text, inner.len(), &mut |buf| {
+        unquote_into(inner, quote, buf);
+    });
+}
+
+/// A sink that takes the values as the record holds them.
+struct Whole<'o, 'a>(&'o mut dyn FieldSink<'a>);
+
+impl<'a> Writes<'a> for Whole<'_, 'a> {
+    fn value(&mut self, name: &str, value: FieldValue<'a>) {
+        self.0.field(name, value);
+    }
+
+    fn doubled(&mut self, name: &str, inner: &[u8], quote: u8) {
+        write_doubled(self.0, name, inner, quote);
+    }
+}
+
+/// A sink that copies each value, which lives for one call.
+struct Copied<'o, 'a>(&'o mut dyn FieldSink<'a>);
+
+impl Writes<'_> for Copied<'_, '_> {
+    fn value(&mut self, name: &str, value: FieldValue<'_>) {
+        self.0.field_copy(name, &value.bytes, value.hint);
+    }
+
+    fn doubled(&mut self, name: &str, inner: &[u8], quote: u8) {
+        write_doubled(self.0, name, inner, quote);
+    }
+}
+
+/// A record's columns, each written under its name.
+struct Named<'c, W> {
+    csv: &'c Csv,
+    /// The header's width, where a column past it is dropped.
+    expected: Option<usize>,
+    trim: bool,
+    namer: Namer,
+    write: W,
+}
+
+impl<'b, W: Writes<'b>> Cells<'b> for Named<'_, W> {
+    fn cell(&mut self, column: usize, value: FieldValue<'b>) {
+        if self.expected.is_none_or(|n| column < n) {
+            let value = if self.trim { trimmed(value) } else { value };
+            let name = self.csv.header.part(column);
+            let name = name.map_or_else(|| self.namer.name(self.csv.columns, column), |part| part);
+            self.write.value(name, value);
+        }
+    }
+
+    fn doubled(&mut self, column: usize, inner: &'b [u8], quote: u8) {
+        if self.expected.is_none_or(|n| column < n) {
+            let inner = if self.trim {
+                let (from, to) = trim_bounds(inner);
+                &inner[from..to]
+            } else {
+                inner
+            };
+            let name = self.csv.header.part(column);
+            let name = name.map_or_else(|| self.namer.name(self.csv.columns, column), |part| part);
+            self.write.doubled(name, inner, quote);
+        }
+    }
 }
 
 /// Where the byte `kept` bytes into `input`, NUL bytes not counted, lies.

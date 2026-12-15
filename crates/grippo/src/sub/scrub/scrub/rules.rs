@@ -20,7 +20,7 @@ use super::pii::{self, Pii};
 use super::policy::PolicyBuilder;
 use super::prefix::Prefixes;
 use super::report::RuleMeta;
-use super::rule::{self, Allow, Rule};
+use super::rule::{self, Allow, Matcher, Rule};
 use super::{
     FIELD_RULE, Layer, Layers, Report, RuleId, RuleList, ScrubError, ScrubScratch, SkipReason,
     SkipTarget, Skipped, Strictness, UnknownRule, known_rules,
@@ -186,7 +186,7 @@ impl ScrubRules {
             .rules
             .iter()
             .map(|r| {
-                r.regex.memory_usage() + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
+                r.matcher.memory_usage() + r.allow.iter().map(Allow::memory_usage).sum::<usize>()
             })
             .sum();
         rules
@@ -394,11 +394,20 @@ impl ScrubRulesBuilder {
                 }
             };
             let i = rules.len();
-            rules.push(rule);
             let re = spec.regex.as_deref().unwrap_or_default();
-            shortest = shortest.min(rule::shortest_match(re));
-            anchored.push(rule::text_anchored(re));
-            crosses.push(rule::crosses_a_gap(re));
+            let (least, anchors, cross) = match &rule.matcher {
+                Matcher::Regex(_) => (
+                    rule::shortest_match(re),
+                    rule::text_anchored(re),
+                    rule::crosses_a_gap(re),
+                ),
+                // A command's match always holds a blank.
+                Matcher::Command(c) => (c.shortest(), false, true),
+            };
+            rules.push(rule);
+            shortest = shortest.min(least);
+            anchored.push(anchors);
+            crosses.push(cross);
             meta.push(RuleMeta::new(&spec.id, Layer::Secret));
             let words: Vec<String> = spec
                 .keywords
@@ -412,7 +421,13 @@ impl ScrubRulesBuilder {
             if words.is_empty() {
                 unkeyed.push(i);
             } else {
-                sigs.push(Signature::builder().any_of(&words).build()?);
+                let every = rules[i].reads_hits();
+                sigs.push(
+                    Signature::builder()
+                        .any_of(&words)
+                        .every_hit(every)
+                        .build()?,
+                );
                 keyed.push(i);
                 words_all.extend(words);
             }
@@ -473,27 +488,50 @@ fn compile_rule(spec: &RuleSpec) -> Result<Rule, SkipReason> {
     if spec.path.is_some() {
         return Err(SkipReason::PathGated);
     }
+    let allow = || {
+        spec.allowlists
+            .iter()
+            .map(rule::allow)
+            .collect::<Result<Vec<Allow>, _>>()
+            .map_err(|(class, reason)| SkipReason::of(class, reason))
+    };
+    if let Some(command) = &spec.command {
+        let bad = SkipReason::BadCommand;
+        if spec.regex.is_some() || spec.secret_group.is_some() {
+            return Err(bad("regex or secretGroup beside command".to_owned()));
+        }
+        let keywords: Vec<String> = spec
+            .keywords
+            .iter()
+            .map(|k| rule::fold_keyword(k))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let command = super::command::CommandRule::new(command, &keywords).map_err(bad)?;
+        return Ok(Rule {
+            matcher: Matcher::Command(command),
+            starts: None,
+            secret_group: None,
+            entropy: spec.entropy.filter(|&e| e != 0.0),
+            log_fp_digest: spec.log_fp_digest,
+            allow: allow()?,
+        });
+    }
     let re = spec.regex.as_deref().ok_or(SkipReason::NoRegex)?;
     let bad = |e: Box<regex_automata::meta::BuildError>| {
         SkipReason::of(crate::sub::strmatch::regex_error_class(&*e), e.to_string())
     };
     let regex = rule::compile(re).map_err(bad)?;
     let secret_group = spec.secret_group.filter(|&g| g > 0);
-    let groups = regex.group_info().group_len(PatternID::ZERO) - 1;
+    let groups = regex.lazy().group_info().group_len(PatternID::ZERO) - 1;
     if let Some(group) = secret_group.filter(|&g| g > groups) {
         return Err(SkipReason::NoSecretGroup { group, groups });
     }
     Ok(Rule {
-        regex,
+        matcher: Matcher::Regex(regex),
         starts: rule::KeywordStarts::new(re, &spec.keywords),
         secret_group,
         entropy: spec.entropy.filter(|&e| e != 0.0),
         log_fp_digest: spec.log_fp_digest,
-        allow: spec
-            .allowlists
-            .iter()
-            .map(rule::allow)
-            .collect::<Result<_, _>>()
-            .map_err(|(class, reason)| SkipReason::of(class, reason))?,
+        allow: allow()?,
     })
 }

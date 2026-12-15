@@ -17,6 +17,30 @@ use crate::sub::parser::number::{Number, NumberText};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SinkMark(pub usize);
 
+/// What [`FieldSink::push_scope`] marks: a name new to its parent, or a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// A name its parent doesn't hold yet.
+    First,
+    /// A repeat, marked as [`FieldSink::repeat`] marks it.
+    Repeat,
+    /// A repeat whose next field is in the element, marked as
+    /// [`FieldSink::repeat_filled`] marks it.
+    Filled,
+}
+
+impl Scope {
+    /// A repeat marked for a sink that can drop the field after it, which
+    /// keeps the default [`FieldSink::repeat_filled`].
+    #[must_use]
+    pub const fn unfilled(self) -> Self {
+        match self {
+            Self::Filled => Self::Repeat,
+            other => other,
+        }
+    }
+}
+
 /// Receives fields from parsers.
 ///
 /// A sink that sits between a parser and the caller forwards every method, or
@@ -82,6 +106,25 @@ pub trait FieldSink<'a> {
     /// Undo the last [`Self::push_prefix`].
     fn pop_prefix(&mut self);
 
+    /// Put later fields under `name` and a `.`, until the matching
+    /// [`Self::pop_scope`]: a [`Self::push_prefix`] of each in one call. A
+    /// repeat is marked while the prefixes spell `name` alone, as `scope` says.
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.push_prefix(name);
+        match scope {
+            Scope::First => {}
+            Scope::Repeat => self.repeat(),
+            Scope::Filled => self.repeat_filled(),
+        }
+        self.push_prefix(".");
+    }
+
+    /// Undo the last [`Self::push_scope`].
+    fn pop_scope(&mut self) {
+        self.pop_prefix();
+        self.pop_prefix();
+    }
+
     /// The name the prefixes now spell starts again: the fields from here on
     /// under it are another element of that name, as a repeated XML element
     /// is, up to its next `repeat`. The element's fields must spell the name
@@ -121,8 +164,9 @@ pub trait FieldSink<'a> {
     /// The current position, for [`Self::rollback`].
     fn mark(&self) -> SinkMark;
 
-    /// Drop every field written since `mark`. The driver calls this when a
-    /// parser fails partway.
+    /// Drop every field written since `mark`. A parser calls this when it
+    /// fails partway, and on a record it reads whole to take back the
+    /// elements of an array it then writes as one JSON field.
     fn rollback(&mut self, mark: SinkMark);
 }
 
@@ -148,6 +192,11 @@ impl PrefixStack {
         let dropped = self.drop_dot(prefix);
         self.ends.push((end, dropped));
         self.joined.push_str(prefix);
+    }
+
+    /// Add a `.` to the last prefix, so [`Self::pop`] takes both.
+    pub(crate) fn dot(&mut self) {
+        self.joined.push('.');
     }
 
     /// Pop the last prefix. Does nothing on an empty stack.
@@ -213,4 +262,49 @@ impl PrefixStack {
             self.joined.truncate(end);
         }
     }
+}
+
+/// The calls an element walk makes: nested scopes, a repeat of each kind, a
+/// quoted key and fields at every level.
+#[cfg(test)]
+pub(crate) fn walk_scopes(sink: &mut dyn FieldSink<'static>) {
+    let field = |sink: &mut dyn FieldSink<'static>, name: &str, text: &'static str| {
+        sink.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
+    };
+    sink.push_scope("r", Scope::First);
+    sink.push_scope("a", Scope::First);
+    field(sink, "x", "1");
+    sink.pop_scope();
+    sink.push_scope("a", Scope::Filled);
+    field(sink, "x", "2");
+    sink.push_scope(r#"["k.l"]"#, Scope::First);
+    field(sink, "y", "3");
+    sink.pop_scope();
+    sink.push_scope(r#"["k.l"]"#, Scope::Repeat);
+    field(sink, "y", "4");
+    sink.pop_scope();
+    sink.pop_scope();
+    field(sink, "z", "5");
+    sink.pop_scope();
+    field(sink, "end", "6");
+}
+
+/// The fields a [`FieldSink`] over `Fields` holds after [`walk_scopes`], and
+/// where each repeat starts.
+#[cfg(test)]
+pub(crate) fn scoped_fields(
+    read: impl FnOnce(&mut Fields<'static>),
+) -> (Vec<(String, Vec<u8>)>, Vec<(usize, String)>) {
+    let mut fields = Fields::new();
+    read(&mut fields);
+    let rows = fields
+        .iter()
+        .map(|(name, value)| (name.to_owned(), value.bytes.to_vec()))
+        .collect();
+    let starts = fields
+        .repeat_starts()
+        .into_iter()
+        .map(|(at, name, _)| (at, name.to_owned()))
+        .collect();
+    (rows, starts)
 }

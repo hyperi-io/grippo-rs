@@ -57,6 +57,19 @@ pub fn string_pieces(text: &str, mut put: impl FnMut(&str)) {
 /// Bytes classified per step, one bit each in a `u64` mask.
 const BLOCK: usize = 64;
 
+/// The bytes of `block` equal to `byte`, one bit each.
+#[inline]
+pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
+    let wanted = u8x32::splat(byte);
+    let (halves, _) = block.as_chunks::<32>();
+    halves
+        .iter()
+        .zip([0_u32, 32])
+        .fold(0, |bits, (half, shift)| {
+            bits | u64::from(u8x32::new(*half).simd_eq(wanted).to_bitmask()) << shift
+        })
+}
+
 /// Every odd bit position, which tells an odd run of backslashes from an even one.
 const ODD_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
 

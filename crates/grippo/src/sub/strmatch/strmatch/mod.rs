@@ -86,6 +86,7 @@
 mod cached;
 mod charset;
 mod classify;
+pub(crate) mod dense;
 mod dialect;
 mod direct;
 mod endrun;

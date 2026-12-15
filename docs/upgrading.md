@@ -10,6 +10,11 @@
 - `record::KeyPath` is `&dyn Fn(KeyVisit<'_>) -> ControlFlow<()>`, where it was `&dyn Fn(&mut dyn FnMut(&str))`. A `KeyVisit` returns `Continue` to go on or `Break` to stop the walk.
 - A dissect pattern with a `\r` or `\n` that misses on the trimmed input is retried on the input as given, so `...\r\n\r\n` matches an HTTP request that ends in its blank line. A line that matches today reads the same. `DissectConfig::trim_line_end` set false skips the trim, so the last key keeps a line end.
 - `NumberText` no longer implements `fmt::Write`. Take a number's text from `write(number)`.
+- `TimeFormat::strptime`, `RenderFormat::strftime` and `FormatCache` return a `FormatError`. It holds the `Directive` and `Pattern` variants that `TimeError` had.
+- `TimeError` is `Copy`. `Range` holds a `RangeError` and `Syntax` a `&'static str`, so a refused time read no longer has jiff's message text or `source()`.
+- `ZoneError` is `Copy`.
+- `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
+- `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
 
 ## To 0.4
 

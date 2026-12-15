@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use proptest::prelude::*;
 
 use super::java::{JavaParts, Reading, parts};
-use super::percent::{BadEscape, Mode, PercentError, Plus, Utf8, decode};
+use super::percent::{BadEscape, Mode, PercentError, Plus, Utf8, decode, decode_into};
 use super::{UriRef, extension, split};
 
 /// What a Java reading reports, path and query as their getters decode them.
@@ -972,6 +972,26 @@ proptest! {
     fn percent_decode_matches_the_byte_walk(text in escapish(), mode in modes()) {
         let got = decode(&text, mode).map(Cow::into_owned);
         prop_assert_eq!(got, reference(&text, mode));
+    }
+
+    /// `decode_into` appends what `decode` returns, after what `out` held,
+    /// and leaves `out` alone where nothing changes or it errors.
+    #[test]
+    fn percent_decode_into_appends_what_decode_returns(
+        text in any_text(),
+        mode in modes(),
+    ) {
+        let mut out = b"kept".to_vec();
+        let wrote = decode_into(&text, mode, &mut out);
+        match (decode(&text, mode), wrote) {
+            (Ok(Cow::Borrowed(_)), Ok(false)) | (Err(_), Err(_)) => {
+                prop_assert_eq!(out, b"kept");
+            }
+            (Ok(Cow::Owned(decoded)), Ok(true)) => {
+                prop_assert_eq!(out, [b"kept".as_slice(), decoded.as_bytes()].concat());
+            }
+            (want, got) => prop_assert!(false, "{want:?} against {got:?}"),
+        }
     }
 
     #[test]

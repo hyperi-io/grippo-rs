@@ -648,6 +648,12 @@ impl<'c> Records<'c> {
     /// `Strip` drops declarations and prefixes, `Keep` shows each as written.
     fn show_attrs(&mut self) {
         self.shown_attrs.clear();
+        let qualified = if self.cfg.namespaces == Namespaces::Strip {
+            let (text, raw) = (&self.attr_text, &self.raw_attrs);
+            qualified(raw.len(), &|i| text_of(text, raw[i].0))
+        } else {
+            Kept::Bits(0)
+        };
         for i in 0..self.raw_attrs.len() {
             let (key, value) = self.raw_attrs[i];
             let raw = text_of(&self.attr_text, key);
@@ -657,10 +663,14 @@ impl<'c> Records<'c> {
                     if is_xmlns(raw) {
                         continue;
                     }
-                    raw.find(':').map_or(key, |colon| Name {
-                        start: key.start + colon + 1,
-                        end: key.end,
-                    })
+                    if qualified.has(i) {
+                        key
+                    } else {
+                        raw.find(':').map_or(key, |colon| Name {
+                            start: key.start + colon + 1,
+                            end: key.end,
+                        })
+                    }
                 }
                 Namespaces::Expand => {
                     if is_xmlns(raw) {
@@ -981,6 +991,155 @@ fn split(qname: &str) -> (Option<&str>, &str) {
 
 fn is_xmlns(key: &str) -> bool {
     key == "xmlns" || key.starts_with("xmlns:")
+}
+
+/// Which of an element's `n` attributes, named by `key`, `Strip` keys by
+/// their qualified names so no key repeats. Every prefixed attribute holding
+/// a repeated key moves to its qualified name, which can repeat another key
+/// in turn, until no key repeats. Allocates only past [`PAIRWISE_MAX`]
+/// attributes when a key repeats.
+pub(crate) fn qualified<'a>(n: usize, key: &impl Fn(usize) -> &'a str) -> Kept {
+    if !(0..n).any(|i| movable(key(i))) {
+        return Kept::Bits(0);
+    }
+    if n <= PAIRWISE_MAX {
+        return Kept::Bits(qualified_pairwise(n, key));
+    }
+    if !repeats(n, key) {
+        return Kept::Bits(0);
+    }
+    Kept::Flags(qualified_indexed(n, key))
+}
+
+/// The attributes [`qualified`] keys by their qualified names.
+pub(crate) enum Kept {
+    /// A bit for each attribute of an element of at most [`PAIRWISE_MAX`].
+    Bits(u16),
+    /// A flag for each attribute of a larger element.
+    Flags(Vec<bool>),
+}
+
+impl Kept {
+    pub(crate) fn has(&self, i: usize) -> bool {
+        match self {
+            Self::Bits(bits) => i < PAIRWISE_MAX && bits & (1 << i) != 0,
+            Self::Flags(flags) => flags.get(i) == Some(&true),
+        }
+    }
+}
+
+/// Attributes an element can have for [`qualified`] to compare its keys pair
+/// by pair, and prefixed attributes for [`repeats`] to. A [`Kept::Bits`]
+/// holds this many.
+const PAIRWISE_MAX: usize = 16;
+
+/// [`qualified`] in rounds of pairwise compares, a bit for each attribute
+/// moved. A round that moves none ends it, so at most [`PAIRWISE_MAX`] + 1
+/// rounds run.
+fn qualified_pairwise<'a>(n: usize, key: &impl Fn(usize) -> &'a str) -> u16 {
+    let shown = |keep: u16, i: usize| {
+        if keep & (1 << i) != 0 {
+            key(i)
+        } else {
+            split(key(i)).1
+        }
+    };
+    let mut keep = 0_u16;
+    loop {
+        let mut moving = 0_u16;
+        let can_move = |x: usize| keep & (1 << x) == 0 && key(x).contains(':');
+        for i in 0..n {
+            if is_xmlns(key(i)) {
+                continue;
+            }
+            for j in i + 1..n {
+                if is_xmlns(key(j))
+                    || !(can_move(i) || can_move(j))
+                    || shown(keep, i) != shown(keep, j)
+                {
+                    continue;
+                }
+                for x in [i, j] {
+                    if can_move(x) {
+                        moving |= 1 << x;
+                    }
+                }
+            }
+        }
+        if moving == 0 {
+            return keep;
+        }
+        keep |= moving;
+    }
+}
+
+/// Whether `Strip` could key an attribute by its qualified name: it has a
+/// prefix and doesn't declare one.
+fn movable(key: &str) -> bool {
+    key.contains(':') && !is_xmlns(key)
+}
+
+/// [`qualified`] through an index of the attributes holding each key. Each
+/// attribute moves at most once, and qualified names are unique, so the work
+/// is linear in the attributes.
+fn qualified_indexed<'a>(n: usize, key: &impl Fn(usize) -> &'a str) -> Vec<bool> {
+    // SipHash, because an element's attribute names are untrusted input.
+    let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        if !is_xmlns(key(i)) {
+            holders.entry(split(key(i)).1).or_default().push(i);
+        }
+    }
+    let mut repeated: Vec<&str> = holders
+        .iter()
+        .filter(|(_, held)| held.len() > 1)
+        .map(|(k, _)| *k)
+        .collect();
+    let mut keep = vec![false; n];
+    while let Some(k) = repeated.pop() {
+        let Some(held) = holders.get_mut(k) else {
+            continue;
+        };
+        let moving: Vec<usize> = held
+            .iter()
+            .copied()
+            .filter(|&i| !keep[i] && key(i).contains(':'))
+            .collect();
+        held.retain(|&i| keep[i] || !key(i).contains(':'));
+        for i in moving {
+            keep[i] = true;
+            let to = holders.entry(key(i)).or_default();
+            to.push(i);
+            if to.len() == 2 {
+                repeated.push(key(i));
+            }
+        }
+    }
+    keep
+}
+
+/// Whether a prefixed attribute's local name repeats another attribute's,
+/// compared pair by pair. True past [`PAIRWISE_MAX`] prefixed attributes
+/// without comparing further, so the work stays linear in the attributes.
+fn repeats<'a>(n: usize, key: &impl Fn(usize) -> &'a str) -> bool {
+    let mut prefixed = 0;
+    for i in 0..n {
+        let k = key(i);
+        let (Some(_), local) = split(k) else {
+            continue;
+        };
+        if is_xmlns(k) {
+            continue;
+        }
+        prefixed += 1;
+        if prefixed > PAIRWISE_MAX {
+            return true;
+        }
+        if (0..n).any(|j| j != i && !is_xmlns(key(j)) && split(key(j)).1 == local) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `parts` as a slash path in `s`, which is cleared first.

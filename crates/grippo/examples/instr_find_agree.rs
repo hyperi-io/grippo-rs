@@ -242,7 +242,7 @@ fn many(name: &'static str, size: Range<usize>, n: usize, batch: bool) -> Arm {
 }
 
 /// The registered set sizes of the [`registered`] arms.
-const SET_SIZES: [usize; 7] = [2, 3, 4, 6, 8, 64, 512];
+const SET_SIZES: [usize; 11] = [2, 3, 4, 6, 8, 12, 16, 24, 32, 64, 512];
 
 /// The `k` root keys a record is asked for: the one in the middle for 1, else
 /// `k` spread over the record.
@@ -278,6 +278,15 @@ fn registered(name: String, size: Range<usize>, n: usize, k: usize, eager: bool)
             })
             .collect();
         let mut frame: Vec<Found<&'static str>> = vec![None; n];
+        // A plan's first lookup builds what a lookup alone uses, once for the plan's life.
+        if !eager {
+            for (rec, (reads, slots)) in recs.iter().zip(&sets) {
+                let mut stage = reads.stage(Json::new(&rec.0), &mut frame);
+                for slot in slots {
+                    let _ = stage.at(*slot);
+                }
+            }
+        }
         Box::new(move |i: usize| {
             let at = i % recs.len();
             let json = Json::new(&recs[at].0);
@@ -808,6 +817,28 @@ fn cold_arms(arms: &mut Vec<Arm>) {
             assert_eq!(call(), grippo_reads(n)(), "{name}");
             Box::new(move |_| call())
         }));
+        // One sonic-rs `get_many` over the same paths, on a tree built in setup.
+        let name = format!("warm-reads-many-{n}");
+        arms.push(Arm::new(name.clone(), move || -> Iteration {
+            let (bytes, keys) = cold_record();
+            let mut tree = sonic_rs::PointerTree::new();
+            for key in &keys {
+                tree.add_path([*key]);
+            }
+            for key in absent_keys(n) {
+                tree.add_path([key.as_str()]);
+            }
+            let call = move || {
+                let got = sonic_rs::get_many(bytes, &tree).unwrap();
+                found_digest(
+                    got.iter()
+                        .take(MOST)
+                        .map(|v| v.as_ref().map(|v| value_digest(v.as_raw_str()))),
+                )
+            };
+            assert_eq!(call(), grippo_reads(n)(), "{name}");
+            Box::new(move |_| call())
+        }));
     }
 }
 
@@ -880,6 +911,21 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
                     arms.push(registered(name, size.clone(), n, k, eager));
                 }
             }
+        }
+    }
+    // Roots times record bytes either side of the plan's root search budget.
+    for (n, size) in [
+        (2, 3072..5120),
+        (4, 1536..2560),
+        (8, 896..1280),
+        (10, 640..1024),
+        (12, 512..768),
+    ] {
+        let name = format!("straddle{n}-k1-eager-{}b", size.start);
+        if fits(mode == Some(name.as_str()), &|| sized(&size).is_empty()) {
+            arms.push(registered(name, size, n, 1, true));
+        } else {
+            eprintln!("{name}: no corpus record fits");
         }
     }
     for n in [250, 1000, 4000] {

@@ -39,6 +39,7 @@ use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
 
 use super::cached::CachedRegex;
+use super::dense;
 use super::dialect::{self, EndRefusal, JavaEnds, Reading, Terminators};
 use super::endrun::{Chain, EndRun, Lead};
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -172,6 +173,10 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
             .ok_or_else(|| dialect_error(pattern, BACKTRACK_REFUSED));
     }
 
+    if let Some(classified) = word_list(pattern, &text, opts)? {
+        return Ok(classified);
+    }
+
     let base = Reading {
         fold: false,
         java_dot: opts.java_dot,
@@ -231,6 +236,63 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
         non_empty,
         boundary_safe: non_empty && hir.properties().is_utf8(),
     })
+}
+
+/// Bytes of a word the regex parser reads as the byte itself, outside a class.
+const WORD_BYTES: &[u8] = b"_-:/=,;@%'\"<>!&~ ";
+
+/// A plain word list, `|` between words of ASCII letters, digits and
+/// [`WORD_BYTES`], classified as the parse route classifies it, with no
+/// parse. `None` for anything else, and for any option that rewrites or
+/// anchors the text. Words all one byte long parse to a class, so they take
+/// the parse route.
+fn word_list(pattern: &str, text: &str, opts: Options) -> Result<Option<Classified>, BuildError> {
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    if opts.require_backtracking {
+        return Ok(None);
+    }
+    #[cfg(test)]
+    if WORDS_OFF.with(std::cell::Cell::get) {
+        return Ok(None);
+    }
+    if opts.case_insensitive || opts.ascii_classes || opts.java_line_end {
+        return Ok(None);
+    }
+    let plain = |b: &u8| b.is_ascii_alphanumeric() || *b == b'|' || WORD_BYTES.contains(b);
+    if !text.as_bytes().iter().all(plain) {
+        return Ok(None);
+    }
+    let words: Vec<Vec<u8>> = text.split('|').map(|w| w.as_bytes().to_vec()).collect();
+    if words.len() < 2
+        || words.len() > LITERAL_SET_CAP
+        || words.iter().any(Vec::is_empty)
+        || words.iter().all(|w| w.len() == 1)
+    {
+        return Ok(None);
+    }
+    let Some(scan) = LiteralScan::new(&undominated(&words, false), false) else {
+        return Ok(None);
+    };
+    Ok(Some(Classified {
+        plan: Plan::LiteralOnly {
+            scan: Box::new(scan),
+            start: SetStart::Anywhere,
+            literals: literals_to_boxed(words),
+            case_insensitive: false,
+        },
+        descriptor: Descriptor {
+            tier: Tier::LiteralSet,
+            reason: "literal-only:alternation",
+            hint: "",
+        },
+        groups: Groups {
+            info: group_info(pattern, [None])?,
+            anchored: None,
+        },
+        java_empty: false,
+        non_empty: true,
+        boundary_safe: true,
+    }))
 }
 
 /// Wrap `plan` to read each `$` as Java's on a haystack that ends in a line
@@ -324,6 +386,14 @@ fn reads_whole(ends: &JavaEnds) -> bool {
 thread_local! {
     /// Builds a whole pattern as a [`LineEnd`] with its marked search.
     pub(super) static WHOLE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Sends a plain word list down the parse route.
+    pub(super) static WORDS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`word_list`] takes `text`.
+#[cfg(test)]
+pub(super) fn word_list_taken(text: &str, opts: Options) -> bool {
+    matches!(word_list(text, text, opts), Ok(Some(_)))
 }
 
 fn dialect_error(pattern: &str, hint: &'static str) -> BuildError {
@@ -1333,26 +1403,36 @@ fn meta_plan(
 /// as in a language that matches strings of characters.
 fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, BuildError> {
     let props = hir.properties();
-    meta::Regex::builder()
-        .configure(
-            meta::Config::new()
-                .utf8_empty(chars)
-                .dfa_state_limit(dense_state_limit(hir)),
-        )
-        .build_from_hir(hir)
-        .map(|regex| {
-            // `None` isn't "never matches": `(fail)?` gives it and matches empty.
-            let shortest = props.minimum_len().unwrap_or(0);
-            let once = props.look_set_prefix().contains(Look::Start)
-                || props.look_set_suffix().contains(Look::End);
-            CachedRegex::new(regex).shortest(shortest).once(once)
-        })
-        .map_err(|e| BuildError::Compile {
-            pattern: pattern.to_string(),
-            source: Box::new(e),
-            hint: "shorten the pattern, or replace a large bounded repetition such as \
+    // `None` isn't "never matches": `(fail)?` gives it and matches empty.
+    let shortest = props.minimum_len().unwrap_or(0);
+    let once = props.look_set_prefix().contains(Look::Start)
+        || props.look_set_suffix().contains(Look::End);
+    let config = meta::Config::new()
+        .utf8_empty(chars)
+        .dfa_state_limit(dense_state_limit(hir));
+    let meta = |hir: &Hir, config: meta::Config| {
+        meta::Regex::builder()
+            .configure(config)
+            .build_from_hir(hir)
+            .map_err(Box::new)
+    };
+    dense::lazy_first(
+        &config,
+        |nfa| nfa.build_from_hir(hir).ok(),
+        |config| meta(hir, config),
+        || {
+            let owned = hir.clone();
+            move |config| meta(&owned, config)
+        },
+        move |regex| CachedRegex::new(regex).shortest(shortest).once(once),
+    )
+    .map(|(regex, dense)| regex.dense(dense))
+    .map_err(|e| BuildError::Compile {
+        pattern: pattern.to_string(),
+        source: e,
+        hint: "shorten the pattern, or replace a large bounded repetition such as \
                `\\w{5000}` with `\\w+` or a length check",
-        })
+    })
 }
 
 /// meta's dense DFA state limit for `hir`. A group adds two capture states to

@@ -444,7 +444,8 @@ fn command_lines(text: &str) -> Vec<String> {
     found
 }
 
-fn corpus_command_lines() -> Vec<String> {
+/// Every command line in the `xml-lines` corpus records.
+pub(super) fn corpus_command_lines() -> Vec<String> {
     let mut lines = Vec::new();
     for_each_record_of(&["xml-lines"], |r| {
         lines.extend(command_lines(&String::from_utf8_lossy(r.bytes)));

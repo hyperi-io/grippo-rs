@@ -11,8 +11,9 @@
 //!
 //! - `grippo`: `Toml` reading a file as one document.
 //! - `toml`: the crate's `DeTable` walked into the same sink by the same
-//!   rules, a table's keys under its prefix, an array's elements under its
-//!   key, each key through `key_part`.
+//!   rules, a table's keys under its prefix, an array of two or more scalars
+//!   as its elements under its key, any other array and an empty table as one
+//!   JSON field of their text, each key through `key_part`.
 //!
 //! Before either arm runs, the two are held to the same fields, file by
 //! file. Run `instr_toml grippo 200` under `perf stat -e instructions:u`, or
@@ -29,6 +30,8 @@ mod bounds;
 mod count;
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/json_text.rs"]
+mod json_text;
 
 use std::borrow::Cow;
 use std::hint::black_box;
@@ -37,11 +40,12 @@ use std::process::ExitCode;
 use bounds::Bounds;
 use count::{Collect, Count};
 use grippo::format::toml::Toml;
-use grippo::number::Number;
+use grippo::number::{Number, number_from_hint};
 use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
 use grippo::path::key_part;
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
+use json_text::JsonText;
 use toml::de::{DeInteger, DeTable, DeValue};
 
 fn files() -> Vec<Vec<u8>> {
@@ -61,6 +65,39 @@ fn integer(name: &str, n: &DeInteger<'_>, out: &mut dyn FieldSink<'_>) {
     }
 }
 
+/// `value` as JSON text.
+fn json(out: &mut JsonText, value: DeValue<'_>) {
+    match value {
+        DeValue::String(s) => out.string(s.as_bytes()),
+        DeValue::Integer(n) => match i64::from_str_radix(n.as_str(), n.radix()) {
+            Ok(i) => out.number(Number::Int(i)),
+            Err(_) => out.string(n.to_string().as_bytes()),
+        },
+        DeValue::Float(f) => match number_from_hint(f.as_str().as_bytes(), Hint::Float) {
+            Some(number) => out.number(number),
+            None => out.string(f.as_str().as_bytes()),
+        },
+        DeValue::Boolean(b) => out.raw(if b { "true" } else { "false" }),
+        DeValue::Datetime(d) => out.string(d.to_string().as_bytes()),
+        DeValue::Array(items) => out.array(items, |out, item| json(out, item.into_inner())),
+        DeValue::Table(table) => out.object(
+            table
+                .into_iter()
+                .map(|(k, v)| (k.into_inner().into_owned(), v.into_inner())),
+            json,
+        ),
+    }
+}
+
+/// A list or an empty table below the root, as one field of its JSON text.
+fn whole(name: Option<&str>, value: DeValue<'_>, bounds: &mut Bounds, out: &mut dyn FieldSink<'_>) {
+    let Some(name) = name else { return };
+    bounds.charge(name);
+    let mut text = JsonText::default();
+    json(&mut text, value);
+    out.field(name, FieldValue::owned(text.finish(), Hint::Json));
+}
+
 /// `value` under `name`, the root table having none.
 fn walk<'a>(
     name: Option<&str>,
@@ -69,7 +106,7 @@ fn walk<'a>(
     out: &mut dyn FieldSink<'a>,
 ) {
     match value {
-        DeValue::Table(table) => {
+        DeValue::Table(table) if !table.is_empty() => {
             bounds.open(name);
             if let Some(name) = name {
                 out.push_prefix(name);
@@ -89,13 +126,19 @@ fn walk<'a>(
             }
             bounds.close(name);
         }
-        DeValue::Array(items) => {
+        DeValue::Array(items)
+            if items.len() >= 2
+                && items
+                    .iter()
+                    .all(|i| !matches!(i.get_ref(), DeValue::Array(_) | DeValue::Table(_))) =>
+        {
             bounds.open(None);
             for item in items {
                 walk(name, item.into_inner(), bounds, out);
             }
             bounds.close(None);
         }
+        list @ (DeValue::Array(_) | DeValue::Table(_)) => whole(name, list, bounds, out),
         scalar => {
             let Some(name) = name else { return };
             bounds.charge(name);

@@ -348,7 +348,7 @@ impl Scrubber {
         let left = std::mem::take(&mut scratch.left);
         let left = surviving(events, edits.iter().map(|(j, ..)| *j), left);
         let left = self.names_left(events, left);
-        if self.keys_hold_secret(events, &left, scratch) {
+        if self.keys_hold_secret(events, &left, scratch, report) {
             scratch.left = left;
             return Err(Malformed);
         }
@@ -445,6 +445,7 @@ impl Scrubber {
         events: &[Event<'_, P>],
         left: &[usize],
         scratch: &mut ScrubScratch,
+        report: &mut Report,
     ) -> bool {
         let mut names = self.take_names(scratch);
         for &i in left {
@@ -453,7 +454,7 @@ impl Scrubber {
                 names.push(key.as_bytes());
             }
         }
-        self.names_hold_secret(names, scratch)
+        self.names_hold_secret_counted(names, scratch, report)
     }
 
     /// Each key of the events `left` a write-back can replace that the text

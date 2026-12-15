@@ -19,6 +19,7 @@
 //! never ends a long-running reader.
 
 mod scan;
+pub(crate) mod split;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -132,6 +133,9 @@ pub(crate) struct Feed {
     text: Option<Text>,
     /// An input decoded to UTF-8, kept for its capacity.
     decoded: Vec<u8>,
+    /// Whether the last input left nothing held and the scanner at rest, as
+    /// [`Self::note_idle`] found it.
+    idle: bool,
 }
 
 /// An [`Emit`] that owns every frame's bytes, for text decoded into a
@@ -155,21 +159,32 @@ impl<'t, 'a, E: Emit<'a>> Emit<'t> for Owned<'_, 'a, E> {
 const JOIN_STEP: usize = 256;
 
 impl Feed {
+    #[inline]
     pub(crate) fn new(config: &StreamConfig) -> Self {
         Self {
             scanner: Scanner::new(config),
             held: Vec::new(),
             text: Text::new(config.encoding),
             decoded: Vec::new(),
+            idle: false,
         }
     }
 
-    /// Start a new stream of `config`, as [`Self::new`] does, keeping the
-    /// buffers.
-    pub(crate) fn restart(&mut self, config: &StreamConfig) {
-        self.scanner.reset();
-        self.held.clear();
-        self.text = Text::new(config.encoding);
+    /// Whether the feed frames the next input as a new one would, once a byte
+    /// order mark is ruled out, as of the last [`Self::note_idle`].
+    #[inline]
+    pub(crate) const fn idle(&self) -> bool {
+        self.idle
+    }
+
+    /// Record whether the feed holds nothing and its scanner is at rest.
+    pub(crate) const fn note_idle(&mut self) {
+        self.idle = self.held.is_empty() && self.scanner.idle();
+    }
+
+    /// Rule out a byte order mark, as bytes framed before this feed did.
+    pub(crate) const fn rule_bom(&mut self) {
+        self.scanner.rule_bom();
     }
 
     /// Bytes held of a frame cut across inputs.

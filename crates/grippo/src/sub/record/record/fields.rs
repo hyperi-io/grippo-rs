@@ -26,10 +26,9 @@ use std::fmt::NumBuffer;
 use std::ops::Range;
 
 use thiserror::Error;
-use wide::u8x32;
 
 use crate::sub::core::Value;
-use crate::sub::core::escape::{Spelling, escape_pieces};
+use crate::sub::kernel::kernel::json::quote_str;
 
 use crate::sub::record::number::{Number, NumberReading, Whole, number_from_hint, whole};
 use crate::sub::record::parse::{FieldValue, Fields, Hint};
@@ -82,7 +81,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
         reads: &Reads,
         wanted: &Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         let level = Level::new(self, Within::All, None);
         let groups: HashMap<&str, &[usize]> = level
             .keys
@@ -100,6 +99,7 @@ impl<'a, 'v: 'a> Record<'a> for &'a Fields<'v> {
                 locate_in(self, named(self, group.iter().copied()), None, path).map(FieldsAt),
             );
         }
+        false
     }
 
     fn find_below<K: AsRef<str>>(self, at: FieldsAt<'a>, path: &[K]) -> Result<FieldsAt<'a>, Miss> {
@@ -1200,6 +1200,15 @@ impl Fields<'_> {
         reading: NumberReading,
         out: &mut String,
     ) -> Result<(), FieldsJsonError> {
+        if stream::write(self, reading, out).is_ok() {
+            return Ok(());
+        }
+        self.write_tree(reading, out)
+    }
+
+    /// [`Fields::write_json`] through the tree of the names, which writes every record the names
+    /// allow and raises the errors.
+    fn write_tree(&self, reading: NumberReading, out: &mut String) -> Result<(), FieldsJsonError> {
         let start = out.len();
         let all = names(self).enumerate().map(|(i, name)| (i, Some(name)));
         let n = self.len();
@@ -1364,35 +1373,7 @@ fn write_float(n: f64, out: &mut String) -> Result<(), FieldsJsonError> {
 
 /// Appends `s` as a JSON string.
 fn write_string(s: &str, out: &mut String) {
-    out.push('"');
-    if escape_free(s.as_bytes()) {
-        out.push_str(s);
-    } else {
-        escape_pieces(s, Spelling::Named, |piece| out.push_str(piece));
-    }
-    out.push('"');
-}
-
-/// Whether `bytes` fill at least one 32-byte block and no byte needs a JSON
-/// escape: `"`, `\` or one below U+0020. Under a block it answers false, as
-/// the scan in `escape_pieces` alone costs less there.
-fn escape_free(bytes: &[u8]) -> bool {
-    let Some(last) = bytes.last_chunk::<32>() else {
-        return false;
-    };
-    let (quote, backslash, high, zero) = (
-        u8x32::splat(b'"'),
-        u8x32::splat(b'\\'),
-        u8x32::splat(0xE0),
-        u8x32::splat(0),
-    );
-    // A byte below U+0020 has none of its top three bits set.
-    let escapes = |block: &[u8; 32]| {
-        let v = u8x32::new(*block);
-        (v.simd_eq(quote) | v.simd_eq(backslash) | (v & high).simd_eq(zero)).to_bitmask() != 0
-    };
-    let (blocks, tail) = bytes.as_chunks::<32>();
-    !blocks.iter().any(escapes) && (tail.is_empty() || !escapes(last))
+    quote_str(out, s);
 }
 
 #[cfg(test)]
@@ -1411,6 +1392,9 @@ mod oracle;
     feature = "format-xml"
 ))]
 mod oracle_tests;
+mod stream;
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod tests;
 mod tree;

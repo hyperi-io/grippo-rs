@@ -223,7 +223,7 @@ Java resolves some patterns to less than they spell, and so does this:
 - `h` with no `a`, or a fraction with no second, reads the date at midnight.
 - A pattern with a month and no year takes `TimeDefaults::year`, else the year `year_rule` gives. Java takes the year it is read in, which is `YearRule::ThisYear`. One with no date at all reads 1 January of `year`, else of the year `now` is in, and a year with no month or day is 1 January of it.
 
-An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones with daylight saving, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` that isn't a number, an unclosed quote or a `]` with no `[` is a `TimeError::Pattern` when the format is built.
+An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones with daylight saving, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` that isn't a number, an unclosed quote or a `]` with no `[` is a `FormatError::Pattern` when the format is built.
 
 `TimeDefaults` fills in what a timestamp leaves out:
 

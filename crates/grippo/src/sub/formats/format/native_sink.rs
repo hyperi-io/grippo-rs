@@ -11,7 +11,7 @@
 //! that keeps numbers gets the number. [`agree`] holds the two to each other.
 
 use crate::sub::core::number::Number;
-use crate::sub::parser::parse::{FieldSink, FieldValue, Fields, Hint, Parser, SinkMark};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Fields, Hint, Parser, Scope, SinkMark};
 
 /// A sink that records each number a parser wrote natively, and keeps the
 /// text a plain sink would hold beside it.
@@ -42,6 +42,14 @@ impl<'a> FieldSink<'a> for Natives<'a> {
 
     fn pop_prefix(&mut self) {
         self.fields.pop_prefix();
+    }
+
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.fields.push_scope(name, scope);
+    }
+
+    fn pop_scope(&mut self) {
+        self.fields.pop_scope();
     }
 
     fn repeat(&mut self) {
@@ -82,6 +90,14 @@ impl<'a> FieldSink<'a> for Plain<'a> {
 
     fn pop_prefix(&mut self) {
         self.0.pop_prefix();
+    }
+
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.0.push_scope(name, scope);
+    }
+
+    fn pop_scope(&mut self) {
+        self.0.pop_scope();
     }
 
     fn repeat(&mut self) {
@@ -127,4 +143,28 @@ pub fn agree(parser: &dyn Parser, input: &[u8]) -> Vec<Number> {
         assert_eq!(plain.0.number_at(*at), None, "{name}");
     }
     native.numbers.into_iter().map(|(_, n)| n).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sub::parser::parse::{scoped_fields, walk_scopes};
+
+    /// Each sink on `Fields` leaves what a bare `Fields` holds after the same scopes.
+    #[test]
+    fn natives_and_plain_leave_the_fields_of_a_bare_sink() {
+        let bare = scoped_fields(|fields| walk_scopes(fields));
+        let natives = scoped_fields(|fields| {
+            let mut sink = Natives::default();
+            walk_scopes(&mut sink);
+            *fields = sink.fields;
+        });
+        let plain = scoped_fields(|fields| {
+            let mut sink = Plain::default();
+            walk_scopes(&mut sink);
+            *fields = sink.0;
+        });
+        assert_eq!(natives, bare);
+        assert_eq!(plain, bare);
+    }
 }

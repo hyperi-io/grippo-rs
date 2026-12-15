@@ -17,23 +17,20 @@ use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::Offset;
 
 use super::{
-    Stamp, StrptimeFormat, TimeDefaults, TimeError, ZoneError, ZoneRead, in_zone, nanos, place,
-    scope, year_for,
+    RangeError, Stamp, StrptimeFormat, TimeDefaults, TimeError, ZoneError, ZoneRead, in_zone,
+    nanos, place, scope, year_for,
 };
 use crate::sub::field::steps::{
     Field, Hand, HandKind, Names, Number, NumberError, Step, read_number, word,
 };
 use crate::sub::tzdb::{self, Spelling};
 
-fn syntax(why: &'static str) -> TimeError {
-    TimeError::Syntax(Box::new(jiff::Error::from_args(format_args!("{why}"))))
+const fn syntax(why: &'static str) -> TimeError {
+    TimeError::Syntax(why)
 }
 
-fn range(field: Field, n: i64) -> TimeError {
-    TimeError::range(jiff::Error::from_args(format_args!(
-        "{} {n} is out of range",
-        field.name()
-    )))
+const fn range(field: Field) -> TimeError {
+    TimeError::Range(RangeError::of(field))
 }
 
 /// White space, as jiff's strptime reads it: any run of ASCII white space, none included.
@@ -166,7 +163,7 @@ fn number_step<'i>(
         NumberError::TooBig => syntax("a number too big to read"),
     })?;
     let n = if negative { -n } else { n };
-    let out_of_range = || range(field, n);
+    let out_of_range = || range(field);
     match field {
         Field::Year => {
             let year: i16 = field.check(n.abs()).ok_or_else(out_of_range)?;

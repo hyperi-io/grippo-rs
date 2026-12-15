@@ -8,8 +8,8 @@
 
 //! One TOML document an input, its fields named as `ndjson` names them.
 //!
-//! A table's keys join it with `.`, and an array writes each element under its
-//! key, so `[[server]]` tables write `server.<key>` once each.
+//! A table's keys join it with `.`, and an array is written as `ndjson` writes
+//! one, so `[[server]]` tables are one JSON field, `server`.
 //!
 //! TOML is config, read once, so it goes through the `toml` crate rather than
 //! one of grippo's own scanners: it doesn't need the speed. A table's keys
@@ -23,7 +23,7 @@ use std::io::Write as _;
 
 use ::toml::de::{DeInteger, DeTable, DeValue};
 
-use super::tree::Tree;
+use super::tree::{Tree, each_scalar};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
@@ -109,12 +109,16 @@ fn walk<'a>(
             })?;
         }
         DeValue::Array(items) => {
-            tree.list(|tree| {
+            let each = each_scalar(&items, |item| {
+                !matches!(item.get_ref(), DeValue::Array(_) | DeValue::Table(_))
+            });
+            tree.list(name, each, |tree| {
                 items
                     .into_iter()
                     .try_for_each(|item| walk(tree, name, item.into_inner()))
             })?;
         }
+        DeValue::Table(table) if table.is_empty() => tree.empty_map(name)?,
         DeValue::Table(table) => {
             tree.map(name, |tree| entries(tree, table))?;
         }
@@ -208,7 +212,7 @@ mod tests {
 
     #[test]
     fn documents_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text, Timestamp};
+        use Hint::{Bool, Float, Int, Json, Text, Timestamp};
         type Want = Result<&'static [(&'static str, &'static str, Hint)], &'static str>;
         let cases: &[(&str, Want)] = &[
             (
@@ -228,13 +232,21 @@ mod tests {
             ),
             (
                 "[[srv]]\nn = 1\n[[srv]]\nn = 2\nt = { a = [[1], {b = 'x'}] }\nf = inf\nbig = 0xFFFFFFFFFFFFFFFF\n",
+                Ok(&[(
+                    "outer.srv",
+                    r#"[{"n":1},{"big":"0xFFFFFFFFFFFFFFFF","f":"inf","n":2,"t":{"a":[[1],{"b":"x"}]}}]"#,
+                    Json,
+                )]),
+            ),
+            (
+                "[[s]]\nd = 1979-05-27T07:32:00Z\n'a.b' = 1\nf = 1e999\n[e]\n",
                 Ok(&[
-                    ("outer.srv.n", "1", Int),
-                    ("outer.srv.big", "0xFFFFFFFFFFFFFFFF", Text),
-                    ("outer.srv.f", "inf", Text),
-                    ("outer.srv.n", "2", Int),
-                    ("outer.srv.t.a", "1", Int),
-                    ("outer.srv.t.a.b", "x", Text),
+                    ("outer.e", "{}", Json),
+                    (
+                        "outer.s",
+                        r#"[{"a.b":1,"d":"1979-05-27T07:32:00Z","f":"1e999"}]"#,
+                        Json,
+                    ),
                 ]),
             ),
             ("", Ok(&[])),

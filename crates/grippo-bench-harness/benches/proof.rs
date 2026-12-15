@@ -11,8 +11,8 @@
 //! known number of instructions, so equal counts show teardown is outside the count. `plain::threads`
 //! starts two named threads in setup, the set `strace -f -e trace=clone,clone3` must show.
 //! `setup_only::bare` and `setup_only::burnt` run one empty iteration in perf's direct mode, and
-//! `burnt`'s setup burns `BURN` instructions. Both carry a hard limit of `FLOOR` instructions, so a
-//! count past it means setup leaked into the interval and the bench fails.
+//! `burnt`'s setup burns `BURN` instructions. `hyperi-ci bench` leaves a run unconfirmed when the two
+//! counts are more than 256 apart, because setup then leaked into the interval.
 
 #![allow(missing_docs, reason = "the bench macros generate the items")]
 #![allow(
@@ -33,15 +33,11 @@ use grippo_bench_harness::{
     Allocator, Arm, Case, Done, case, config, run, select, teardown, worker_started,
 };
 use gungraun::{
-    LibraryBenchmarkConfig, Limit, Perf, PerfRunMode, library_benchmark, library_benchmark_group,
-    main,
+    LibraryBenchmarkConfig, Perf, PerfRunMode, library_benchmark, library_benchmark_group, main,
 };
 
 const N: usize = 100_000;
 const BURN: u64 = 1_000_000;
-/// The harness's fixed cost in `perf`'s interval: one empty iteration of `run` and the enable and
-/// disable around it, 2,235 instructions on `bare`, rounded up for the run-to-run drift.
-const FLOOR: u64 = 2_500;
 
 /// Two threads that wait on their channel, named and started before setup returns.
 fn parked_threads() -> Vec<mpsc::Sender<()>> {
@@ -144,11 +140,7 @@ fn busy(case: Case) -> Done {
 
 #[library_benchmark(
     config = LibraryBenchmarkConfig::default()
-        .tool(
-            Perf::default()
-                .run_mode(PerfRunMode::Direct)
-                .hard_limits([("*instructions*", None, Limit::Int(FLOOR))])
-        ),
+        .tool(Perf::default().run_mode(PerfRunMode::Direct)),
     setup = prepare_setup_only,
     teardown = teardown
 )]

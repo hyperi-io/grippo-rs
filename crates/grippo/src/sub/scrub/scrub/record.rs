@@ -156,8 +156,10 @@ impl Scrubber {
         record.passed_keys(&mut |key| unit.push(key.as_bytes(), false));
         // Fields' names are read once their edits are planned.
         let names = names.into_inner();
+        // Counted once the record scrubs, as a rejected one counts nothing.
+        let mut observed = Vec::new();
         let held = match fixed {
-            Fixed::Refuse => self.names_hold_secret(names, scratch),
+            Fixed::Refuse => self.names_hold_secret(names, scratch, &mut observed),
             Fixed::Renamed => {
                 scratch.names = names;
                 false
@@ -189,6 +191,9 @@ impl Scrubber {
             })
         };
         scratch.unit_names.clear();
+        if done.is_ok() {
+            self.count_observed(observed, report);
+        }
         done
     }
 
@@ -650,7 +655,7 @@ impl Scrubber {
                 );
             }
         }
-        if self.names_hold_secret(held, scratch) {
+        if self.names_hold_secret_counted(held, scratch, report) {
             return Err(Miss::Malformed);
         }
         let renames = self.counted_renames(&names, scratch, report)?;
