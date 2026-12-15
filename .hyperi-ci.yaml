@@ -35,6 +35,11 @@ quality:
     # grippo-bench is out of default-members, so the quality stage's clippy never reaches it.
     - name: grippo-bench clippy
       command: ["cargo", "clippy", "-p", "grippo-bench", "--all-targets", "--all-features", "--", "-D", "warnings"]
+    # nextest runs no doctests, so a stale README or doc example fails only here.
+    - name: doc tests, all features
+      command: ["cargo", "test", "-p", "grippo", "--doc", "--all-features"]
+    - name: doc tests, default features
+      command: ["cargo", "test", "-p", "grippo", "--doc"]
 test:
   enabled: true
   coverage: false
