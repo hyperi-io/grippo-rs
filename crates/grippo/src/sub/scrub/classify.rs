@@ -36,9 +36,10 @@ impl Classify for SkipReason {
         match self {
             Self::PathGated => ErrorClass::Refused,
             Self::NoRegex => ErrorClass::Missing,
-            Self::BadRegex(_) | Self::BadFieldPath | Self::NoSecretGroup { .. } => {
-                ErrorClass::Malformed
-            }
+            Self::BadRegex(_)
+            | Self::BadCommand(_)
+            | Self::BadFieldPath
+            | Self::NoSecretGroup { .. } => ErrorClass::Malformed,
             Self::TooLarge(_) => ErrorClass::Limit,
         }
     }
@@ -122,6 +123,7 @@ mod tests {
             (SkipReason::PathGated, ErrorClass::Refused),
             (SkipReason::NoRegex, ErrorClass::Missing),
             (SkipReason::BadRegex("(".into()), ErrorClass::Malformed),
+            (SkipReason::BadCommand("x".into()), ErrorClass::Malformed),
             (SkipReason::TooLarge("x".into()), ErrorClass::Limit),
             (SkipReason::BadFieldPath, ErrorClass::Malformed),
         ];

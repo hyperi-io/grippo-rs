@@ -29,12 +29,12 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sub::core::path::key_part;
+use crate::sub::core::path::{key_part, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field, ipv6_valid};
-use crate::sub::kernel::kernel::word::{equal, low, until};
+use crate::sub::kernel::kernel::quoted;
 use crate::sub::parser::parse::{
-    FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
+    FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope, trim_end_by,
 };
 use crate::sub::signature::signature::{Signature, Specificity};
 
@@ -444,14 +444,74 @@ fn hint(message: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// An RFC 5424 SD-PARAM value with `\"`, `\\` and `\]` unescaped. A value with
-/// no such escape is borrowed as written, a backslash that escapes nothing
-/// included, so a write-back finds it where it sits.
-fn sd_value(raw: &[u8]) -> FieldValue<'_> {
-    let escapes = raw
-        .windows(2)
-        .any(|w| w[0] == b'\\' && matches!(w[1], b'"' | b'\\' | b']'));
-    if !escapes {
+/// A byte that ends an SD-ID: a space or `]`.
+const SD_ID: u8 = 1;
+/// The byte that ends a PARAM-NAME: `=`.
+const SD_NAME: u8 = 2;
+/// A byte [`key_part`] quotes a name for.
+const SD_QUOTE: u8 = 4;
+
+/// Each byte's [`SD_ID`], [`SD_NAME`] and [`SD_QUOTE`] bits.
+static SD_CLASS: [u8; 256] = {
+    let mut table = [0; 256];
+    table[b' ' as usize] = SD_ID;
+    table[b']' as usize] = SD_ID | SD_QUOTE;
+    table[b'=' as usize] = SD_NAME;
+    table[b'.' as usize] = SD_QUOTE;
+    table[b'[' as usize] = SD_QUOTE;
+    table[b'"' as usize] = SD_QUOTE;
+    table
+};
+
+/// How far [`sd_name`] reads a byte at a time before it hands the rest of a
+/// long name to memchr.
+const SD_SHORT: usize = 16;
+
+/// The name from `i` to the first byte with a `stop` bit, as one part of a
+/// field name, and where it ends. `None` when no such byte follows or the
+/// name isn't UTF-8.
+fn sd_name(h: &[u8], i: usize, stop: u8) -> Option<(Cow<'_, str>, usize)> {
+    let short = h.len().min(i + SD_SHORT);
+    let mut end = i;
+    let mut seen = 0;
+    while end < short {
+        let class = SD_CLASS[usize::from(h[end])];
+        if class & stop != 0 {
+            break;
+        }
+        seen |= class;
+        end += 1;
+    }
+    if end == short {
+        let tail = &h[short..];
+        let n = if stop == SD_NAME {
+            memchr::memchr(b'=', tail)
+        } else {
+            memchr::memchr2(b' ', b']', tail)
+        }?;
+        let tail = &tail[..n];
+        if memchr::memchr3(b'.', b'[', b']', tail)
+            .or_else(|| memchr::memchr(b'"', tail))
+            .is_some()
+        {
+            seen |= SD_QUOTE;
+        }
+        end = short + n;
+    }
+    let name = quoted::text(h.get(i..end)?)?;
+    let part = if name.is_empty() {
+        key_part(Cow::Borrowed(name))
+    } else {
+        key_part_flagged(name, seen & SD_QUOTE != 0)
+    };
+    Some((part, end))
+}
+
+/// An RFC 5424 SD-PARAM value, `escaped` when it holds `\"`, `\\` or `\]`, with
+/// those undone. A value with none is borrowed as written, a backslash that
+/// escapes nothing included, so a write-back finds it where it sits.
+fn sd_value(raw: &[u8], escaped: bool) -> FieldValue<'_> {
+    if !escaped {
         return text(raw);
     }
     let mut out = Vec::with_capacity(raw.len());
@@ -471,25 +531,31 @@ fn sd_value(raw: &[u8]) -> FieldValue<'_> {
     }
 }
 
+/// Where the SD-PARAM value opening at `i` closes, and whether it holds an
+/// escape [`sd_value`] undoes. A backslash takes the byte after it.
+fn sd_value_end(h: &[u8], mut i: usize) -> Option<(usize, bool)> {
+    let mut escaped = false;
+    loop {
+        i += memchr::memchr2(b'"', b'\\', h.get(i..)?)?;
+        if h[i] == b'"' {
+            return Some((i, escaped));
+        }
+        escaped |= matches!(h.get(i + 1), Some(b'"' | b'\\' | b']'));
+        i += 2;
+    }
+}
+
 /// One SD-ELEMENT's params from `j`, the space after its id: writes each and
 /// returns where the closing `]` should be.
 fn sd_params<'a>(h: &'a [u8], mut j: usize, out: &mut dyn FieldSink<'a>) -> Option<usize> {
     while h.get(j) == Some(&b' ') {
-        let name_len = until(&h[j + 1..], |w| equal(w, b'='), |b| b == b'=');
-        let eq = j + 1 + name_len;
-        if eq == h.len() {
-            return None;
-        }
-        let name = std::str::from_utf8(&h[j + 1..eq]).ok()?;
+        let (name, eq) = sd_name(h, j + 1, SD_NAME)?;
         if h.get(eq + 1) != Some(&b'"') {
             return None;
         }
-        let mut k = eq + 2;
-        while *h.get(k)? != b'"' {
-            k += if h[k] == b'\\' { 2 } else { 1 };
-        }
-        out.field(&key_part(Cow::Borrowed(name)), sd_value(&h[eq + 2..k]));
-        j = k + 1;
+        let (close, escaped) = sd_value_end(h, eq + 2)?;
+        out.field(&name, sd_value(&h[eq + 2..close], escaped));
+        j = close + 1;
     }
     Some(j)
 }
@@ -504,22 +570,11 @@ fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -
     let mut seen = false;
     while h.get(i) == Some(&b'[') {
         seen = true;
-        let id_len = until(
-            &h[i + 1..],
-            |w| low(w) | equal(w, b']'),
-            |b| b == b' ' || b == b']',
-        );
-        let id_end = i + 1 + id_len;
-        if id_end == h.len() {
-            return None;
-        }
-        let id = std::str::from_utf8(&h[i + 1..id_end]).ok()?;
+        let (id, id_end) = sd_name(h, i + 1, SD_ID)?;
         out.push_prefix("structured_data.");
-        out.push_prefix(&key_part(Cow::Borrowed(id)));
-        out.push_prefix(".");
+        out.push_scope(&id, Scope::First);
         let params = sd_params(h, id_end, out);
-        out.pop_prefix();
-        out.pop_prefix();
+        out.pop_scope();
         out.pop_prefix();
         let j = params?;
         if h.get(j) != Some(&b']') {
@@ -528,10 +583,7 @@ fn structured_data<'a>(h: &'a [u8], mut i: usize, out: &mut dyn FieldSink<'a>) -
         // An element with no params, `[exampleSDID@32473]`, is still there.
         if j == id_end {
             out.push_prefix("structured_data.");
-            out.field(
-                &key_part(Cow::Borrowed(id)),
-                FieldValue::borrowed(b"", Hint::Text),
-            );
+            out.field(&id, FieldValue::borrowed(b"", Hint::Text));
             out.pop_prefix();
         }
         i = j + 1;
@@ -1684,6 +1736,34 @@ mod tests {
             Some("App\"lication")
         );
         assert_eq!(get(&f, "structured_data.x@1.a"), Some("b"));
+    }
+
+    /// Names past the byte-at-a-time window, plain and needing quotes.
+    #[test]
+    fn long_sd_names_read_like_short_ones() {
+        for (id, param) in [
+            ("averyveryverylongsdid@32473", "alongplainparameter"),
+            ("averyveryverylongsdid@32473", "alongparameter.with.dot"),
+            ("averyveryverylongsd.id@32473", "alongparameter[0]"),
+            ("averyveryverylongsdid@32473", "alongparameter\"quote"),
+        ] {
+            let line = format!("<165>1 - host app - ID47 [{id} {param}=\"v\"] msg");
+            let (p, f) = parse(&line);
+            assert!(p.is_ok(), "{line}: {p:?}");
+            let (id, param) = (key_part(id.into()), key_part(param.into()));
+            let sd: Vec<_> = f
+                .iter()
+                .filter(|(n, _)| n.starts_with("structured_data"))
+                .collect();
+            let [(name, value)] = &sd[..] else {
+                panic!("{line}: {sd:?}")
+            };
+            assert!(
+                name.contains(&*id) && name.ends_with(&*param),
+                "{line}: {name}"
+            );
+            assert_eq!(value, "v", "{line}");
+        }
     }
 
     /// `value` written over `at` of `record`: the record after.

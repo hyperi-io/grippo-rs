@@ -134,7 +134,7 @@ full = [
 ]
 # Secret and PII redaction, over text and over any record that walks.
 scrub = [
-    "strmatch", "record", "dep:hmac", "dep:iban_validate", "dep:sha2", "dep:toml", "dep:unicode-security", "dep:zeroize",
+    "strmatch", "record", "windows", "dep:hmac", "dep:iban_validate", "dep:sha2", "dep:toml", "dep:unicode-security", "dep:zeroize",
 ]
 scrub-json = ["scrub"]
 scrub-phone = ["scrub", "dep:rlibphonenumber"]
@@ -318,7 +318,7 @@ required-features = ["grok"]
 name = "grok_lines"
 required-features = ["grok"]
 
-# Instruction-count workloads: docs/performance.md, scripts/bench_optimised.py --instructions.
+# Instruction-count workloads: docs/benchmarks.md, scripts/bench_optimised.py --instructions.
 [[example]]
 name = "instr_json_frame"
 required-features = ["framing", "format-ndjson"]
@@ -349,6 +349,10 @@ required-features = ["format-ndjson", "record", "json"]
 [[example]]
 name = "instr_fields_json"
 required-features = ["format-ndjson", "record"]
+
+[[example]]
+name = "instr_json_write"
+required-features = ["format-xml", "format-ndjson", "format-kv", "record"]
 
 [[example]]
 name = "instr_xml_reads"
@@ -385,6 +389,10 @@ required-features = ["format-csv"]
 [[example]]
 name = "instr_logfmt"
 required-features = ["format-kv", "format-query", "format-prometheus"]
+
+[[example]]
+name = "instr_pairs"
+required-features = ["format-kv", "format-query", "format-syslog", "grok"]
 
 [[example]]
 name = "instr_w3c"
@@ -488,7 +496,7 @@ name = "grok"
 harness = false
 required-features = ["grok"]
 
-# grippo against the regex and grok crates on real lines: docs/performance.md, scripts/bench_vs_crates.py.
+# grippo against the regex and grok crates on real lines: docs/benchmarks.md, scripts/bench_vs_crates.py.
 [[bench]]
 name = "vs_crates"
 harness = false
@@ -569,7 +577,7 @@ name = "time"
 harness = false
 required-features = ["time"]
 
-# grippo's timestamp readers against jiff, chrono, time, speedate and httpdate on real stamps: docs/performance.md.
+# grippo's timestamp readers against jiff, chrono, time, speedate and httpdate on real stamps: docs/benchmarks.md.
 [[bench]]
 name = "time_vs_crates"
 harness = false
@@ -641,7 +649,10 @@ required-features = ["scrub", "record"]
 
 [[test]]
 name = "sink_in_place_alloc"
-required-features = ["format-ndjson", "format-kv", "grok"]
+required-features = [
+    "format-ndjson", "format-kv", "grok", "format-cef", "format-csv", "format-dissect",
+    "format-prometheus", "format-query", "format-xml",
+]
 
 [[test]]
 name = "strmatch_alloc_free"

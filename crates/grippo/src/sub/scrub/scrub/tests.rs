@@ -398,6 +398,13 @@ fn a_text_credential_hashes_as_its_field_does() {
             r#"{"password":"hun\"ter2","user":"bob"}"#,
             field("hun\"ter2"),
         ),
+        (r#""password=""hunter2""","x""#, field("hunter2")),
+        (r#"password=""hunter2"""#, field("hunter2")),
+        (r#"password=""hunter2"#, field("hunter2")),
+        (
+            r#"{"m":"a=\"password=\"\"hunter2\"\"\""}"#,
+            field("hunter2"),
+        ),
         ("dsn postgres://svc:hunter2@db/app", field("hunter2")),
         ("Authorization: Basic dXNlcjpwYXNz", pair(basic)),
         ("Authorization: Basic dXNlcjpwYXNz", flag(basic)),
@@ -670,7 +677,8 @@ fn secret_is_the_first_non_empty_group_else_the_named_one() {
         "#,
     );
     assert_eq!(secrets(&first, "key=abc"), ["abc"]);
-    assert_eq!(secrets(&first, "xkey=abc"), ["x"]);
+    // `key=abc` after the secret `x` is searched again and matches too.
+    assert_eq!(secrets(&first, "xkey=abc"), ["x", "abc"]);
     let named = one_rule(
         r#"
         [[rules]]
@@ -746,6 +754,36 @@ fn a_secret_group_past_the_regex_skips_the_rule() {
         .strictness(Strictness::Strict)
         .build(&config);
     assert!(strict.is_err());
+}
+
+#[test]
+fn a_rule_reads_on_from_the_end_of_each_secret() {
+    for (regex, text, found, out) in [
+        // The text after a secret starts the next match.
+        (
+            r"k=([a-z]+) k",
+            "k=aa k=bb k",
+            &["aa", "bb"][..],
+            "k=[T] k=[T] k",
+        ),
+        // A secret at the match start, and a secret touching the last.
+        (r"([a-z]+)=k", "aa=kbb=k", &["aa", "kbb"], "[T]=[T]=k"),
+        (r"(a|b)b?", "abb", &["a", "b", "b"], "[T]"),
+        // An empty match moves on a character.
+        ("z*", "ab", &["", "", ""], "ab"),
+    ] {
+        let s = one_rule(&format!("[[rules]]\nid = \"t\"\nregex = '''{regex}'''"));
+        assert_eq!(secrets(&s, text), found, "{regex} on {text}");
+        let mut scratch = s.scratch();
+        let mut report = s.report();
+        let scrubbed = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let scrubbed = scrubbed.map_or_else(|| text.to_owned(), |b| String::from_utf8(b).unwrap());
+        assert_eq!(
+            scrubbed.replace("[T_REDACTED]", "[T]"),
+            out,
+            "{regex} on {text}"
+        );
+    }
 }
 
 #[test]
@@ -2862,9 +2900,9 @@ fn a_non_ascii_keyword_gates_the_text_it_names() {
     assert_eq!(out, None);
 }
 
-/// The bundled rules and the opt-in rule `id`, read from the toml block that
-/// holds it in docs/scrub.md.
-fn with_opt_in_rule(id: &str) -> Scrubber {
+/// The opt-in rule `id`, read from the toml block that holds it in
+/// docs/scrub.md.
+pub(super) fn opt_in_rule(id: &str) -> RuleSpec {
     let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/scrub.md"))
         .unwrap();
     let section = doc
@@ -2877,129 +2915,37 @@ fn with_opt_in_rule(id: &str) -> Scrubber {
         .filter_map(|s| s.split("```").next())
         .find(|block| block.contains(&format!("id = \"{id}\"")))
         .unwrap_or_else(|| panic!("no toml block holds {id}"));
-    let mut config = RuleConfig::from_toml(GITLEAKS).unwrap();
-    config
-        .rules
-        .extend(RuleConfig::from_toml(snippet).unwrap().rules);
-    Scrubber::new(&config).unwrap()
+    RuleConfig::from_toml(snippet).unwrap().rules.remove(0)
 }
 
-/// The `net use` rule docs/scrub.md ships, read from the doc, masks the
-/// password after `/user:` in the APT29 day 2 records, as JSON and as raw
-/// text, and finds nothing in their Mimikatz lines, where a switch follows
-/// the user.
+/// Text a match reads past its secret is read again up to four times the
+/// text and 1 KiB, then the rule reads on from the match's end.
 #[test]
-fn the_documented_net_use_rule_masks_its_password() {
-    use crate::sub::scrub::shared_tests::corpus::{MANIFEST, lines, load};
-    const ID: &str = "windows-net-use-password";
-    let s = with_opt_in_rule(ID);
+fn rereads_past_a_secret_stay_linear() {
+    let toml = "[[rules]]\nid = \"a\"\ndescription = \"a\"\nregex = '''(a)[^\\n]*'''\n";
+    let s = Scrubber::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
     let (mut scratch, mut report) = (s.scratch(), s.report());
-    // Built here so no credential literal sits in source.
-    let password = format!("V@m0s0rc0!{}", 2020);
-    let source = MANIFEST.iter().find(|s| s.id == "otrf-apt29").unwrap();
-    match load(source, &source.files[0]) {
-        None => println!("otrf-apt29 not in the cache: run scripts/corpus_fetch.py"),
-        Some(bytes) => {
-            let (mut net_use, mut cut) = (0, 0);
-            for (n, line) in lines(&bytes) {
-                let text = String::from_utf8_lossy(line);
-                let is_net_use = text.contains(" use y: ");
-                net_use += usize::from(is_net_use);
-                // A script cuts the command from a string with a count in front.
-                cut += usize::from(text.contains("00035net use y: "));
-                report.clear();
-                let json = s.scrub_json_with(line, &mut scratch, &mut report);
-                let json = String::from_utf8_lossy(json.as_deref().unwrap_or(line)).into_owned();
-                let found = report.count(ID, FindKind::Redacted);
-                report.clear();
-                let raw = s.scrub_text_with(line, &mut scratch, &mut report);
-                let raw = String::from_utf8_lossy(raw.as_deref().unwrap_or(line)).into_owned();
-                let raw_found = report.count(ID, FindKind::Redacted);
-                if is_net_use {
-                    assert!(!json.contains(&password) && found > 0, "{n}: {json}");
-                    assert!(!raw.contains(&password) && raw_found > 0, "{n}: {raw}");
-                } else {
-                    assert_eq!((found, raw_found), (0, 0), "{n}: {text}");
-                }
-            }
-            assert_eq!((net_use, cut), (9, 4));
-        }
-    }
-    // Hand-written supplements: what is no password, then the forms the
-    // records don't hold.
-    for (text, masked) in [
-        (r"net use \\srv\share /user:CORP\bob /persistent:no", None),
-        (r"net use x: \\srv\share /user:bob *", None),
-        (r"net use x: \\srv\share * /user:bob", None),
-        (r#"net use \\srv\ipc$ "" /user:"""#, None),
-        (r"net use x: \\srv\share && dir x:", None),
-        (r"net use x: \\srv\share 2>nul", None),
-        (r#"net use x: "\\srv\my share" s3cret"#, Some("s3cret")),
-        (
-            r#"{"c":"net use x: \"\\\\srv\\my share\" s3cret"}"#,
-            Some("s3cret"),
-        ),
-        (r"net use x: \\srv\share 1234 /user:bob", Some("1234")),
-        (r"net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
-        // The password before the user, as `net help use` lists it, or alone.
-        (r"net use x: \\srv\share s3cret /user:bob", Some("s3cret")),
-        (r"net use x: \\srv\share p4ss", Some("p4ss")),
-        (r"net use \\srv\ipc$ /u:CORP\bob p4ss", Some("p4ss")),
-        (
-            r"net use x: \\srv\share /user:bob \newSecret",
-            Some(r"\newSecret"),
-        ),
-        (
-            r#"NET.EXE use x: \\srv\s /user:bob "two words""#,
-            Some("two words"),
-        ),
-        (r"runas /user:bob cmd", None),
-        // A digit before a longer word that starts with `net` isn't the command.
-        (r"1netstat use x: \\srv\share /user:bob p4ss", None),
-        // It over-matches a name that ends in a digit and `net`.
-        (r"v2net use x: \\srv\share /user:bob p4ss", Some("p4ss")),
-        // A password may start with a backslash, upper case after it too.
-        (
-            r"net use x: \\srv\share /user:bob \Secret123",
-            Some(r"\Secret123"),
-        ),
-        (
-            r"net use x: \\srv\share /user:bob \Tango1",
-            Some(r"\Tango1"),
-        ),
-        (
-            r#"{"c":"net use x: \\\\srv\\s /user:bob \\\\Secret1"}"#,
-            Some("Secret1"),
-        ),
-        // A command with no password doesn't reach into the next line.
-        ("net use x: /user:bob\necho hello", None),
-    ] {
-        report.clear();
-        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
-        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
-        match masked {
-            Some(value) => assert!(
-                !out.contains(value) && report.count(ID, FindKind::Redacted) == 1,
-                "{text}: {out}"
-            ),
-            None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
-        }
-    }
-    // A bare password ends at the next command or redirect.
-    for (text, kept) in [
-        (
-            r"net use x: \\srv\share /user:bob p@ss&echo done",
-            "&echo done",
-        ),
-        (r"net use x: \\srv\share p@ss>nul", ">nul"),
-    ] {
-        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
-        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
-        assert!(
-            !out.contains("p@ss") && out.ends_with(kept),
-            "{text}: {out}"
-        );
-    }
+    let text = "a".repeat(10_000);
+    let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+    let found = report.count("a", FindKind::Redacted);
+    assert!((1..10).contains(&found), "{found}");
+    assert!(out.is_some_and(|o| o.ends_with(b"aaaa")));
+}
+
+/// Finds an allowlist leaves spend none of the reread bound, so a secret a
+/// later masked match read past still masks.
+#[test]
+fn left_finds_leave_the_reread_bound_to_masked_ones() {
+    let toml = "[[rules]]\nid = \"k\"\ndescription = \"k\"\nregex = '''k=([a-z]+)[^\\n]*'''\n\
+                [[rules.allowlists]]\nregexes = ['''^ok$''']\n";
+    let s = Scrubber::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    // The left finds reread most of the bound, and the masked one needs a fifth of it.
+    let text = format!("{}\nk=aa k=bb{}", "k=ok ".repeat(60), "z".repeat(1800));
+    let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+    assert_eq!(report.count("k", FindKind::Redacted), 2);
+    let out = out.unwrap();
+    assert!(memchr::memmem::find(&out, b"bb").is_none());
 }
 
 /// Each `ParameterBinding(<cmdlet>): name=...; value=...` of `out`: the
@@ -3240,6 +3186,37 @@ proptest::proptest! {
         let (mut scratch, mut report) = (s.scratch(), s.report());
         let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
         proptest::prop_assert!(out.is_none_or(|out| std::str::from_utf8(&out).is_ok()));
+    }
+}
+
+/// A rule's groups are read where its match sits, so `$` sees the text after
+/// it, and a mask never splits a backslash escape: masked JSON stays JSON.
+#[test]
+fn a_mask_leaves_json_text_json() {
+    let toml = r#"[[rules]]
+id = "k"
+description = "k"
+regex = '''k=([a-z\\]+(?:"$)?)"?'''
+"#;
+    let s = Scrubber::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for text in [
+        r#"{"m":"k=abc"}"#,
+        r#"{"m":"k=abc\" x"}"#,
+        r#"{"m":"x \"k=abc\\\""}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<serde_json::Value>(text).is_ok(),
+            "{text}"
+        );
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = out.unwrap_or_else(|| text.as_bytes().to_vec());
+        let shown = String::from_utf8_lossy(&out);
+        assert!(!shown.contains("abc"), "{text}: {shown}");
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&out).is_ok(),
+            "{text}: {shown}"
+        );
     }
 }
 
@@ -3516,6 +3493,180 @@ fn a_quote_after_a_credential_value_leaves_what_follows() {
             token,
             &["next=1"],
         ),
+        // A CSV cell writes a quote inside it as `""`.
+        (
+            r#""password=""hunter2""","x""#.to_owned(),
+            &["hunter2"],
+            &[r#""password="#],
+        ),
+        // A value opening with a blank and holding a pair, with or without a
+        // stray quote earlier on the line.
+        (
+            r#"{"password": " a='hunter2'"}"#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+        (r#"password: ' a="hunter2"'"#.to_owned(), &["hunter2"], &[]),
+        (
+            r#"{"note":"'","m":"password: ' a=\"hunter2\"'"}"#.to_owned(),
+            &["hunter2"],
+            &[r#""note":"'""#, r#""}"#],
+        ),
+        (
+            r#"x=" ' " password: ' a="hunter2"'"#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+        (
+            r#"token_foo=Zq8Lm3Np7Rt2" password=" a='hunter2'""#.to_owned(),
+            &["hunter2"],
+            &[],
+        ),
+        (
+            r#"{"m":"say \"hi password=\" a='hunter2'\""}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+    ]);
+}
+
+/// A value opening with a CSV cell's doubled quote is masked to its closing
+/// doubled quote, its string's close or its line's end, in a string or out of
+/// one. A blank after the opening pair is part of the value when a doubled
+/// quote closes it. Outside a string, one with no close masks as an unquoted
+/// value does. An empty one masks nothing past the next pair's key.
+#[test]
+fn a_doubled_quote_value_is_masked_to_its_close() {
+    assert_quotes_hidden(&[
+        // A doubled-quote value stops at its string's close.
+        (
+            r#"{"m":"a=\"password: \"\"hunter2\"","secret":"\"\"mysecret\"\""}"#.to_owned(),
+            &["hunter2", "mysecret"],
+            &[r#""secret":"#],
+        ),
+        (
+            r#"{"msg":"a=\"password=\"\"hunter2\"\"\""}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+        // A doubled-quote value that never closes runs to its line's end, or
+        // to its string's close.
+        (
+            r#""password=""hunter2 and more"#.to_owned(),
+            &["hunter2", "more"],
+            &[r#""password="#],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"hunter2","k":"visible"}"#.to_owned(),
+            &["hunter2"],
+            &[r#""k":"visible""#],
+        ),
+        // An empty doubled-quote value, then the next pair.
+        (r#""password="",a=""b""""#.to_owned(), &[], &[",a="]),
+        (r#""password="";a=""b""""#.to_owned(), &[], &[";a="]),
+        // A value ending in `=` before its string's close, and one holding a
+        // quote a `\` escapes.
+        (
+            r#""password=""dXNlcjpwYXNz=","x""#.to_owned(),
+            &["dXNlcjpwYXNz"],
+            &[],
+        ),
+        (
+            r#"msg="password=""hun\"ter2" k=v"#.to_owned(),
+            &["ter2"],
+            &[" k=v"],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"hun\\\"ter2\"\"\"","k":"visible"}"#.to_owned(),
+            &["ter2"],
+            &[r#""k":"visible""#],
+        ),
+        // An empty doubled-quote value glued to the next pair.
+        (
+            r#"a="password=""token="hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"token=\"hunter2\""}"#.to_owned(),
+            &["hunter2"],
+            &["token=", r#""}"#],
+        ),
+        // A blank after the empty pair, then the value and its doubled close:
+        // plain, in a CSV cell and in a JSON string.
+        (
+            r#"password="" hunter2"""#.to_owned(),
+            &["hunter2"],
+            &["password="],
+        ),
+        (
+            r#""password="" hunter2""",tail"#.to_owned(),
+            &["hunter2"],
+            &[r#""password="#, ",tail"],
+        ),
+        (
+            r#"{"m":"password=\"\" hunter2\"\""}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+        // An unquoted field opening with the doubled quote: plain, in a CSV
+        // line and in a JSON string.
+        (
+            r#"password=""hunter2"""#.to_owned(),
+            &["hunter2"],
+            &["password="],
+        ),
+        (
+            r#"id,password=""hunter2"",user"#.to_owned(),
+            &["hunter2"],
+            &["id,password=", ",user"],
+        ),
+        (
+            r#"{"m":"password=\"\"hunter2\"\""}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+        // Outside any string, a value opening with the pair and holding no
+        // doubled close is read as an unquoted one: plain, in a CSV line, in
+        // a JSON string, after a lone close and after a colon.
+        (
+            r#"password=""hunter2"#.to_owned(),
+            &["hunter2"],
+            &["password="],
+        ),
+        (
+            r#"id,password=""hunter2,user"#.to_owned(),
+            &["hunter2"],
+            &["id,password="],
+        ),
+        (
+            r#"{"m":"password=\"\"hunter2"}"#.to_owned(),
+            &["hunter2"],
+            &[r#""}"#],
+        ),
+        (
+            r#"password=""hunter2" tail"#.to_owned(),
+            &["hunter2"],
+            &["password="],
+        ),
+        (
+            r#"password: ""hunter2"#.to_owned(),
+            &["hunter2"],
+            &["password:"],
+        ),
+        // The pair's value stays empty after a blank when no doubled quote
+        // closes it, and when the next pair's key follows.
+        (
+            r#"password="" user="bob""#.to_owned(),
+            &[],
+            &[" user=", "bob"],
+        ),
+        (r#"password="" token="""#.to_owned(), &[], &[" token="]),
+        (
+            r#"password=""token="hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
     ]);
 }
 
@@ -3680,109 +3831,6 @@ fn assert_quotes_hidden(cases: &[(String, &[&str], &[&str])]) {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// The `net user` rule docs/scrub.md ships masks the password in the
-/// `attack_data` T1078 Sysmon events, run through net1, net.exe and
-/// PowerShell, and finds nothing in the three that only enable the account.
-#[test]
-fn the_documented_net_user_rule_masks_its_password() {
-    use crate::sub::scrub::shared_tests::corpus::{file_bytes, lines};
-    const ID: &str = "windows-net-user-password";
-    let s = with_opt_in_rule(ID);
-    let (mut scratch, mut report) = (s.scratch(), s.report());
-    // Built here so no credential literal sits in source.
-    let password = format!("P@ssw0{}", "rd");
-    let bytes = file_bytes(
-        "attack-data",
-        "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log",
-    );
-    let (mut masked, mut enabled) = (0, 0);
-    for (n, line) in lines(&bytes) {
-        let text = String::from_utf8_lossy(line);
-        report.clear();
-        let out = s.scrub_text_with(line, &mut scratch, &mut report);
-        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(line)).into_owned();
-        let found = report.count(ID, FindKind::Redacted);
-        if text.contains(&format!("user DefaultAccount {password}")) {
-            assert!(!out.contains(&password) && found > 0, "{n}: {out}");
-            masked += 1;
-        } else {
-            assert_eq!(found, 0, "{n}: {text}");
-            enabled += usize::from(text.contains("user DefaultAccount /active:yes"));
-        }
-    }
-    assert_eq!((masked, enabled), (3, 3));
-    // Hand-written supplements: what is no password, then the forms the
-    // events don't hold.
-    for (text, value) in [
-        ("net user bob *", None),
-        ("net user bob", None),
-        ("net user /domain", None),
-        ("net user bob /domain", None),
-        ("net user bob && dir", None),
-        ("net user bob 2>nul", None),
-        ("net localgroup administrators bob /add", None),
-        ("netstat user bob p4ss", None),
-        ("net use x: \\\\srv\\share p4ss", None),
-        ("net user\necho hello world", None),
-        ("net user /add carol t0pS3cr3t!", Some("t0pS3cr3t!")),
-        ("net user carol t0pS3cr3t! /add", Some("t0pS3cr3t!")),
-        (r#"net user /add carol "two words""#, Some("two words")),
-        (
-            r#"{"c":"net user /add carol \"two words\""}"#,
-            Some("two words"),
-        ),
-        ("net user carol 1234 /add", Some("1234")),
-        ("net user carol 1234>out.txt", Some("1234")),
-        (r#"{"c":"net user carol 1234\nnext"}"#, Some("1234")),
-        ("net user carol 1>nul", None),
-        (r#"net user "Carol Ng" p4ss /domain"#, Some("p4ss")),
-        (r#"{"c":"cmd /c \"net user carol 1234\""}"#, Some("1234")),
-        (r#"{"c":"net user bob\nnet user carol p4ss"}"#, Some("p4ss")),
-        (r"net user carol pa\ss", Some(r"pa\ss")),
-        (r"net user carol 12\x34", Some(r"12\x34")),
-        ("net user carol *s3cret", Some("s3cret")),
-        ("net user carol 123*s3cret", Some("123*s3cret")),
-        ("net user carol 'two words'", Some("two words")),
-        ("net user 'Carol Ng' p4ss", Some("p4ss")),
-        ("net user carol 'it''s here'", Some("s here")),
-        (r#"{"c":"net user 'Carol Ng' p4ss"}"#, Some("p4ss")),
-        // Prose reads as a user and a password.
-        ("# net user since the password may show", Some("the")),
-    ] {
-        report.clear();
-        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
-        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
-        match value {
-            Some(value) => assert!(
-                !out.contains(value) && report.count(ID, FindKind::Redacted) == 1,
-                "{text}: {out}"
-            ),
-            None => assert_eq!(report.count(ID, FindKind::Redacted), 0, "{text}: {out}"),
-        }
-    }
-    // An escaped line break or quote ends the password, so what follows stays.
-    for (text, kept) in [
-        (r#"{"c":"net user carol p4ss\nnext"}"#, r#"\nnext"}"#),
-        (r#"{"c":"cmd /c \"net user carol p4ss\""}"#, r#"\""}"#),
-        (r#"{"c":"net user carol pa\\\nnext"}"#, r#"\nnext"}"#),
-    ] {
-        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
-        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
-        let leaked = out.contains("p4ss") || out.contains("pa\\");
-        assert!(!leaked && out.ends_with(kept), "{text}: {out}");
-    }
-    // A `;` ends a password, as PowerShell reads it, so each command masks.
-    let text = "net user bob first;net user carol 1234";
-    report.clear();
-    let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
-    let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
-    let leaked = out.contains("first") || out.contains("1234");
-    assert!(
-        !leaked && report.count(ID, FindKind::Redacted) == 2,
-        "{out}"
-    );
 }
 
 /// A redaction rewrites the values it finds and leaves every other byte as it
@@ -4155,7 +4203,8 @@ fn keyword_starts_give_the_matches_the_whole_search_gives() {
             continue;
         };
         rules += 1;
-        let regex = rule::compile(re).unwrap();
+        let compiled = rule::compile(re).unwrap();
+        let regex = compiled.lazy();
         let mut pieces: Vec<String> = START_PIECES.iter().map(|p| (*p).to_owned()).collect();
         for k in &spec.keywords {
             pieces.push(k.clone());
@@ -4185,7 +4234,7 @@ fn keyword_starts_give_the_matches_the_whole_search_gives() {
             let mut got = Vec::new();
             let mut at = 0;
             let mut from = Vec::new();
-            while let Some((m, hit)) = starts.next(&regex, &text, at, None, &hits) {
+            while let Some((m, hit)) = starts.next(regex, &text, at, None, &hits) {
                 at = m.end.max(m.start + 1);
                 got.push(m);
                 from.push(hit);
@@ -4213,10 +4262,10 @@ fn keyword_starts_give_the_matches_the_whole_search_gives() {
                         .search(&regex_automata::Input::new(&text).range(floor..))
                         .map(|m| m.range());
                     let got = starts
-                        .next(&regex, &text, floor, None, &hits)
+                        .next(regex, &text, floor, None, &hits)
                         .map(|(m, _)| m);
                     assert_eq!(got, whole, "{} from {floor}", spec.id);
-                    if let Some((past, _)) = starts.next(&regex, &text, floor, Some(hit), &hits) {
+                    if let Some((past, _)) = starts.next(regex, &text, floor, Some(hit), &hits) {
                         let held = regex_automata::Input::new(&text)
                             .range(past.start..)
                             .anchored(regex_automata::Anchored::Yes);
@@ -8715,7 +8764,7 @@ fn observe_counts_an_exempt_card_inside_an_observed_span() {
 /// times, so linear work costs 32 times as much and quadratic 1,024 times, and the
 /// bound is 256 times. Short and long runs alternate and each keeps its fastest of
 /// five, so a stall on a shared host slows neither.
-fn scrubs_in_linear_time(s: &Scrubber, make: impl Fn(usize) -> String) {
+pub(super) fn scrubs_in_linear_time(s: &Scrubber, make: impl Fn(usize) -> String) {
     let (mut scratch, mut report) = (s.scratch(), s.report());
     linear_time(250, make, |text| {
         report.clear();
@@ -9037,6 +9086,110 @@ mod names {
         assert_eq!(got_rows, rows(&[("email", "Pii Observed 1")]));
     }
 
+    /// A secret in a name under an observed rule is counted once and left,
+    /// in a JSON key, a field's name and an XML name, the whole scrubber
+    /// observing or only that rule. Azure's activity log examples name up to
+    /// five nested keys `localizedValue` a record.
+    #[test]
+    fn an_observed_secret_in_a_name_is_counted_once() {
+        fn tok(report: &crate::scrub::Report) -> Vec<(String, String)> {
+            counts(report)
+                .into_iter()
+                .filter(|(rule, _)| rule == "tok")
+                .collect()
+        }
+        let observing = |rule: &str, id: &str| {
+            let rules = || ScrubRules::new(&RuleConfig::from_toml(rule).unwrap());
+            let all = rules()
+                .and_then(|rules| rules.policy().redaction(Redaction::Observe).build())
+                .unwrap();
+            let one = rules()
+                .and_then(|rules| rules.policy().observe_rules([id]).build())
+                .unwrap();
+            [all, one]
+        };
+        let dir = "specification/monitor/resource-manager/Microsoft.Insights/Insights/\
+                   ActivityLogsApi/examples/2015-04-01";
+        let key = "localizedValue";
+        let rule = format!("[[rules]]\nid = \"loc\"\nregex = '''{key}'''\n");
+        for s in &observing(&rule, "loc") {
+            for file in [
+                "GetActivityLogsFiltered.json",
+                "GetActivityLogsFilteredAndSelected.json",
+                "GetTenantActivityLogsFiltered.json",
+                "GetTenantActivityLogsFilteredAndSelected.json",
+                "GetTenantActivityLogsNoParams.json",
+                "GetTenantActivityLogsSelected.json",
+            ] {
+                let doc = crate::sub::scrub::shared_tests::corpus::file_bytes(
+                    "azure-activity-examples",
+                    &format!("{dir}/{file}"),
+                );
+                let names = |text: &str| text.matches(&format!("\"{key}\":")).count();
+                assert!(names(std::str::from_utf8(&doc).unwrap()) >= 4, "{file}");
+                let input: serde_json::Value = serde_json::from_slice(&doc).unwrap();
+                let (out, got) = scrubbed_three_ways(s, &input);
+                assert_eq!(names(&out.to_string()), names(&input.to_string()), "{file}");
+                let loc: Vec<_> = got.into_iter().filter(|(rule, _)| rule == "loc").collect();
+                assert_eq!(loc, rows(&[("loc", "Secret Observed 1")]), "{file}");
+            }
+        }
+        // Hand-written: one secret in each kind of name.
+        let rule = "[[rules]]\nid = \"tok\"\nregex = '''tok_[a-z]{6}'''\n";
+        let want = rows(&[("tok", "Secret Observed 1")]);
+        for s in &observing(rule, "tok") {
+            let input = json!({"tok_abcdef": 1, "n": 2});
+            assert_eq!(scrubbed_three_ways(s, &input), (input, want.clone()));
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let mut fields = Fields::new();
+            fields.field("tok_abcdef", FieldValue::borrowed(b"1", Hint::Int));
+            assert!(!s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
+            assert_eq!(counts(&report), want, "fields");
+            for doc in ["<r><tok_abcdef>1</tok_abcdef></r>", "<r tok_abcdef=\"1\"/>"] {
+                report.clear();
+                let out = s.scrub_xml_with(doc.as_bytes(), &mut scratch, &mut report);
+                assert_eq!(out, None, "{doc}");
+                assert_eq!(counts(&report), want, "{doc}");
+            }
+        }
+        // Below an object replaced whole the name goes unread and uncounted.
+        let [_, s] = observing(rule, "tok");
+        let input = json!({"password": {"tok_abcdef": 1}, "n": 2});
+        let (out, got) = scrubbed_three_ways(&s, &input);
+        assert_eq!(out, json!({"password": MASK, "n": 2}));
+        assert!(got.iter().all(|(rule, _)| rule != "tok"), "{got:?}");
+        // Beside a name another rule masks, in either order, the record fails
+        // closed and counts nothing observed.
+        let rules = format!("{rule}[[rules]]\nid = \"sec\"\nregex = '''sec_[a-z]{{6}}'''\n");
+        let [_, s] = observing(&rules, "tok");
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        for (a, b) in [("sec_abcdef", "tok_abcdef"), ("tok_abcdef", "sec_abcdef")] {
+            report.clear();
+            let doc = format!(r#"{{"{a}":1,"{b}":2}}"#);
+            let out = s.scrub_json_with(doc.as_bytes(), &mut scratch, &mut report);
+            assert!(
+                out.is_some_and(|o| !o.windows(10).any(|w| w == b"sec_abcdef")),
+                "{doc}"
+            );
+            assert!(report.count(FIELD_RULE, FindKind::Malformed) > 0, "{doc}");
+            assert!(tok(&report).is_empty(), "{doc}");
+            report.clear();
+            let doc = format!("<r><{a}>1</{a}><{b}>2</{b}></r>");
+            let out = s.scrub_xml_with(doc.as_bytes(), &mut scratch, &mut report);
+            assert!(out.is_some(), "{doc}");
+            assert!(tok(&report).is_empty(), "{doc}");
+            report.clear();
+            let mut fields = Fields::new();
+            fields.field(a, FieldValue::borrowed(b"1", Hint::Int));
+            fields.field(b, FieldValue::borrowed(b"2", Hint::Int));
+            assert!(
+                s.scrub_fields_with(&mut fields, &mut scratch, &mut report),
+                "{a}"
+            );
+            assert!(tok(&report).is_empty(), "{a}");
+        }
+    }
+
     /// The mask as a name is no secret under a rule that matches it, so raw
     /// JSON and fields holding it scrub unchanged, as a `Value` does.
     #[test]
@@ -9051,6 +9204,7 @@ mod names {
         );
         let mut fields = Fields::new();
         fields.field(MASK, FieldValue::borrowed(b"1", Hint::Int));
+        fields.field("j", FieldValue::borrowed(json.as_bytes(), Hint::Json));
         assert!(!s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
         assert_eq!(report.count(FIELD_RULE, FindKind::Malformed), 0);
     }
@@ -9303,6 +9457,36 @@ mod names {
             assert!(!out.contains(card), "{doc}: {out}");
             assert!(report.count(FIELD_RULE, FindKind::Malformed) > 0, "{doc}");
         }
+    }
+
+    /// The XML declaration's `xml` target names nothing, so a rule that
+    /// matches it passes a declared document, and an element of that name
+    /// still fails closed.
+    #[test]
+    fn a_rule_matching_the_xml_declaration_passes_the_document() {
+        let rule = "[[rules]]\nid = \"x\"\nregex = '''\\bxml\\b'''\n";
+        let s = Scrubber::new(&RuleConfig::from_toml(rule).unwrap()).unwrap();
+        for path in [
+            "tests/documents/sample_config.xml",
+            "tests/documents/test_writer.xml",
+            "tests/documents/encoding/utf8.xml",
+        ] {
+            let doc =
+                crate::sub::scrub::shared_tests::corpus::file_bytes("quick-xml-documents", path);
+            assert!(doc.starts_with(b"<?xml "), "{path}");
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let out = s.scrub_xml_with(&doc, &mut scratch, &mut report);
+            let declaration = |d: &[u8]| d.split(|&b| b == b'\n').next().map(<[u8]>::to_vec);
+            let kept = out.as_deref().unwrap_or(&doc);
+            assert_eq!(declaration(kept), declaration(&doc), "{path}");
+            assert_eq!(report.count(FIELD_RULE, FindKind::Malformed), 0, "{path}");
+        }
+        // Hand-written: an element named `xml` is a name the rule changes.
+        let doc = "<?xml version=\"1.0\"?><r><xml>1</xml></r>";
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let out = s.scrub_xml_with(doc.as_bytes(), &mut scratch, &mut report);
+        assert!(out.is_some(), "{doc}");
+        assert!(report.count(FIELD_RULE, FindKind::Malformed) > 0, "{doc}");
     }
 
     /// An XML name is read whole, prefix and all, so a rule over a qualified
@@ -9559,5 +9743,108 @@ fn a_buffer_grown_past_the_limit_leaves_the_pool() {
             rooms.iter().all(|&r| r <= KEEP_BYTES),
             "{panics}: {rooms:?}"
         );
+    }
+}
+
+/// An empty doubled-quote value masks nothing past the next pair's key, which
+/// masks its own value: after a blank, glued on, bracketed, and inside a CSV
+/// cell or a JSON string.
+#[test]
+fn a_key_after_an_empty_doubled_quote_opens_the_next_pair() {
+    assert_quotes_hidden(&[
+        (
+            r#"password="" user="bob""#.to_owned(),
+            &[],
+            &[" user=", "bob"],
+        ),
+        (r#"password="" token="""#.to_owned(), &[], &[" token="]),
+        (
+            r#"a="password=""token="hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"token=\"hunter2\""}"#.to_owned(),
+            &["hunter2"],
+            &["token=", r#""}"#],
+        ),
+        (
+            r#"password=""token="hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"password=""token=" hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"password=""token= hunter2"#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"password=""token=""hunter2"""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"password: ""token: hunter2"#.to_owned(),
+            &["hunter2"],
+            &["token:"],
+        ),
+        (
+            r#"password=""[token]=" hunter2""#.to_owned(),
+            &["hunter2"],
+            &["[token]="],
+        ),
+        (
+            r#"password=""params['token']=" hunter2""#.to_owned(),
+            &["hunter2"],
+            &["params['token']="],
+        ),
+        (
+            r#"msg="password=""token=" hunter2""#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+        (
+            r#"msg="password=""[token]=" hunter2""#.to_owned(),
+            &["hunter2"],
+            &["[token]="],
+        ),
+        (
+            r#"{"m":"a=\"password=\"\"token=\" hunter2\""}"#.to_owned(),
+            &["hunter2"],
+            &["token="],
+        ),
+    ]);
+}
+
+/// A doubled-quote value with a lone close before a delimiter, and raw text
+/// whose secret follows a doubled quote, mask the secret.
+#[test]
+fn a_doubled_quote_with_a_lone_close_masks_its_value() {
+    assert_quotes_hidden(&[
+        (
+            r#"Server=db;Password=""hunter2";Database=app"#.to_owned(),
+            &["hunter2"],
+            &["Server=db;Password="],
+        ),
+        (
+            r#"id,password=""hunter2",user="bob""#.to_owned(),
+            &["hunter2"],
+            &["id,password="],
+        ),
+    ]);
+    let s = &*PAIR_SCRUBBER;
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (text, secret) in [
+        (r#"name=""Password" value="hunter2""#, "hunter2"),
+        (r#"password=""hun"ter2 user=bob"#, "ter2"),
+    ] {
+        let out = s.scrub_text_with(text.as_bytes(), &mut scratch, &mut report);
+        let out = String::from_utf8_lossy(out.as_deref().unwrap_or(text.as_bytes())).into_owned();
+        assert!(!out.contains(secret), "{text}: {out}");
     }
 }

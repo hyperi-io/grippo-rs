@@ -54,7 +54,7 @@ Dropping an engine frees none of it, because no engine owns it. It goes when the
 
 ## Where to run it
 
-A common rule for async code is 10 to 100 us of work between two `.await` points. Parsing one record is well under that, and scrubbing one sits at the bottom of it. Bench host, PGO and BOLT, parsing from 28 Nov 2026 and scrubbing from 29 Nov ([performance.md](performance.md) has each run):
+A common rule for async code is 10 to 100 us of work between two `.await` points. Parsing one record is well under that, and scrubbing one sits at the bottom of it. Bench host, PGO and BOLT, parsing from 28 Nov 2026 and scrubbing from 29 Nov ([benchmarks.md](benchmarks.md) has each run):
 
 | Work | A record |
 | --- | --- |

@@ -523,3 +523,101 @@ fn a_reader_is_shared_between_threads() {
         reader.read(text, &NONE).unwrap()
     );
 }
+
+/// A reader whose first format is a count of one unit reads a number and the digits of a count as
+/// `parse_value` and `parse` read them, whatever the record and batch zone, and a value the count
+/// leaves goes on to the rest of the list.
+#[test]
+fn a_count_reader_reads_as_the_free_functions_read() {
+    let defaults = TimeDefaults::default();
+    let values = [
+        Value::Int(0),
+        Value::Int(-1),
+        Value::Int(1_700_000_000),
+        Value::Int(1_700_000_000_123),
+        Value::Int(1_700_000_000_123_456),
+        Value::Int(1_700_000_000_123_456_789),
+        Value::Int(100_000_000_000_000_000),
+        Value::Int(i64::MIN),
+        Value::UInt(1_700_000_000),
+        Value::UInt(u64::MAX),
+        Value::Float(1_700_000_000.5),
+        Value::Float(1_700_000_000_123.5),
+        Value::Float(-1.5),
+        Value::Float(-0.0),
+        Value::Float(0.1 + 0.2),
+        Value::Float(1_700_000_000.123_456_7),
+        Value::Float(f64::NAN),
+        Value::Float(1e300),
+        Value::Str("1700000000".into()),
+        Value::Str("1700000000123".into()),
+        Value::Str("1700000000123456789".into()),
+        Value::Str("1700000000.5".into()),
+        Value::Str("-1".into()),
+        Value::Str("2026-12-09T12:00:00Z".into()),
+        Value::Bool(true),
+        Value::Null,
+    ];
+    let record = RecordContext::default().with_zone(b"Nowhere/Atlantis");
+    let batch = BatchContext::default().with_zone(TimeZone::fixed(jiff::tz::offset(9)));
+    for unit in [
+        EpochUnit::Seconds,
+        EpochUnit::Millis,
+        EpochUnit::Micros,
+        EpochUnit::Nanos,
+        EpochUnit::Auto,
+        EpochUnit::FileTime,
+        EpochUnit::DotNetTicks,
+    ] {
+        let format = TimeFormat::Epoch(unit);
+        let reader = make([format.clone()], ReadOptions::default());
+        let in_batch = reader.batch(&batch);
+        // A tick count is local time, so it takes the batch's zone and the reader says where the
+        // zone came from. Only its instant is the free function's.
+        let local = unit == EpochUnit::DotNetTicks;
+        let show = |read: Result<Stamp, TimeError>| match read {
+            Ok(stamp) if local => format!("{} {:?}", stamp.timestamp, stamp.offset),
+            read => format!("{read:?}"),
+        };
+        let records: &[&RecordContext] = if local { &[&NONE] } else { &[&NONE, &record] };
+        for value in &values {
+            let want = show(parse_value(&format, value, &defaults));
+            for &rec in records {
+                assert_eq!(
+                    show(reader.read_value(value, rec)),
+                    want,
+                    "{unit:?} {value:?}"
+                );
+                if !local {
+                    let got = show(in_batch.read_value(value, rec));
+                    assert_eq!(got, want, "{unit:?} {value:?} in a batch");
+                }
+            }
+            if let Value::Str(text) = value {
+                let want = show(parse(&format, text.as_bytes(), &defaults));
+                let got = show(reader.read(text.as_bytes(), &NONE));
+                assert_eq!(got, want, "{unit:?} {text}");
+                if !local {
+                    let got = show(in_batch.read(text.as_bytes(), &record));
+                    assert_eq!(got, want, "{unit:?} {text} in a batch");
+                }
+            }
+        }
+    }
+    let listed = make(
+        [TimeFormat::Epoch(EpochUnit::Seconds), iso()],
+        ReadOptions::default(),
+    );
+    let text = Value::Str("2026-12-09T12:00:00Z".into());
+    let at = listed.read_value(&text, &NONE).unwrap();
+    assert_eq!(at.timestamp, utc("2026-12-09T12:00:00Z"));
+    // A number the count refuses falls to the next format, so the error is that format's.
+    let nan = Value::Float(f64::NAN);
+    let first = parse_value(&TimeFormat::Epoch(EpochUnit::Seconds), &nan, &defaults);
+    let second = parse_value(&iso(), &nan, &defaults);
+    assert_ne!(format!("{first:?}"), format!("{second:?}"));
+    assert_eq!(
+        format!("{:?}", listed.read_value(&nan, &NONE)),
+        format!("{second:?}")
+    );
+}

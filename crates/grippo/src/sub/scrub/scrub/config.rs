@@ -85,12 +85,35 @@ pub struct RuleSpec {
     pub allowlists: Vec<AllowlistConfig>,
     #[serde(skip_serializing)]
     pub(crate) allowlist: Option<AllowlistConfig>,
+    /// A rule that reads a Windows command's arguments in place of a regex.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandSpec>,
     #[serde(rename = "description", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<String>"))]
     pub(crate) _description: IgnoredAny,
     #[serde(rename = "tags", skip_serializing)]
     #[cfg_attr(feature = "schemars", schemars(with = "Option<Vec<String>>"))]
     pub(crate) _tags: IgnoredAny,
+}
+
+/// A rule that reads a Windows command's arguments, in place of a regex:
+/// `[rules.command]` in TOML.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct CommandSpec {
+    /// The commands, such as `net`, read with or without `.exe`, at any
+    /// path, in any case.
+    pub programs: Vec<String>,
+    /// The word after the program.
+    pub subcommand: String,
+    /// The secret is this argument, counted from 1, switches not counted.
+    pub argument: Option<usize>,
+    /// The secret is the argument after the first `\\host\share`.
+    pub after_unc: bool,
+    /// With `after_unc`: the switches a password can follow with no share.
+    pub after_switch: Vec<String>,
 }
 
 /// An allowlist: a finding it matches is not reported.
@@ -135,6 +158,25 @@ pub const BUNDLED: &str = concat!(
     "\n",
     include_str!("grippo.toml")
 );
+
+impl RuleSpec {
+    /// The opt-in rule `id` names, `windows-net-use-password` or
+    /// `windows-net-user-password`, to push onto a config's `rules`.
+    ///
+    /// ```
+    /// use grippo::scrub::{RuleConfig, RuleSpec, Scrubber};
+    ///
+    /// let mut config = RuleConfig::bundled()?;
+    /// config.rules.extend(RuleSpec::opt_in("windows-net-use-password"));
+    /// let scrubber = Scrubber::new(&config)?;
+    /// # Ok::<(), grippo::scrub::ScrubError>(())
+    /// ```
+    #[must_use]
+    pub fn opt_in(id: &str) -> Option<Self> {
+        let config = RuleConfig::from_toml(include_str!("opt_in.toml")).ok()?;
+        config.rules.into_iter().find(|rule| rule.id == id)
+    }
+}
 
 impl RuleConfig {
     /// Read a config.

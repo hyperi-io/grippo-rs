@@ -389,7 +389,7 @@ None can be swapped by config. [feature-flags.md](feature-flags.md) lists what e
 - Reliability: tests hold the native steps and the compiled stock formats to the regex's answer on every library definition that lowers, and Scrub to gitleaks' test strings. A pattern of yours gets the same check at run time from `GrokBuilder::shadow`. A parser that fails midway leaves no partial fields.
 - Operations: `grippo_parse_tier_total{parser, tier}` counts what ran. `Grok::explain` and `Grok::blocked` say why a pattern stayed on the regex, and with the `tracing` feature a parser build warns about one.
 - Privacy: a scrub report counts by rule and never holds a value.
-- Performance: [performance.md](performance.md) has every bench and the decision it drove.
+- Performance: [benchmarks.md](benchmarks.md) has every bench and the decision it drove.
 
 ### Why it's built this way
 
@@ -420,5 +420,5 @@ None can be swapped by config. [feature-flags.md](feature-flags.md) lists what e
 
 - [feature-flags.md](feature-flags.md) for what each feature pulls in.
 - [parse.md](parse.md), [grok.md](grok.md) and [scrub.md](scrub.md) for each part.
-- [performance.md](performance.md) for the benches and their numbers.
+- [performance.md](performance.md) for how grippo gets its speed, and [benchmarks.md](benchmarks.md) for every bench and its numbers.
 - The `## Context` section of [CONTRIBUTING.md](../CONTRIBUTING.md) for how to work in the repo.

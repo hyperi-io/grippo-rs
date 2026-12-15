@@ -21,7 +21,7 @@
 
 use std::io::Write as _;
 
-use crate::sub::core::escape::{Spelling, push_escaped};
+use crate::sub::core::escape::{Spelling, push_escaped, push_quoted};
 use crate::sub::core::lease::settle;
 use crate::sub::core::siblings::{Names, Wide, linked};
 
@@ -567,10 +567,7 @@ fn escaped(out: &mut Vec<u8>, s: &[u8]) {
 
 /// `s` as a JSON string.
 pub(super) fn string(out: &mut Vec<u8>, s: &[u8]) {
-    out.reserve(s.len() + 2);
-    out.push(b'"');
-    escaped(out, s);
-    out.push(b'"');
+    push_quoted(out, s, Spelling::Hex);
 }
 
 /// `a` then `b` as one JSON string.

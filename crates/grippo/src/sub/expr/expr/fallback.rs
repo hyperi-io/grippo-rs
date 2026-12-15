@@ -23,10 +23,10 @@ use cel::ExecutionError;
 use cel::common::ast::{
     EntryExpr, Expr, IdedEntryExpr, IdedExpr, LiteralValue, SourceInfo, operators,
 };
-use cel::objects::{Key, Map};
+use cel::objects::{Key, Map, Opaque};
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::sub::expr::record::Record;
+use crate::sub::expr::record::{Miss, Record};
 
 use super::lex::{self, Lexed, Tok, Token};
 use super::names::names;
@@ -470,6 +470,8 @@ impl CelProgram {
                 write_json(&v, &mut out)?;
                 Value::Map(Cow::Owned(out))
             }
+            // A layer's whole record has no value, as the lowering reads one.
+            cel::Value::Opaque(_) => return Err(EvalError::Malformed),
             // Bytes, a timestamp, a duration: a value grippo's Value doesn't hold.
             _ => return Err(EvalError::TypeMismatch),
         })
@@ -542,6 +544,12 @@ fn error_kind(error: &ExecutionError, missed: &[(&str, EvalError)]) -> EvalError
                 && message.contains("parse error") =>
         {
             EvalError::Conversion
+        }
+        // The lowering counts a layer's whole record from its text, which isn't JSON.
+        ExecutionError::NoSuchOverload(o)
+            if o.function() == "size" && o.argument_types().iter().any(|t| t == LAYER_ROOT) =>
+        {
+            EvalError::Malformed
         }
         ExecutionError::NoSuchOverload(_)
         | ExecutionError::UnsupportedTargetType { .. }
@@ -1238,14 +1246,34 @@ fn whole<'a, R: Record<'a>>(record: R, at: R::At) -> Result<cel::Value, EvalErro
         None => {
             let text = record.text(at).map_err(read_error)?;
             let mut json = serde_json::Deserializer::from_str(&text);
-            let value = Seed.deserialize(&mut json);
-            value
+            match Seed
+                .deserialize(&mut json)
                 .and_then(|v| json.end().map(|()| v))
-                .map_err(|_| EvalError::Malformed)?
+            {
+                Ok(value) => value,
+                Err(_) if matches!(record.value(at), Err(Miss::Refused)) => {
+                    cel::Value::Opaque(Arc::new(LayerRoot))
+                }
+                Err(_) => return Err(EvalError::Malformed),
+            }
         }
         // A kind the core crate adds later, which cel has no value for yet.
         Some(_) => return Err(EvalError::TypeMismatch),
     })
+}
+
+/// A layer's whole record in a format that isn't JSON, which the lowering
+/// compares as a container with no members of its own: a field of it is read
+/// by path.
+#[derive(Debug, PartialEq, Eq)]
+struct LayerRoot;
+
+const LAYER_ROOT: &str = "grippo.layer_root";
+
+impl Opaque for LayerRoot {
+    fn runtime_type_name(&self) -> &str {
+        LAYER_ROOT
+    }
 }
 
 /// JSON read straight into a cel value, numbers by grippo's rule and the

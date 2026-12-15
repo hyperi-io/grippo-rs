@@ -1359,6 +1359,323 @@ fn a_feed_borrows_what_an_input_holds_whole_and_holds_only_a_cut_frame() {
     );
 }
 
+/// A stream framing's error as a plan returns it, without its reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fail {
+    Truncated(u64),
+    TooLong(u64),
+    Malformed(usize),
+}
+
+fn fail(e: &crate::sub::parser::parse::FrameError) -> Fail {
+    use crate::sub::parser::parse::FrameError;
+    match *e {
+        FrameError::Truncated { len } => Fail::Truncated(len),
+        FrameError::TooLong { len, .. } => Fail::TooLong(len),
+        FrameError::Malformed { offset, .. } => Fail::Malformed(offset),
+        ref other => panic!("a stream framing returned {other:?}"),
+    }
+}
+
+/// The records and the error of one input of a stream, or of its end.
+type Framed = (Vec<Vec<u8>>, Option<Fail>);
+
+/// What a plan's stream framing gives for each of `inputs` and then the end
+/// of the stream, as the step machine reads them: each input's records, and
+/// its first error, a cut first at the end. A malformed offset counts from the
+/// input's start.
+fn stepped(c: &StreamConfig, inputs: &[&[u8]]) -> Vec<Framed> {
+    let truncated = |e: &Ev| match *e {
+        Ev::Over(len, true, _) | Ev::Cut(len) => Some(Fail::Truncated(len)),
+        _ => None,
+    };
+    let group = |events: &[Ev], base: u64, eof: bool| -> Framed {
+        let records = events
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Rec(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        let first = events.iter().find_map(|e| match *e {
+            Ev::Rec(_) => None,
+            Ev::Over(len, false, _) => Some(Fail::TooLong(len)),
+            Ev::Bad(offset) => Some(Fail::Malformed(
+                usize::try_from(offset.saturating_sub(base)).unwrap(),
+            )),
+            _ => truncated(e),
+        });
+        let cut = if eof {
+            events.iter().find_map(truncated)
+        } else {
+            None
+        };
+        (records, cut.or(first))
+    };
+    let mut scanner = Scanner::new(c);
+    let mut buf = Vec::new();
+    let mut claimed = 0;
+    let mut base = 0_u64;
+    let mut out = Vec::new();
+    for input in inputs {
+        buf.extend_from_slice(input);
+        let mut events = Vec::new();
+        drain(&mut scanner, &mut buf, false, &mut events, &mut claimed);
+        out.push(group(&events, base, false));
+        base += input.len() as u64;
+    }
+    let mut events = Vec::new();
+    drain(&mut scanner, &mut buf, true, &mut events, &mut claimed);
+    out.push(group(&events, base, true));
+    out
+}
+
+/// What a plan of `c` gives for each of `inputs` and then the end of the
+/// stream, through `frame_each` when `each` and `frame` otherwise.
+fn planned(c: &StreamConfig, inputs: &[&[u8]], each: bool) -> Vec<Framed> {
+    use crate::sub::framing::frame::{FrameState, FramingConfig, FramingPlan};
+    let plan = FramingPlan::new(FramingConfig::Stream(c.clone())).unwrap();
+    let mut state = FrameState::default();
+    let now = std::time::Instant::now();
+    let mut out = Vec::new();
+    for input in inputs {
+        let mut records = Vec::new();
+        let framed = if each {
+            plan.frame_each(input, &mut state, now, |f| {
+                records.push(f.bytes.into_owned());
+            })
+        } else {
+            let mut got = Vec::new();
+            let result = plan.frame(input, &mut state, now, &mut got);
+            records = got.into_iter().map(|f| f.bytes.into_owned()).collect();
+            result
+        };
+        out.push((records, framed.err().as_ref().map(fail)));
+    }
+    let mut got = Vec::new();
+    let result = plan.finish(&mut state, &mut got);
+    let records = got.into_iter().map(|f| f.bytes.into_owned()).collect();
+    out.push((records, result.err().as_ref().map(fail)));
+    out
+}
+
+/// Check that a plan of `c` gives the step machine's records and errors for
+/// `inputs`, through `frame` and `frame_each`.
+fn same_as_steps(c: &StreamConfig, inputs: &[&[u8]]) -> Result<(), TestCaseError> {
+    let want = stepped(c, inputs);
+    for each in [false, true] {
+        prop_assert_eq!(
+            &planned(c, inputs, each),
+            &want,
+            "each {} {:?}",
+            each,
+            inputs
+        );
+    }
+    Ok(())
+}
+
+/// `body` read whole, in reads of 1, 7, 64, 65 and 4,096 bytes, and cut in
+/// two at every offset up to `cuts`.
+fn reads_of(body: &[u8], cuts: usize) -> Vec<Vec<&[u8]>> {
+    let mut reads = vec![vec![body]];
+    reads.extend([1, 7, 64, 65, 4096].map(|n| body.chunks(n).collect()));
+    reads.extend(halves(body).take(cuts + 1).map(Vec::from));
+    reads
+}
+
+/// Real streams for every split: the corpus's syslog lines as LF and NUL
+/// lines and as octet-counted frames mixed with LF lines, its JSON objects
+/// as each JSON split, and Fluent Bit's records as a `MessagePack` stream.
+fn real_streams() -> Vec<(StreamSplit, Vec<u8>)> {
+    use crate::sub::framing::shared_tests::corpus;
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    corpus::for_each_record("syslog", |r| {
+        if lines.len() < 200 && !r.bytes.iter().any(|b| b"\n\0".contains(b)) {
+            lines.push(r.bytes.to_vec());
+        }
+    });
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+        if objects.len() < 60 && r.bytes.first() == Some(&b'{') {
+            objects.push(r.bytes.to_vec());
+        }
+    });
+    assert!(
+        lines.len() == 200 && objects.len() == 60,
+        "the corpus is short"
+    );
+    let lf: Vec<u8> = lines
+        .iter()
+        .flat_map(|l| [&l[..], b"\n"].concat())
+        .collect();
+    let nul: Vec<u8> = lines
+        .iter()
+        .flat_map(|l| [&l[..], b"\0"].concat())
+        .collect();
+    // Every third line goes as an LF line, the rest behind their counts.
+    let counted: Vec<u8> = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(n, l)| {
+            if n % 3 == 0 {
+                [&l[..], b"\n"].concat()
+            } else {
+                [format!("{} ", l.len()).as_bytes(), l].concat()
+            }
+        })
+        .collect();
+    let joined = |sep: &[u8]| objects.join(sep);
+    #[cfg_attr(
+        not(feature = "format-msgpack"),
+        expect(unused_mut, reason = "only the msgpack build adds a stream")
+    )]
+    let mut streams = vec![
+        (StreamSplit::Lf, lf),
+        (StreamSplit::Nul, nul),
+        (StreamSplit::OctetCounted, counted),
+        (StreamSplit::JsonConcat, joined(b"\n")),
+        (
+            StreamSplit::JsonSeq,
+            objects
+                .iter()
+                .flat_map(|o| [b"\x1e", &o[..], b"\n"].concat())
+                .collect(),
+        ),
+        (
+            StreamSplit::JsonArray,
+            [b"[", &joined(b",")[..], b"]"].concat(),
+        ),
+    ];
+    #[cfg(feature = "format-msgpack")]
+    {
+        let fluent =
+            corpus::file_bytes("fluent-bit-msgpack", "tests/internal/data/mp/apache_10k.mp");
+        streams.push((StreamSplit::Msgpack, fluent[..32 * 1024].to_vec()));
+    }
+    streams
+}
+
+/// Real streams of every split, framed by a plan cut in two at every offset
+/// of their first 1,024 bytes and read whole or in reads of 1, 7, 64, 65 and
+/// 4,096 bytes, give the step machine's records and errors, at a cap the
+/// records fit under and at one that cuts some.
+#[test]
+fn a_plan_frames_real_streams_as_the_step_machine_does() {
+    for (split, body) in real_streams() {
+        for max_bytes in [MB, 64] {
+            let c = conf(split, max_bytes);
+            for inputs in reads_of(&body, 1024) {
+                same_as_steps(&c, &inputs).unwrap();
+            }
+        }
+    }
+}
+
+/// Delimiters at a block's first and last byte, buffers either side of a
+/// block, NUL lines whose last block is padded, a byte order mark whole or
+/// cut, and octet counts at the cap, past it and of 20 digits, framed whole
+/// and cut anywhere at caps of 1, 63, 64 and 65.
+#[test]
+fn a_plan_frames_block_edges_marks_and_counts_as_the_step_machine_does() {
+    let line = |len: usize, end: &[u8]| [&"x".repeat(len).into_bytes()[..], end].concat();
+    let mut bodies: Vec<(Vec<StreamSplit>, Vec<u8>)> = Vec::new();
+    let delimited = vec![StreamSplit::Lf, StreamSplit::Nul];
+    for len in [0, 1, 2, 62, 63, 64, 65, 126, 127, 128, 129] {
+        for end in [&b"\n"[..], b"\0", b"\r\n", b""] {
+            bodies.push((delimited.clone(), line(len, end)));
+            bodies.push((delimited.clone(), [line(len, end), line(63, end)].concat()));
+            bodies.push((delimited.clone(), [&b"\n\0"[..], &line(len, end)].concat()));
+        }
+    }
+    for at in [0, 63, 64, 127] {
+        let mut bytes = vec![b'y'; 140];
+        bytes[at] = b'\n';
+        bytes[139] = b'\0';
+        bodies.push((delimited.clone(), bytes));
+    }
+    let bom = b"\xef\xbb\xbf";
+    for body in [
+        [&bom[..], b"a\nb\0"].concat(),
+        [&bom[..2], b"a\n"].concat(),
+        [&bom[..], &bom[..], b"\n"].concat(),
+        [&b"a\n"[..], bom, b"b\n"].concat(),
+    ] {
+        bodies.push((SPLITS.to_vec(), body));
+    }
+    let counted = vec![StreamSplit::OctetCounted];
+    for body in [
+        &b"1"[..],
+        b"1 ",
+        b"1 <",
+        b"9 <x",
+        b"0 <x\n",
+        b"12345678901234567890 <x\n",
+        b"1234567890123456789 <x\n",
+        b"99999999999999999999999\n",
+        b"3 <ab4 <abc",
+        b"x\r\n2 <a\r\n",
+    ] {
+        bodies.push((counted.clone(), body.to_vec()));
+    }
+    for (splits, body) in &bodies {
+        for &split in splits {
+            for max_bytes in [1, 63, 64, 65, MB] {
+                let c = conf(split, max_bytes);
+                for inputs in reads_of(body, body.len()) {
+                    same_as_steps(&c, &inputs).unwrap();
+                }
+            }
+        }
+    }
+    // A count at the trusted limit frames, and one past it reads as an LF line.
+    for (limit, body) in [(5, &b"5 <abcd\n"[..]), (4, b"5 <abcd\n"), (4, b"4 <abc")] {
+        let c = conf_cap(StreamSplit::OctetCounted, 4, limit);
+        for inputs in reads_of(body, body.len()) {
+            same_as_steps(&c, &inputs).unwrap();
+        }
+    }
+}
+
+/// A state starts the framing of whatever plan it is used with new when it
+/// holds another framing's: a multi-line record, or a stream at rest or
+/// mid-frame. A finished state starts new whatever it held.
+#[test]
+fn a_state_used_under_another_framing_starts_it_new() {
+    use crate::sub::framing::frame::{FrameState, FramingConfig, FramingPlan, MultiLineConfig};
+    let now = std::time::Instant::now();
+    let lf = FramingPlan::new(FramingConfig::Stream(conf(StreamSplit::Lf, MB))).unwrap();
+    let multi = FramingPlan::new(FramingConfig::MultiLine(MultiLineConfig::default())).unwrap();
+    let bytes = |plan: &FramingPlan, state: &mut FrameState, input: &'static [u8]| {
+        let mut out = Vec::new();
+        plan.frame(input, state, now, &mut out).unwrap();
+        out.into_iter()
+            .map(|f| f.bytes.into_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut state = FrameState::default();
+    assert_eq!(
+        bytes(&multi, &mut state, b"ERROR one"),
+        Vec::<Vec<u8>>::new()
+    );
+    assert_eq!(bytes(&lf, &mut state, b"a\nb"), [b"a".to_vec()]);
+    assert_eq!(bytes(&lf, &mut state, b"c\n"), [b"bc".to_vec()]);
+    assert_eq!(
+        bytes(&multi, &mut state, b"ERROR two"),
+        Vec::<Vec<u8>>::new()
+    );
+    let mut last = Vec::new();
+    multi.finish(&mut state, &mut last).unwrap();
+    assert_eq!(last[0].bytes.as_ref(), b"ERROR two");
+    // A finished state, at rest or not, is new: its next stream may start with a mark.
+    for input in [&b"a\n"[..], b"a", b""] {
+        let mut state = FrameState::default();
+        bytes(&lf, &mut state, input);
+        lf.finish(&mut state, &mut Vec::new()).unwrap_or_default();
+        assert_eq!(bytes(&lf, &mut state, b"\xef\xbb\xbfz\n"), [b"z".to_vec()]);
+    }
+}
+
 /// The read sizes a seeded generator draws: 1 to 97 bytes.
 fn random_cuts(body: &[u8], seed: u64) -> Vec<&[u8]> {
     let mut state = seed | 1;
@@ -1606,6 +1923,37 @@ proptest! {
                 prop_assert_eq!(&got, &want, "{:?}", read);
             }
         }
+    }
+
+    /// Any bytes past a 64-byte block, a byte order mark first or not,
+    /// framed by a plan read whole, a byte at a time, in reads of 7, 64, 65
+    /// and 4,096 bytes, cut at random or cut in two anywhere, give the records
+    /// and errors the step machine gives, at caps either side of a block.
+    #[test]
+    fn a_plan_frames_any_bytes_as_the_step_machine_does(
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 0..300),
+        mark in prop::sample::select(vec![&b""[..], b"\xef", b"\xef\xbb", b"\xef\xbb\xbf"]),
+        max_bytes in prop::sample::select(vec![1_usize, 63, 64, 65, MB]),
+        keep in any::<bool>(),
+        seed in any::<u64>(),
+        split in prop::sample::select(SPLITS.to_vec()),
+    ) {
+        // Mostly line bytes, so lines run past a block as often as not.
+        let text = [&[b'a'; 40][..], b"<0123 9{}\"\\[],\n\r\0\x1e\xef\xbb\xbf"].concat();
+        #[cfg(feature = "format-msgpack")]
+        let alphabet: &[u8] = if split.binary() { &msgpack::BYTES } else { &text };
+        #[cfg(not(feature = "format-msgpack"))]
+        let alphabet: &[u8] = &text;
+        let mut body = mark.to_vec();
+        body.extend(picks.iter().map(|i| alphabet[i.index(alphabet.len())]));
+        let c = StreamConfig {
+            carriage_returns: if keep { CarriageReturns::Keep } else { CarriageReturns::Strip },
+            ..conf(split, max_bytes)
+        };
+        for inputs in reads_of(&body, body.len()) {
+            same_as_steps(&c, &inputs)?;
+        }
+        same_as_steps(&c, &random_cuts(&body, seed))?;
     }
 
     /// `each` gives the frames `next` gives, a step at a time, with the
@@ -2202,5 +2550,15 @@ mod msgpack {
                 prop_assert_eq!(&scan(&c, &inputs).events, &want, "{:?}", inputs);
             }
         }
+    }
+}
+
+#[test]
+fn a_count_past_the_input_stops_the_run_under_the_widest_cap() {
+    // 4294967295 is usize::MAX on a 32-bit target, where its end overflows.
+    for buf in [&b"4294967295 <x"[..], b"9999999999999999999 <x"] {
+        let mut records = 0;
+        let (at, _) = split::counted(buf, false, usize::MAX, u64::MAX, |_| records += 1);
+        assert_eq!((at, records), (0, 0), "{}", String::from_utf8_lossy(buf));
     }
 }

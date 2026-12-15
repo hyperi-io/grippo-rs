@@ -7,8 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! One `MessagePack` map an input, its fields named as `ndjson` names a JSON
-//! record's: a nested key joins its parents with `.`, an array writes each
-//! element under its key, and `nil` writes nothing.
+//! record's: a nested key joins its parents with `.`, an array is written as
+//! `ndjson` writes one, and a `nil` value writes nothing.
 //!
 //! `MessagePack` is binary, so it goes through rmpv rather than a walker of
 //! grippo's own. A string or binary value is borrowed from the input, and a string that
@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use rmpv::decode::{Error, read_value_ref_with_max_depth};
 use rmpv::{Integer, ValueRef};
 
-use super::tree::{MAX_DEPTH, Tree};
+use super::tree::{MAX_DEPTH, Tree, each_scalar};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
@@ -107,7 +107,7 @@ fn walk<'a>(
     value: ValueRef<'a>,
 ) -> Result<(), ParseError> {
     match value {
-        ValueRef::Nil => {}
+        ValueRef::Nil => tree.null(name),
         ValueRef::Boolean(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
             tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
@@ -126,12 +126,16 @@ fn walk<'a>(
             tree.scalar(name, FieldValue::borrowed(b, Hint::Text))?;
         }
         ValueRef::Array(items) => {
-            tree.list(|tree| {
+            let each = each_scalar(&items, |item| {
+                !matches!(item, ValueRef::Nil | ValueRef::Array(_) | ValueRef::Map(_))
+            });
+            tree.list(name, each, |tree| {
                 items
                     .into_iter()
                     .try_for_each(|item| walk(tree, name, item))
             })?;
         }
+        ValueRef::Map(entries) if entries.is_empty() => tree.empty_map(name)?,
         ValueRef::Map(entries) => {
             tree.map(name, |tree| {
                 entries.into_iter().try_for_each(|(k, v)| {
@@ -263,16 +267,13 @@ mod tests {
 
     #[test]
     fn maps_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text};
+        use Hint::{Bool, Float, Int, Json, Text};
         let nested = map(vec![
             (
                 "host",
                 map(vec![
                     ("name", "web01".into()),
-                    (
-                        "ip",
-                        Value::Array(vec!["10.0.0.1".into(), Value::Nil, 7.into()]),
-                    ),
+                    ("ip", Value::Array(vec!["10.0.0.1".into(), 7.into()])),
                 ]),
             ),
             ("n", Value::F64(1.5)),
@@ -281,6 +282,7 @@ mod tests {
             ("neg", Value::from(-3)),
             ("ok", true.into()),
             ("gone", Value::Nil),
+            ("gaps", Value::Array(vec![Value::Nil, 1.into()])),
             ("a.b", Value::Binary(vec![0, 1])),
             ("x", Value::Ext(5, b"ext".to_vec())),
             (
@@ -304,10 +306,14 @@ mod tests {
             )])
         };
         let deepest = vec!["a"; 64].join(".");
+        let nested_lists = format!("{}\"x\"{}", "[".repeat(63), "]".repeat(63));
         let cases: Vec<(Vec<u8>, Want<'_>)> = vec![
             (encode(&maps(64)), Ok(vec![(deepest.as_str(), b"x", Text)])),
             (encode(&maps(65)), Err("limit")),
-            (encode(&lists(64)), Ok(vec![("a", b"x", Text)])),
+            (
+                encode(&lists(64)),
+                Ok(vec![("a", nested_lists.as_bytes(), Json)]),
+            ),
             (encode(&lists(65)), Err("limit")),
             (
                 encode(&nested),
@@ -320,10 +326,10 @@ mod tests {
                     ("big", b"18446744073709551615", Int),
                     ("neg", b"-3", Int),
                     ("ok", b"true", Bool),
+                    ("gaps", b"[null,1]", Json),
                     ("[\"a.b\"]", &[0, 1], Text),
                     ("x", b"ext", Text),
-                    ("l.k", b"v", Text),
-                    ("l", b"1", Int),
+                    ("l", br#"[{"k":"v"},[1]]"#, Json),
                 ]),
             ),
             (

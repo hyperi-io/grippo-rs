@@ -318,7 +318,7 @@ flowchart TB
 
 *Figure 3. L4 Detail -- Grok match, regex path. The `no` branches are the paths that leave the native steps.* Up: [L3 Components -- grippo](architecture.md).
 
-The steps run once a record. A line whose first try ran out of budget skips them here and takes the regex's captures. On this path the steps get 64 for each byte of the line, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. [performance.md](performance.md) has what each case costs.
+The steps run once a record. A line whose first try ran out of budget skips them here and takes the regex's captures. On this path the steps get 64 for each byte of the line, and a line that spends it, or that the steps leave in doubt, takes the regex's captures too. [benchmarks.md](benchmarks.md#grok-against-pcre2-jit) has what each case costs.
 
 ## What lowers to native steps
 
@@ -336,7 +336,7 @@ Two things keep a pattern on the regex, and `Grok::blocked()` names which: synta
 
 A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record: the field regex's DFA lists every end it can reach, and when one of those alone lets the rest of the pattern start, the regex has to end the field there as well.
 
-`GrokBuilder::shadow(n)` runs every `n`th line on the regex beside the steps. It counts a disagreement, and switches to regex-first when the steps take more than twice the regex's time. [performance.md](performance.md#metrics) has the counters.
+`GrokBuilder::shadow(n)` runs every `n`th line on the regex beside the steps. It counts a disagreement, and switches to regex-first when the steps take more than twice the regex's time. [benchmarks.md](benchmarks.md#metrics) has the counters.
 
 ## Lists and dialects
 
@@ -402,7 +402,7 @@ let cri = grippo_macros::grok!(
 
 The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the Rust dialect runs code generated ahead into `crates/grippo/src/sub/grok/grok/stock.rs`, and `explain` says so. A format stays on the steps or the regex when it has a repeated group that writes a field, a `(?<name>...)` group around a repeated one, more than 64 fields, or a `\b`.
 
-grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. [performance.md](performance.md#compiled-at-build-time) has what compiled code costs against the run-time path and hand-written parsers.
+grippo adds definitions for formats the usual grok names don't cover: `KLOG` and `GLOG`, `NGINX_ERROR`, `INGRESS_NGINX`, `VPC_FLOW_V2` and `ALB_ACCESS_LOG`. [benchmarks.md](benchmarks.md#compiled-at-build-time) has what compiled code costs against the run-time path and hand-written parsers.
 
 ## For AI agents
 

@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use proptest::prelude::*;
 
 use super::*;
+use crate::sub::parser::parse::{EditSink, FieldEdits, scoped_fields, walk_scopes};
 
 fn rows<'f>(fields: &'f Fields<'_>) -> Vec<(&'f str, &'f [u8], Hint)> {
     (0..fields.len())
@@ -749,4 +750,66 @@ fn repeated_sets_rollbacks_and_retains_reclaim_their_bytes() {
         held <= 2 * 32 + DEAD_FLOOR + DEAD_A_FIELD,
         "{held} bytes held"
     );
+}
+
+/// A scope puts later fields under what two `push_prefix` calls do, and marks
+/// a repeat while the prefixes spell its name alone, a quoted key included.
+#[test]
+fn a_scope_is_a_name_and_a_dot() {
+    let written = |scoped: bool| {
+        let mut fields = Fields::new();
+        let enter = |fields: &mut Fields<'_>, name: &str, scope: Scope| {
+            if scoped {
+                fields.push_scope(name, scope);
+            } else {
+                fields.push_prefix(name);
+                match scope {
+                    Scope::First => {}
+                    Scope::Repeat => fields.repeat(),
+                    Scope::Filled => fields.repeat_filled(),
+                }
+                fields.push_prefix(".");
+            }
+        };
+        let leave = |fields: &mut Fields<'_>| {
+            if scoped {
+                fields.pop_scope();
+            } else {
+                fields.pop_prefix();
+                fields.pop_prefix();
+            }
+        };
+        enter(&mut fields, "r", Scope::First);
+        enter(&mut fields, "a", Scope::First);
+        fields.field("x", FieldValue::borrowed(b"1", Hint::Int));
+        leave(&mut fields);
+        enter(&mut fields, "a", Scope::Filled);
+        fields.field("x", FieldValue::borrowed(b"2", Hint::Int));
+        enter(&mut fields, r#"["k.l"]"#, Scope::First);
+        fields.field("y", FieldValue::borrowed(b"3", Hint::Int));
+        leave(&mut fields);
+        enter(&mut fields, r#"["k.l"]"#, Scope::Repeat);
+        fields.field("y", FieldValue::borrowed(b"4", Hint::Int));
+        leave(&mut fields);
+        leave(&mut fields);
+        leave(&mut fields);
+        fields.field("end", FieldValue::borrowed(b"5", Hint::Int));
+        let names: Vec<String> = fields.iter().map(|(name, _)| name.to_owned()).collect();
+        (names, held(&fields))
+    };
+    let (names, marks) = written(true);
+    let quoted = r#"r.a["k.l"].y"#;
+    assert_eq!(names, ["r.a.x", "r.a.x", quoted, quoted, "end"]);
+    assert_eq!((names, marks), written(false));
+}
+
+/// A sink that wraps `Fields` leaves the fields and the repeat starts a bare
+/// `Fields` holds after the same scopes.
+#[test]
+fn an_edit_sink_leaves_the_fields_of_a_bare_one() {
+    let bare = scoped_fields(|fields| walk_scopes(fields));
+    let edits = FieldEdits::new();
+    let edited = scoped_fields(|fields| walk_scopes(&mut EditSink::new(&edits, fields)));
+    assert_eq!(bare.0.len(), 6);
+    assert_eq!(edited, bare);
 }

@@ -100,7 +100,7 @@ Each is a codec of `decode::Decoder`, a parser that hands on the bytes it decode
 
 | Feature | Default | Pulls in | Gives you |
 | --- | --- | --- | --- |
-| `scrub` | no | strmatch, record, serde, toml, hmac, sha2, iban_validate, zeroize | [scrub.md](scrub.md): `scrub::Scrubber`, with secret, field, text and PII layers, and `scrub_json_with` over raw JSON |
+| `scrub` | no | strmatch, record, windows, serde, toml, hmac, sha2, iban_validate, zeroize | [scrub.md](scrub.md): `scrub::Scrubber`, with secret, field, text and PII layers, `scrub_json_with` over raw JSON, and `[rules.command]` rules that read a Windows command's words |
 | `scrub-json` | no | scrub, serde_json | `Scrubber::scrub_value_with`: a `serde_json::Value` scrubbed in place |
 | `scrub-phone` | no | scrub, rlibphonenumber | International phone numbers in the PII layer |
 | `xml` | no | quick-xml, charset, memchr, serde, thiserror | [xml.md](xml.md): `xml::XmlRecords`, `xml::to_records` and `xml::to_json`, and `xml::Paths`, many paths read from one document in one pass with no tree |

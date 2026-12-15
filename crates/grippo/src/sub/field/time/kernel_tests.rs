@@ -22,8 +22,9 @@ use proptest::prelude::*;
 use super::answers::{kind, samples};
 use super::kernel::probe::{self, Id};
 use super::kernel::{
-    Digits, Kernel, Refusal, Tail, Wall, Zone, count_float, count_int, count_uint, day_of, instant,
-    iso_head, stamp_of, whole_float, whole_int, whole_uint,
+    Count, Digits, Kernel, Refusal, Tail, Wall, Zone, count_float, count_fraction, count_int,
+    count_uint, day_of, gate_float, gate_int, gate_uint, head_lanes, instant, iso_head, stamp_of,
+    whole_float, whole_int, whole_uint,
 };
 use super::{
     EpochUnit, IsoProfile, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule,
@@ -1427,6 +1428,19 @@ fn the_epoch_day_is_jiffs_for_every_month_of_every_year() {
         }
     }
     assert!(dates > 2_000_000, "{dates}");
+    // The fields a parser reads are a few digits, and any `i64` is a refusal, not a panic.
+    let ends = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+    for year in ends {
+        for month in ends {
+            for day in ends {
+                let got = day_of(year, month, day);
+                let fits = (1..=12).contains(&month) && (1..=31).contains(&day);
+                assert!(got.is_err() || fits, "{year} {month} {day}");
+            }
+        }
+    }
+    assert_eq!(day_of(i64::MAX, 1, 1), Err(Refusal::Other));
+    assert_eq!(day_of(i64::MIN, 1, 1), Err(Refusal::Other));
 }
 
 /// The refusal `instant` gives for fields it can't place, in the order the readers rank them: a
@@ -1560,8 +1574,14 @@ fn stamp_of_is_jiffs_timestamp_new() {
     }
 }
 
-/// The units `whole_int` and `whole_uint` read by a constructor of their own.
-const WHOLE: [EpochUnit; 3] = [EpochUnit::Seconds, EpochUnit::Millis, EpochUnit::Micros];
+/// The units `whole_int` and `whole_uint` read.
+const WHOLE: [EpochUnit; 5] = [
+    EpochUnit::Seconds,
+    EpochUnit::Millis,
+    EpochUnit::Micros,
+    EpochUnit::Nanos,
+    EpochUnit::Auto,
+];
 
 /// The counts at the ends of jiff's range in each unit, either side, and the limits of the
 /// integer types.
@@ -1581,42 +1601,101 @@ fn bound_counts() -> Vec<i64> {
     counts
 }
 
-/// A count in seconds, milliseconds or microseconds is read by jiff's constructor for the unit to
-/// the instant the count kernel gives, at the ends of jiff's range in each unit and past them. A
-/// count in any other unit is left to the kernel.
+/// A count in seconds, milliseconds, microseconds, nanoseconds or `Auto` is read to the instant the
+/// count kernel gives, at the ends of jiff's range in each unit and past them, and a negative
+/// nanosecond count and an unsigned one past `i64` are left to the kernel. A count in any other unit
+/// is the kernel's alone.
 #[test]
 fn a_whole_count_is_the_count_kernels() {
     for n in bound_counts() {
         for unit in WHOLE {
-            assert_eq!(whole_int(unit, n), count_int(unit, n), "{unit:?} {n}");
+            let want = if left_to_the_kernel(unit, n) {
+                None
+            } else {
+                count_int(unit, n)
+            };
+            assert_eq!(whole_int(unit, n), want, "{unit:?} {n}");
             if let Ok(u) = u64::try_from(n) {
                 assert_eq!(whole_uint(unit, u), count_uint(unit, u), "{unit:?} {u}");
             }
         }
-        for unit in [
-            EpochUnit::Nanos,
-            EpochUnit::Auto,
-            EpochUnit::FileTime,
-            EpochUnit::DotNetTicks,
-        ] {
+        for unit in [EpochUnit::FileTime, EpochUnit::DotNetTicks] {
             assert_eq!(whole_int(unit, n), None, "{unit:?} {n}");
         }
     }
     for u in [u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1] {
         for unit in WHOLE {
-            assert_eq!(whole_uint(unit, u), count_uint(unit, u), "{unit:?} {u}");
+            let want = i64::try_from(u).ok().and_then(|_| count_uint(unit, u));
+            assert_eq!(whole_uint(unit, u), want, "{unit:?} {u}");
         }
-        for unit in [EpochUnit::Nanos, EpochUnit::Auto, EpochUnit::FileTime] {
+        for unit in [EpochUnit::FileTime, EpochUnit::DotNetTicks] {
             assert_eq!(whole_uint(unit, u), None, "{unit:?} {u}");
         }
     }
+    for unit in [EpochUnit::Nanos, EpochUnit::Auto] {
+        assert_eq!(whole_int(unit, 0), Some(Timestamp::UNIX_EPOCH), "{unit:?}");
+    }
+    assert_eq!(whole_int(EpochUnit::Nanos, -1), None);
 }
 
-/// A float of seconds is read by the constructor of its band's size to the instant the count
-/// kernel gives: 6, 3 and no places, positive and negative, at the ends of the bands and of jiff's
-/// range, and the doubles that are no short decimal.
+/// The nanosecond and `Auto` arms of a gate, row by row: the count of a unit by its size, a negative
+/// nanosecond count left to the kernel, and the 18-digit `Auto` count left to be named.
 #[test]
-fn a_whole_float_is_the_count_kernels() {
+fn a_nanosecond_count_has_its_rows() {
+    let at = |second, nanos| Timestamp::new(second, nanos).ok();
+    let rows: [(EpochUnit, i64, Option<Timestamp>, Option<Timestamp>); 8] = [
+        (
+            EpochUnit::Nanos,
+            1_700_000_000_123_456_789,
+            at(1_700_000_000, 123_456_789),
+            at(1_700_000_000, 123_456_789),
+        ),
+        (EpochUnit::Nanos, 0, at(0, 0), at(0, 0)),
+        (EpochUnit::Nanos, -1, None, at(0, -1)),
+        (
+            EpochUnit::Auto,
+            1_700_000_000,
+            at(1_700_000_000, 0),
+            at(1_700_000_000, 0),
+        ),
+        (
+            EpochUnit::Auto,
+            1_700_000_000_123,
+            at(1_700_000_000, 123_000_000),
+            at(1_700_000_000, 123_000_000),
+        ),
+        (
+            EpochUnit::Auto,
+            1_700_000_000_123_456,
+            at(1_700_000_000, 123_456_000),
+            at(1_700_000_000, 123_456_000),
+        ),
+        (
+            EpochUnit::Auto,
+            1_700_000_000_123_456_789,
+            at(1_700_000_000, 123_456_789),
+            at(1_700_000_000, 123_456_789),
+        ),
+        (
+            EpochUnit::Auto,
+            -1_700_000_000_123_456_789,
+            None,
+            at(-1_700_000_000, -123_456_789),
+        ),
+    ];
+    for (unit, n, whole, kernel) in rows {
+        assert_eq!(gate_int(Count::of(unit), n), whole, "gate {unit:?} {n}");
+        assert_eq!(count_int(unit, n), kernel, "count {unit:?} {n}");
+    }
+    assert_eq!(gate_uint(Count::Nanos, u64::MAX), None);
+    assert!(count_uint(EpochUnit::Nanos, u64::MAX).is_some());
+    assert_eq!(gate_int(Count::Auto, 100_000_000_000_000_000), None);
+    assert_eq!(count_int(EpochUnit::Auto, 100_000_000_000_000_000), None);
+}
+
+/// Floats at the ends of the bands and of jiff's range, either sign, and the doubles that are no
+/// short decimal.
+fn edge_floats() -> Vec<f64> {
     let mut floats = vec![
         0.0,
         -0.0,
@@ -1652,25 +1731,303 @@ fn a_whole_float_is_the_count_kernels() {
             floats.extend([f, -f]);
         }
     }
-    for f in floats {
-        assert_eq!(
-            whole_float(EpochUnit::Seconds, f),
-            count_float(EpochUnit::Seconds, f),
-            "{f}"
+    floats
+}
+
+/// A float of seconds below 2^33 is read by the constructor for microseconds to the instant the count
+/// kernel gives, positive and negative, and from 2^33 up it is left to the kernel. A float of
+/// milliseconds is taken at three places where the count kernel takes six, and any other unit is
+/// left to the kernel.
+#[test]
+fn a_float_gate_is_the_count_kernels() {
+    for f in edge_floats() {
+        let seconds = gate_float(Count::Seconds, f);
+        if f.abs() < 8_589_934_592.0 {
+            assert_eq!(seconds, count_float(EpochUnit::Seconds, f), "{f}");
+        } else {
+            assert_eq!(seconds, None, "{f}");
+        }
+        let millis = gate_float(Count::Millis, f);
+        assert!(
+            millis.is_none() || millis == count_float(EpochUnit::Millis, f),
+            "Millis {f}"
         );
+        for count in [Count::None, Count::Micros, Count::Nanos, Count::Auto] {
+            assert_eq!(gate_float(count, f), None, "{count:?} {f}");
+        }
         for unit in [
+            EpochUnit::Seconds,
             EpochUnit::Millis,
             EpochUnit::Micros,
             EpochUnit::Nanos,
             EpochUnit::Auto,
+            EpochUnit::FileTime,
         ] {
-            assert_eq!(whole_float(unit, f), None, "{unit:?} {f}");
+            assert_eq!(
+                whole_float(unit, f),
+                gate_float(Count::of(unit), f),
+                "{unit:?} {f}"
+            );
+        }
+    }
+    let settled = [
+        (Count::Seconds, 1_700_000_000.123_456, true),
+        (Count::Seconds, -1_700_000_000.5, true),
+        (Count::Seconds, 8_589_934_592.5, false),
+        (Count::Seconds, 0.1 + 0.2, false),
+        (Count::Seconds, f64::NAN, false),
+        (Count::Millis, 1_700_000_000_123.456, true),
+        (Count::Millis, 1_700_000_000_123.456_7, false),
+        (Count::Millis, f64::INFINITY, false),
+    ];
+    for (count, f, some) in settled {
+        assert_eq!(gate_float(count, f).is_some(), some, "{count:?} {f}");
+    }
+}
+
+/// What a gate leaves to the count kernel under a nanosecond count: a negative one, which the
+/// kernel reads from its magnitude.
+fn left_to_the_kernel(unit: EpochUnit, n: i64) -> bool {
+    match unit {
+        EpochUnit::Nanos => n < 0,
+        EpochUnit::Auto => n < -1_000_000_000_000_000_000,
+        _ => false,
+    }
+}
+
+/// A gate gives the instant the count kernel gives, for the count a reader holds in every unit, at
+/// the ends of jiff's range and past them, and leaves to the kernel a negative nanosecond count and
+/// an unsigned one past `i64`.
+#[test]
+fn a_gate_reads_as_the_count_kernel() {
+    for unit in WHOLE {
+        let count = Count::of(unit);
+        for n in bound_counts() {
+            let want = if left_to_the_kernel(unit, n) {
+                None
+            } else {
+                count_int(unit, n)
+            };
+            assert_eq!(gate_int(count, n), want, "{unit:?} {n}");
+            assert_eq!(whole_int(unit, n), want, "whole {unit:?} {n}");
+            if let Ok(u) = u64::try_from(n) {
+                assert_eq!(gate_uint(count, u), count_uint(unit, u), "{unit:?} {u}");
+            }
+        }
+        for u in [u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1] {
+            let want = i64::try_from(u).ok().and_then(|_| count_uint(unit, u));
+            assert_eq!(gate_uint(count, u), want, "{unit:?} {u}");
+        }
+        for f in edge_floats() {
+            if let Some(at) = gate_float(count, f) {
+                assert_eq!(Some(at), count_float(unit, f), "{unit:?} {f}");
+            }
+        }
+    }
+    for unit in [
+        EpochUnit::FileTime,
+        EpochUnit::DotNetTicks,
+        EpochUnit::WebKit,
+    ] {
+        assert_eq!(Count::of(unit), Count::None, "{unit:?}");
+    }
+    assert_eq!(gate_int(Count::None, 0), None);
+    assert_eq!(gate_uint(Count::None, 0), None);
+    assert_eq!(gate_float(Count::None, 0.0), None);
+}
+
+/// The fraction kernel settles a count of 8 to 15 whole digits and a fraction to the end of the
+/// text, and leaves a shorter whole part, a longer one, a sign and every other text.
+#[test]
+fn the_fraction_kernel_settles_the_common_counts() {
+    let read = |text: &str, unit| {
+        let head = head_lanes(text.as_bytes())?;
+        count_fraction(head, text.as_bytes(), unit)
+    };
+    let at = |second, nanos| Timestamp::new(second, nanos).ok();
+    let settled = [
+        (
+            "1742300286.262",
+            EpochUnit::Seconds,
+            at(1_742_300_286, 262_000_000),
+        ),
+        (
+            "17423002.5",
+            EpochUnit::Seconds,
+            at(17_423_002, 500_000_000),
+        ),
+        (
+            "174230028612345.6789",
+            EpochUnit::Auto,
+            at(174_230_028_612, 345_678_900),
+        ),
+        (
+            "1742300286262.5",
+            EpochUnit::Millis,
+            at(1_742_300_286, 262_500_000),
+        ),
+        (
+            "174230028626212.9",
+            EpochUnit::Micros,
+            at(174_230_028, 626_212_900),
+        ),
+        (
+            "1742300286.123456789123",
+            EpochUnit::Seconds,
+            at(1_742_300_286, 123_456_789),
+        ),
+    ];
+    for (text, unit, want) in settled {
+        assert_eq!(read(text, unit), want, "{unit:?} {text}");
+    }
+    for text in [
+        "1742300.5",
+        "1742300286262123.5",
+        "1742300286262123.9",
+        "1742300286.",
+        "1742300286.5x",
+        "1742300286.5.5",
+        "-1742300286.5",
+        "+1742300286.5",
+        "1742300286",
+    ] {
+        assert_eq!(read(text, EpochUnit::Seconds), None, "{text}");
+    }
+    assert_eq!(read("1742300286.5", EpochUnit::FileTime), None);
+}
+
+/// An epoch count with a fraction is read by the fraction kernel as the general reader reads it,
+/// in every unit and for each way a count goes wrong.
+#[test]
+fn an_epoch_fraction_is_read_as_the_general_reader_reads_it() {
+    let d = TimeDefaults::default();
+    let listed = [
+        "1700000000.5",
+        "1700000000.123456789",
+        "1700000000.1234567891234",
+        "1742300286.262",
+        "-1742300286.262",
+        "0.5",
+        "-0.5",
+        "-0.000000001",
+        "00001.5",
+        "1700000000.000",
+        "1700000000123.456",
+        "1700000000123456.789",
+        "1700000000123456789.5",
+        "1700000000123456789.123456789123",
+        "999999999999999999.999",
+        "9999999999999999999.9",
+        "253402207200.999999999",
+        "253402207201.0",
+        "-377705023201.0",
+        "1700000000.",
+        ".5",
+        "-.5",
+        "-",
+        ".",
+        "1.5.5",
+        "1.5x",
+        "1,5",
+        "+1.5",
+        "1.5e3",
+        "--1.5",
+        "1700000000. 5",
+        "17000000001.5.",
+        "0.9999999999",
+    ];
+    let mut texts: Vec<Vec<u8>> = listed.iter().map(|t| t.as_bytes().to_vec()).collect();
+    // Every whole length with every fraction length, signed and not.
+    for whole in 1..=19 {
+        for places in 0..=12 {
+            for sign in ["", "-"] {
+                let text = format!(
+                    "{sign}{}.{}",
+                    &"1742300286123456789"[..whole],
+                    &"987654321098"[..places]
+                );
+                texts.push(text.into_bytes());
+            }
+        }
+    }
+    // Each byte of three counts replaced by each byte a count can go wrong on.
+    for base in ["1742300286.262", "17423002.5", "174230028612345.6789"] {
+        for at in 0..base.len() {
+            for byte in [b'.', b'-', b'+', b'e', b' ', b'0', b'9', 0xFF, 0] {
+                let mut text = base.as_bytes().to_vec();
+                text[at] = byte;
+                texts.push(text);
+            }
+        }
+    }
+    for unit in [
+        EpochUnit::Seconds,
+        EpochUnit::Millis,
+        EpochUnit::Micros,
+        EpochUnit::Nanos,
+        EpochUnit::Auto,
+    ] {
+        let format = TimeFormat::Epoch(unit);
+        for text in &texts {
+            let general = probe::without_kernels(|| parse(&format, text, &d));
+            let kernel = parse(&format, text, &d);
+            assert_eq!(
+                format!("{kernel:?}"),
+                format!("{general:?}"),
+                "{unit:?} {:?}",
+                String::from_utf8_lossy(text)
+            );
         }
     }
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+    /// The same for any whole part and fraction of up to 14 places, in every unit.
+    #[test]
+    fn a_fraction_of_any_length_is_read_as_the_general_reader_reads_it(
+        sign in prop_oneof![Just(""), Just("-")],
+        whole in "[0-9]{1,19}",
+        fraction in "[0-9]{1,14}",
+        unit in prop_oneof![
+            Just(EpochUnit::Seconds),
+            Just(EpochUnit::Millis),
+            Just(EpochUnit::Micros),
+            Just(EpochUnit::Nanos),
+            Just(EpochUnit::Auto),
+        ],
+    ) {
+        let d = TimeDefaults::default();
+        let format = TimeFormat::Epoch(unit);
+        let text = format!("{sign}{whole}.{fraction}");
+        let general = probe::without_kernels(|| parse(&format, text.as_bytes(), &d));
+        let kernel = parse(&format, text.as_bytes(), &d);
+        prop_assert_eq!(format!("{kernel:?}"), format!("{general:?}"), "{:?} {}", unit, text);
+    }
+
+    /// A float of seconds with up to 6 places, either sign, is read as the count kernel reads it,
+    /// and so is any double near one.
+    #[test]
+    fn a_short_decimal_float_is_the_count_kernels(
+        whole in 0_i64..8_589_934_592,
+        frac in 0_i64..1_000_000,
+        places in 0_usize..=6,
+        negative in any::<bool>(),
+        step in -2_i32..=2,
+    ) {
+        let digits = format!("{frac:06}");
+        let text = format!("{}{whole}.{}", if negative { "-" } else { "" }, &digits[..places]);
+        let mut f: f64 = text.parse().unwrap();
+        for _ in 0..step.abs() {
+            f = if step < 0 { f.next_down() } else { f.next_up() };
+        }
+        prop_assert_eq!(
+            gate_float(Count::Seconds, f),
+            count_float(EpochUnit::Seconds, f),
+            "{}", f
+        );
+    }
 
     /// Fields over jiff's whole year range and past each field's range, at any offset an ISO text
     /// can name, are placed at the instant jiff gives or refused where jiff refuses.

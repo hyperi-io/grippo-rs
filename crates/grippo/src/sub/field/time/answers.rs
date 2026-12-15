@@ -408,8 +408,6 @@ pub(super) const fn kind(e: &TimeError) -> &'static str {
     match e {
         TimeError::Shape(_) => "Shape",
         TimeError::NoYear => "NoYear",
-        TimeError::Directive(_) => "Directive",
-        TimeError::Pattern { .. } => "Pattern",
         TimeError::Syntax(_) => "Syntax",
         TimeError::Range(_) => "Range",
         TimeError::Never => "Never",

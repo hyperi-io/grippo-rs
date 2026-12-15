@@ -1539,10 +1539,54 @@ fn a_long_literal_set_stays_on_teddy() {
     assert_eq!(m.tier(), Tier::LiteralSet);
     let hay: Arc<[u8]> = literals.concat().into_bytes().into();
     let (found, used) = on_worker("strmatch 64 literals of 4 KiB", move || {
-        // Each pass fills about 32 times, so 64 passes cross 1024 fills.
-        (0..64).map(|_| m.find_iter(&hay).count()).sum::<usize>()
+        // 128 passes of dense text owe more than the walker's priced build.
+        (0..128).map(|_| m.find_iter(&hay).count()).sum::<usize>()
     });
     eprintln!("hostile strmatch 64 literals of 4 KiB: peak {used}, {found} matches");
-    assert_eq!(found, 64 * 64);
+    assert_eq!(found, 128 * 64);
     assert!(used <= 4 << 20, "peak {used} bytes, bound 4 MiB");
+}
+
+/// A rule matching inside one long run of backslashes reads the run once, not
+/// once a find.
+#[cfg(feature = "scrub")]
+#[test]
+fn finds_in_a_long_backslash_run_are_linear() {
+    use grippo::scrub::{RuleConfig, Scrubber};
+
+    let toml = "[[rules]]\nid = \"s\"\ndescription = \"s\"\nregex = '''(\\\\)'''\n";
+    let scrubber = Scrubber::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
+    let run = vec![b'\\'; 16 << 10];
+    assert!(scrubber.scrub_text(&run[..64]).is_some());
+    grows_linearly(
+        "finds in a backslash run",
+        |n| drop(scrubber.scrub_text(&run[..n])),
+        2 << 10,
+    );
+}
+
+/// Many `net use` secrets on one long line read the line once, not once a
+/// secret, with or without a `{` before them.
+#[cfg(all(feature = "scrub", feature = "windows"))]
+#[test]
+fn commands_on_one_long_line_are_linear() {
+    use grippo::scrub::{RuleConfig, RuleSpec, Scrubber};
+
+    let mut config = RuleConfig::default();
+    config
+        .rules
+        .extend(RuleSpec::opt_in("windows-net-use-password"));
+    let scrubber = Scrubber::new(&config).unwrap();
+    for (name, head) in [
+        ("commands on one line", "host: "),
+        ("commands after a brace", "{ "),
+    ] {
+        let line = format!("{head}{}", r"net use \\s\s p4ss;".repeat(2048));
+        assert!(scrubber.scrub_text(line.as_bytes()).is_some());
+        grows_linearly(
+            name,
+            |n| drop(scrubber.scrub_text(&line.as_bytes()[..n])),
+            4 << 10,
+        );
+    }
 }

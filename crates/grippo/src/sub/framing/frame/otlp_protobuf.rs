@@ -24,7 +24,7 @@ use prost::Message;
 use prost::encoding::{WireType, decode_key, decode_varint};
 use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 
-use super::{Frame, Shared};
+use super::{Frame, FrameContext, Shared};
 use crate::sub::parser::parse::FrameError;
 
 /// The OTLP common, resource and logs schema, compiled by protox from the
@@ -238,21 +238,19 @@ pub(super) fn frame(
         for s in messages(r, "scope_logs") {
             let scope = encoded(s, "scope");
             let scope_url = url(s, "schema_url");
+            let context: FrameContext<'_> = [
+                ("resource", &resource),
+                ("resource_schema_url", &resource_url),
+                ("scope", &scope),
+                ("scope_schema_url", &scope_url),
+            ]
+            .into_iter()
+            .filter_map(|(name, shared)| Some((name, Shared::Shared(Arc::clone(shared.as_ref()?)))))
+            .collect();
             for record in messages(s, "log_records") {
-                let mut context = Vec::with_capacity(4);
-                for (name, shared) in [
-                    ("resource", &resource),
-                    ("resource_schema_url", &resource_url),
-                    ("scope", &scope),
-                    ("scope_schema_url", &scope_url),
-                ] {
-                    if let Some(bytes) = shared {
-                        context.push((name, Shared::Shared(Arc::clone(bytes))));
-                    }
-                }
                 out.push(Frame {
                     bytes: Cow::Owned(record.encode_to_vec()),
-                    context,
+                    context: context.clone(),
                 });
             }
         }

@@ -6,11 +6,13 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! The one JSON string escape every writer here shares. The kernel's
-//! [`stop_or_control`] finds the next `"`, `\` or control byte 32 bytes a
-//! step, the run before it is copied whole, and only the stop byte is looked
-//! up. A string with nothing to escape is one scan and one copy.
+//! The one JSON string escape every writer here shares. [`push_quoted`] and
+//! [`push_escaped`] write into a buffer through the kernel's [`json`], which
+//! copies and looks for a stop byte in the same step. [`escape_pieces`] hands its
+//! caller the runs and the escapes apart, found by the kernel's
+//! [`stop_or_control`] 32 bytes a step.
 
+use crate::sub::kernel::kernel::json;
 use crate::sub::kernel::kernel::quoted::stop_or_control;
 
 /// The escape for each byte below U+0020: `\t`, `\n` and `\r` by name, the
@@ -60,25 +62,23 @@ pub(crate) fn escape_pieces(text: &str, spelling: Spelling, mut put: impl FnMut(
     put(&text[from..]);
 }
 
-/// Appends `bytes` to `out` as the inside of a JSON string, quotes excluded.
+/// Appends `bytes` to `out` as the inside of a JSON string, quotes excluded, and tells whether
+/// `bytes` held a byte past ASCII.
 #[inline]
-pub(crate) fn push_escaped(out: &mut Vec<u8>, bytes: &[u8], spelling: Spelling) {
-    let mut rest = bytes;
-    while let Some(at) = stop_or_control(rest) {
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(escape(rest[at], spelling).as_bytes());
-        rest = &rest[at + 1..];
+pub(crate) fn push_escaped(out: &mut Vec<u8>, bytes: &[u8], spelling: Spelling) -> bool {
+    match spelling {
+        Spelling::Named => json::escape::<true>(out, bytes),
+        Spelling::Hex => json::escape::<false>(out, bytes),
     }
-    out.extend_from_slice(rest);
 }
 
-/// Appends `bytes` to `out` as a JSON string.
+/// Appends `bytes` to `out` as a JSON string, and tells whether `bytes` held a byte past ASCII.
 #[inline]
-pub(crate) fn push_quoted(out: &mut Vec<u8>, bytes: &[u8], spelling: Spelling) {
-    out.reserve(bytes.len() + 2);
-    out.push(b'"');
-    push_escaped(out, bytes, spelling);
-    out.push(b'"');
+pub(crate) fn push_quoted(out: &mut Vec<u8>, bytes: &[u8], spelling: Spelling) -> bool {
+    match spelling {
+        Spelling::Named => json::quote::<true>(out, bytes),
+        Spelling::Hex => json::quote::<false>(out, bytes),
+    }
 }
 
 #[cfg(test)]

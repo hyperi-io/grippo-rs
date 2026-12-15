@@ -20,11 +20,13 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
+use super::kernel::{Count, gate_float, gate_int, gate_uint};
 use super::{
     DstRule, Scope, ScopeGuard, Stamp, TimeDefaults, TimeError, TimeFormat, YearRule, ZoneError,
-    ZoneFrom, ZoneNames, first_reading, parse, read_value, rfc2822_with,
+    ZoneFrom, ZoneNames, count_of, first_reading, parse_at, read_value, rfc2822_with,
 };
 use crate::sub::core::Value;
+use crate::sub::core::number::Number;
 
 /// The zone a stamp takes where its text and no scope names one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,6 +218,160 @@ struct Inner {
 #[derive(Debug, Clone)]
 pub struct TimeReader {
     inner: Arc<Inner>,
+    /// How a number is read where the first format is a count, held beside the pointer so a read
+    /// tests it with no load through it. A count is UTC whatever the record, batch or reader
+    /// says, so a number the count settles meets no zone, scope or list.
+    count: Count,
+}
+
+/// What a gate leaves to the walk of the formats. Each is one call that takes the number itself,
+/// so a caller whose gate settles the number keeps no value in memory and works out no argument.
+/// A walk of a number is cold, so the gate's caller lays out its own path first.
+trait Walk {
+    /// The reader's shared state and the chain it reads under.
+    fn parts(&self) -> (&Inner, &Chain);
+
+    #[cold]
+    #[inline(never)]
+    fn walk_int(&self, n: i64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        let (inner, chain) = self.parts();
+        inner.read_value(chain, &Value::Int(n), record)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn walk_uint(&self, n: u64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        let (inner, chain) = self.parts();
+        inner.read_value(chain, &Value::UInt(n), record)
+    }
+
+    // Not `#[cold]`: that adds an instruction to the float reads in a build that unwinds.
+    #[inline(never)]
+    fn walk_float(&self, f: f64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        let (inner, chain) = self.parts();
+        inner.read_value(chain, &Value::Float(f), record)
+    }
+
+    #[inline(never)]
+    fn walk_value(
+        &self,
+        value: &Value<'_>,
+        record: &RecordContext<'_>,
+    ) -> Result<Stamp, TimeError> {
+        let (inner, chain) = self.parts();
+        inner.read_value(chain, value, record)
+    }
+
+    #[inline(never)]
+    fn walk_text(&self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        let (inner, chain) = self.parts();
+        inner.read(chain, input, record)
+    }
+}
+
+impl Walk for TimeReader {
+    fn parts(&self) -> (&Inner, &Chain) {
+        (&self.inner, &self.inner.base)
+    }
+}
+
+impl Walk for BatchReader<'_> {
+    fn parts(&self) -> (&Inner, &Chain) {
+        (&self.reader.inner, &self.chain)
+    }
+}
+
+/// The digits of a count as text, by the number they spell and the gate of a number.
+#[allow(
+    clippy::inline_always,
+    reason = "a call and the gate of a number, and a second call around them costs more than both"
+)]
+#[inline(always)]
+fn gate_digits(count: Count, input: &[u8]) -> Option<Timestamp> {
+    if matches!(count, Count::None) {
+        return None;
+    }
+    gate_uint(count, count_of(input)?)
+}
+
+/// A number read under `count`: the gate settles it by a test and a constructor, and the walk of the
+/// formats is one call that takes the number itself.
+#[allow(
+    clippy::inline_always,
+    reason = "a count is a test and a constructor, and a call that stays costs more than both"
+)]
+#[inline(always)]
+fn numbered<R: Walk>(
+    count: Count,
+    reader: &R,
+    number: Number,
+    record: &RecordContext<'_>,
+) -> Result<Stamp, TimeError> {
+    match number {
+        Number::Int(n) => {
+            if let Some(at) = gate_int(count, n) {
+                return Ok(Stamp::counted(at));
+            }
+            reader.walk_int(n, record)
+        }
+        Number::UInt(n) => {
+            if let Some(at) = gate_uint(count, n) {
+                return Ok(Stamp::counted(at));
+            }
+            reader.walk_uint(n, record)
+        }
+        Number::Float(f) => {
+            if let Some(at) = gate_float(count, f) {
+                return Ok(Stamp::counted(at));
+            }
+            reader.walk_float(f, record)
+        }
+    }
+}
+
+/// A value read under `count`: a number or the digits of one are settled here by a test and a
+/// constructor, and anything else is one call.
+#[allow(
+    clippy::inline_always,
+    reason = "a count is a test and a constructor, and a call that stays costs more than both"
+)]
+#[inline(always)]
+fn gated<R: Walk>(
+    count: Count,
+    reader: &R,
+    value: &Value<'_>,
+    record: &RecordContext<'_>,
+) -> Result<Stamp, TimeError> {
+    match *value {
+        Value::Int(n) => numbered(count, reader, Number::Int(n), record),
+        Value::UInt(n) => numbered(count, reader, Number::UInt(n), record),
+        Value::Float(f) => numbered(count, reader, Number::Float(f), record),
+        Value::Str(ref text) => {
+            if let Some(at) = gate_digits(count, text.as_bytes()) {
+                return Ok(Stamp::counted(at));
+            }
+            reader.walk_value(value, record)
+        }
+        _ => reader.walk_value(value, record),
+    }
+}
+
+/// [`gated`] for text.
+#[allow(
+    clippy::inline_always,
+    reason = "a count is a call and a test, and a second call around them costs more than both"
+)]
+#[inline(always)]
+fn gated_text<R: Walk>(
+    count: Count,
+    reader: &R,
+    input: &[u8],
+    record: &RecordContext<'_>,
+) -> Result<Stamp, TimeError> {
+    if let Some(at) = gate_digits(count, input) {
+        return Ok(Stamp::counted(at));
+    }
+    reader.walk_text(input, record)
 }
 
 impl TimeReader {
@@ -249,12 +405,18 @@ impl TimeReader {
             from,
             date: None,
         };
+        let formats: Box<[TimeFormat]> = formats.into_iter().collect();
+        let count = match formats.first() {
+            Some(&TimeFormat::Epoch(unit)) => Count::of(unit),
+            _ => Count::None,
+        };
         Ok(Self {
             inner: Arc::new(Inner {
-                formats: formats.into_iter().collect(),
+                formats,
                 options,
                 base,
             }),
+            count,
         })
     }
 
@@ -266,8 +428,10 @@ impl TimeReader {
     /// where its reading fit and a zone, daylight saving or year rule then rejected it,
     /// else the last format's error, and [`TimeError::Shape`] for no formats. A record zone
     /// that names none is [`TimeError::Zone`] where the text names no zone itself.
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
     pub fn read(&self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        self.inner.read(&self.inner.base, input, record)
+        gated_text(self.count, self, input, record)
     }
 
     /// [`TimeReader::read`] of a [`Value`], which reads as the text it prints.
@@ -275,12 +439,14 @@ impl TimeReader {
     /// # Errors
     ///
     /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
     pub fn read_value(
         &self,
         value: &Value<'_>,
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
-        self.inner.read_value(&self.inner.base, value, record)
+        gated(self.count, self, value, record)
     }
 
     /// A reader for one batch on one worker, which ends with the batch.
@@ -320,8 +486,10 @@ impl BatchReader<'_> {
     /// # Errors
     ///
     /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
     pub fn read(&self, input: &[u8], record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        self.reader.inner.read(&self.chain, input, record)
+        gated_text(self.reader.count, self, input, record)
     }
 
     /// [`TimeReader::read_value`] in this batch.
@@ -329,12 +497,14 @@ impl BatchReader<'_> {
     /// # Errors
     ///
     /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
     pub fn read_value(
         &self,
         value: &Value<'_>,
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
-        self.reader.inner.read_value(&self.chain, value, record)
+        gated(self.reader.count, self, value, record)
     }
 }
 
@@ -363,7 +533,7 @@ impl Inner {
         })
     }
 
-    /// [`parse`], where an RFC 2822 stamp reads its zone name through this reader's names.
+    /// [`parse_at`], where an RFC 2822 stamp reads its zone name through this reader's names.
     fn parse_one(
         &self,
         format: &TimeFormat,
@@ -372,7 +542,7 @@ impl Inner {
     ) -> Result<Stamp, TimeError> {
         match format {
             TimeFormat::Rfc2822 => rfc2822_with(input, Some(&self.options.names)),
-            _ => parse(format, input, defaults),
+            _ => parse_at(format, input, defaults),
         }
     }
 

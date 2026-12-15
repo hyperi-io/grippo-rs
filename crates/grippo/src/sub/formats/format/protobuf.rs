@@ -9,8 +9,8 @@
 //! One protobuf message an input, read by a descriptor set from config.
 //!
 //! Fields are named by their field names as `ndjson` names a JSON record's: a
-//! nested message joins its parent with `.`, and a repeated field writes each
-//! element under its name.
+//! nested message joins its parent with `.`, and a repeated field is written
+//! as `ndjson` writes an array.
 //!
 //! Protobuf is binary, so it goes through prost-reflect rather than a walker
 //! of grippo's own. The descriptor set is the bytes `protoc
@@ -34,7 +34,7 @@ use prost_reflect::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::tree::Tree;
+use super::tree::{Tree, each_scalar};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
@@ -255,9 +255,9 @@ fn walk(
             }
         }
         Value::I32(n) | Value::EnumNumber(n) => tree.number(name, Number::Int(i64::from(*n)))?,
-        Value::I64(n) => tree.number(name, Number::Int(*n))?,
+        Value::I64(n) => tree.wide_number(name, Number::Int(*n))?,
         Value::U32(n) => tree.number(name, Number::Int(i64::from(*n)))?,
-        Value::U64(n) => tree.number(name, Number::from_u64(*n))?,
+        Value::U64(n) => tree.wide_number(name, Number::from_u64(*n))?,
         Value::F32(f) => float(tree, name, f64::from(*f))?,
         Value::F64(f) => float(tree, name, *f)?,
         Value::String(s) => tree.copy(name, s.as_bytes(), Hint::Text)?,
@@ -270,12 +270,25 @@ fn walk(
             })?;
         }
         Value::Bytes(b) => tree.copy(name, b, Hint::Text)?,
-        Value::Message(m) => tree.map(name, |tree| message(tree, m, naming))?,
-        Value::List(items) => tree.list(|tree| {
-            items
-                .iter()
-                .try_for_each(|item| walk(tree, name, item, field, in_map, naming, id))
-        })?,
+        Value::Message(m) => {
+            let mut fields = m.fields().peekable();
+            if fields.peek().is_none() {
+                tree.empty_map(name)?;
+            } else {
+                tree.map(name, |tree| message(tree, fields, naming))?;
+            }
+        }
+        Value::List(items) => {
+            let each = each_scalar(items, |item| {
+                !matches!(item, Value::Message(_) | Value::List(_) | Value::Map(_))
+            });
+            tree.list(name, each, |tree| {
+                items
+                    .iter()
+                    .try_for_each(|item| walk(tree, name, item, field, in_map, naming, id))
+            })?;
+        }
+        Value::Map(entries) if entries.is_empty() => tree.empty_map(name)?,
         Value::Map(entries) => {
             let mut sorted: Vec<(&MapKey, &Value)> = entries.iter().collect();
             sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -290,8 +303,13 @@ fn walk(
     Ok(())
 }
 
-fn message(tree: &mut Tree<'_, '_>, m: &DynamicMessage, naming: Naming) -> Result<(), ParseError> {
-    m.fields().try_for_each(|(field, value)| {
+/// Write the set `fields` of a message, each under its name.
+fn message<'v>(
+    tree: &mut Tree<'_, '_>,
+    mut fields: impl Iterator<Item = (FieldDescriptor, &'v Value)>,
+    naming: Naming,
+) -> Result<(), ParseError> {
+    fields.try_for_each(|(field, value)| {
         let name = match naming {
             Naming::Declared => field.name(),
             Naming::OtlpJson => field.json_name(),
@@ -334,7 +352,7 @@ impl Parser for Protobuf {
             }
         })?;
         let mut tree = Tree::new(out, input.len());
-        let walked = tree.map(None, |tree| message(tree, &m, self.naming));
+        let walked = tree.map(None, |tree| message(tree, m.fields(), self.naming));
         tree.finish(walked)?;
         Ok(Parsed::Done)
     }
@@ -452,11 +470,15 @@ mod tests {
         m.encode_to_vec()
     }
 
-    fn nested(levels: usize) -> Vec<u8> {
+    /// An event holding `levels` messages around a last one, which is empty
+    /// or holds a string.
+    fn nested(levels: usize, empty: bool) -> Vec<u8> {
         let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
         let inner = pool.get_message_by_name("acme.Inner").unwrap();
         let mut m = DynamicMessage::new(inner.clone());
-        m.set_field_by_name("a_b", Value::String("leaf".to_owned()));
+        if !empty {
+            m.set_field_by_name("a_b", Value::String("leaf".to_owned()));
+        }
         for _ in 0..levels {
             let mut up = DynamicMessage::new(inner.clone());
             up.set_field_by_name("child", Value::Message(m));
@@ -504,7 +526,7 @@ mod tests {
 
     #[test]
     fn messages_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text};
+        use Hint::{Bool, Float, Int, Json, Text};
         let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
         let inner_desc = pool.get_message_by_name("acme.Inner").unwrap();
         let mut inner = DynamicMessage::new(inner_desc);
@@ -538,6 +560,7 @@ mod tests {
         ]);
         let mut truncated = full.clone();
         truncated.truncate(full.len() - 3);
+        let deepest_empty = format!("outer.inner{}", ".child".repeat(62));
         let cases: Vec<(Vec<u8>, Want<'_>)> = vec![
             (
                 full,
@@ -562,7 +585,13 @@ mod tests {
             (Vec::new(), Ok(vec![])),
             (truncated, Err("malformed")),
             (vec![0xff, 0xff, 0xff], Err("malformed")),
-            (nested(70), Err("limit")),
+            (nested(70, false), Err("limit")),
+            // The empty message is the 64th container, then the 65th.
+            (
+                nested(62, true),
+                Ok(vec![(deepest_empty.as_str(), b"{}", Json)]),
+            ),
+            (nested(63, true), Err("limit")),
         ];
         for (input, want) in cases {
             let mut out = Fields::new();
@@ -590,10 +619,38 @@ mod tests {
                 (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
             }
         }
-        let deep = nested(60);
+        let deep = nested(60, false);
         let mut out = Fields::new();
         assert!(matches!(parser().parse(&deep, &mut out), Ok(Parsed::Done)));
         assert_eq!(out.len(), 1);
+    }
+
+    /// A wire message can't hold a map with no entry, so the value is walked directly.
+    #[test]
+    fn a_map_value_with_no_entry_is_one_json_field() {
+        let pool = DescriptorPool::decode(descriptors().as_slice()).unwrap();
+        let counts = pool
+            .get_message_by_name("acme.Event")
+            .and_then(|event| event.get_field_by_name("counts"))
+            .unwrap();
+        let mut out = Fields::new();
+        let mut tree = Tree::new(&mut out, 0);
+        let none = Value::Map(std::collections::HashMap::new());
+        let walked = walk(
+            &mut tree,
+            Some("counts"),
+            &none,
+            &counts,
+            false,
+            Naming::Declared,
+            false,
+        );
+        tree.finish(walked).unwrap();
+        let rows: Vec<(String, Vec<u8>, Hint)> = out
+            .iter()
+            .map(|(name, value)| (name.to_owned(), value.bytes.to_vec(), value.hint))
+            .collect();
+        assert_eq!(rows, [("counts".to_owned(), b"{}".to_vec(), Hint::Json)]);
     }
 
     /// The checked-in OTLP descriptor set is what protox compiles from the

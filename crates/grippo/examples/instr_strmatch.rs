@@ -83,9 +83,10 @@
 //! - `cold-*-first`: a `cold-*` arm with nothing run in setup, and no other arm's
 //!   inputs built. Read at `N` of 1 it is the first call of a fresh process, a
 //!   static's one-time init included.
-//! - `cold-hit-17` to `-64`, `cold-hit-32-64k`: the sshd words built, then
-//!   every match on the sshd head or 64 KiB of it, beside the regex crate
-//!   and aho-corasick. `build-walker-17` to `-64` build the walk's DFA alone.
+//! - `cold-hit-17` to `-64`, each with `-16k`, `-64k` and `-256k`: the sshd
+//!   words built, then every match on the sshd head or on it repeated to that
+//!   size, beside the regex crate and aho-corasick. `build-walker-17` to `-64`
+//!   build the walk's DFA alone, and `build-sshd-17` to `-64` the matcher.
 //! - `find-ascii-ci-set`: `error|exception` built with ASCII case folding.
 //! - `x-set-find`, `x-set-ci-find`: the unanchored sets
 //!   `(bundle|controller)_` and `(?i)and |or ` on the short line, no match.
@@ -982,6 +983,16 @@ fn push_walk_arms(arms: &mut Vec<Arm>) {
         let name = format!("find-iter-set-12-{suffix}");
         push_four(arms, &name, &sshd_words(12), sshd_head, lines);
     }
+    // 48 words and 32 that each extend an earlier one, which leftmost-first never reports.
+    let mut dominated = sshd_words(48);
+    dominated.extend(sshd_words(32).iter().map(|w| format!("{w}s")));
+    push_four(
+        arms,
+        "find-iter-set-80-dominated",
+        &dominated,
+        sshd_head,
+        false,
+    );
     arms.push(proto_walk(
         "find-iter-set-8-hit-proto-walk",
         sshd_words(8),
@@ -1427,15 +1438,17 @@ fn group_spans(groups: impl Iterator<Item = Option<(usize, usize)>>) -> u64 {
 }
 
 /// The `cold-hit-*` arms: the sshd words built, then every match counted on
-/// the sshd head, or on its first 64 KiB repeated, a one-off dense job. The
-/// `build-walker-*` arms build the walk's DFA alone.
+/// the sshd head or on it repeated to 16, 64 or 256 KiB, a one-off dense
+/// job. The `build-walker-*` arms build the walk's DFA alone, and the
+/// `build-sshd-*` arms the matcher alone.
 fn push_cold_hit_arms(arms: &mut Vec<Arm>) {
-    for (n, tag, hay) in [
-        (17, "", sshd_head as fn() -> &'static [u8]),
-        (32, "", sshd_head),
-        (64, "", sshd_head),
-        (32, "-64k", sshd_head_64k),
-    ] {
+    let heads: [(&str, fn() -> &'static [u8]); 4] = [
+        ("", sshd_head),
+        ("-16k", sshd_head_16k),
+        ("-64k", sshd_head_64k),
+        ("-256k", sshd_head_256k),
+    ];
+    for (n, (tag, hay)) in [17, 32, 64].into_iter().flat_map(|n| heads.map(|h| (n, h))) {
         let words = sshd_words(n);
         let pattern: &'static str = String::leak(words.join("|"));
         let name = format!("cold-hit-{n}{tag}");
@@ -1466,6 +1479,10 @@ fn push_cold_hit_arms(arms: &mut Vec<Arm>) {
     }
     for n in [17, 32, 64] {
         let words = sshd_words(n);
+        let pattern: &'static str = String::leak(words.join("|"));
+        arms.push(Arm::new(format!("build-sshd-{n}"), move || -> Iteration {
+            Box::new(move |_| StrMatcher::new(pattern).unwrap().pattern().len() as u64)
+        }));
         arms.push(Arm::new(
             format!("build-walker-{n}"),
             move || -> Iteration {
@@ -1474,6 +1491,11 @@ fn push_cold_hit_arms(arms: &mut Vec<Arm>) {
             },
         ));
     }
+}
+
+/// The sshd head repeated to 16 KiB.
+fn sshd_head_16k() -> &'static [u8] {
+    Vec::leak(sshd_head().repeat(4))
 }
 
 /// The sshd head repeated to 64 KiB.
@@ -1589,6 +1611,7 @@ fn line_end_arms(arms: &mut Vec<Arm>) {
             .build(kv)
             .unwrap();
         let hay = long_line_nl();
+        warm_iter(&m, hay);
         Box::new(move |_| {
             m.captures_iter(hay)
                 .map(|c| c.get(0).map_or(0, |f| f.end as u64))

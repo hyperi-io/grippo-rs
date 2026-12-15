@@ -39,6 +39,7 @@ use crate::sub::grok::parse::{Counter, counter};
 use crate::sub::grok::parse::{
     FieldBuffers, FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, SinkMark,
 };
+use crate::sub::grok::strmatch::dense::Deferred;
 use crate::sub::grok::strmatch::{Direct, DirectPlan, Signature};
 use crate::sub::grok::tier::Tier;
 
@@ -54,7 +55,9 @@ pub struct Grok {
     name: String,
     /// Write no field for a capture that matched nothing.
     drop_empty: bool,
-    regex: Regex,
+    /// The list's regex, its dense DFA bought once the bytes searched repay
+    /// it.
+    regex: Deferred,
     /// Per pattern on `regex`, the capture behind each group index, `None`
     /// for a group that names no field.
     groups: Vec<Vec<Option<Capture>>>,
@@ -511,12 +514,12 @@ impl GrokBuilder {
         }
         let regexes: Vec<&str> = linear.iter().map(|&i| expanded[i].regex.as_str()).collect();
         let (regex, plan, each) = list_regexes(&regexes)?;
-        let groups = capture_groups(&regex, &linear, &expanded);
+        let groups = capture_groups(regex.lazy(), &linear, &expanded);
         let limit = share(&linear, &expanded, slow.len());
         #[cfg(feature = "backtracking")]
         let backtracking = Backtracking::new(&slow, &rendered, limit)
             .map_err(|e| GrokBuildError::Backtracking(e))?;
-        let checks = Checks::each(&regex, &linear, &expanded, rendered, limit)?;
+        let checks = Checks::each(regex.lazy(), &linear, &expanded, rendered, limit)?;
         let all: Vec<&str> = expanded.iter().map(|e| e.regex.as_str()).collect();
         let signature = signature(&all);
         let regexes_owned: Arc<[String]> = expanded.iter().map(|e| e.regex.clone()).collect();
@@ -742,7 +745,7 @@ fn reads_atomic(
 /// its captures.
 fn list_regexes(
     regexes: &[&str],
-) -> Result<(Regex, Option<DirectPlan>, Vec<Regex>), GrokBuildError> {
+) -> Result<(Deferred, Option<DirectPlan>, Vec<Regex>), GrokBuildError> {
     let each = if regexes.len() > 1 {
         regexes
             .iter()
@@ -1162,10 +1165,10 @@ impl Grok {
     fn regex_locate(&self, native: &Native, input: &[u8]) -> Option<(usize, usize)> {
         if native.at_start {
             let anchored = Input::new(input).anchored(Anchored::Yes);
-            let half = self.regex.search_half(&anchored);
+            let half = self.regex.engine(input.len()).search_half(&anchored);
             half.map(|h| (h.pattern().as_usize(), 0))
         } else {
-            let m = self.regex.search(&Input::new(input));
+            let m = self.regex.engine(input.len()).search(&Input::new(input));
             m.map(|m| (m.pattern().as_usize(), m.start()))
         }
     }
@@ -1607,6 +1610,7 @@ impl Grok {
         let direct = self.direct()?;
         let regex = self
             .regex
+            .engine(input.len())
             .search(&Input::new(input))
             .map(|m| (m.pattern().as_usize(), m.start(), m.end()));
         Some((direct.find(input), regex))
@@ -1695,11 +1699,12 @@ impl Grok {
         // `shape` is the regex whose slots were filled and the pattern's id
         // on it, which is 0 on a pattern's own regex whatever its place in
         // the list.
+        let regex = self.regex.engine(input.len());
         let (pid, shape, slots) = if self.each.is_empty() {
-            let mut slots = super::scratch::slots(self.regex.group_info().slot_len());
-            let pid = self.regex.search_slots(&search, &mut slots);
-            (pid, pid.map(|pid| (&self.regex, pid)), slots)
-        } else if let Some(m) = self.regex.search(&search) {
+            let mut slots = super::scratch::slots(regex.group_info().slot_len());
+            let pid = regex.search_slots(&search, &mut slots);
+            (pid, pid.map(|pid| (regex, pid)), slots)
+        } else if let Some(m) = regex.search(&search) {
             let one = &self.each[m.pattern().as_usize()];
             let mut slots = super::scratch::slots(one.group_info().slot_len());
             let at = Input::new(input).range(m.start()..).anchored(Anchored::Yes);
@@ -1747,7 +1752,10 @@ impl Grok {
         let mut best: Option<Answer<'g, 'a>> = None;
         for (q, c) in self.checks.iter().enumerate() {
             let found = if c.groups.is_empty() {
-                let one = self.each.get(q).unwrap_or(&self.regex);
+                let one = self
+                    .each
+                    .get(q)
+                    .unwrap_or_else(|| self.regex.engine(input.len()));
                 let mut slots = super::scratch::slots(one.group_info().slot_len());
                 let at = Input::new(input).range(from..);
                 one.search_slots(&at, &mut slots).map(|own| Answer::Slots {

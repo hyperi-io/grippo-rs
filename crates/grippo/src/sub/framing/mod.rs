@@ -26,8 +26,8 @@ pub use frame::{
     PointerError, StreamConfig, StreamEncoding, StreamSplit,
 };
 pub use frame::{
-    Frame, FrameError, FrameState, FramingConfig, FramingConfigError, FramingPlan, MultiLineConfig,
-    Shared,
+    Frame, FrameContext, FrameError, FrameState, FramingConfig, FramingConfigError, FramingPlan,
+    MultiLineConfig, Shared,
 };
 
 #[cfg(test)]

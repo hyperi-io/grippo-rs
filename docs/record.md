@@ -44,6 +44,8 @@ A read that finds nothing says why:
 
 `value` follows a cel context built from JSON: a number is an int when it fits `i64`, then a uint, then a double. That is `NumberReading::Cel`, and a filter compared against cel reads it. A typed-column sink calls `value_exact`, the `NumberReading::Exact` reading: an int, then a uint, and past `u64` the text as a string, so no integer is rounded. A `&Fields` value reads under its hint there, as `number_from_hint` does. [convert.md](convert.md#number-readings) lists what each reading makes of each text. A source whose values are all strings, `Line` and `Xml`, has one answer for both.
 
+grippo reads a float correctly rounded, as Rust's parser does. Default `serde_json` reading the JSON that `value` and `value_exact` hand on can land a few ULPs off near `f64::MAX` or overflow: `17976931348623158e292` is a finite `f64` to grippo and to `serde_json` built with `float_roundtrip`, and an overflow to default `serde_json`.
+
 Each source is a handle over borrowed data, and a reader generic over `Record` is monomorphised per source, so no read goes through dynamic dispatch.
 
 ## Raw JSON

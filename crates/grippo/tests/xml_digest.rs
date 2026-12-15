@@ -25,28 +25,29 @@ use std::sync::Arc;
 use grippo::xml::{Arrays, Envelopes, Namespaces, XmlConfig, XmlRecords, to_json, to_records};
 use grippo_testkit::corpus::{self, Mode};
 
-/// The digests the writer gave at the commit before the tape.
+/// The digests the writer gave at the commit before the tape, with an
+/// attribute that shares a local name keyed by its qualified name.
 const BASE: &[(&str, u64)] = &[
-    ("committed-default", 0xe52a_cb50_434a_7063),
-    ("committed-hand", 0x2b6d_7127_43b5_0f2b),
+    ("committed-default", 0xaaf1_59f1_cbee_321b),
+    ("committed-hand", 0x1264_9a59_ae11_ae97),
     ("committed-keep", 0xe1dd_3a08_2a94_4373),
     ("committed-expand", 0x49bc_5d2b_7561_fb8a),
-    ("committed-untrimmed", 0x551e_a47e_6ea4_cf55),
-    ("committed-single", 0xe52a_cb50_434a_7063),
-    ("committed-carry", 0xe52a_cb50_434a_7063),
-    ("corpus-default", 0x4707_d78f_7644_57e5),
+    ("committed-untrimmed", 0x7752_f610_4af3_698d),
+    ("committed-single", 0xaaf1_59f1_cbee_321b),
+    ("committed-carry", 0xaaf1_59f1_cbee_321b),
+    ("corpus-default", 0x9784_ba19_a4ff_a09d),
     ("docs-default", 0x151a_bebe_bfdd_f2d5),
-    ("corpus-hand", 0xbf0f_b2c1_1bb7_2819),
+    ("corpus-hand", 0xc23e_85bb_b50b_144d),
     ("docs-hand", 0xc59d_9b5a_ffd2_abb3),
     ("corpus-keep", 0x9611_65bd_4fc5_a503),
     ("docs-keep", 0xee2b_28a9_79ac_1db1),
     ("corpus-expand", 0x7101_ae4f_d17c_6e08),
     ("docs-expand", 0x0cfd_d56c_ca50_ff62),
-    ("corpus-untrimmed", 0x538a_ef71_3a24_4745),
+    ("corpus-untrimmed", 0xd018_52c2_3d7d_2afd),
     ("docs-untrimmed", 0x74ca_af1f_0d15_9005),
-    ("corpus-single", 0x4707_d78f_7644_57e5),
+    ("corpus-single", 0x9784_ba19_a4ff_a09d),
     ("docs-single", 0x1298_3491_61c1_3421),
-    ("corpus-carry", 0x4707_d78f_7644_57e5),
+    ("corpus-carry", 0x9784_ba19_a4ff_a09d),
     ("docs-carry", 0xfa3f_08b0_a0f1_61bd),
     ("budget", 0xc9b3_fc1e_4722_feab),
 ];

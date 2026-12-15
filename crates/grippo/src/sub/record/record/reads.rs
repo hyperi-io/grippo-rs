@@ -348,7 +348,7 @@ impl<'f, 'a, R: Record<'a>> Stage<'f, 'a, R> {
         };
         let frame = &mut *self.frame;
         let mut found_extra = None;
-        self.record.find_some(reads, &wanted, |j, found| {
+        let skipped = self.record.find_some(reads, &wanted, |j, found| {
             if let Some(cell) = frame.get_mut(j)
                 && cell.is_none()
             {
@@ -358,6 +358,11 @@ impl<'f, 'a, R: Record<'a>> Stage<'f, 'a, R> {
                 found_extra = Some(found);
             }
         });
+        if skipped {
+            for cell in frame[..room].iter_mut().filter(|cell| cell.is_none()) {
+                *cell = Some(Err(Miss::MissingRoot));
+            }
+        }
         found_extra
     }
 }

@@ -918,7 +918,7 @@ mod layer_roots {
 
     use super::stock;
     use crate::Value;
-    use crate::expr::{Engine, EvalError, Fallback, Options, ValueProgram};
+    use crate::expr::{Engine, EvalError, Fallback, Options, Program, ValueProgram};
     use crate::record::{Json, LayerCache, LayerPlan};
     use crate::shared_tests::corpus;
 
@@ -1111,6 +1111,82 @@ mod layer_roots {
             });
         }
         assert!(ran.iter().all(|&n| n > 40), "{ran:?}");
+    }
+
+    /// A predicate on a mounted root, the text lowered and the same text
+    /// with `.doc` on cel's fallback, over a mounted XML or kv document.
+    #[test]
+    fn a_predicate_on_a_mounted_root_answers_alike_on_both_engines() {
+        let cel = Options::default().fallback(Fallback::Cel);
+        let texts = [
+            "doc != null",
+            "doc == null",
+            r#"doc == "x""#,
+            r#"doc != "x""#,
+            "size(doc) > 0",
+            "size(doc) == 0",
+            "int(doc) == 1",
+            r#"doc in ["x", "y"]"#,
+            "has(doc.k)",
+            "has(doc.a)",
+            "doc.k == 1",
+            "doc.a.b == 1",
+        ];
+        let programs: Vec<(Program, Program)> = texts
+            .iter()
+            .map(|text| {
+                let forced = text.replace("doc", ".doc");
+                let pair = (
+                    Program::compile(text).unwrap_or_else(|e| panic!("{text}: {e}")),
+                    Program::compile_with(&forced, &cel)
+                        .unwrap_or_else(|e| panic!("{forced}: {e}")),
+                );
+                assert_eq!(
+                    (pair.0.engine(), pair.1.engine()),
+                    (Engine::Lowered, Engine::Cel)
+                );
+                pair
+            })
+            .collect();
+        let mut records = vec![
+            (r#"ndjson > field("doc"):xml"#, "<a><b>x</b></a>".to_owned()),
+            (r#"ndjson > field("doc"):kv"#, "k=1 b=2".to_owned()),
+        ];
+        corpus::for_each_record_of(&["xml-lines"], |r| {
+            if let Ok(doc) = std::str::from_utf8(r.bytes) {
+                records.push((r#"ndjson > field("doc"):xml"#, doc.to_owned()));
+            }
+        });
+        let corpus_rows = records.len() - 2;
+        assert!(corpus_rows > 40, "{corpus_rows} corpus records");
+        let mut differ = Vec::new();
+        for (chain, doc) in &records {
+            let layers = LayerPlan::from_chain(chain, &stock()).unwrap();
+            let record = json!({"doc": doc}).to_string();
+            for ((lowered, forced), text) in programs.iter().zip(texts) {
+                let read = |p: &Program| {
+                    let cache = LayerCache::new();
+                    p.eval_record(layers.over(Json::new(record.as_bytes()), &cache))
+                };
+                let (want, got) = (read(lowered), read(forced));
+                if want != got {
+                    differ.push(format!(
+                        "{chain}: {text} on {doc}: lowered {want:?}, cel {got:?}"
+                    ));
+                }
+            }
+        }
+        differ.dedup_by_key(|row| row.split(" on ").next().map(str::to_owned));
+        assert!(
+            differ.is_empty(),
+            "{}",
+            differ
+                .iter()
+                .take(30)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
     }
 }
 

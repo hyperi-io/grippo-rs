@@ -29,7 +29,7 @@ use jiff::civil::DateTime;
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{SignedDuration, Timestamp};
 
-use super::{Stamp, TimeDefaults, TimeError};
+use super::{FormatError, RangeError, Stamp, TimeDefaults, TimeError};
 use crate::sub::field::field::{MONTHS, WEEKDAYS, abbreviation, ending};
 
 type Res<T> = Result<T, Fail>;
@@ -47,15 +47,14 @@ enum Fail {
 
 impl From<Fail> for TimeError {
     fn from(fail: Fail) -> Self {
-        let why = match fail {
+        match fail {
             Fail::Invalid | Fail::TooShort | Fail::TooLong => {
-                return Self::Shape("a timestamp chrono's strptime reads");
+                Self::Shape("a timestamp chrono's strptime reads")
             }
-            Fail::OutOfRange => "a field is out of range or the date doesn't exist",
-            Fail::Impossible => "no date and time fit every field",
-            Fail::NotEnough => "the fields don't make a whole date and time",
-        };
-        Self::range(jiff::Error::from_args(format_args!("{why}")))
+            Fail::OutOfRange => Self::Range(RangeError::Field),
+            Fail::Impossible => Self::Range(RangeError::Impossible),
+            Fail::NotEnough => Self::Range(RangeError::Incomplete),
+        }
     }
 }
 
@@ -80,7 +79,7 @@ impl ChronoFormat {
     }
 
     /// `format` cut into items, or the first specifier chrono has no item for.
-    pub(super) fn build(format: &str) -> Result<Self, TimeError> {
+    pub(super) fn build(format: &str) -> Result<Self, FormatError> {
         let mut items = Vec::new();
         let mut rest = format;
         while let Some(c) = rest.chars().next() {
@@ -268,8 +267,9 @@ fn take(rest: &mut &str) -> Option<char> {
 }
 
 /// The items of the specifier that opens `original`, and the text after it.
-fn specifier(original: &str) -> Result<(Vec<Item>, &str), TimeError> {
-    let bad = |rest: &str| TimeError::Directive(original[..original.len() - rest.len()].to_owned());
+fn specifier(original: &str) -> Result<(Vec<Item>, &str), FormatError> {
+    let bad =
+        |rest: &str| FormatError::Directive(original[..original.len() - rest.len()].to_owned());
     let mut rest = &original[1..];
     let Some(first) = take(&mut rest) else {
         return Err(bad(rest));

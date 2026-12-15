@@ -118,6 +118,7 @@ fn main() -> ExitCode {
 }
 
 /// A consumer's hand-written matcher, as it stands.
+/// It counts 255.255.255.255 as unicast, where Elastic's network-direction docs don't.
 mod hand {
     use std::net::IpAddr;
 

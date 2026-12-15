@@ -146,7 +146,7 @@ pub(super) fn fixed_abbreviation(name: &str) -> Option<Offset> {
 }
 
 /// Why zone text didn't read as a zone.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ZoneError {
     /// The text names no zone, or is longer than 64 bytes.

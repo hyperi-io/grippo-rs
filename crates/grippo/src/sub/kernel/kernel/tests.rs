@@ -735,3 +735,135 @@ mod digit_steps {
         }
     }
 }
+
+/// The nearest integer is the one with ties to even, and a NaN or a double of 2^63 or more in size is
+/// `i64::MIN` on every target, so the size test of each caller refuses it. The portable form is held
+/// to the instruction where there is one.
+#[cfg(feature = "time")]
+#[test]
+fn the_nearest_integer_gives_i64_min_for_what_it_cannot_hold() {
+    use super::float::{nearest, nearest_portable};
+
+    let held = [
+        (0.0, 0),
+        (-0.0, 0),
+        (0.49, 0),
+        (0.5, 0),
+        (0.51, 1),
+        (1.5, 2),
+        (2.5, 2),
+        (-0.5, 0),
+        (-1.5, -2),
+        (-2.5, -2),
+        (1_000_000_000_000_000.5, 1_000_000_000_000_000),
+        (9_007_199_254_740_991.0, 9_007_199_254_740_991),
+        (-9_007_199_254_740_991.0, -9_007_199_254_740_991),
+        (4_611_686_018_427_387_904.0, 4_611_686_018_427_387_904),
+    ];
+    for (x, n) in held {
+        assert_eq!(nearest(x), n, "{x}");
+        assert_eq!(nearest_portable(x), n, "portable {x}");
+    }
+    let out = [
+        f64::NAN,
+        -f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        9_223_372_036_854_775_808.0,
+        1e19,
+        -1e19,
+        f64::MAX,
+        f64::MIN,
+    ];
+    for x in out {
+        assert_eq!(nearest(x), i64::MIN, "{x}");
+        assert_eq!(nearest_portable(x), i64::MIN, "portable {x}");
+    }
+}
+
+/// A float is a count of `1 / pow` where it is the decimal of that many places below the size where
+/// doubles stop being closer together than the last place, and nothing for any other double.
+#[cfg(feature = "time")]
+#[test]
+fn a_float_is_a_count_of_a_decimal_unit_or_nothing() {
+    use super::float::{micros, thousandths, whole};
+
+    let some = [
+        (0.0, 0),
+        (-0.0, 0),
+        (1.5, 1_500_000),
+        (-1.5, -1_500_000),
+        (1_700_000_000.123_456, 1_700_000_000_123_456),
+        (-1_700_000_000.123_456, -1_700_000_000_123_456),
+        (1_700_000_000.0, 1_700_000_000_000_000),
+        // The product of this double and 1e6 rounds to a count one off, and the neighbour is the count.
+        (4_503_599_627.359_999, 4_503_599_627_359_999),
+    ];
+    for (f, m) in some {
+        assert_eq!(micros(f), Some(m), "{f}");
+    }
+    assert_eq!(
+        thousandths(1_700_000_000_123.456),
+        Some(1_700_000_000_123_456)
+    );
+    assert_eq!(thousandths(-1.5), Some(-1_500));
+    assert_eq!(whole(9_007_199_254_740_991.0), Some(9_007_199_254_740_991));
+    assert_eq!(whole(-5.0), Some(-5));
+    let none = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        2_f64.powi(33),
+        -(2_f64.powi(33)),
+        1e300,
+        0.1 + 0.2,
+        1_700_000_000.123_456_7,
+    ];
+    for f in none {
+        assert_eq!(micros(f), None, "{f}");
+    }
+    assert_eq!(thousandths(1.2345), None);
+    assert_eq!(thousandths(2_f64.powi(43)), None);
+    assert_eq!(whole(0.5), None);
+    assert_eq!(whole(2_f64.powi(53)), None);
+}
+
+#[cfg(feature = "time")]
+mod float_reads_back {
+    use super::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(50_000))]
+
+        /// The double nearest `m / 1e6` is the count `m`, including where the product of the double and
+        /// 1e6 passes 2^52 and stops holding halves.
+        #[test]
+        #[allow(clippy::cast_precision_loss, reason = "the count is below 2^53")]
+        fn a_count_of_millionths_reads_back_near_2_pow_52(
+            m in prop_oneof![
+                (4_503_599_627_000_000_i64..4_503_599_628_000_000),
+                (-4_503_599_628_000_000_i64..-4_503_599_627_000_000),
+                (8_589_934_000_000_000_i64..8_589_934_592_000_000),
+                (-8_589_934_592_000_000_i64 + 1..-8_589_934_000_000_000),
+                (-8_589_934_592_000_000_i64 + 1..8_589_934_592_000_000),
+            ],
+        ) {
+            let f = m as f64 / 1e6;
+            prop_assert_eq!(crate::sub::kernel::kernel::float::micros(f), Some(m), "{}", f);
+        }
+
+        /// The same for thousandths, up to 2^43.
+        #[test]
+        #[allow(clippy::cast_precision_loss, reason = "the count is below 2^53")]
+        fn a_count_of_thousandths_reads_back(
+            m in prop_oneof![
+                (4_503_599_627_000_000_i64..4_503_599_628_000_000),
+                (8_796_093_000_000_000_i64..8_796_093_022_208_000),
+                (-8_796_093_022_208_000_i64 + 1..8_796_093_022_208_000),
+            ],
+        ) {
+            let f = m as f64 / 1e3;
+            prop_assert_eq!(crate::sub::kernel::kernel::float::thousandths(f), Some(m), "{}", f);
+        }
+    }
+}

@@ -1,0 +1,28 @@
+# Project:   grippo
+# File:      crates/grippo/src/sub/scrub/scrub/opt_in.toml
+# Purpose:   rules a consumer enables by id, left out of the bundled set
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[[rules]]
+id = "windows-net-use-password"
+description = "The password net use takes after its share or /user: switch"
+keywords = ["net"]
+
+[rules.command]
+programs = ["net", "net1"]
+subcommand = "use"
+afterUnc = true
+afterSwitch = ["user", "u"]
+
+[[rules]]
+id = "windows-net-user-password"
+description = "The password net user takes after the user name"
+keywords = ["net"]
+
+[rules.command]
+programs = ["net", "net1"]
+subcommand = "user"
+argument = 2

@@ -96,11 +96,11 @@ pub mod ip {
 #[cfg(feature = "time")]
 pub mod time {
     pub use crate::sub::field::time::{
-        BatchContext, BatchReader, ChronoFormat, DstRule, EpochUnit, FormatCache, Fraction,
-        IsoProfile, JavaPattern, ReadOptions, RecordContext, RenderFormat, Resolution, Stamp,
-        StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError, TimeFormat,
-        TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames, parse, parse_any,
-        parse_value, render, render_into,
+        BatchContext, BatchReader, ChronoFormat, DstRule, EpochUnit, FormatCache, FormatError,
+        Fraction, IsoProfile, JavaPattern, RangeError, ReadOptions, RecordContext, RenderFormat,
+        Resolution, Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults,
+        TimeError, TimeFormat, TimeReader, YearRule, ZoneError, ZoneFallback, ZoneFrom, ZoneNames,
+        parse, parse_any, parse_value, render, render_into,
     };
 }
 
@@ -244,8 +244,8 @@ pub mod framing {
         PointerError, StreamConfig, StreamEncoding, StreamSplit,
     };
     pub use crate::sub::framing::frame::{
-        Frame, FrameError, FrameState, FramingConfig, FramingConfigError, FramingPlan,
-        MultiLineConfig, Shared,
+        Frame, FrameContext, FrameError, FrameState, FramingConfig, FramingConfigError,
+        FramingPlan, MultiLineConfig, Shared,
     };
     #[cfg(feature = "format-otlp")]
     #[doc(hidden)]
@@ -289,11 +289,12 @@ pub mod scrub {
     #[cfg(all(feature = "record", feature = "xml"))]
     pub use crate::sub::scrub::scrub::XmlBytes;
     pub use crate::sub::scrub::scrub::{
-        AllowMarker, AllowlistConfig, BUNDLED, Entry, FIELD_RULE, FindKind, Finding, GITLEAKS,
-        HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_REGIONS, PII_RULES,
-        PiiConfig, PolicyBuilder, Redaction, Report, RuleConfig, RuleId, RuleList, RuleSpec, Scrub,
-        ScrubError, ScrubRules, ScrubRulesBuilder, ScrubScratch, Scrubber, SkipReason, SkipTarget,
-        Skipped, Strictness, TextBytes, UnknownLogFp, UnknownRule, field, known_rules, rule_token,
+        AllowMarker, AllowlistConfig, BUNDLED, CommandSpec, Entry, FIELD_RULE, FindKind, Finding,
+        GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_REGIONS,
+        PII_RULES, PiiConfig, PolicyBuilder, Redaction, Report, RuleConfig, RuleId, RuleList,
+        RuleSpec, Scrub, ScrubError, ScrubRules, ScrubRulesBuilder, ScrubScratch, Scrubber,
+        SkipReason, SkipTarget, Skipped, Strictness, TextBytes, UnknownLogFp, UnknownRule, field,
+        known_rules, rule_token,
     };
 }
 

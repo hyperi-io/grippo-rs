@@ -18,11 +18,13 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use memchr::memchr;
+use memchr::{memchr, memchr2};
 
 use crate::sub::core::path::{KeyRun, key_part};
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{FieldSink, FieldValue, ParseError, Parsed, Parser, trim_end_by};
+use crate::sub::parser::parse::{
+    FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
+};
 use crate::sub::signature::signature::Signature;
 use crate::sub::text::uri::percent::{self, BadEscape, Mode, Plus, Utf8};
 
@@ -50,26 +52,59 @@ impl Query {
     }
 }
 
-/// `at` of `input` decoded, borrowed from the input where nothing changes. A raw
-/// byte past ASCII in text that isn't UTF-8 decodes as its `%XX` would, so it can
-/// join an escaped byte into one character.
-fn decode<'a>(input: &'a [u8], keys: &KeyRun<'a>, at: Range<usize>) -> Cow<'a, str> {
+/// `at` of `input` as the name of a field, decoded and borrowed from the input
+/// where nothing changes.
+fn decode_name<'a>(input: &'a [u8], keys: &KeyRun<'a>, at: Range<usize>) -> Cow<'a, str> {
     let decoded = keys.key(at.clone()).map_or_else(
         || {
-            let text = &input[at];
-            let mut ascii = String::with_capacity(text.len() * 3);
-            for &b in text {
-                if b.is_ascii() {
-                    ascii.push(char::from(b));
-                } else {
-                    let _ = write!(ascii, "%{b:02X}");
-                }
-            }
+            let ascii = ascii_of(&input[at]);
             percent::decode(&ascii, FORM).map(|d| Cow::Owned(d.into_owned()))
         },
         |text| percent::decode(text, FORM),
     );
     decoded.unwrap_or_else(|_| unreachable!("invariant: FORM keeps bad escapes and bad bytes"))
+}
+
+/// `text` with each raw byte past ASCII written as its `%XX`, so a byte of text
+/// that isn't UTF-8 can join an escaped byte into one character.
+fn ascii_of(text: &[u8]) -> String {
+    let mut ascii = String::with_capacity(text.len() * 3);
+    for &b in text {
+        if b.is_ascii() {
+            ascii.push(char::from(b));
+        } else {
+            let _ = write!(ascii, "%{b:02X}");
+        }
+    }
+    ascii
+}
+
+/// Writes `at` of `input` as the value of `name`: borrowed where nothing
+/// changes, otherwise decoded straight into the sink's buffer.
+fn write_value<'a>(
+    out: &mut dyn FieldSink<'a>,
+    name: &str,
+    input: &'a [u8],
+    keys: &KeyRun<'a>,
+    at: Range<usize>,
+) {
+    let decode = |text: &str, buf: &mut Vec<u8>| match percent::decode_into(text, FORM, buf) {
+        Ok(true) => {}
+        Ok(false) => buf.extend_from_slice(text.as_bytes()),
+        Err(_) => unreachable!("invariant: FORM keeps bad escapes and bad bytes"),
+    };
+    match keys.key(at.clone()) {
+        Some(text) if memchr2(b'%', b'+', text.as_bytes()).is_none() => {
+            out.field(name, FieldValue::text(Cow::Borrowed(text)));
+        }
+        Some(text) => out.field_with(name, Hint::Text, text.len(), &mut |buf| decode(text, buf)),
+        None => {
+            let ascii = ascii_of(&input[at]);
+            out.field_with(name, Hint::Text, ascii.len(), &mut |buf| {
+                decode(&ascii, buf);
+            });
+        }
+    }
 }
 
 impl Parser for Query {
@@ -101,14 +136,13 @@ impl Parser for Query {
         while start < input.len() {
             let end = memchr(b'&', &input[start..]).map_or(input.len(), |at| start + at);
             let name_end = memchr(b'=', &input[start..end]).map_or(end, |at| start + at);
-            let name = decode(input, &keys, start..name_end);
+            let name = decode_name(input, &keys, start..name_end);
             let value_at = (name_end + 1).min(end);
             start = end + 1;
             if name.is_empty() {
                 continue;
             }
-            let value = FieldValue::text(decode(input, &keys, value_at..end));
-            out.field(&key_part(name), value);
+            write_value(out, &key_part(name), input, &keys, value_at..end);
             any = true;
         }
         Ok(if any { Parsed::Done } else { Parsed::NoMatch })

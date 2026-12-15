@@ -37,7 +37,9 @@ use crate::sub::signature::signature::Signature;
 
 pub use edit::{EditSink, FieldEdits};
 pub use fields::{FieldBuffers, Fields};
-pub use sink::{FieldSink, PrefixStack, SinkMark};
+pub use sink::{FieldSink, PrefixStack, Scope, SinkMark};
+#[cfg(test)]
+pub(crate) use sink::{scoped_fields, walk_scopes};
 
 /// Format names a parser can't take: the chain's own words.
 #[doc(hidden)]

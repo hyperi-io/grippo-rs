@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::sub::core::number::{Number, NumberText};
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, PrefixStack, SinkMark};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, PrefixStack, Scope, SinkMark};
 use crate::sub::signature::signature::SignatureSet;
 
 /// Room a capture of every value starts with.
@@ -407,6 +407,17 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
         self.inner.pop_prefix();
     }
 
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.prefixes.push(name);
+        self.prefixes.dot();
+        self.inner.push_scope(name, scope.unfilled());
+    }
+
+    fn pop_scope(&mut self) {
+        self.prefixes.pop();
+        self.inner.pop_scope();
+    }
+
     fn repeat(&mut self) {
         self.inner.repeat();
     }
@@ -517,6 +528,14 @@ impl<'x> FieldSink<'x> for Promote<'_, '_> {
         self.inner.pop_prefix();
     }
 
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.inner.push_scope(name, scope.unfilled());
+    }
+
+    fn pop_scope(&mut self) {
+        self.inner.pop_scope();
+    }
+
     fn repeat(&mut self) {
         self.inner.repeat();
     }
@@ -567,6 +586,25 @@ mod tests {
 
     fn left(budget: &Budget) -> usize {
         budget.left.get()
+    }
+
+    /// A capture or a promote over `Fields` leaves what a bare `Fields` holds
+    /// after the same scopes.
+    #[test]
+    fn a_capture_and_a_promote_leave_the_fields_of_a_bare_sink() {
+        use crate::sub::parser::parse::{scoped_fields, walk_scopes};
+        let bare = scoped_fields(|fields| walk_scopes(fields));
+        let budget = Budget::new(1000);
+        let globs = [Glob::new("*")];
+        let captured = scoped_fields(|fields| {
+            let mut capture = Capture::new(fields, Want::Names(&globs), &budget, false);
+            walk_scopes(&mut capture);
+        });
+        let promoted = scoped_fields(|fields| {
+            walk_scopes(&mut Promote::new(fields, &budget, false));
+        });
+        assert_eq!(captured, bare);
+        assert_eq!(promoted, bare);
     }
 
     #[test]

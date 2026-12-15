@@ -19,8 +19,14 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use grippo::format::cef::Cef;
+use grippo::format::csv::{Csv, CsvConfig};
+use grippo::format::dissect::{Dissect, DissectConfig};
 use grippo::format::kv::Kv;
 use grippo::format::ndjson::{Ndjson, Objects};
+use grippo::format::prometheus::Prometheus;
+use grippo::format::query::Query;
+use grippo::format::xml::Xml;
 use grippo::grok::Grok;
 use grippo::parse::{FieldBuffers, Parser};
 
@@ -90,7 +96,19 @@ fn a_second_rewritten_value_costs_no_more_calls() {
     let lowers = grok("%{WORD:a:lowercase} %{WORD:b:lowercase}");
     let upper = grok("%{WORD:a:uppercase} %{WORD:b}");
     let uppers = grok("%{WORD:a:uppercase} %{WORD:b:uppercase}");
-    let cases: [Case<'_>; 2] = [
+    let mut config = CsvConfig::default();
+    config.header = vec!["a".to_owned(), "b".to_owned()];
+    let csv = Csv::new(config).unwrap();
+    let (query, cef, prometheus, xml) = (Query::new(), Cef::new(), Prometheus::new(), Xml::new());
+    let dissect = |pattern: &str| {
+        let mut config = DissectConfig::default();
+        config.pattern = pattern.to_owned();
+        Dissect::new(&config).unwrap()
+    };
+    let (join_one, join_two) = (dissect("%{a} %{+a} %{b}"), dissect("%{a} %{+a} %{b} %{+b}"));
+    // An input with one value to rewrite, then one with two of them. A row
+    // whose first input has none says what the second must not exceed.
+    let cases: [Case<'_>; 10] = [
         (
             "ndjson escape",
             &ndjson,
@@ -103,6 +121,54 @@ fn a_second_rewritten_value_costs_no_more_calls() {
             r#"msg="a \"b\" c" level=info"#,
             r#"msg="a \"b\" c" level="i \"n\"fo""#,
         ),
+        (
+            "query percent escape",
+            &query,
+            "a=x%20y&b=q",
+            "a=x%20y&b=q%2Fr+s",
+        ),
+        (
+            "cef escaped value",
+            &cef,
+            r"CEF:0|v|p|1|id|n|5|msg=a\=b src=1",
+            r"CEF:0|v|p|1|id|n|5|msg=a\=b src=1\n act=x\=y",
+        ),
+        (
+            "cef escaped header",
+            &cef,
+            r"CEF:0|v\|x|p|1|id|n|5|src=1",
+            r"CEF:0|v\|x|p\|y|1|id|n|5|src=1",
+        ),
+        (
+            "csv doubled quote",
+            &csv,
+            "\"x\"\"y\",q",
+            "\"x\"\"y\",\"q\"\"r\"",
+        ),
+        (
+            "prometheus label escape",
+            &prometheus,
+            r#"m{a="x\"y",b="q"} 1"#,
+            r#"m{a="x\"y",b="q\"r"} 1"#,
+        ),
+        (
+            "prometheus help escape",
+            &prometheus,
+            "# HELP m ab",
+            r"# HELP m a\nb",
+        ),
+        (
+            "xml reference in text",
+            &xml,
+            "<r><b>x&amp;y</b><c>pq</c></r>",
+            "<r><b>x&amp;y</b><c>p&lt;q</c></r>",
+        ),
+        (
+            "xml reference in attribute",
+            &xml,
+            r#"<r x="1&amp;2" y="3"/>"#,
+            r#"<r x="1&amp;2" y="3&lt;4"/>"#,
+        ),
     ];
     let mut worse = Vec::new();
     for (label, parser, one, two) in cases {
@@ -112,12 +178,14 @@ fn a_second_rewritten_value_costs_no_more_calls() {
             worse.push(format!("{label}: {two} against {one}"));
         }
     }
-    // A case filter rewrites each capture it is on, so the second one is
-    // the pattern that filters both.
-    for (label, one, two, input) in [
+    // A case filter rewrites each capture it is on, and a joined name is one
+    // value each key adds to, so the second one is the pattern that does both.
+    let pairs: [(&str, &dyn Parser, &dyn Parser, &str); 3] = [
         ("grok lowercase", &lower, &lowers, "ABC DEF"),
         ("grok uppercase", &upper, &uppers, "abc def"),
-    ] {
+        ("dissect append", &join_one, &join_two, "x y p q"),
+    ];
+    for (label, one, two, input) in pairs {
         let (one, two) = (calls(one, input), calls(two, input));
         eprintln!("{label}: {one} allocation calls for one rewritten value, {two} for two");
         if two > one {

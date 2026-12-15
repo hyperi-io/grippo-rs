@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use super::{FieldSink, FieldValue, Hint, SinkMark};
+use super::{FieldSink, FieldValue, Hint, Scope, SinkMark};
 use crate::sub::parser::number::Number;
 
 /// The edits an [`EditSink`] makes. The default makes none.
@@ -194,6 +194,14 @@ impl<'a, S: FieldSink<'a> + ?Sized> FieldSink<'a> for EditSink<'_, '_, S> {
 
     fn pop_prefix(&mut self) {
         self.inner.pop_prefix();
+    }
+
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.inner.push_scope(name, scope.unfilled());
+    }
+
+    fn pop_scope(&mut self) {
+        self.inner.pop_scope();
     }
 
     fn repeat(&mut self) {

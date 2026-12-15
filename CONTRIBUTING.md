@@ -63,7 +63,7 @@ Run the checks CI runs:
 hyperi-ci check
 ```
 
-`hyperi-ci` is on PyPI. Install it with `uv tool install hyperi-ci`, or run it once with `uvx hyperi-ci check`. It runs the quality gates, the tests and the `wasm32-wasip2` build, as `.hyperi-ci.yaml` sets them.
+`hyperi-ci` is on PyPI. Install it with `uv tool install hyperi-ci`, or run it once with `uvx hyperi-ci check`. It runs the quality gates, the tests and the `wasm32-wasip2` build, as `.hyperi-ci.yaml` sets them. `scripts/gate.sh` runs clippy on the Linux and darwin targets the build names, then `hyperi-ci check`, and [docs/benchmarks.md](docs/benchmarks.md#the-grind-tools) lists the bench scripts.
 
 Run tests by hand with `cargo nextest run --all-features`, never plain `cargo test`. nextest gives each test a process, and some tests reset state the whole process shares.
 
@@ -138,7 +138,7 @@ CI decides. Read the result of each CI job, never a local summary. A push that t
 | Edit `crates/grippo/src/sub/grok/grok/stock.rs` by hand | Change the pattern file and regenerate | The stale-file test fails |
 | Call `unwrap`, `expect` or `panic!` in library code, or write `unsafe` | Return an error | The workspace lints deny all four. Tests may unwrap |
 | Name another product's log tool, search tool or schema in a comment or a doc | Name the device, protocol or standard (syslog, CEF, an RFC) | Credits to other projects live in `NOTICE` and `docs/provenance.md` and nowhere else |
-| Write a number into a doc from memory | Run the bench and copy its output into `docs/performance.md` with the date and build | A figure with no run behind it can't be checked |
+| Write a number into a doc from memory | Run the bench and copy its output into `docs/benchmarks.md` with the date and build | A figure with no run behind it can't be checked |
 
 ### Where this sits
 

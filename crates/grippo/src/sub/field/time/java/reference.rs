@@ -19,7 +19,7 @@ use super::{
     text_zone, tree,
 };
 use crate::sub::field::time::{
-    Stamp, TimeDefaults, TimeError, TimeFormat, num, parse as read_as, place, run,
+    FormatError, Stamp, TimeDefaults, TimeError, TimeFormat, num, parse as read_as, place, run,
 };
 
 /// One way through the pattern's optional sections.
@@ -49,8 +49,8 @@ enum Piece {
 }
 
 /// The distinct readings of `pattern`, fullest first.
-pub(in crate::sub::field::time) fn build(pattern: &str) -> Result<Vec<Reading>, TimeError> {
-    let refuse = |part: String| TimeError::Pattern {
+pub(in crate::sub::field::time) fn build(pattern: &str) -> Result<Vec<Reading>, FormatError> {
+    let refuse = |part: String| FormatError::Pattern {
         pattern: pattern.to_owned(),
         part,
     };
@@ -495,8 +495,8 @@ proptest! {
         let (walk, readings) = match (JavaPattern::build(&pattern, false), build(&pattern)) {
             (Ok(walk), Ok(readings)) => (walk, readings),
             (
-                Err(TimeError::Pattern { part: got, .. }),
-                Err(TimeError::Pattern { part: want, .. }),
+                Err(FormatError::Pattern { part: got, .. }),
+                Err(FormatError::Pattern { part: want, .. }),
             ) => {
                 proptest::prop_assert_eq!(got, want, "{}", pattern);
                 return Ok(());

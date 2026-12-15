@@ -102,6 +102,10 @@ fn skip_reasons_stay() {
             SkipReason::TooLarge("x".to_owned()),
             "a regex is too large to compile: x",
         ),
+        (
+            SkipReason::BadCommand("x".to_owned()),
+            "the command rule is malformed: x",
+        ),
         (SkipReason::BadFieldPath, "the field path is malformed"),
     ];
     for (reason, text) in reasons {

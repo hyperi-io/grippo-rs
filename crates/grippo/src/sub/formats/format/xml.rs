@@ -38,8 +38,9 @@ use super::NameBudget;
 use crate::sub::core::path::{canonical, key_part, keys, needs_quotes, push_key};
 use crate::sub::core::siblings::{Names, WIDE, Wide};
 use crate::sub::core::tier::Tier;
-use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
+use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
 use crate::sub::signature::signature::{Signature, Specificity};
+use crate::sub::xml::xml::{Kept, qualified};
 
 /// Most elements open at once, the root counted.
 const MAX_DEPTH: usize = 64;
@@ -207,6 +208,7 @@ impl Parser for Xml {
             seen: Vec::with_capacity(32),
             wide: Wide::default(),
             path: String::new(),
+            joined: String::new(),
             pushed: 0,
             names: NameBudget::new(input.len()),
             prefix_len: 0,
@@ -216,7 +218,7 @@ impl Parser for Xml {
             Ok(()) => Ok(Parsed::Done),
             Err(error) => {
                 for _ in 0..walk.pushed {
-                    walk.out.pop_prefix();
+                    walk.out.pop_scope();
                 }
                 walk.out.rollback(mark);
                 Err(error)
@@ -232,28 +234,17 @@ enum Text<'a> {
     None,
     /// One unbroken run of the input.
     Run(&'a str),
-    /// Several runs, or a resolved reference.
-    Joined(String),
+    /// Several runs, or a resolved reference, from this offset in the walk's
+    /// `joined` to its end.
+    Joined(usize),
 }
 
 impl<'a> Text<'a> {
-    fn push(&mut self, piece: Cow<'a, str>) {
-        *self = match (std::mem::take(self), piece) {
-            (Self::None, Cow::Borrowed(run)) => Self::Run(run),
-            (Self::None, Cow::Owned(made)) => Self::Joined(made),
-            (Self::Run(first), piece) => Self::Joined([first, &piece].concat()),
-            (Self::Joined(mut all), piece) => {
-                all.push_str(&piece);
-                Self::Joined(all)
-            }
-        };
-    }
-
-    fn into_value(self) -> FieldValue<'a> {
+    /// A text that holds no pieces made outside the input.
+    const fn into_value(self) -> FieldValue<'a> {
         match self {
-            Self::None => FieldValue::borrowed(b"", Hint::Text),
             Self::Run(run) => FieldValue::borrowed(run.as_bytes(), Hint::Text),
-            Self::Joined(all) => FieldValue::owned(all.into_bytes(), Hint::Text),
+            Self::None | Self::Joined(_) => FieldValue::borrowed(b"", Hint::Text),
         }
     }
 }
@@ -307,7 +298,11 @@ struct Walk<'s, 'a, 'o> {
     /// Local names of the open elements as a field name, kept only when
     /// there are keyed rules to match it against.
     path: String,
-    /// Prefixes pushed on the sink and not yet popped.
+    /// The joined text of the open elements, innermost last: an element's text
+    /// starts where its first piece was added and ends where the buffer does,
+    /// as each closed element takes its own back off the end.
+    joined: String,
+    /// Scopes pushed on the sink and not yet popped.
     pushed: usize,
     names: NameBudget,
     prefix_len: usize,
@@ -335,18 +330,49 @@ fn resolve(name: &str) -> Option<char> {
     crate::sub::xml::xml::paths::reference(name.as_bytes())
 }
 
+/// Calls `put` with each piece of `raw` with its references resolved, and
+/// returns `None` at a reference that doesn't.
+fn each_resolved(raw: &str, mut put: impl FnMut(&str)) -> Option<()> {
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        put(&rest[..amp]);
+        let end = rest[amp..].find(';')?;
+        let mut utf8 = [0; 4];
+        put(resolve(&rest[amp + 1..amp + end])?.encode_utf8(&mut utf8));
+        rest = &rest[amp + end + 1..];
+    }
+    put(rest);
+    Some(())
+}
+
 /// `raw` with every reference resolved, or `None` for one that doesn't.
 fn resolved(raw: &str) -> Option<String> {
     let mut made = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(amp) = rest.find('&') {
-        made.push_str(&rest[..amp]);
-        let end = rest[amp..].find(';')?;
-        made.push(resolve(&rest[amp + 1..amp + end])?);
-        rest = &rest[amp + end + 1..];
-    }
-    made.push_str(rest);
+    each_resolved(raw, |piece| made.push_str(piece))?;
     Some(made)
+}
+
+/// Which of `start`'s attributes are keyed by their qualified names, so no two
+/// share a key. `named_by` named the element and writes no key. The names are
+/// read again only when the tag holds a colon.
+fn qualified_attributes(start: &BytesStart<'_>, named_by: Option<&str>) -> Kept {
+    if !start.attributes_raw().contains(':') {
+        return Kept::Bits(0);
+    }
+    let names: Vec<&str> = start
+        .attributes()
+        .take(MAX_ATTRIBUTES)
+        .map_while(Result::ok)
+        .map(|a| a.key.into_inner())
+        .collect();
+    // Read as a declaration, which `qualified` leaves out.
+    qualified(names.len(), &|i| {
+        if Some(names[i]) == named_by {
+            "xmlns"
+        } else {
+            names[i]
+        }
+    })
 }
 
 impl<'s, 'a> Walk<'s, 'a, '_> {
@@ -366,19 +392,19 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
         )
     }
 
-    fn push_prefix(&mut self, prefix: &str) {
-        self.out.push_prefix(prefix);
+    fn push_scope(&mut self, name: &str, scope: Scope) {
+        self.out.push_scope(name, scope);
         self.pushed += 1;
-        self.prefix_len += prefix.len();
+        self.prefix_len += name.len() + 1;
     }
 
-    fn pop_prefix(&mut self, len: usize) {
-        self.out.pop_prefix();
+    fn pop_scope(&mut self, name_len: usize) {
+        self.out.pop_scope();
         self.pushed -= 1;
-        self.prefix_len -= len;
+        self.prefix_len -= name_len + 1;
     }
 
-    fn field(&mut self, name: &str, value: FieldValue<'a>) -> Result<(), ParseError> {
+    const fn charge(&mut self, name: &str) -> Result<(), ParseError> {
         if !self
             .names
             .charge(self.prefix_len.saturating_add(name.len()))
@@ -387,7 +413,26 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
                 what: "XML field name bytes",
             });
         }
+        Ok(())
+    }
+
+    fn field(&mut self, name: &str, value: FieldValue<'a>) -> Result<(), ParseError> {
+        self.charge(name)?;
         self.out.field(name, value);
+        Ok(())
+    }
+
+    /// An attribute's value `raw`, written under `name`: borrowed from the
+    /// input, or with its references resolved in the sink's buffer.
+    fn attribute(&mut self, name: &str, raw: &str, has_refs: bool) -> Result<(), ParseError> {
+        if !has_refs {
+            return self.field(name, FieldValue::text(kept(self.text, raw)));
+        }
+        self.charge(name)?;
+        self.out
+            .field_with(name, Hint::Text, raw.len(), &mut |buf| {
+                let _ = each_resolved(raw, |piece| buf.extend_from_slice(piece.as_bytes()));
+            });
         Ok(())
     }
 
@@ -442,11 +487,13 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             }
         }
         let name = key_part(name);
-        self.push_prefix(&name);
-        if self.repeats(&name)? {
-            self.out.repeat_filled();
-        }
-        self.push_prefix(".");
+        let scope = if self.repeats(&name)? {
+            Scope::Filled
+        } else {
+            Scope::First
+        };
+        self.push_scope(&name, scope);
+        let qualified = qualified_attributes(start, named_by);
         let mut count = 0;
         for attribute in start.attributes() {
             let attribute = attribute.map_err(unreadable)?;
@@ -457,20 +504,29 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
                 });
             }
             // A declaration's value is checked like any other, then dropped.
-            let value = self.value(&attribute.value, at)?;
+            let raw: &str = &attribute.value;
+            let has_refs = raw.contains('&');
+            if has_refs && each_resolved(raw, |_: &str| {}).is_none() {
+                return Err(malformed(at, "a reference XML doesn't define"));
+            }
             let declares = attribute.key.as_namespace_binding().is_some();
             if declares || Some(attribute.key.into_inner()) == named_by {
                 continue;
             }
-            let local = attribute.key.local_name().into_inner();
-            let value = FieldValue::text(value);
+            let local = if qualified.has(count - 1) {
+                attribute.key.into_inner()
+            } else {
+                attribute.key.local_name().into_inner()
+            };
             if needs_quotes(local) {
                 let key = key_part(Cow::Owned(format!("@{local}")));
-                self.field(&key, value)?;
+                self.attribute(&key, raw, has_refs)?;
             } else {
-                self.push_prefix("@");
-                let wrote = self.field(local, value);
-                self.pop_prefix(1);
+                self.out.push_prefix("@");
+                self.prefix_len += 1;
+                let wrote = self.attribute(local, raw, has_refs);
+                self.prefix_len -= 1;
+                self.out.pop_prefix();
                 wrote?;
             }
         }
@@ -531,12 +587,23 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             self.wide.forget(first, ids, name_of);
         }
         self.seen.truncate(frame.seen);
-        self.pop_prefix(1);
-        self.pop_prefix(frame.name.len());
-        if frame.has_child && !frame.counts {
-            return Ok(());
-        }
-        self.field(&frame.name, frame.text.into_value())
+        self.pop_scope(frame.name.len());
+        let Text::Joined(start) = frame.text else {
+            if frame.has_child && !frame.counts {
+                return Ok(());
+            }
+            return self.field(&frame.name, frame.text.into_value());
+        };
+        let wrote = if frame.has_child && !frame.counts {
+            Ok(())
+        } else {
+            self.charge(&frame.name).inspect(|()| {
+                let bytes = &self.joined.as_bytes()[start..];
+                self.out.field_copy(&frame.name, bytes, Hint::Text);
+            })
+        };
+        self.joined.truncate(start);
+        wrote
     }
 
     /// Add `piece` to the open element's text. Outside the root only white
@@ -546,6 +613,26 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             && piece
                 .bytes()
                 .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+        match piece {
+            Cow::Borrowed(run) => self.join(run, Some(run), blank, at),
+            Cow::Owned(made) => self.join(&made, None, blank, at),
+        }
+    }
+
+    /// Add the text a reference names to the open element's text.
+    fn reference(&mut self, named: &str, at: usize) -> Result<(), ParseError> {
+        self.join(named, None, false, at)
+    }
+
+    /// Add `piece` to the open element's text, where `run` is `piece` as a
+    /// slice of the input if it is one.
+    fn join(
+        &mut self,
+        piece: &str,
+        run: Option<&'a str>,
+        blank: bool,
+        at: usize,
+    ) -> Result<(), ParseError> {
         let Some(frame) = self.stack.last_mut() else {
             return if blank {
                 Ok(())
@@ -554,7 +641,24 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
             };
         };
         frame.counts |= !blank;
-        frame.text.push(piece);
+        frame.text = match (std::mem::take(&mut frame.text), run) {
+            (Text::None, Some(run)) => Text::Run(run),
+            (Text::None, None) => {
+                let start = self.joined.len();
+                self.joined.push_str(piece);
+                Text::Joined(start)
+            }
+            (Text::Run(first), _) => {
+                let start = self.joined.len();
+                self.joined.push_str(first);
+                self.joined.push_str(piece);
+                Text::Joined(start)
+            }
+            (Text::Joined(start), _) => {
+                self.joined.push_str(piece);
+                Text::Joined(start)
+            }
+        };
         Ok(())
     }
 
@@ -593,7 +697,8 @@ impl<'s, 'a> Walk<'s, 'a, '_> {
                 Event::GeneralRef(name) => {
                     let named = resolve(&name.into_inner())
                         .ok_or_else(|| malformed(at, "a reference XML doesn't define"))?;
-                    self.text(Cow::Owned(named.to_string()), false, at)?;
+                    let mut utf8 = [0; 4];
+                    self.reference(named.encode_utf8(&mut utf8), at)?;
                 }
                 Event::Eof if !self.stack.is_empty() => {
                     return Err(malformed(at, "an element that is never closed"));

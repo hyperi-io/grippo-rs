@@ -21,6 +21,7 @@
 //! for `%{SYSLOGLINE}`, and a DFA cache a pool slot. Build one only once a
 //! caller needs it.
 
+use super::dense::{self, Deferred};
 use crate::sub::kernel::kernel::pool::Pool;
 use regex_automata::nfa::thompson::{self, WhichCaptures};
 use regex_automata::util::look::LookMatcher;
@@ -57,24 +58,41 @@ pub struct DirectPlan {
 }
 
 impl Direct {
-    /// `regexes` built as one `meta::Regex` with `syntax` and `config`, and
-    /// the plan for its pair. No plan where meta's own search is the better
-    /// call: meta is accelerated, matches other than leftmost-first, or runs
-    /// with captures off, where its search finds nothing.
+    /// `regexes` built as one `meta::Regex` with `syntax` and `config`, its
+    /// dense DFA deferred to an [`Upgrade`], and the plan for its pair. No
+    /// plan where meta's own search is the better call: meta is accelerated,
+    /// matches other than leftmost-first, or runs with captures off, where
+    /// its search finds nothing.
     ///
     /// # Errors
     ///
     /// The regex's build error.
-    pub fn meta(
+    pub(crate) fn meta(
         regexes: &[&str],
         syntax: syntax::Config,
         config: meta::Config,
-    ) -> Result<(meta::Regex, Option<DirectPlan>), Box<meta::BuildError>> {
-        let regex = meta::Builder::new()
-            .configure(config.clone())
-            .syntax(syntax)
-            .build_many(regexes)
-            .map_err(Box::new)?;
+    ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
+        fn meta<P: AsRef<str>>(
+            regexes: &[P],
+            syntax: syntax::Config,
+            config: meta::Config,
+        ) -> Result<meta::Regex, Box<meta::BuildError>> {
+            meta::Builder::new()
+                .configure(config)
+                .syntax(syntax)
+                .build_many(regexes)
+                .map_err(Box::new)
+        }
+        let (regex, dense) = dense::lazy_first(
+            &config,
+            |nfa| nfa.syntax(syntax).build_many(regexes).ok(),
+            |config| meta(regexes, syntax, config),
+            || {
+                let owned: Box<[Box<str>]> = regexes.iter().map(|&r| r.into()).collect();
+                move |config| meta(&owned, syntax, config)
+            },
+            |regex| regex,
+        )?;
         let plan = (!regex.is_accelerated()
             && config.get_match_kind() == MatchKind::LeftmostFirst
             && !matches!(config.get_which_captures(), WhichCaptures::None)
@@ -84,7 +102,7 @@ impl Direct {
             syntax,
             config,
         });
-        Ok((regex, plan))
+        Ok((Deferred::new(regex, dense), plan))
     }
 
     /// The leftmost match in `h` as (pattern, start, end), the one
@@ -264,7 +282,7 @@ mod tests {
         config: meta::Config,
     ) -> (meta::Regex, Option<Direct>) {
         let (meta, plan) = Direct::meta(regexes, syntax, config).unwrap();
-        (meta, plan.and_then(|p| p.build()))
+        (meta.lazy().clone(), plan.and_then(|p| p.build()))
     }
 
     fn direct(regexes: &[&str]) -> Option<Direct> {

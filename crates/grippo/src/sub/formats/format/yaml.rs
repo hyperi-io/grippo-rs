@@ -7,8 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! One YAML document an input, its fields named as `ndjson` names a JSON
-//! record's: a nested key joins its parents with `.`, a list writes each
-//! element under its key, and `null` writes nothing.
+//! record's: a nested key joins its parents with `.`, a list is written as
+//! `ndjson` writes an array, and a `null` value writes nothing.
 //!
 //! YAML is config, read once, so it goes through noyalib rather than one of
 //! grippo's own scanners: it doesn't need the speed. noyalib reads YAML 1.2,
@@ -24,7 +24,7 @@ use std::borrow::Cow;
 use noyalib::borrowed::{BorrowedValue, from_str_borrowed_with_config};
 use noyalib::{ErrorKind, Number, ParserConfig, ParserLimits};
 
-use super::tree::{MAX_DEPTH, Tree};
+use super::tree::{MAX_DEPTH, Tree, each_scalar};
 use crate::sub::core::number::Number as Num;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
@@ -71,7 +71,7 @@ fn walk<'a>(
     value: BorrowedValue<'a>,
 ) -> Result<(), ParseError> {
     match value {
-        BorrowedValue::Null => {}
+        BorrowedValue::Null => tree.null(name),
         BorrowedValue::Bool(b) => {
             let text: &'static [u8] = if b { b"true" } else { b"false" };
             tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
@@ -79,12 +79,19 @@ fn walk<'a>(
         BorrowedValue::Number(n) => number(tree, name, &n)?,
         BorrowedValue::String(s) => tree.scalar(name, text(s))?,
         BorrowedValue::Sequence(items) => {
-            tree.list(|tree| {
+            let each = each_scalar(&items, |item| {
+                !matches!(
+                    item,
+                    BorrowedValue::Null | BorrowedValue::Sequence(_) | BorrowedValue::Mapping(_)
+                )
+            });
+            tree.list(name, each, |tree| {
                 items
                     .into_iter()
                     .try_for_each(|item| walk(tree, name, item))
             })?;
         }
+        BorrowedValue::Mapping(map) if map.is_empty() => tree.empty_map(name)?,
         BorrowedValue::Mapping(map) => {
             tree.map(name, |tree| {
                 map.into_iter()
@@ -211,17 +218,26 @@ mod tests {
     #[test]
     fn numbers_are_written_natively() {
         use Num::{Float, Int};
-        let doc = b"a: 1\nb: -2\nc: 1.50\nd: .inf\ne: true\nf: s\ng: 0x1F\nh: [3, {i: 4.5}]\n";
+        let doc =
+            b"a: 1\nb: -2\nc: 1.50\nd: .inf\ne: true\nf: s\ng: 0x1F\nh: [3, 4]\ni: {j: 4.5}\n";
         let numbers = crate::sub::formats::format::native_sink::agree(&Yaml::new(), doc);
         assert_eq!(
             numbers,
-            [Int(1), Int(-2), Float(1.5), Int(31), Int(3), Float(4.5)]
+            [
+                Int(1),
+                Int(-2),
+                Float(1.5),
+                Int(31),
+                Int(3),
+                Int(4),
+                Float(4.5)
+            ]
         );
     }
 
     #[test]
     fn documents_read_into_fields_or_fail_whole() {
-        use Hint::{Bool, Float, Int, Text};
+        use Hint::{Bool, Float, Int, Json, Text};
         type Want = Result<&'static [(&'static str, &'static str, Hint)], &'static str>;
         let cases: &[(&str, Want)] = &[
             (
@@ -241,12 +257,17 @@ mod tests {
                 "a.b: 1\nlist:\n  - {x: 1}\n  - [2, [3]]\n  - !!str 4\nlit: |\n  two\n  lines\n",
                 Ok(&[
                     ("[\"a.b\"]", "1", Int),
-                    ("list.x", "1", Int),
-                    ("list", "2", Int),
-                    ("list", "3", Int),
-                    ("list", "4", Text),
+                    ("list", r#"[{"x":1},[2,[3]],"4"]"#, Json),
                     ("lit", "two\nlines\n", Text),
                 ]),
+            ),
+            (
+                "q:\n  - {a.b: 1, e: {}, n: ~, i: .inf}\n  - 2\n",
+                Ok(&[("q", r#"[{"a.b":1,"e":{},"n":null,"i":"inf"},2]"#, Json)]),
+            ),
+            (
+                "q:\n  - {k: \"a\\\"b\\\\c\\nd\"}\n",
+                Ok(&[("q", r#"[{"k":"a\"b\\c\nd"}]"#, Json)]),
             ),
             (
                 "base: &b {port: 80}\nweb: *b\ninf: .inf\n",

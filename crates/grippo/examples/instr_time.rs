@@ -54,6 +54,15 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
 
 fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("check") {
+        // The arms named `-abort` read as this build does where it is `abort`.
+        println!(
+            "panic {}",
+            if cfg!(panic = "abort") {
+                "abort"
+            } else {
+                "unwind"
+            }
+        );
         return if rows::report(&rows::rows()) {
             ExitCode::SUCCESS
         } else {

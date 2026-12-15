@@ -763,14 +763,15 @@ impl<'a> Record<'a> for Xml<'a> {
         reads: &Reads,
         wanted: &Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         if !self.keyed.is_empty() {
             for (i, path) in reads.paths().enumerate().filter(|&(i, _)| wanted.has(i)) {
                 out(i, self.find(path));
             }
-            return;
+            return false;
         }
         self.walk_paths(reads, wanted, &mut out);
+        false
     }
 
     fn find<K: AsRef<str>>(self, path: &[K]) -> Result<XmlAt, Miss> {
@@ -1169,7 +1170,8 @@ fn target(doc: &[u8], lt: usize, after: usize) -> Option<&[u8]> {
 }
 
 /// Hands `parts` the target of the processing instruction from `lt` to
-/// `after` whole, as a target is one name with no prefix, at `path`.
+/// `after` whole, as a target is one name with no prefix, at `path`. The XML
+/// declaration's reserved `xml`, which [`reserved`] has checked, names nothing.
 fn target_part(
     parts: Option<&dyn Fn(&[u8], Path<'_>)>,
     doc: &[u8],
@@ -1179,6 +1181,7 @@ fn target_part(
     if let Some(parts) = parts
         && let Some(target) = target(doc, lt, after)
         && !target.is_empty()
+        && target != b"xml"
     {
         parts(target, path);
     }

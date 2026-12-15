@@ -19,6 +19,9 @@
 //!   `naughty-strings` and `regex-testdata`.
 //! - `text-typographic-raw`: the same lines as they are, prose paragraphs
 //!   with their share of 0xE2 bytes.
+//! - `text-many-tokens`: `scrub_text_with` on a line holding 32 tokens and
+//!   3 KiB of plain text after them.
+//! - `text-winpath`: `scrub_text_with` on the same line ending in a Windows path.
 //! - `text-url`, `text-url-user`, `text-url-password`: `scrub_text_with` on the
 //!   same line ending in a URL with no userinfo, with a user alone, or with a
 //!   password the URL masker replaces.
@@ -34,6 +37,15 @@
 //!   and dashed words name what follows as they do on a real command line.
 //! - `logfp-numbers`: `scrub_text_with` on the corpus lines that hold a bare
 //!   number of 8 to 19 digits, the epochs, dates and ids a `LogFP` member reads.
+//! - `text-keyword`, `text-keyword-dense`: `scrub_text_with` on lines holding
+//!   bundled-rule keywords and no secret, one phrase a line or 256 bytes of them.
+//! - `net-{use,user,json,clean}-{command,regex047,regexmain,none}-{warm,cold}`:
+//!   `scrub_text_with` with the opt-in `net use` and `net user` rules added, as
+//!   the documented command rules, 0.4.7's regexes or main's `net use` regex,
+//!   or the bundled rules alone, on lines ending in a `net use` or `net user`
+//!   command, a JSON record holding both, or `net` commands holding no password.
+//!
+//! On a tree without the command rules, the `net-*-command-*` arms fail at setup.
 //!
 //! And the cold arms, each from the bundled rule config's text to one scrub of a 256 B line
 //! that holds a token. The text is parsed, the rules built and the line scrubbed inside the
@@ -79,7 +91,7 @@ use std::process::ExitCode;
 
 use aho_corasick::AhoCorasick;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
-use grippo::scrub::{BUNDLED, JsonBytes, Scrubber};
+use grippo::scrub::{BUNDLED, JsonBytes, RuleConfig, RuleSpec, Scrubber};
 use instr::{Arm, Iteration};
 use regex::bytes::{NoExpand, Regex, RegexBuilder, RegexSetBuilder};
 use serde::Deserialize;
@@ -284,6 +296,160 @@ fn command_pairs() -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// The opt-in `net use` and `net user` rules an arm adds to the bundled set.
+#[derive(Clone, Copy)]
+enum Net {
+    /// The command rules `docs/scrub.md` documents.
+    Command,
+    /// The regexes 0.4.7 shipped.
+    Regex047,
+    /// The `net use` regex of `net_use_regex_main.txt`, with 0.4.7's `net user` regex.
+    RegexMain,
+    /// The bundled rules alone.
+    None,
+}
+
+/// A `[[rules]]` block reading `regex` under `id`.
+fn regex_rule(id: &str, regex: &str) -> String {
+    format!("[[rules]]\nid = \"{id}\"\nregex = '''{regex}'''\nkeywords = [\"net\"]\n")
+}
+
+/// The bundled rules and the `net` rules of `net`.
+fn net_scrubber(net: Net) -> Scrubber {
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/scrub/");
+    let fixture = |name: &str| std::fs::read_to_string(format!("{FIXTURES}{name}")).unwrap();
+    let user_rule = regex_rule(
+        "windows-net-user-password",
+        &fixture("net_user_regex_0_4_7.txt"),
+    );
+    let toml = match net {
+        Net::None => return Scrubber::bundled().unwrap(),
+        Net::Command => {
+            let mut config = RuleConfig::bundled().unwrap();
+            config.rules.extend(
+                ["windows-net-use-password", "windows-net-user-password"]
+                    .map(|id| RuleSpec::opt_in(id).unwrap()),
+            );
+            return Scrubber::new(&config).unwrap();
+        }
+        Net::Regex047 => {
+            regex_rule(
+                "windows-net-use-password",
+                &fixture("net_use_regex_0_4_7.txt"),
+            ) + "\n"
+                + &user_rule
+        }
+        Net::RegexMain => {
+            regex_rule(
+                "windows-net-use-password",
+                &fixture("net_use_regex_main.txt"),
+            ) + "\n"
+                + &user_rule
+        }
+    };
+    let mut config = RuleConfig::bundled().unwrap();
+    let added = RuleConfig::from_toml(&toml).unwrap().rules;
+    assert_eq!(added.len(), 2, "two net rules");
+    config.rules.extend(added);
+    Scrubber::new(&config).unwrap()
+}
+
+/// A password made at run time, so the source holds nothing a scanner flags.
+fn password(n: usize) -> String {
+    let shift = u8::try_from(n % 26).unwrap();
+    let run: String = (0..10_u8)
+        .map(|i| char::from(b'a' + (i * 5 + shift) % 26))
+        .collect();
+    format!("{run}{n}!")
+}
+
+/// 300 log lines, each ending in the command `command` makes.
+fn net_lines(command: fn(usize, &str) -> String) -> Vec<String> {
+    (0..300)
+        .map(|n| line(n, &command(n, &password(n))))
+        .collect()
+}
+
+/// The lines of a `net-*` arm.
+fn net_kind(kind: &str) -> Vec<String> {
+    match kind {
+        "use" => net_lines(|n, pw| match n % 3 {
+            0 => format!(r"net use \\files{n}\share {pw} /user:corp\svc{n}"),
+            1 => format!(r"net use z: \\files{n}\share /user:corp\svc{n} {pw} /persistent:no"),
+            _ => format!(r#"cmd /c net use \\files{n}\ipc$ "{pw}" /u:svc{n} & echo ok"#),
+        }),
+        "user" => net_lines(|n, pw| match n % 3 {
+            0 => format!("net user svc{n} {pw} /add"),
+            1 => format!(r#"net1 user /domain svc{n} "{pw}""#),
+            _ => format!("net user svc{n} * /active:yes"),
+        }),
+        "json" => (0..300)
+            .map(|n| {
+                let pw = password(n);
+                let command = format!(
+                    "cmd.exe /c \"net use \\\\files{n}\\share {pw} /user:svc{n}\"\r\nnet user svc{n} {pw}"
+                );
+                serde_json::json!({"EventID": 1, "Image": "cmd.exe", "CommandLine": command})
+                    .to_string()
+            })
+            .collect(),
+        _ => net_lines(|n, _| format!(r"net view \\files{n} & net time /domain & dotnet run")),
+    }
+}
+
+/// A `scrub_text_with` arm over `kind`'s lines under `net`'s rules. A warm
+/// arm reuses its scratch, a cold one takes a fresh scratch each line, so a
+/// regex's lazy DFA starts empty.
+fn net_arm(name: String, net: Net, kind: &'static str, warm: bool) -> Arm {
+    Arm::new(name, move || {
+        let lines = net_kind(kind);
+        let scrubber = net_scrubber(net);
+        let masked = lines
+            .iter()
+            .filter(|l| scrubber.scrub_text(l.as_bytes()).is_some())
+            .count();
+        assert!(
+            matches!(net, Net::None) || (masked == 0) == (kind == "clean"),
+            "{kind}: {masked} lines masked"
+        );
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        Box::new(move |i: usize| {
+            report.clear();
+            if !warm {
+                scratch = scrubber.scratch();
+            }
+            let text = lines[i % lines.len()].as_bytes();
+            scrubber
+                .scrub_text_with(text, &mut scratch, &mut report)
+                .map_or(0, |v| v.len() as u64)
+        })
+    })
+}
+
+/// Each `net-*` arm: every line kind under each rule set, warm and cold.
+fn net_arms() -> Vec<Arm> {
+    let mut out = Vec::new();
+    for (net, rules) in [
+        (Net::Command, "command"),
+        (Net::Regex047, "regex047"),
+        (Net::RegexMain, "regexmain"),
+        (Net::None, "none"),
+    ] {
+        for kind in ["use", "user", "json", "clean"] {
+            for warm in [true, false] {
+                let heat = if warm { "warm" } else { "cold" };
+                out.push(net_arm(
+                    format!("net-{kind}-{rules}-{heat}"),
+                    net,
+                    kind,
+                    warm,
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The record `fields-*` scrub, its message ending in `tail`.
 fn fields(tail: &str) -> Fields<'static> {
     let mut out = Fields::new();
@@ -320,11 +486,27 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
 }
 
 fn arms() -> Vec<Arm> {
-    vec![
+    let mut out = vec![
         json_arm("json200-clean", 200, false),
         json_arm("json1k-clean", 1024, false),
         json_arm("json200-secret", 200, true),
         text_arm("text-plain", || (0..300).map(|n| line(n, "")).collect()),
+        text_arm("text-keyword", || {
+            (0..300)
+                .map(|n| line(n, "auth refreshed for key id 42, access granted to the api"))
+                .collect()
+        }),
+        text_arm("text-keyword-dense", || {
+            (0..300)
+                .map(|n| {
+                    let mut text = format!("{n} ");
+                    while text.len() < 256 {
+                        text.push_str("key=1 token=2 api=3 auth=4 secret=5 access=6 ");
+                    }
+                    text
+                })
+                .collect()
+        }),
         text_arm("text-typographic", || {
             let lines = typographic_lines();
             (0..300).map(|n| line(n, &lines[n % lines.len()])).collect()
@@ -339,6 +521,17 @@ fn arms() -> Vec<Arm> {
         }),
         text_arm("text-typographic-raw", typographic_lines),
         text_arm("logfp-numbers", number_lines),
+        text_arm("text-many-tokens", || {
+            let tail = format!(
+                "{} {}",
+                vec![token(); 32].join(" "),
+                "upstream ok ".repeat(256)
+            );
+            (0..300).map(|n| line(n, &tail)).collect()
+        }),
+        text_arm("text-winpath", || {
+            url_lines(|n| format!(r"opened C:\Users\svc{n}\AppData\Local\app\cache.db"))
+        }),
         text_arm("text-url", || {
             url_lines(|n| format!("get https://cdn.example.net/v1/{n}?sig=a1b2"))
         }),
@@ -413,7 +606,9 @@ fn arms() -> Vec<Arm> {
                     .map_or(0, |v| v.len() as u64)
             })
         }),
-    ]
+    ];
+    out.extend(net_arms());
+    out
 }
 
 /// The credential key names a developer lists.

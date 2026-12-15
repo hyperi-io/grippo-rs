@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use super::{ChronoFormat, JavaPattern, StrptimeFormat, TimeError, TimeFormat};
+use super::{ChronoFormat, FormatError, JavaPattern, StrptimeFormat, TimeFormat};
 use crate::sub::field::steps;
 
 /// The strptime dialect a format string is written in. Each reads a few
@@ -50,18 +50,18 @@ impl TimeFormat {
     ///
     /// # Errors
     ///
-    /// [`TimeError::Directive`] for a directive jiff can't parse: one it has
+    /// [`FormatError::Directive`] for a directive jiff can't parse: one it has
     /// no letter for such as `%?`, a zone abbreviation (`%Z`), a locale form
     /// (`%c`, `%x`) or `%Ez`. In the chrono dialect it is a specifier chrono
     /// has no item for, such as `%Q`.
-    /// [`TimeError::Pattern`] for a Java-style pattern letter grippo doesn't
+    /// [`FormatError::Pattern`] for a Java-style pattern letter grippo doesn't
     /// read, an unclosed quote or a stray `]`.
-    pub fn strptime(dialect: StrptimeDialect, format: &str) -> Result<Self, TimeError> {
+    pub fn strptime(dialect: StrptimeDialect, format: &str) -> Result<Self, FormatError> {
         let built = Self::translate(dialect, format)?;
         if let Self::Strptime(text) = &built {
             for spec in specs(text.as_str())? {
                 if steps::compile(spec).is_none() {
-                    return Err(TimeError::Directive(spec.to_owned()));
+                    return Err(FormatError::Directive(spec.to_owned()));
                 }
             }
         }
@@ -73,7 +73,7 @@ impl TimeFormat {
     /// jiff writes directives it can't read, such as `%c`.
     ///
     /// [`RenderFormat::strftime`]: super::RenderFormat::strftime
-    pub(super) fn translate(dialect: StrptimeDialect, format: &str) -> Result<Self, TimeError> {
+    pub(super) fn translate(dialect: StrptimeDialect, format: &str) -> Result<Self, FormatError> {
         match dialect {
             StrptimeDialect::Chrono => return ChronoFormat::build(format).map(Self::Chrono),
             StrptimeDialect::Java => return JavaPattern::build(format, false).map(Self::Java),
@@ -101,15 +101,15 @@ impl TimeFormat {
 
 /// How many bytes of `tail`, the text after a `%`, the directive takes: up to
 /// and with its letter, or `%` or `+`. `from` is the text from the `%`.
-fn spec_len(tail: &str, from: &str) -> Result<usize, TimeError> {
+fn spec_len(tail: &str, from: &str) -> Result<usize, FormatError> {
     tail.char_indices()
         .find(|&(_, c)| c.is_ascii_alphabetic() || matches!(c, '%' | '+'))
         .map(|(i, c)| i + c.len_utf8())
-        .ok_or_else(|| TimeError::Directive(from.to_owned()))
+        .ok_or_else(|| FormatError::Directive(from.to_owned()))
 }
 
 /// Each directive of `format`, `%` through its letter.
-fn specs(format: &str) -> Result<Vec<&str>, TimeError> {
+fn specs(format: &str) -> Result<Vec<&str>, FormatError> {
     let mut out = Vec::new();
     let mut rest = format;
     while let Some(at) = rest.find('%') {
@@ -122,8 +122,8 @@ fn specs(format: &str) -> Result<Vec<&str>, TimeError> {
 }
 
 /// One directive, `%` through its letter, in jiff's dialect.
-fn directive(dialect: StrptimeDialect, spec: &str) -> Result<Cow<'_, str>, TimeError> {
-    let refuse = || Err(TimeError::Directive(spec.to_owned()));
+fn directive(dialect: StrptimeDialect, spec: &str) -> Result<Cow<'_, str>, FormatError> {
+    let refuse = || Err(FormatError::Directive(spec.to_owned()));
     let mapped = match (dialect, spec) {
         (_, "%Z") | (StrptimeDialect::PercentN, "%c" | "%+" | "%x" | "%X" | "%E") => {
             return refuse();

@@ -195,25 +195,6 @@ impl Field {
         }
     }
 
-    /// What an error calls the field.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Year | Self::Year2 => "year",
-            Self::Month => "month",
-            Self::Day => "day",
-            Self::DayOfYear => "day of the year",
-            Self::Hour | Self::ClockHour | Self::Hour12 => "hour",
-            Self::Minute => "minute",
-            Self::Second => "second",
-            Self::Week | Self::IsoWeek => "week",
-            Self::WeekdayMon | Self::WeekdaySun => "weekday",
-            Self::Century => "century",
-            Self::Epoch => "count of seconds",
-            Self::Fraction => "fraction",
-        }
-    }
-
     /// `n` as `T`, where it lies in the field's values.
     #[inline]
     #[must_use]

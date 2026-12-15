@@ -167,9 +167,9 @@ fn the_engines_built_once_are_shared() {
 #[test]
 fn the_time_types_are_shared() {
     use crate::time::{
-        ChronoFormat, EpochUnit, FormatCache, Fraction, IsoProfile, JavaPattern, RenderFormat,
-        Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat, TimeDefaults, TimeError,
-        TimeFormat, YearRule,
+        ChronoFormat, EpochUnit, FormatCache, FormatError, Fraction, IsoProfile, JavaPattern,
+        RangeError, RenderFormat, Stamp, StrftimeFormat, StrptimeDialect, StrptimeFormat,
+        TimeDefaults, TimeError, TimeFormat, YearRule,
     };
     shared::<ChronoFormat>();
     shared::<EpochUnit>();
@@ -185,6 +185,8 @@ fn the_time_types_are_shared() {
     shared::<StrptimeDialect>();
     shared::<TimeDefaults>();
     shared::<TimeError>();
+    shared::<RangeError>();
+    shared::<FormatError>();
     shared::<TimeFormat>();
 }
 

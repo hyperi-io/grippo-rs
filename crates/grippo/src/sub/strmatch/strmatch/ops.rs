@@ -741,12 +741,12 @@ impl StrMatcher {
                 let input = Input::new(hay);
                 if self.non_empty {
                     CapturesKind::Run {
-                        lease: r.lease(),
+                        lease: r.lease(hay.len()),
                         input,
                     }
                 } else {
                     CapturesKind::Regex {
-                        lease: r.lease(),
+                        lease: r.lease(hay.len()),
                         it: Searcher::new(input),
                     }
                 }
@@ -1213,7 +1213,7 @@ impl StrMatcher {
     ) -> bool {
         self.fit(caps);
         if let (Plan::Meta(r), false, true) = (&self.plan, self.java_empty, self.non_empty) {
-            let mut lease = r.lease();
+            let mut lease = r.lease(hay.len());
             let mut input = Input::new(hay).span(from.min(hay.len())..hay.len());
             loop {
                 lease.search_captures(&input, &mut caps.slots);
@@ -1248,7 +1248,7 @@ impl StrMatcher {
         mut f: impl FnMut(&Captures) -> bool,
     ) -> bool {
         let mut lease = match &self.plan {
-            Plan::Meta(r) => Some(r.lease()),
+            Plan::Meta(r) => Some(r.lease(hay.len())),
             _ => None,
         };
         let mut at = from;
@@ -1277,7 +1277,7 @@ impl StrMatcher {
     ) -> bool {
         match plan {
             Plan::Meta(r) => {
-                let mut lease = r.lease();
+                let mut lease = r.lease(hay.len());
                 each_search(
                     hay,
                     from,
@@ -1301,7 +1301,7 @@ impl StrMatcher {
             Plan::LineEnd(le) => match (le.terminators.final_in(hay), &le.java) {
                 (None, _) => self.each_captures_on(&le.inner, hay, from, caps, f),
                 (Some(_), JavaEnd::Regex { find, groups, .. }) => {
-                    let mut lease = groups.as_ref().unwrap_or(find).lease();
+                    let mut lease = groups.as_ref().unwrap_or(find).lease(hay.len());
                     each_search(
                         hay,
                         from,

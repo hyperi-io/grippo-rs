@@ -92,7 +92,7 @@ fn empty_signature() -> Signature {
     feature = "format-msgpack",
     feature = "format-protobuf"
 ))]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct NameBudget {
     used: usize,
     max: usize,

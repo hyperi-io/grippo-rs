@@ -10,9 +10,7 @@
 //! classes and resumable from where an earlier scan stopped, for a value cut
 //! across inputs.
 
-use wide::u8x32;
-
-use super::{BLOCK, Classes, ODD_BITS, prefix_xor};
+use super::{BLOCK, Classes, ODD_BITS, eq_mask, prefix_xor};
 
 /// The most containers a scan counts open. A framer counts in a `u32` that
 /// saturates, and this scan stops at the same bound.
@@ -104,7 +102,7 @@ impl Closer {
             } = Classes::of(block);
             let (escaped, next_escaped) = escapes(backslashes, self.escaped);
             let shut = quotes & !escaped;
-            let cut_at = cut.map_or(0, |byte| mask(block, byte) & !escaped);
+            let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
             if shut | cut_at != 0 {
                 let bit = (shut | cut_at).trailing_zeros() as usize;
                 return if shut >> bit & 1 != 0 {
@@ -133,7 +131,7 @@ impl Closer {
         let strings = prefix_xor(quotes & !escaped) ^ before;
         let mut depth = self.depth;
         let shut = walk(&mut depth, opens & !strings, closes & !strings);
-        let cut_at = cut.map_or(0, |byte| mask(block, byte) & !escaped);
+        let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
         let cut_bit = (cut_at != 0).then(|| cut_at.trailing_zeros() as usize);
         let stop = match (shut, cut_bit) {
             (Some(shut), Some(cut)) if cut < shut => Some(Stop::Cut(cut)),
@@ -184,19 +182,6 @@ impl Stop {
             Self::Close(bit) | Self::Cut(bit) => bit,
         }
     }
-}
-
-/// The bytes of `block` equal to `byte`, one bit each.
-#[inline]
-fn mask(block: &[u8; BLOCK], byte: u8) -> u64 {
-    let wanted = u8x32::splat(byte);
-    let (halves, _) = block.as_chunks::<32>();
-    halves
-        .iter()
-        .zip([0_u32, 32])
-        .fold(0, |bits, (half, shift)| {
-            bits | u64::from(u8x32::new(*half).simd_eq(wanted).to_bitmask()) << shift
-        })
 }
 
 /// Apply one block's brackets in order to `depth`, and give the bit where it

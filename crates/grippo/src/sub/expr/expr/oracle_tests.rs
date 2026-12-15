@@ -4363,13 +4363,13 @@ impl<'a, R: Record<'a>> Record<'a> for Counted<'_, R> {
         reads: &crate::sub::expr::record::Reads,
         wanted: &crate::sub::expr::record::Wanted,
         mut out: F,
-    ) {
+    ) -> bool {
         self.count::<&str>(PASS, &[]);
         let paths: Vec<&[String]> = reads.paths().collect();
         self.0.find_some(reads, wanted, |i, found| {
             self.count(IN_PASS, paths[i]);
             out(i, found);
-        });
+        })
     }
 
     fn kind(self, at: R::At) -> Result<Kind, Miss> {

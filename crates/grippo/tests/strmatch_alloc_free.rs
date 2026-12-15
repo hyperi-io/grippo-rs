@@ -96,19 +96,30 @@ fn find_iter_and_split_allocate_nothing_on_real_lines() {
     for (pattern, tier) in rows {
         let m = StrMatcher::new(pattern).unwrap();
         assert_eq!(m.tier(), *tier, "{pattern}");
+        // A matcher's upgrade, bought once its searches pay for it, may
+        // allocate in one line's searches.
+        let mut bought = false;
         for line in &lines {
             let text = std::str::from_utf8(line).unwrap();
             // The regex engine's first search on a thread fills its cache. A
             // count reads only match ends, so the loop reads each span too.
             for _ in m.find_iter(line) {}
-            let used = allocated(|| {
-                matched += m.find_iter(line).count();
-                let _ = m.split(line).count();
-                let _ = m.splitn(line, 3).count();
-                let _ = m.find_iter_str(text).count();
-                let _ = m.split_str(text).count();
-                let _ = m.splitn_str(text, 2).count();
-            });
+            let mut search = || {
+                allocated(|| {
+                    matched += m.find_iter(line).count();
+                    let _ = m.split(line).count();
+                    let _ = m.splitn(line, 3).count();
+                    let _ = m.find_iter_str(text).count();
+                    let _ = m.split_str(text).count();
+                    let _ = m.splitn_str(text, 2).count();
+                })
+            };
+            let mut used = search();
+            if used > 0 && !bought {
+                bought = true;
+                for _ in m.find_iter(line) {}
+                used = search();
+            }
             assert_eq!(used, 0, "{pattern} on {text:?}");
         }
     }

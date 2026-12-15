@@ -80,7 +80,7 @@ A test holds the routed tree to ANTLR's on every CEL conformance line, and the s
 
 ## Cost
 
-A lowered filter is unchanged. With `expr-cel` on, the expr arms of the instruction workloads moved by +0.61% (W2 `conditions`), +0.18% (W2 `all`), -0.18% (W3 `has`) and +0.06% (W4 `filters`) against main, inside the 2% gate ([performance.md](performance.md#whole-workloads-in-instructions), build host, 4 Dec 2026).
+A lowered filter is unchanged. With `expr-cel` on, the expr arms of the instruction workloads moved by +0.61% (W2 `conditions`), +0.18% (W2 `all`), -0.18% (W3 `has`) and +0.06% (W4 `filters`) against main, inside the 2% gate ([benchmarks.md](benchmarks.md#whole-workloads-in-instructions), build host, 4 Dec 2026).
 
 A fallback filter costs about a microsecond and up where a lowered one costs nanoseconds, so lower what you can. cel compiles a `matches()` regex on every record, which a lowered `field.matches("re")` or `matches(field, "re")` does once. `cargo bench --bench expr --features expr-cel -- expr_fallback` runs four filters `expr` refuses over the records the `expr` group uses. The `interp` arm models a consumer that runs an interpreter on every record: a fresh standard context a record, each root it names parsed and converted whole. Medians on the build host while it was shared with other builds, 4 Dec 2026, so read them to the nearest microsecond:
 

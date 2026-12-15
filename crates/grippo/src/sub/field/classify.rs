@@ -8,7 +8,14 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::field::time::{TimeError, ZoneError};
+use crate::sub::field::time::{FormatError, TimeError, ZoneError};
+
+impl Classify for FormatError {
+    /// [`ErrorClass::Malformed`]: a format that doesn't build is the writer's error.
+    fn class(&self) -> ErrorClass {
+        ErrorClass::Malformed
+    }
+}
 
 impl Classify for TimeError {
     /// [`ErrorClass::Missing`] for a year neither the text nor the defaults
@@ -17,13 +24,10 @@ impl Classify for TimeError {
     /// an ambiguous zone name. A zone name that names none is [`ErrorClass::Malformed`].
     fn class(&self) -> ErrorClass {
         match self {
-            Self::Shape(_) | Self::Syntax(_) | Self::Directive(_) | Self::Pattern { .. } => {
-                ErrorClass::Malformed
-            }
             Self::NoYear => ErrorClass::Missing,
             Self::Range(_) | Self::Never | Self::UnitNeeded => ErrorClass::Range,
             Self::Dst(_) | Self::Zone(ZoneError::Ambiguous { .. }) => ErrorClass::Refused,
-            Self::Zone(_) => ErrorClass::Malformed,
+            Self::Shape(_) | Self::Syntax(_) | Self::Zone(_) => ErrorClass::Malformed,
         }
     }
 }
@@ -32,27 +36,15 @@ impl Classify for TimeError {
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
-    use crate::sub::field::time::{TimeError, ZoneError};
+    use crate::sub::field::time::{FormatError, RangeError, TimeError, ZoneError};
 
     #[test]
     fn each_time_failure_has_its_class() {
-        let range = jiff::civil::Date::new(2026, 2, 30).unwrap_err();
         let rows = [
             (TimeError::Shape("ISO 8601"), ErrorClass::Malformed),
             (TimeError::NoYear, ErrorClass::Missing),
-            (TimeError::Directive("%Q".into()), ErrorClass::Malformed),
-            (
-                TimeError::Pattern {
-                    pattern: "QQ".into(),
-                    part: "letter QQ".into(),
-                },
-                ErrorClass::Malformed,
-            ),
-            (
-                TimeError::Syntax(Box::new(jiff::fmt::rfc2822::parse("no date").unwrap_err())),
-                ErrorClass::Malformed,
-            ),
-            (TimeError::Range(Box::new(range)), ErrorClass::Range),
+            (TimeError::Syntax("no date"), ErrorClass::Malformed),
+            (TimeError::Range(RangeError::Day), ErrorClass::Range),
             (TimeError::Never, ErrorClass::Range),
             (TimeError::UnitNeeded, ErrorClass::Range),
             (
@@ -75,13 +67,19 @@ mod tests {
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");
         }
-        let range = TimeError::Range(Box::new(jiff::civil::Date::new(2026, 2, 30).unwrap_err()));
-        let source = std::error::Error::source(&range).expect("the date's error");
-        assert!(source.is::<jiff::Error>(), "{source}");
+        let builds = [
+            FormatError::Directive("%Q".into()),
+            FormatError::Pattern {
+                pattern: "QQ".into(),
+                part: "letter QQ".into(),
+            },
+        ];
+        for error in builds {
+            assert_eq!(error.class(), ErrorClass::Malformed, "{error}");
+        }
     }
 
-    /// Text jiff can't read is malformed, with jiff's error below it, and a
-    /// date or time that can't be is out of range.
+    /// Text jiff can't read is malformed and a date or time that can't be is out of range.
     #[test]
     fn a_jiff_failure_is_malformed_or_out_of_range() {
         use crate::sub::field::time::{StrptimeDialect, TimeDefaults, TimeFormat, parse};
@@ -122,10 +120,6 @@ mod tests {
         for (format, text, class) in rows {
             let error = parse(format, text.as_bytes(), &defaults).expect_err(text);
             assert_eq!(error.class(), class, "{text}: {error}");
-            let source = std::error::Error::source(&error).expect(text);
-            if class == ErrorClass::Malformed {
-                assert!(source.is::<jiff::Error>(), "{text}: {source}");
-            }
         }
     }
 

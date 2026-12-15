@@ -16,11 +16,20 @@
 //! a run of searches takes a [`Lease`] for the run. The pool's owner cache
 //! goes to the next thread once its owner exits.
 
+use super::dense::Upgrade;
 use crate::sub::kernel::kernel::pool::{Guard, Pool};
 use regex_automata::meta::{self, Cache};
 use regex_automata::util::captures::{Captures, GroupInfo};
 use regex_automata::util::primitives::{NonMaxUsize, PatternID};
-use regex_automata::{Input, Match};
+use regex_automata::{Input, Match, Span};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// [`CachedRegex::pick`]: search this regex, the bought dense one, or count
+/// towards the purchase.
+const DENSE: u8 = 0;
+const OWN: u8 = 1;
+const WAIT: u8 = 2;
 
 /// A [`meta::Regex`] whose searches take a cache from its pool and give it
 /// back after.
@@ -33,6 +42,13 @@ pub struct CachedRegex {
     shortest: usize,
     /// Every match starts the haystack or ends it, so a run finds one at most.
     once: bool,
+    /// Which regex a search runs on, written once the upgrade settles.
+    pick: AtomicU8,
+    /// The bought dense regex, read with one check where the upgrade's own
+    /// copy takes three.
+    bought: OnceLock<Box<Self>>,
+    /// This regex with its dense DFA, where it was built without one.
+    dense: Option<Box<Upgrade<Self>>>,
 }
 
 /// A cache from a regex's pool, for one search or one iterator's run, given
@@ -83,7 +99,84 @@ impl CachedRegex {
             pool: Pool::new(),
             shortest: 0,
             once: false,
+            pick: AtomicU8::new(OWN),
+            bought: OnceLock::new(),
+            dense: None,
         }
+    }
+
+    /// `self`, searching with `dense` once it is bought.
+    #[must_use]
+    pub(super) fn dense(mut self, dense: Option<Box<Upgrade<Self>>>) -> Self {
+        self.pick = AtomicU8::new(if dense.is_some() { WAIT } else { OWN });
+        self.dense = dense;
+        self
+    }
+
+    /// The dense upgrade, where there is one.
+    #[cfg(test)]
+    pub(super) fn upgrade(&self) -> Option<&Upgrade<Self>> {
+        self.dense.as_deref()
+    }
+
+    /// The regex a search of `bytes` runs on: the dense one once bought.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "one byte read before the search, which must inline as it did with no upgrade"
+    )]
+    pub(super) fn engine(&self, bytes: usize) -> &Self {
+        self.settled().unwrap_or_else(|| self.picked(bytes))
+    }
+
+    /// The regex a search runs on once the upgrade settles, `None` while it
+    /// waits.
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "one byte read before the search, which must inline as it did with no upgrade"
+    )]
+    fn settled(&self) -> Option<&Self> {
+        // The bought regex is a test for zero, made first.
+        let pick = self.pick.load(Ordering::Relaxed);
+        if pick == DENSE {
+            return Some(self.bought.get().map_or(self, |bought| bought));
+        }
+        (pick == OWN).then_some(self)
+    }
+
+    /// [`Self::engine`] while the upgrade waits: a search counted towards it,
+    /// and `pick` written once it settles.
+    #[cold]
+    #[inline(never)]
+    fn picked(&self, bytes: usize) -> &Self {
+        let Some(dense) = self.dense.as_deref() else {
+            return self;
+        };
+        self.settle_pick(dense.engine(bytes))
+    }
+
+    /// The regex to search with, given the dense regex a search `found`, and
+    /// `pick` written once the purchase is decided. `OWN` is written only for
+    /// a declined purchase, so a build another thread finished after `found`
+    /// was read still gets picked.
+    pub(super) fn settle_pick<'a>(&'a self, found: Option<&'a Self>) -> &'a Self {
+        if let Some(dense) = found {
+            // The copy shares the dense regex and starts its own pool.
+            let bought = self.bought.get_or_init(|| {
+                Box::new(
+                    Self::new(dense.regex.clone())
+                        .shortest(dense.shortest)
+                        .once(dense.once),
+                )
+            });
+            self.pick.store(DENSE, Ordering::Relaxed);
+            return bought;
+        }
+        if self.dense.as_deref().is_some_and(Upgrade::declined) {
+            self.pick.store(OWN, Ordering::Relaxed);
+        }
+        self
     }
 
     /// `self`, finding no match in a span shorter than `shortest` bytes
@@ -117,6 +210,9 @@ impl CachedRegex {
             pool: Pool::with_slots(slots),
             shortest: 0,
             once: false,
+            pick: AtomicU8::new(OWN),
+            bought: OnceLock::new(),
+            dense: None,
         }
     }
 
@@ -132,12 +228,13 @@ impl CachedRegex {
         input.get_span().len() < self.shortest
     }
 
-    /// A cache for this thread.
+    /// A cache for this thread, for a run over `bytes` bytes.
     #[inline]
-    pub fn lease(&self) -> Lease<'_> {
+    pub fn lease(&self, bytes: usize) -> Lease<'_> {
+        let this = self.engine(bytes);
         Lease {
-            regex: &self.regex,
-            cache: self.pool.get(|| self.regex.create_cache()),
+            regex: &this.regex,
+            cache: this.pool.get(|| this.regex.create_cache()),
         }
     }
 
@@ -156,11 +253,13 @@ impl CachedRegex {
         if self.too_short(&input) {
             return false;
         }
+        // The whole span counts before the search, as counting after it cost 6 instructions a call.
+        let this = self.engine(input.get_span().len());
         // Inlined into `Plan::is_match`: with the take outlined, `input` is
         // stored for it ahead of the owner's check, 6 instructions a call.
-        self.pool.with_inline(
-            || self.regex.create_cache(),
-            |cache| self.regex.is_match_with(cache, &input),
+        this.pool.with_inline(
+            || this.regex.create_cache(),
+            |cache| this.regex.is_match_with(cache, &input),
         )
     }
 
@@ -172,13 +271,52 @@ impl CachedRegex {
     }
 
     /// [`meta::Regex::search`].
-    #[inline]
+    #[inline(always)]
+    #[allow(
+        clippy::inline_always,
+        reason = "with #[inline], picking the engine left it out of line in `Plan::find`, 14 instructions a call"
+    )]
     #[must_use]
     pub fn search(&self, input: &Input<'_>) -> Option<Match> {
         if self.too_short(input) {
             return None;
         }
-        self.with(|regex, cache| regex.search_with(cache, input))
+        let Some(this) = self.settled() else {
+            return self.search_waiting(input);
+        };
+        this.with(|regex, cache| regex.search_with(cache, input))
+    }
+
+    /// [`Self::search`] while the upgrade waits, counting the bytes it read:
+    /// to the match's end, else the whole span.
+    #[cold]
+    #[inline(never)]
+    fn search_waiting(&self, input: &Input<'_>) -> Option<Match> {
+        let found = self.with(|regex, cache| regex.search_with(cache, input));
+        self.count(input.get_span(), found.map(|m| m.end()));
+        found
+    }
+
+    /// Counts a search of `span` towards the upgrade: to the match's `end`,
+    /// else the whole span.
+    #[cold]
+    #[inline(never)]
+    fn count(&self, span: Span, end: Option<usize>) {
+        let _ = self.picked(end.unwrap_or(span.end).saturating_sub(span.start));
+    }
+
+    /// [`meta::Regex::find`] on this regex as it stands, its pool take kept
+    /// apart from [`Self::search`]'s so it inlines into `Plan`'s finds.
+    /// `Plan` picks it with [`Self::engine`], counting the whole haystack
+    /// before the search, as a count after it put the pool take out of line.
+    #[inline]
+    #[must_use]
+    pub(super) fn find_picked(&self, hay: &[u8]) -> Option<Match> {
+        let input = Input::new(hay);
+        if self.too_short(&input) {
+            return None;
+        }
+        self.with(|regex, cache| regex.search_with(cache, &input))
     }
 
     /// [`meta::Regex::search_captures`].
@@ -188,8 +326,9 @@ impl CachedRegex {
         reason = "with #[inline], `captures_into` called it and stored its input for the call"
     )]
     pub fn search_captures(&self, input: &Input<'_>, caps: &mut Captures) {
-        let mut cache = self.pool.get(|| self.regex.create_cache());
-        self.regex.search_captures_with(&mut cache, input, caps);
+        let this = self.engine(input.get_span().len());
+        let mut cache = this.pool.get(|| this.regex.create_cache());
+        this.regex.search_captures_with(&mut cache, input, caps);
     }
 
     /// [`meta::Regex::search_slots`].
@@ -199,7 +338,8 @@ impl CachedRegex {
         input: &Input<'_>,
         slots: &mut [Option<NonMaxUsize>],
     ) -> Option<PatternID> {
-        self.with(|regex, cache| regex.search_slots_with(cache, input, slots))
+        self.engine(input.get_span().len())
+            .with(|regex, cache| regex.search_slots_with(cache, input, slots))
     }
 
     /// [`meta::Regex::group_info`].
@@ -234,7 +374,7 @@ mod tests {
                         all.wait();
                         for _ in 0..100 {
                             if t % 2 == 1 {
-                                let mut lease = cached.lease();
+                                let mut lease = cached.lease(hay.len());
                                 let input = Input::new(hay);
                                 assert_eq!(lease.search(&input).map(|m| m.range()), Some(5..10));
                                 assert!(cached.is_match(hay));
@@ -333,7 +473,7 @@ mod tests {
     fn a_search_inside_a_search_takes_another_cache() {
         for slots in [1, 2] {
             let cached = CachedRegex::with_slots(meta::Regex::new("a+").unwrap(), slots);
-            let mut outer = cached.lease();
+            let mut outer = cached.lease(2);
             let inner = cached.find("baaa");
             assert_eq!(inner.map(|m| m.range()), Some(1..4));
             assert_eq!(

@@ -973,7 +973,7 @@ fn a_large_write_keeps_its_room_until_an_ordinary_one() {
             put(&mut fields, &format!("r.k{i}"), "v", Hint::Text);
             put(&mut fields, &format!("r.k{i}"), "w", Hint::Text);
         }
-        fields.write_json(EXACT, &mut String::new()).unwrap();
+        fields.write_tree(EXACT, &mut String::new()).unwrap();
         super::tree::spare_room()
     };
     let first = wide(4096);

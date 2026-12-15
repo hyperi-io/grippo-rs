@@ -647,7 +647,8 @@ fn other_tools_formats_translate_to_the_right_instant() {
         .iter()
         .filter_map(|&(dialect, fmt, input, want)| {
             let got = TimeFormat::strptime(dialect, fmt)
-                .and_then(|f| parse_time(&f, input.as_bytes(), &d));
+                .map_err(|e| e.to_string())
+                .and_then(|f| parse_time(&f, input.as_bytes(), &d).map_err(|e| e.to_string()));
             (got.as_ref().ok() != Some(&utc(want)))
                 .then(|| format!("{dialect:?} {fmt:?} {input:?}: {got:?}"))
         })
@@ -655,7 +656,7 @@ fn other_tools_formats_translate_to_the_right_instant() {
     assert!(failed.is_empty(), "{failed:#?}");
 
     let refused = |dialect, fmt| match TimeFormat::strptime(dialect, fmt) {
-        Err(TimeError::Directive(spec)) => spec,
+        Err(FormatError::Directive(spec)) => spec,
         other => panic!("{fmt}: {other:?}"),
     };
     assert_eq!(refused(PercentN, "%Y %Z"), "%Z");
@@ -681,7 +682,7 @@ fn a_strptime_format_jiff_cannot_read_fails_at_build() {
         assert!(
             matches!(
                 TimeFormat::strptime(dialect, format),
-                Err(TimeError::Directive(ref got)) if got == spec
+                Err(FormatError::Directive(ref got)) if got == spec
             ),
             "{dialect:?} {format}"
         );
@@ -1517,7 +1518,7 @@ fn a_java_pattern_that_cant_be_read_fails_at_build() {
     ];
     for &(pattern, want) in rows {
         match TimeFormat::strptime(StrptimeDialect::Java, pattern) {
-            Err(TimeError::Pattern { pattern: p, part }) => {
+            Err(FormatError::Pattern { pattern: p, part }) => {
                 assert_eq!((p.as_str(), part.as_str()), (pattern, want));
             }
             other => panic!("{pattern}: {other:?}"),
@@ -2915,13 +2916,13 @@ fn a_render_format_built_from_text_fails_at_build() {
     ));
     for (dialect, text) in [(Jiff, "%+"), (Jiff, "%Y %"), (PercentL, "%Z")] {
         assert!(
-            matches!(built(dialect, text), Err(TimeError::Directive(_))),
+            matches!(built(dialect, text), Err(FormatError::Directive(_))),
             "{dialect:?} {text}"
         );
     }
     assert!(matches!(
         built(Java, "yyyy QQ"),
-        Err(TimeError::Pattern { .. })
+        Err(FormatError::Pattern { .. })
     ));
 }
 
@@ -3465,7 +3466,7 @@ fn count_text_reads_as_general_does(unit: EpochUnit, text: &[u8]) -> bool {
         "{unit:?} {:?}",
         String::from_utf8_lossy(text)
     );
-    kernel::count_text(text, unit).is_some()
+    kernel::head_lanes(text).is_some_and(|head| kernel::count_text(head, text, unit).is_some())
 }
 
 /// A count's text reads as the general reader reads it at every length from 1 to 20, with leading
@@ -4176,7 +4177,7 @@ fn the_chrono_dialect_refuses_a_format_chrono_has_no_item_for() {
         assert!(
             matches!(
                 TimeFormat::strptime(StrptimeDialect::Chrono, format),
-                Err(TimeError::Directive(_))
+                Err(FormatError::Directive(_))
             ),
             "{format:?} built"
         );
@@ -4186,11 +4187,11 @@ fn the_chrono_dialect_refuses_a_format_chrono_has_no_item_for() {
         );
     }
     let built = TimeFormat::strptime(StrptimeDialect::Chrono, "%Q");
-    assert!(matches!(built, Err(TimeError::Directive(d)) if d == "%Q"));
+    assert!(matches!(built, Err(FormatError::Directive(d)) if d == "%Q"));
     // The dialect reads and doesn't write.
     assert!(matches!(
         RenderFormat::strftime(StrptimeDialect::Chrono, "%Y-%m-%d"),
-        Err(TimeError::Directive(_))
+        Err(FormatError::Directive(_))
     ));
 }
 
@@ -4390,7 +4391,7 @@ fn a_directive_jiff_reads_but_wont_write_builds_for_reading() {
     assert_eq!(got, utc("2026-11-30T00:00:00.123Z"));
     assert!(matches!(
         RenderFormat::strftime(StrptimeDialect::Jiff, text),
-        Err(TimeError::Directive(_))
+        Err(FormatError::Directive(_))
     ));
 }
 

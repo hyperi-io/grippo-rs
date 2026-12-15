@@ -8,8 +8,10 @@
 
 //! The corpus's records through each stream split, returning the bytes of the
 //! records each arm ends. The syslog lines go through `lf`, `nul` and
-//! `counted` (octet counting), and the JSON objects through `concat`, `seq`
-//! (each behind an RS) and `array`. Each split has three arms:
+//! `counted` (octet counting), the NDJSON lines through `lf-ndjson`, and the
+//! JSON objects through `concat`, `seq` (each behind an RS) and `array`. Each
+//! split has three arms, and the same three as `<split>-each` through
+//! `frame_each`:
 //!
 //! - `<split>`: a record a call, a new `FrameState` each call.
 //! - `<split>-reuse`: a record a call, one `FrameState` for the run.
@@ -18,11 +20,16 @@
 //!
 //! An `array` input is a document of its own, so `array-reuse` and
 //! `array-chunk` end the stream after each call. Beside each split, a hand
-//! split of the same inputs, a record and 320 records a call:
-//! `lf-memchr` and `nul-memchr` a `memchr` loop, `counted-hand` a digit parse
-//! and a slice, `concat-serde` `serde_json`'s stream reader into `IgnoredAny`,
-//! `concat-hand` a bracket count outside strings, `seq-hand` a `memchr` split at RS
-//! and `array-serde` a `serde_json` sequence visitor over `RawValue`s.
+//! split of the same inputs, a record and 320 records a call, each checked to
+//! end the bytes grippo ends: `lf-memchr` and `nul-memchr` a `memchr` loop,
+//! `-memchr-vec` the same into a reused `Vec`, `-scanner` the step machine's
+//! `each`, `counted-hand` a digit parse and a slice, `counted-hand-checked`
+//! the same with grippo's limits, `counted-parse` `str::parse`,
+//! `concat-serde` `serde_json`'s stream reader into `IgnoredAny`,
+//! `concat-hand` a bracket count outside strings, `seq-hand` a `memchr` split
+//! at RS, `seq-split-serde` and `seq-split-sonic` that split with each value
+//! read through `serde_json` or `sonic_rs`, and `array-serde` a `serde_json`
+//! sequence visitor over `RawValue`s.
 //!
 //! The other arms read one record an iteration:
 //!
@@ -55,7 +62,7 @@ use std::time::Instant;
 use grippo::format::ndjson::Ndjson;
 use grippo::framing::{
     ContainerConfig, ContainerFormat, FrameState, FramingConfig, FramingPlan, JsonPointerConfig,
-    StreamConfig, StreamSplit,
+    Scanner, StreamConfig, StreamFrame, StreamSplit,
 };
 use grippo::parse::{Fields, Parser};
 use instr::{Arm, Iteration};
@@ -103,6 +110,18 @@ fn lines() -> &'static [Vec<u8>] {
     Vec::leak(out)
 }
 
+/// The corpus's JSON objects that hold no LF, CR or NUL, so each is one LF
+/// line: the long-line case.
+fn json_lines() -> &'static [Vec<u8>] {
+    Vec::leak(
+        records()
+            .iter()
+            .filter(|r| !r.iter().any(|b| b"\n\r\0".contains(b)))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// A stream split, the records it reads and how a stream holds each.
 #[derive(Clone, Copy)]
 struct Kind {
@@ -116,7 +135,7 @@ struct Kind {
     ends: bool,
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind {
         name: "lf",
         split: StreamSplit::Lf,
@@ -136,6 +155,13 @@ const KINDS: [Kind; 6] = [
         split: StreamSplit::OctetCounted,
         records: lines,
         wrap: counted,
+        ends: false,
+    },
+    Kind {
+        name: "lf-ndjson",
+        split: StreamSplit::Lf,
+        records: json_lines,
+        wrap: |r| [r, b"\n"].concat(),
         ends: false,
     },
     Kind {
@@ -207,6 +233,33 @@ fn inputs(kind: Kind, feed: Feed) -> &'static [Vec<u8>] {
     Vec::leak(inputs)
 }
 
+/// `kind`'s split fed as `feed` through `FramingPlan::frame_each`, summing
+/// each record in place.
+fn framed_each(name: String, kind: Kind, feed: Feed) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let inputs = inputs(kind, feed);
+        let plan = FramingPlan::new(stream(kind.split)).unwrap();
+        let now = Instant::now();
+        let mut ended = Vec::new();
+        let mut state = FrameState::default();
+        Box::new(move |i: usize| {
+            if feed == Feed::Fresh {
+                state = FrameState::default();
+            }
+            let mut sum = 0;
+            plan.frame_each(black_box(&inputs[i % inputs.len()]), &mut state, now, |f| {
+                sum += f.bytes.len() as u64;
+            })
+            .unwrap();
+            if kind.ends && feed != Feed::Fresh {
+                ended.clear();
+                plan.finish(&mut state, &mut ended).unwrap();
+            }
+            sum
+        })
+    })
+}
+
 /// `kind`'s split fed as `feed`, returning the bytes of the records.
 fn framed(name: String, kind: Kind, feed: Feed) -> Arm {
     Arm::new(name, move || -> Iteration {
@@ -229,6 +282,7 @@ fn framed(name: String, kind: Kind, feed: Feed) -> Arm {
             )
             .unwrap();
             if kind.ends && feed != Feed::Fresh {
+                ended.clear();
                 plan.finish(&mut state, &mut ended).unwrap();
             }
             frames.iter().map(|f| f.bytes.len() as u64).sum()
@@ -236,17 +290,37 @@ fn framed(name: String, kind: Kind, feed: Feed) -> Arm {
     })
 }
 
-/// A hand split of `kind`'s inputs, a record and a chunk a call.
+/// The bytes of the records `kind`'s split frames from `input`, a stream of
+/// its own.
+fn framed_sum(kind: Kind, input: &[u8]) -> u64 {
+    let plan = FramingPlan::new(stream(kind.split)).unwrap();
+    let mut state = FrameState::default();
+    let mut frames = Vec::new();
+    plan.frame(input, &mut state, Instant::now(), &mut frames)
+        .unwrap();
+    let mut last = Vec::new();
+    plan.finish(&mut state, &mut last).unwrap();
+    let bytes = |f: &grippo::framing::Frame<'_>| f.bytes.len() as u64;
+    frames.iter().map(bytes).sum::<u64>() + last.iter().map(bytes).sum::<u64>()
+}
+
+/// A hand split of `kind`'s inputs, a record and a chunk a call, checked to
+/// end the bytes the split ends.
 fn by_hand(kind: Kind, name: &str, split: fn(&[u8]) -> u64) -> [Arm; 2] {
     [Feed::Reuse, Feed::Chunk].map(|feed| {
         let suffix = if feed == Feed::Chunk { "-chunk" } else { "" };
-        Arm::new(
-            format!("{}-{name}{suffix}", kind.name),
-            move || -> Iteration {
-                let inputs = inputs(kind, feed);
-                Box::new(move |i: usize| split(black_box(&inputs[i % inputs.len()])))
-            },
-        )
+        let name = format!("{}-{name}{suffix}", kind.name);
+        Arm::new(name.clone(), move || -> Iteration {
+            let inputs = inputs(kind, feed);
+            for input in inputs {
+                assert_eq!(
+                    split(input),
+                    framed_sum(kind, input),
+                    "{name} ends other bytes"
+                );
+            }
+            Box::new(move |i: usize| split(black_box(&inputs[i % inputs.len()])))
+        })
     })
 }
 
@@ -275,15 +349,129 @@ fn counted_by_hand(input: &[u8]) -> u64 {
     sum
 }
 
-/// The bytes of each JSON value `serde_json`'s stream reader reads, from the
-/// offset it ends at.
+/// The most bytes a counted frame takes, `StreamConfig::default().max_bytes`.
+const MAX_BYTES: usize = 1 << 20;
+
+/// [`counted_by_hand`] with the checks a receiver makes: a count of digits
+/// only, a space after it, a cap, and a frame cut short left unread.
+fn counted_checked(input: &[u8]) -> u64 {
+    let mut rest = input;
+    let mut sum = 0;
+    loop {
+        let digits = rest
+            .iter()
+            .take(19)
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits == 0 || rest.get(digits) != Some(&b' ') {
+            return sum;
+        }
+        let count = rest[..digits]
+            .iter()
+            .fold(0, |n, &d| n * 10 + usize::from(d - b'0'));
+        let from = digits + 1;
+        if count > MAX_BYTES {
+            return sum;
+        }
+        let Some(record) = rest.get(from..from + count) else {
+            return sum;
+        };
+        sum += record.len() as u64;
+        rest = &rest[from + count..];
+    }
+}
+
+/// Each count read as text and parsed, as a production decoder reads it.
+fn counted_parse(input: &[u8]) -> u64 {
+    let mut rest = input;
+    let mut sum = 0;
+    while let Some(space) = rest.iter().position(|&b| b == b' ') {
+        let Some(count) = std::str::from_utf8(&rest[..space])
+            .ok()
+            .and_then(|text| text.parse::<usize>().ok())
+            .filter(|&count| count <= MAX_BYTES)
+        else {
+            return sum;
+        };
+        let Some(record) = rest.get(space + 1..space + 1 + count) else {
+            return sum;
+        };
+        sum += record.len() as u64;
+        rest = &rest[space + 1 + count..];
+    }
+    sum
+}
+
+/// The bytes of each text between RSs that `read` takes as one JSON value.
+fn seq_split(input: &[u8], read: fn(&[u8]) -> bool) -> u64 {
+    let (mut at, mut sum) = (0, 0);
+    for end in memchr::memchr_iter(0x1e, input).chain([input.len()]) {
+        let text = input[at..end].trim_ascii();
+        if !text.is_empty() && read(text) {
+            sum += text.len() as u64;
+        }
+        at = end + 1;
+    }
+    sum
+}
+
+/// The records between `delimiter`s pushed to a reused `Vec`, then summed.
+fn delimited_vec(name: String, kind: Kind, feed: Feed, delimiter: u8) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let inputs = inputs(kind, feed);
+        let mut records: Vec<&[u8]> = Vec::new();
+        Box::new(move |i: usize| {
+            let input = black_box(inputs[i % inputs.len()].as_slice());
+            records.clear();
+            let mut at = 0;
+            for end in memchr::memchr_iter(delimiter, input) {
+                records.push(&input[at..end]);
+                at = end + 1;
+            }
+            records.iter().map(|r| r.len() as u64).sum()
+        })
+    })
+}
+
+/// The scanner's batch form over `kind`'s chunks, summing each record in
+/// place, checked to end the bytes the split ends.
+fn scanned(name: String, kind: Kind) -> Arm {
+    Arm::new(name.clone(), move || -> Iteration {
+        let inputs = inputs(kind, Feed::Chunk);
+        let mut config = StreamConfig::default();
+        config.split = kind.split;
+        let mut scanner = Scanner::new(&config);
+        let mut scan = move |input: &[u8]| {
+            let mut sum = 0;
+            scanner.each(input, false, |frame| {
+                if let StreamFrame::Record(record) = frame {
+                    sum += record.len() as u64;
+                }
+            });
+            sum
+        };
+        for input in inputs {
+            assert_eq!(
+                scan(input),
+                framed_sum(kind, input),
+                "{name} ends other bytes"
+            );
+        }
+        Box::new(move |i: usize| scan(black_box(&inputs[i % inputs.len()])))
+    })
+}
+
+/// The bytes of each JSON value `serde_json`'s stream reader reads, the white
+/// space before each value left out, as the other splits sum a record.
 fn concat_by_serde(input: &[u8]) -> u64 {
     let mut values = serde_json::Deserializer::from_slice(input).into_iter::<IgnoredAny>();
-    let mut at = 0;
+    let (mut at, mut sum) = (0, 0);
     while let Some(Ok(_)) = values.next() {
-        at = values.byte_offset();
+        let end = values.byte_offset();
+        sum += input[at..end].trim_ascii_start().len() as u64;
+        at = end;
     }
-    at as u64
+    sum
 }
 
 /// The bytes of each JSON object or array, ended by counting brackets outside
@@ -363,17 +551,45 @@ fn splits() -> Vec<Arm> {
             (Feed::Chunk, "-chunk"),
         ] {
             arms.push(framed(format!("{}{suffix}", kind.name), kind, feed));
+            arms.push(framed_each(
+                format!("{}-each{suffix}", kind.name),
+                kind,
+                feed,
+            ));
         }
         let hand: &[(&str, fn(&[u8]) -> u64)] = match kind.split {
             StreamSplit::Lf => &[("memchr", |i| delimited(i, b'\n'))],
             StreamSplit::Nul => &[("memchr", |i| delimited(i, 0))],
-            StreamSplit::OctetCounted => &[("hand", counted_by_hand)],
+            StreamSplit::OctetCounted => &[
+                ("hand", counted_by_hand),
+                ("hand-checked", counted_checked),
+                ("parse", counted_parse),
+            ],
             StreamSplit::JsonConcat => &[("serde", concat_by_serde), ("hand", concat_by_hand)],
-            StreamSplit::JsonSeq => &[("hand", seq_by_hand)],
+            StreamSplit::JsonSeq => &[
+                ("hand", seq_by_hand),
+                ("split-serde", |i| {
+                    seq_split(i, |t| serde_json::from_slice::<IgnoredAny>(t).is_ok())
+                }),
+                ("split-sonic", |i| {
+                    seq_split(i, |t| sonic_rs::from_slice::<IgnoredAny>(t).is_ok())
+                }),
+            ],
             _ => &[("serde", array_by_serde)],
         };
         for &(name, split) in hand {
             arms.extend(by_hand(kind, name, split));
+        }
+        if let Some(delimiter) = match kind.split {
+            StreamSplit::Lf => Some(b'\n'),
+            StreamSplit::Nul => Some(0),
+            _ => None,
+        } {
+            for (feed, suffix) in [(Feed::Reuse, ""), (Feed::Chunk, "-chunk")] {
+                let name = format!("{}-memchr-vec{suffix}", kind.name);
+                arms.push(delimited_vec(name, kind, feed, delimiter));
+            }
+            arms.push(scanned(format!("{}-scanner-chunk", kind.name), kind));
         }
     }
     arms
