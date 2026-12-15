@@ -401,7 +401,7 @@ impl CredentialMatcher {
             .cloned()
             .collect();
         let mut buf = String::new();
-        let whole = WHOLE
+        let whole: Vec<String> = WHOLE
             .iter()
             .map(|name| spelled(name, &mut buf))
             .filter(|name| terms.contains(name))
@@ -3305,6 +3305,15 @@ fn backslash_run(bytes: &[u8]) -> usize {
     bytes.iter().rev().take_while(|&&b| b == b'\\').count()
 }
 
+/// How a `'` after a letter or digit reads in a wrapped value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterWord {
+    /// It opens a string, as in `(v1'pass)word')`.
+    Quote,
+    /// It opens none, as in `Some(it's)`.
+    Apostrophe,
+}
+
 /// Where a value ends at the first `"` in `range` that closes the string
 /// `quote` names or the one it sits in: at that quote, or at the `\` of a
 /// `\"` closing a `\"` string. `None` outside any string.
@@ -4487,8 +4496,8 @@ impl<'a> Values<'a> {
         }
         limit = close.map_or(limit, |close| close.min(limit));
         let walked = self
-            .wrapper_close(name_end, limit, enclosed, false)
-            .or_else(|| self.wrapper_close(name_end, limit, enclosed, true));
+            .wrapper_close(name_end, limit, enclosed, AfterWord::Quote)
+            .or_else(|| self.wrapper_close(name_end, limit, enclosed, AfterWord::Apostrophe));
         let Some((end, escaped)) = walked else {
             return never;
         };
@@ -4497,15 +4506,15 @@ impl<'a> Values<'a> {
     }
 
     /// Past the `)` closing the `(` at `open`, read up to `limit`, and whether
-    /// a string in it closed at a quote a backslash escapes. With
-    /// `apostrophes` a `'` after a letter or digit opens no string. `None`
-    /// when it doesn't close.
+    /// a string in it closed at a quote a backslash escapes, reading a `'`
+    /// after a letter or digit as `after_word` says. `None` when it doesn't
+    /// close.
     fn wrapper_close(
         &mut self,
         open: usize,
         limit: usize,
         enclosed: Enclosed,
-        apostrophes: bool,
+        after_word: AfterWord,
     ) -> Option<(usize, bool)> {
         let text = self.text;
         let window = &text[..limit];
@@ -4522,7 +4531,9 @@ impl<'a> Values<'a> {
                         return Some((at + 1, escaped));
                     }
                 }
-                b'\'' if apostrophes && bytes[at - 1].is_ascii_alphanumeric() => {}
+                b'\''
+                    if after_word == AfterWord::Apostrophe
+                        && bytes[at - 1].is_ascii_alphanumeric() => {}
                 b'"' if enclosed.quoted() => {
                     at = quote_end_after(window, at + 1, enclosed.quote)? - 1;
                 }

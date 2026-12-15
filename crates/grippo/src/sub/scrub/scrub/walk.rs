@@ -713,7 +713,7 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         if e.userinfo
-            && let Some(out) = super::user_password(bytes, true, |password| {
+            && let Some(out) = super::user_password(bytes, |password| {
                 let term = self.credentials.any_term()?;
                 self.scrub_field_as(path, (&[term], keys), password, unit, scratch, report)
             })

@@ -1639,7 +1639,10 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let named = flag.is_some_and(|f| USER_FLAGS.contains(&f));
-        user_password(value, named, |password| {
+        if !named && !USER_PAIRS.iter().any(|pair| value.starts_with(pair)) {
+            return None;
+        }
+        user_password(value, |password| {
             let term = self.credentials.any_term()?;
             self.scrub_field_with(&[term], password, scratch, report)
         })
@@ -3123,22 +3126,11 @@ const USER_FLAGS: [&str; 4] = ["-u", "--user", "-U", "--proxy-user"];
 /// The flags curl takes `user:password` glued to, as in `--user=bob:pw`.
 const USER_PAIRS: [&[u8]; 2] = [b"--user=", b"--proxy-user="];
 
-/// `value` with `mask` over its password where it is `user:password`, all
-/// of it when `named` and otherwise after one of [`USER_PAIRS`]. `None` with
-/// no `:` or nothing masked.
-fn user_password(
-    value: &[u8],
-    named: bool,
-    mask: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    let at = if named {
-        0
-    } else {
-        USER_PAIRS
-            .iter()
-            .find_map(|f| value.starts_with(f).then_some(f.len()))?
-    };
-    let colon = at + memchr::memchr(b':', &value[at..])?;
+/// `user:password`, or one of [`USER_PAIRS`] and that pair, with `mask`
+/// over the password after the first `:`. `None` with no `:` or nothing
+/// masked.
+fn user_password(value: &[u8], mask: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let colon = memchr::memchr(b':', value)?;
     let masked = mask(&value[colon + 1..])?;
     let mut out = value[..=colon].to_vec();
     out.extend(masked);

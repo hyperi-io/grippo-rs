@@ -182,7 +182,9 @@ impl CommandRule {
             .collect();
         offsets.sort_unstable();
         offsets.dedup();
-        let as_written = |flags: &[String]| flags.iter().map(|f| f.as_bytes().into()).collect();
+        let as_written = |flags: &[String]| -> Box<[Box<[u8]>]> {
+            flags.iter().map(|f| f.as_bytes().into()).collect()
+        };
         let place = match (spec.argument, spec.after_unc) {
             (None, false) if flagged => Place::Flags {
                 glued: as_written(&spec.glued),
@@ -303,7 +305,7 @@ impl CommandRule {
                     let start = word.span.start;
                     (
                         start,
-                        json_close(text, &mut scan.head, start..text.len(), false)
+                        json_close(text, &mut scan.head, start..text.len(), inside)
                             .unwrap_or(text.len()),
                     )
                 };
@@ -428,7 +430,7 @@ fn string_close(text: &[u8], at: usize) -> Option<usize> {
 /// in `secret` that `,`, `}`, `]`, `:` or the line's end follows past blanks,
 /// on a line [`LineHead::json`] reads as JSON. On a line only the walk found
 /// the secret `inside` a JSON string on, a `,` closes it only with a JSON
-/// value after it, so text such as `pa",ss` stays one password.
+/// value after it, so `\"pa",ss` stays one password.
 fn json_close(
     text: &[u8],
     head: &mut LineHead,
