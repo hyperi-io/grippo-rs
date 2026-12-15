@@ -524,9 +524,35 @@ fn a_reader_is_shared_between_threads() {
     );
 }
 
+/// The typed entry for the number `value` holds, alone and in a batch, against `read_value` of the
+/// same reader. A value that isn't a number has no typed entry.
+fn assert_typed_reads_as_value(
+    reader: &TimeReader,
+    in_batch: &BatchReader<'_>,
+    value: &Value<'_>,
+    record: &RecordContext<'_>,
+    case: &str,
+) {
+    let (alone, batched) = match *value {
+        Value::Int(n) => (reader.read_int(n, record), in_batch.read_int(n, record)),
+        Value::UInt(n) => (reader.read_uint(n, record), in_batch.read_uint(n, record)),
+        Value::Float(f) => (reader.read_float(f, record), in_batch.read_float(f, record)),
+        _ => return,
+    };
+    let want = reader.read_value(value, record);
+    assert_eq!(format!("{alone:?}"), format!("{want:?}"), "{case}");
+    let want = in_batch.read_value(value, record);
+    assert_eq!(
+        format!("{batched:?}"),
+        format!("{want:?}"),
+        "{case} in a batch"
+    );
+}
+
 /// A reader whose first format is a count of one unit reads a number and the digits of a count as
 /// `parse_value` and `parse` read them, whatever the record and batch zone, and a value the count
-/// leaves goes on to the rest of the list.
+/// leaves goes on to the rest of the list. The typed entries read every number as `read_value`
+/// does, under every unit and under a list a count isn't first in.
 #[test]
 fn a_count_reader_reads_as_the_free_functions_read() {
     let defaults = TimeDefaults::default();
@@ -568,6 +594,13 @@ fn a_count_reader_reads_as_the_free_functions_read() {
         EpochUnit::Auto,
         EpochUnit::FileTime,
         EpochUnit::DotNetTicks,
+        EpochUnit::WebKit,
+        EpochUnit::Cocoa,
+        EpochUnit::HfsPlus,
+        EpochUnit::Excel1904,
+        EpochUnit::JulianDay,
+        EpochUnit::ModifiedJulianDay,
+        EpochUnit::OleDate,
     ] {
         let format = TimeFormat::Epoch(unit);
         let reader = make([format.clone()], ReadOptions::default());
@@ -582,6 +615,10 @@ fn a_count_reader_reads_as_the_free_functions_read() {
         let records: &[&RecordContext] = if local { &[&NONE] } else { &[&NONE, &record] };
         for value in &values {
             let want = show(parse_value(&format, value, &defaults));
+            for rec in [&NONE, &record] {
+                let case = format!("{unit:?} {value:?} {rec:?}");
+                assert_typed_reads_as_value(&reader, &in_batch, value, rec, &case);
+            }
             for &rec in records {
                 assert_eq!(
                     show(reader.read_value(value, rec)),
@@ -620,4 +657,19 @@ fn a_count_reader_reads_as_the_free_functions_read() {
         format!("{:?}", listed.read_value(&nan, &NONE)),
         format!("{second:?}")
     );
+    // A number the first format refuses as text it prints, and a list with no formats, reach the
+    // same error by a typed entry as by a value.
+    let iso_first = make(
+        [iso(), TimeFormat::Epoch(EpochUnit::Millis)],
+        ReadOptions::default(),
+    );
+    let no_formats: [TimeFormat; 0] = [];
+    let empty = make(no_formats, ReadOptions::default());
+    for reader in [&listed, &iso_first, &empty] {
+        let in_batch = reader.batch(&batch);
+        for value in &values {
+            let case = format!("{value:?} under a list");
+            assert_typed_reads_as_value(reader, &in_batch, value, &NONE, &case);
+        }
+    }
 }
