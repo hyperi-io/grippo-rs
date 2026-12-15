@@ -9,6 +9,7 @@
 """Run with `python3 -m pytest scripts/test_success_table.py`."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -22,6 +23,8 @@ import success_table as st
 # One line of `cargo bench -p grippo-bench --bench app -- --default-tool=perf
 # --output-format=json "*loader::flat15_count"`, as Gungraun 0.20.1 printed it.
 GUNGRAUN_LINE = r"""{"baselines":[null,null],"benchmark_exe":"/cache/app-2a1e3c48761fb8f3","benchmark_file":"crates/grippo-bench/benches/app.rs","description":"(setup_w1(\"flat15-count\"))","duration_ns":456111822,"function_name":"loader","group":"app","id":"flat15_count","kind":"LibraryBenchmark","module_path":"app::app::loader","output_dir":"/projects/target/gungraun/grippo-bench/app/app/loader.flat15_count","package_dir":"crates/grippo-bench","profiles":[{"data":{"parts":[{"metrics":{"branch-misses:u":{"values":{"new":{"event_runtime":331297581,"pcnt_running":100.0,"value":669723}}},"cache-misses:u":{"values":{"new":{"event_runtime":331297581,"pcnt_running":100.0,"value":1277383}}},"cpu-clock:u":{"values":{"new":{"event_runtime":331297581,"pcnt_running":100.0,"unit":"ms","value":331.325281}}},"cycles:u":{"values":{"new":{"event_runtime":331297581,"pcnt_running":100.0,"value":1055430438}}},"instructions:u":{"values":{"new":{"event_runtime":331297581,"pcnt_running":100.0,"value":2759510219}}},"task-clock:u":{"values":{"new":{"event_runtime":331297581,"pcnt_running":100.0,"unit":"ms","value":331.297581}}}},"tool_run":{"new":{"command":"perf stat","part":1,"pid":3398982}}}]},"duration_ns":456090111,"process_ns":455849510,"started_at":"2026-12-11T07:00:17.74563667Z","tool":"Perf"}],"project_root":"/projects/offload/success-table","started_at":"2026-12-11T07:00:17.7456254Z","version":"7"}"""
+# The key that line's arm has in the N inventory_n returns.
+KEY = "loader::flat15_count"
 
 # The header and three rows of a vs_crates `check` listing: rule, engine, set, lines,
 # mean bytes, took the same, wrote the same fields, then grippo's tier.
@@ -53,7 +56,7 @@ def side(
 def test_gungraun_rows_reads_a_perf_summary() -> None:
     lines = [GUNGRAUN_LINE, "Gungraun result: Ok."]
 
-    got = st.gungraun_rows(lines, {"loader": 200_000}, "app")
+    got = st.gungraun_rows(lines, {KEY: 200_000}, "app")
 
     assert list(got) == ["W1/flat15-count"]
     row = got["W1/flat15-count"]
@@ -73,9 +76,7 @@ def test_gungraun_rows_reads_elapsed_in_the_unit_it_is_given(
     clock = summary["profiles"][0]["data"]["parts"][0]["metrics"]["task-clock:u"]
     clock["values"]["new"].update(unit=unit, value=value)
 
-    got = st.gungraun_rows(
-        [json.dumps(summary)], {"loader": 200_000}, "app", clock=True
-    )
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000}, "app", clock=True)
 
     assert got["W1/flat15-count"].elapsed_ns == pytest.approx(want_ns)
 
@@ -85,7 +86,7 @@ def test_gungraun_rows_leaves_elapsed_empty_for_a_unit_it_does_not_know() -> Non
     clock = summary["profiles"][0]["data"]["parts"][0]["metrics"]["task-clock:u"]
     clock["values"]["new"]["unit"] = "fortnights"
 
-    got = st.gungraun_rows([json.dumps(summary)], {"loader": 1}, "app", clock=True)
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 1}, "app", clock=True)
 
     assert got["W1/flat15-count"].elapsed_ns is None
     assert got["W1/flat15-count"].warm is not None
@@ -112,7 +113,7 @@ def test_gungraun_rows_reads_the_event_name_of_a_hybrid_cpu() -> None:
     metrics = summary["profiles"][0]["data"]["parts"][0]["metrics"]
     metrics["cpu_core/instructions/u"] = metrics.pop("instructions:u")
 
-    got = st.gungraun_rows([json.dumps(summary)], {"loader": 200_000}, "app")
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000}, "app")
 
     assert got["W1/flat15-count"].warm == pytest.approx(2_759_510_219 / 200_000)
 
@@ -122,7 +123,7 @@ def test_gungraun_rows_without_instructions_says_what_it_saw() -> None:
     metrics = summary["profiles"][0]["data"]["parts"][0]["metrics"]
     del metrics["instructions:u"]
 
-    got = st.gungraun_rows([json.dumps(summary)], {"loader": 1}, "app")
+    got = st.gungraun_rows([json.dumps(summary)], {KEY: 1}, "app")
 
     assert got["W1/flat15-count"].warm is None
     assert "no instructions event, only branch-misses:u, cache-misses:u" in (
@@ -130,16 +131,64 @@ def test_gungraun_rows_without_instructions_says_what_it_saw() -> None:
     )
 
 
-def test_bench_n_reads_every_function_of_the_app_bench() -> None:
-    app = SCRIPTS.parent / "crates/grippo-bench/benches/app.rs"
+def test_inventory_n_keys_each_arm_by_function_and_id(tmp_path: Path) -> None:
+    inventory = tmp_path / "instr-inventory.jsonl"
+    lines = [
+        {"id": "W1/flat15_count", "n": 900_000, "bench_key": f"instr::app::{KEY}"},
+        {"id": "W7/compile", "n": 5, "bench_key": "instr::app::compile::compile"},
+    ]
+    inventory.write_text(
+        "".join(f"BENCH_ROW {json.dumps(line)}\n" for line in lines), encoding="utf-8"
+    )
 
-    found = st.bench_n(app.read_text(encoding="utf-8"))
+    found = st.inventory_n(inventory)
 
-    assert found["loader"] == 200_000
-    assert found["hostile"] == 100_000
-    assert found["binary"] == 20_000
-    assert found["compile"] == 5
-    assert set(found) == set(st.WORKLOADS)
+    assert found == {KEY: 900_000, "compile::compile": 5}
+    assert st.inventory_n(tmp_path / "missing.jsonl") == {}
+
+
+def test_gungraun_rows_without_an_inventory_row_says_so() -> None:
+    got = st.gungraun_rows([GUNGRAUN_LINE], {}, "app")
+
+    assert got["W1/flat15-count"].warm is None
+    assert got["W1/flat15-count"].why == f"no inventory row for {KEY}"
+
+
+def test_the_instr_bench_has_a_workload_for_every_function() -> None:
+    main = SCRIPTS.parent / "crates/grippo-bench/benches/instr/main.rs"
+    if not main.exists():
+        pytest.skip("this tree has no instr bench")
+
+    found = set(
+        re.findall(
+            r"^fn (\w+)\(arm: Case\)", main.read_text(encoding="utf-8"), re.MULTILINE
+        )
+    )
+
+    assert found == set(st.WORKLOADS)
+
+
+def test_a_saved_before_side_loads_back_whole(tmp_path: Path) -> None:
+    before = side("before", {"W1/a": st.Reading(warm=10.0, from_zero=10.0, n=5)})
+    before.why = {"instr_ipset": "did not build on before: no IpSet"}
+    readings = {("before", "instr_csv/grippo"): st.Reading(warm=3.0, n=200)}
+    args = st.parse(["--only", "instr_csv"])
+    args.n_of = {"before": {"app": {"loader::a": 5}}}
+
+    st.save_before(tmp_path, before, readings, {"instr_csv/grippo": 200}, args)
+    args.n_of = {}
+    got, loaded, sizes = st.load_before(tmp_path, args)
+
+    assert sorted(p.name for p in (tmp_path / "before").iterdir()) == [
+        "app.json",
+        "instr_csv.json",
+        "instr_ipset.json",
+    ]
+    assert loaded["before", "W1/a"].warm == 10.0
+    assert loaded["before", "instr_csv/grippo"].n == 200
+    assert sizes == {"instr_csv/grippo": 200}
+    assert got.why == before.why
+    assert args.n_of == {"before": {"app": {"loader::a": 5}}}
 
 
 def test_reason_picks_the_error_line_and_the_one_after() -> None:
