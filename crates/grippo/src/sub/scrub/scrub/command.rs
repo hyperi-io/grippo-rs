@@ -62,12 +62,14 @@ pub(super) struct CommandScan {
 struct LineHead {
     /// Read up to here, `usize::MAX` before the first read.
     upto: usize,
-    /// The line opens on a `"`, or holds a `{` before `upto`.
+    /// The line opens on a `"`, or holds a `{` or `[` opening a string before `upto`.
     json: bool,
 }
 
 impl LineHead {
-    /// Whether the line holding `at` opens on a `"` or holds a `{` before `at`.
+    /// Whether the line holding `at` opens on a `"` or holds a `{` or `[`
+    /// before `at` that a `"` or `\"` follows past blanks, as a JSON object or
+    /// list opens a string. Any other `{`, as in `{tag}`, leaves the line text.
     fn json(&mut self, text: &[u8], at: usize) -> bool {
         if self.upto > at || memchr::memchr(b'\n', &text[self.upto..at]).is_some() {
             let start = memchr::memrchr(b'\n', &text[..at]).map_or(0, |p| p + 1);
@@ -79,7 +81,16 @@ impl LineHead {
                 json: first == Some(&b'"'),
             };
         }
-        self.json |= memchr::memchr(b'{', &text[self.upto..at]).is_some();
+        let opens_string = |open: usize| {
+            let rest = &text[open + 1..at];
+            let blanks = rest
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
+                .count();
+            rest[blanks..].starts_with(b"\"") || rest[blanks..].starts_with(b"\\\"")
+        };
+        self.json |= memchr::memchr2_iter(b'{', b'[', &text[self.upto..at])
+            .any(|i| opens_string(self.upto + i));
         self.upto = at;
         self.json
     }
@@ -365,7 +376,7 @@ fn string_close(text: &[u8], at: usize) -> Option<usize> {
 
 /// Where a Plain read secret meets a JSON string's close: the first bare `"`
 /// in `secret` that `,`, `}`, `]`, `:` or the line's end follows past blanks,
-/// on a line holding a `{` or opening on a `"`.
+/// on a line [`LineHead::json`] reads as JSON.
 fn json_close(text: &[u8], head: &mut LineHead, secret: Range<usize>) -> Option<usize> {
     if !head.json(text, secret.start) {
         return None;

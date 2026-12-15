@@ -140,6 +140,9 @@ fn net_user_masks_the_password_after_the_name() {
             "{text}: {out}"
         );
     }
+    // A `{` opening no JSON string leaves the line text, so a quote ends no JSON string.
+    let (out, _) = masked(&s, r#"{tag} net user alice "s1":s2"#);
+    assert_eq!(out, "{tag} net user alice [M]");
     let (out, count) = masked(&s, "net user bob first;net user carol 1234");
     assert_eq!(
         (out.as_str(), count),
@@ -207,18 +210,34 @@ fn net_use_reads_the_review_cases() {
 /// of the text, or of the JSON string it is in, and one with no word masks nothing.
 #[test]
 fn a_spent_bound_masks_to_the_end_of_the_text() {
-    let rule = CommandRule::new(&Net::Use.spec(), &[]).unwrap();
-    for (text, want) in [
-        ("net use", None),
-        ("net use\nnext", None),
-        ("net use x: \\\\s\\s p4ss\nnext", Some(8..26)),
+    for (net, text, want) in [
+        (Net::Use, "net use", None),
+        (Net::Use, "net use\nnext", None),
+        (Net::Use, "net use x: \\\\s\\s p4ss\nnext", Some(8..26)),
         // Inside a JSON string the mask stops at the string's close.
-        (r#"{"c":"net use x: \\\\s\\s p4ss","k":1}"#, Some(14..30)),
         (
+            Net::Use,
+            r#"{"c":"net use x: \\\\s\\s p4ss","k":1}"#,
+            Some(14..30),
+        ),
+        (
+            Net::Use,
             r#"Dec 13 host: {"c":"net use x: \\\\s\\s p4ss","k":1}"#,
             Some(27..43),
         ),
+        // A `{` opening no JSON string leaves the line text.
+        (
+            Net::User,
+            r#"{tag} net user "alice", Secret123"#,
+            Some(15..33),
+        ),
+        (
+            Net::Use,
+            "{ net use \"share\"\nnet user bob Secret123",
+            Some(10..40),
+        ),
     ] {
+        let rule = CommandRule::new(&net.spec(), &[]).unwrap();
         let mut starts = Vec::new();
         rule.starts(text.as_bytes(), None, &mut starts);
         let mut scan = CommandScan::new(text.len());
