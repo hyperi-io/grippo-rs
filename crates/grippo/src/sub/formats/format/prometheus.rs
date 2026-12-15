@@ -142,6 +142,7 @@ pub struct PrometheusReader {
 
 /// What a stream's directives say about one metric family.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Family {
     /// The family's name.
     pub name: String,

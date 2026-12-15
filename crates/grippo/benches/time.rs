@@ -39,10 +39,7 @@ use jiff::Timestamp;
 use jiff::tz::{Offset, TimeZone};
 
 fn bench(c: &mut Criterion) {
-    let d = TimeDefaults {
-        year: Some(2026),
-        ..TimeDefaults::default()
-    };
+    let d = TimeDefaults::default().with_year(2026);
     let java = |p: &str| TimeFormat::strptime(StrptimeDialect::Java, p).unwrap();
     let cases: [(&str, TimeFormat, &[u8], &[u8]); 8] = [
         (
