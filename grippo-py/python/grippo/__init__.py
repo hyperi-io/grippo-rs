@@ -8,7 +8,7 @@
 
 """Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
 
-Up to 9 times faster than the stock Rust regex.
+Up to 8 times faster than the stock Rust regex.
 """
 
 import importlib.metadata as _metadata

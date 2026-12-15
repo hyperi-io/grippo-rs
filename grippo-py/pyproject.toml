@@ -13,7 +13,7 @@ build-backend = "maturin"
 [project]
 name = "grippo"
 dynamic = ["version"]
-description = "Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 9 times faster than the stock Rust regex."
+description = "Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 8 times faster than the stock Rust regex."
 license = "Apache-2.0"
 requires-python = ">=3.14"
 readme = "README.md"

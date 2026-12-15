@@ -1,6 +1,6 @@
 # grippo
 
-Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 9 times faster than the stock Rust regex.
+Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 8 times faster than the stock Rust regex.
 
 Python bindings for [grippo](https://github.com/hyperi-io/grippo-rs) Rust. Every call runs grippo's Rust code, already faster than the stock Rust crates, so Python gets that speed and not a port.
 
