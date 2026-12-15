@@ -1231,7 +1231,9 @@ fn read_under<'p>(
 /// `{"name": "password", "value": ...}`, the value is read under the name,
 /// and so is the second item of a list item `[name, value]` that no flag
 /// named. With more than one name or value, every value is read under the
-/// first name `credential` accepts, and under none when it accepts none. A
+/// first name `credential` accepts, and under none when it accepts none. With
+/// no name, the first kind member `credential` accepts names every value, as
+/// in `{"type": "password", "value": ...}`. A
 /// label member, as CEF's `cs1Label`, names the sibling its key starts with.
 /// Each keeps its own key and path for scope and exceptions.
 /// Beside members naming the object's kind with PII anchor words, as
@@ -1369,6 +1371,25 @@ fn mark_members<'a, P: Copy>(
             && events[value].also.is_none()
         {
             events[value].also = Some(Also::Named(name));
+        }
+    } else if names == 0 && held > 0 {
+        let mut j = first;
+        let mut kind = None;
+        while j < end && kind.is_none() {
+            kind = (role(&events[j]) == Role::Kind)
+                .then(|| text(&events[j]))
+                .flatten()
+                .filter(|kind| credential(kind));
+            j = events[j].next;
+        }
+        let mut j = first;
+        while let Some(kind) = kind.as_ref()
+            && j < end
+        {
+            if role(&events[j]) == Role::Value && events[j].also.is_none() {
+                events[j].also = Some(Also::Named(kind.clone()));
+            }
+            j = events[j].next;
         }
     }
     if anchors != 0 {

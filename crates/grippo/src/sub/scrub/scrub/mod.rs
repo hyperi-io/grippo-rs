@@ -3443,7 +3443,7 @@ fn role_of(key: &str) -> Role {
         Some(b'r') => &[("header", Name)],
         Some(b'l') => &[("val", Value), ("label", Label)],
         Some(b't') => &[("object", Kind)],
-        Some(b's') => &[("class", Kind)],
+        Some(b's') => &[("values", Value), ("class", Kind)],
         _ => return Other,
     };
     let ends_in = |w: &str| {

@@ -394,7 +394,7 @@ A number's text is read as `serde_json` writes it, so `1.5e3` and `1500.0` are t
 
 - The PII checks read every key of the path, so `{"card": {"number": ...}}` is a card as `{"card": ...}` is. An id or count word counts only in the last key.
 - A member that names its object's kind, a key `type`, `kind`, `object`, `method`, `brand`, `scheme`, `class` or `category` or ending in one, sets an anchor word it holds above every other member: `{"payment_method": "card", "number": ...}` masks the number.
-- A key ending in `name`, `key`, `field` or `header` names a pair's value and one ending in `value` or `val` holds it, in any case, as `ParameterKey` and `ParameterValue` do. An object of one of each reads the value under the name, so `{"name": "DB_PASSWORD", "value": ...}` masks as `{"DB_PASSWORD": ...}` does. With more of either, every value reads under the first name that is a credential. With no credential name, a lone `value` still reads under a lone `name`, so `{"name": "card", "displayName": "Visa", "value": ...}` is a card. A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks.
+- A key ending in `name`, `key`, `field` or `header` names a pair's value and one ending in `value`, `values` or `val` holds it, in any case, as `ParameterKey` and `ParameterValue` do. An object of one of each reads the value under the name, so `{"name": "DB_PASSWORD", "value": ...}` masks as `{"DB_PASSWORD": ...}` does. With more of either, every value reads under the first name that is a credential. With no credential name, a lone `value` still reads under a lone `name`, so `{"name": "card", "displayName": "Visa", "value": ...}` is a card. A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks. With no name, a kind member such as `type` or `kind` naming a credential names every value, so `{"type": "password", "value": ...}` masks.
 - A key ending in `Label` names the sibling keyed as the rest of it, so CEF's `cs1Label=Password cs1=...` masks `cs1`. A value both a label and a pair's name name masks when either is a credential.
 - In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db`, so a list of field names such as `["password", "username"]` names none.
 
@@ -565,21 +565,20 @@ argument = 2
 
 These pass through the default policy. Issue [#21](https://github.com/hyperi-io/grippo-rs/issues/21) tracks them.
 
-- A YAML block scalar after a credential key: `password: |` with the value on the next line, `>-`, `!!str x` or `&anchor x`.
-- A kind member naming the value, as in `{"type":"password","value":"x"}`, or a `values` list beside a credential name.
 - Text named by an XML attribute, `<Data Name="Password">x</Data>`.
 - `curl -u user:pw` in an argv list or through `scrub_argument_with`. The text layer masks it.
 - Names that don't end in a credential term, such as `dbpass`, `adminpwd`, `authtoken`, `PHPSESSID` and `SECRET_KEY_BASE`. Add the ones you see through `credential_terms`.
-- The short flags `-pX` and `-P X`, and the separators `%253D` and `::=`.
+- The short flags `-pX` and `-P X`.
 - A Kubernetes Secret's `stringData` and `data` members in an audit record.
 
 ## Separators, escapes and terms
 
-- A key and its value may be set apart by a full-width or small colon or equals sign (U+FF1A, U+FE55, U+FE13, U+FF1D, U+FE66), by `%3A` or `%3D`, or by `=>` or `:=`. `==` compares and is no separator. A value after `%3D` runs to the next space or `&`, so `%26` doesn't end it and what follows is masked with it.
+- A key and its value may be set apart by a full-width or small colon or equals sign (U+FF1A, U+FE55, U+FE13, U+FF1D, U+FE66), by `%3A` or `%3D` or their twice-encoded `%253A` and `%253D`, or by `=>`, `:=` or `::=`. `==` compares and is no separator. A value after `%3D` runs to the next space or `&`, so `%26` doesn't end it and what follows is masked with it.
 - A JSON `\u` escape in a key reads as the character it writes, in text and in a field name alike. An ANSI colour sequence, `ESC [` and `m`, inside a key or between a key, its separator and its value is skipped and stays in the text. Other terminal sequences are no gap.
 - The 30 characters searched for a keyword count neither a combining mark nor a character that prints nothing, and at most 120 are read. A token another layer wrote counts as one, whatever its rule id, so `creditcard: seen, 4111111111111111` keeps its anchor once `seen` is masked. A field's key counts as a word before its value, split at `_`, `-` and case: `{"pan": "4111111111111111"}` and `{"ccNum": ...}` are anchored.
 - An address's domain parts at any dot IDNA reads as one (U+3002, U+FF0E, U+FF61), and its last part holds a letter.
-- A value wrapped as `Name(...)` is masked whole when the name is letters and digits of any script.
+- A value wrapped as `Name(...)` is masked whole when the name is letters and digits of any script. So is a bare `(...)` that closes, as in `password: (abcdef, hunter2xyz)`.
+- After a colon, a YAML `!tag` or `&anchor` masks with the value after it on its line, and a `|` or `>` block header masks the lines indented under it.
 - A secret takes the combining marks after it, so none is left to sit on the token.
 - A credential term with no letter or digit is a build error, as an unknown rule id is. A term is compared as a name is, through its skeleton and case folded, so one in any script matches. A combining mark in a term reads as the letter it sits on: `i`, U+0307 and `d` is the term `id`.
 

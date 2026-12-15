@@ -4560,7 +4560,10 @@ fn a_named_value_scrubs_the_same_from_every_source() {
                     br#"[{"name": "password", "Name": "password", "value": "hunter2Zx9"},
                          {"name": "DB_PASSWORD", "key": "db", "value": "hunter2Zx9"},
                          {"name": "region", "value": "us-east-1"},
-                         {"name": "region", "key": "zone", "value": "us-east-1"}]"#,
+                         {"name": "region", "key": "zone", "value": "us-east-1"},
+                         {"type": "password", "value": "hunter2Zx9"},
+                         {"type": "string", "value": "us-east-1"},
+                         {"name": "password", "values": ["hunter2Zx9"]}]"#,
                     Hint::Json,
                 ),
                 (
@@ -4579,7 +4582,10 @@ fn a_named_value_scrubs_the_same_from_every_source() {
                         {"name": "password", "Name": "password", "value": mask},
                         {"name": "DB_PASSWORD", "key": "db", "value": mask},
                         {"name": "region", "value": "us-east-1"},
-                        {"name": "region", "key": "zone", "value": "us-east-1"}
+                        {"name": "region", "key": "zone", "value": "us-east-1"},
+                        {"type": "password", "value": mask},
+                        {"type": "string", "value": "us-east-1"},
+                        {"name": "password", "values": mask}
                     ]),
                 ),
                 (

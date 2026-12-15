@@ -2984,8 +2984,10 @@ fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator)
                 return None;
             }
             let mut after = at + len;
-            // `key::value` separates with both colons and `key := value` with `:=`, so the value starts after the second character.
-            if len == 1 && matches!(bytes.get(after), Some(b':' | b'=')) {
+            // `key::value` separates with both colons, `key := value` with `:=` and BNF's `key ::= value` with `::=`.
+            if len == 1 && bytes[after..].starts_with(b":=") {
+                after += 2;
+            } else if len == 1 && matches!(bytes.get(after), Some(b':' | b'=')) {
                 after += 1;
             }
             Some(skip_gap(text, after, is_colon_gap))
@@ -3019,7 +3021,8 @@ fn follows_rocket(before: &str) -> bool {
 /// How many bytes the `separator` starting at `at` takes, or `None` when none starts there.
 ///
 /// Besides ASCII `:` and `=`, a separator may be written full-width (U+FF1A,
-/// U+FF1D), small (U+FE55, U+FE13, U+FE66) or URL-encoded (`%3A`, `%3D`).
+/// U+FF1D), small (U+FE55, U+FE13, U+FE66) or URL-encoded once or twice
+/// (`%3A`, `%3D`, `%253A`, `%253D`).
 fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize> {
     let rest = bytes.get(at..)?;
     match separator {
@@ -3029,6 +3032,7 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
             | [0xEF, 0xB9, 0x95, ..]
             | [0xEF, 0xB8, 0x93, ..]
             | [b'%', b'3', b'A' | b'a', ..] => Some(3),
+            [b'%', b'2', b'5', b'3', b'A' | b'a', ..] => Some(5),
             _ => None,
         },
         Separator::Equals => match rest {
@@ -3036,6 +3040,7 @@ fn separator_len(bytes: &[u8], at: usize, separator: Separator) -> Option<usize>
             [0xEF, 0xBC, 0x9D, ..] | [0xEF, 0xB9, 0xA6, ..] | [b'%', b'3', b'D' | b'd', ..] => {
                 Some(3)
             }
+            [b'%', b'2', b'5', b'3', b'D' | b'd', ..] => Some(5),
             _ => None,
         },
     }
@@ -4183,6 +4188,11 @@ impl<'a> Values<'a> {
     /// stays around the mask.
     fn colon(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Read {
         let text = self.text;
+        if matches!(text.as_bytes().get(from), Some(b'|' | b'>' | b'!' | b'&'))
+            && let Some(read) = self.yaml(from, header, enclosed)
+        {
+            return read;
+        }
         if let Some(end) = self.doubled_quoted_end(from, enclosed, Separator::Colon) {
             return Read::whole(end, Cover::Mask);
         }
@@ -4215,6 +4225,81 @@ impl<'a> Values<'a> {
                 enclosed,
             ),
         }
+    }
+
+    /// The YAML value at `from` that `!tag` and `&anchor` properties or a `|`
+    /// or `>` block header start. A property is masked with the value after it
+    /// on its line, and a block runs over the lines after its header indented
+    /// past the key's line.
+    fn yaml(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Option<Read> {
+        let bytes = self.text.as_bytes();
+        let line_end = self.line(from);
+        let blanks = |at: usize| {
+            bytes[at..line_end]
+                .iter()
+                .take_while(|&&b| b == b' ')
+                .count()
+        };
+        let mut at = from;
+        while at < line_end && matches!(bytes[at], b'!' | b'&') {
+            let name = bytes[at + 1..line_end]
+                .iter()
+                .take_while(|&&b| !b.is_ascii_whitespace())
+                .count();
+            let gap = blanks(at + 1 + name);
+            let named = name > 0 && (bytes[at] == b'!' || bytes[at + 1].is_ascii_alphanumeric());
+            if !named || gap == 0 {
+                return None;
+            }
+            at += 1 + name + gap;
+        }
+        if at < line_end && matches!(bytes[at], b'|' | b'>') {
+            return self
+                .block(at, line_end)
+                .map(|end| Read::whole(end, Cover::Mask));
+        }
+        if at == from || at >= line_end {
+            return None;
+        }
+        let read = self.colon(at, header, enclosed);
+        read.end.map(|end| Read {
+            end: Some(end),
+            cover: Cover::Mask,
+            reach: read.reach,
+        })
+    }
+
+    /// The end of the YAML block whose `|` or `>` header at `from` ends its
+    /// line at `line_end`: the last line after it indented past the header's
+    /// line, blank lines between them included. `None` when the header holds
+    /// more than its indicators and a comment, or no line follows indented.
+    fn block(&self, from: usize, line_end: usize) -> Option<usize> {
+        let bytes = self.text.as_bytes();
+        let indicators = bytes[from + 1..line_end]
+            .iter()
+            .take_while(|&&b| matches!(b, b'+' | b'-' | b'1'..=b'9'))
+            .count();
+        let rest = self.text[from + 1 + indicators..line_end].trim();
+        if indicators > 2 || !(rest.is_empty() || rest.starts_with('#')) {
+            return None;
+        }
+        let indent = |line: &[u8]| line.iter().take_while(|&&b| b == b' ').count();
+        let line_start = memchr::memrchr(b'\n', &bytes[..from]).map_or(0, |i| i + 1);
+        let key_indent = indent(&bytes[line_start..]);
+        let (mut at, mut end) = (line_end, None);
+        while at < bytes.len() {
+            let next = at + 1;
+            let next_end = memchr::memchr(b'\n', &bytes[next..]).map_or(bytes.len(), |i| next + i);
+            let line = &bytes[next..next_end];
+            if !line.trim_ascii().is_empty() {
+                if indent(line) <= key_indent {
+                    break;
+                }
+                end = Some(next_end - usize::from(line.ends_with(b"\r")));
+            }
+            at = next_end;
+        }
+        end
     }
 
     /// Read the value after an equals sign at `from`, as `header` says a
@@ -4294,11 +4379,12 @@ impl<'a> Values<'a> {
 
     /// Where a pass ends the `Name(...)` value at `from`, and how far the value runs.
     ///
-    /// The name is letters and digits of any script and `_`. Parentheses nest, and a
+    /// The name is letters and digits of any script and `_`, or none, as in
+    /// `(a, b)`, which reads as text when it doesn't close. Parentheses nest, and a
     /// string inside, single or double quoted, may span lines. It closes at its
     /// first quote no backslash escapes or, when the text holds no such quote
     /// after it, at its next quote. A pass ends the value at its close only when
-    /// the name starts with a letter or `_`, every string in it closes at a
+    /// no digit starts the name, every string in it closes at a
     /// quote no backslash escapes, and it closes within [`MAX_WRAPPER_LEN`]
     /// bytes. Otherwise the first is `None`. The value runs to its close, or to
     /// the end of the text when it does not close within the window. Both are
@@ -4316,11 +4402,16 @@ impl<'a> Values<'a> {
                 .take_while(|&c| c.is_alphanumeric() || c == '_')
                 .map(char::len_utf8)
                 .sum::<usize>();
-        if name_end == from || bytes.get(name_end) != Some(&b'(') {
+        if bytes.get(name_end) != Some(&b'(') {
             return (None, None);
         }
         let close = self.enclosing_close(from, enclosed);
-        let never = (None, Some(close.unwrap_or_else(|| self.text_end())));
+        // A bare `(...)` that doesn't close reads as text.
+        let never = if name_end == from {
+            (None, None)
+        } else {
+            (None, Some(close.unwrap_or_else(|| self.text_end())))
+        };
         let mut limit = text.len().min(from + MAX_WRAPPER_LEN);
         while !text.is_char_boundary(limit) {
             limit -= 1;
