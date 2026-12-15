@@ -8,8 +8,8 @@
 
 //! The first byte picks a framing and the second a read size, and the rest is
 //! the input. A frame or finish must not panic. A stream framing gives the
-//! same records and the same first error whether the input comes whole or in
-//! reads of that size, as `docs/framing.md` says it does. Any other framing
+//! same records and the same first error, offset included, whether the input
+//! comes whole or in reads of that size, as `docs/framing.md` says it does. Any other framing
 //! gets the input whole and then a line at a time. Seed it with
 //! `python3 fuzz/seed_from_corpus.py`, then run `cargo +nightly fuzz run framers`.
 
@@ -18,7 +18,7 @@
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use grippo::framing::{Frame, FrameError, FrameState, FramingConfig, FramingPlan, StreamEncoding};
+use grippo::framing::{Frame, FrameError, FrameState, FramingConfig, FramingPlan};
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Value, json};
 
@@ -71,56 +71,24 @@ static PLANS: LazyLock<Vec<FramingPlan>> = LazyLock::new(|| {
         .collect()
 });
 
-/// A first error, and the stream offset of the read it came from.
-type First = Option<(FrameError, usize)>;
-
 /// The records and the first error of `input` fed in `reads`, then finished.
-fn framed<'a>(plan: &FramingPlan, reads: impl Iterator<Item = &'a [u8]>) -> (Vec<Vec<u8>>, First) {
+fn framed<'a>(
+    plan: &FramingPlan,
+    reads: impl Iterator<Item = &'a [u8]>,
+) -> (Vec<Vec<u8>>, Option<FrameError>) {
     let (mut state, start) = (FrameState::default(), Instant::now());
-    let (mut records, mut first, mut at) = (Vec::new(), None, 0);
+    let (mut records, mut first) = (Vec::new(), None);
     let mut out = Vec::new();
     for (i, read) in reads.enumerate() {
         let now = start + Duration::from_millis(u64::try_from(i).unwrap_or(u64::MAX));
         let result = plan.frame(read, &mut state, now, &mut out);
         records.extend(out.drain(..).map(|f: Frame<'_>| f.bytes.into_owned()));
-        if let Err(e) = result {
-            first.get_or_insert((e, at));
-        }
-        at += read.len();
+        first = first.or(result.err());
     }
     let mut end = Vec::new();
     let result = plan.finish(&mut state, &mut end);
     records.extend(end.into_iter().map(|f| f.bytes.into_owned()));
-    if let Err(e) = result {
-        first.get_or_insert((e, at));
-    }
-    (records, first)
-}
-
-/// Whether two first errors are one. A `Malformed` offset counts from the
-/// start of its read, a decoded stream's in UTF-8 text, and one in bytes held
-/// from an earlier read is 0.
-fn same(whole: &First, chunked: &First, decoded: bool) -> bool {
-    match (whole, chunked) {
-        (
-            Some((
-                FrameError::Malformed {
-                    offset: w,
-                    reason: a,
-                },
-                _,
-            )),
-            Some((
-                FrameError::Malformed {
-                    offset: c,
-                    reason: b,
-                },
-                at,
-            )),
-        ) => a == b && (decoded || *w == c + at || (*c == 0 && w <= at)),
-        (Some((w, _)), Some((c, _))) => w == c,
-        (w, c) => w.is_none() && c.is_none(),
-    }
+    (records, first.or(result.err()))
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -129,14 +97,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let plan = &PLANS[usize::from(*pick) % PLANS.len()];
     let whole = framed(plan, std::iter::once(input));
-    if let FramingConfig::Stream(c) = plan.config() {
+    if matches!(plan.config(), FramingConfig::Stream(_)) {
         let read = usize::from(*size).max(1);
         let chunked = framed(plan, input.chunks(read));
-        let decoded = c.encoding != StreamEncoding::Utf8;
-        assert!(
-            whole.0 == chunked.0 && same(&whole.1, &chunked.1, decoded),
-            "whole {whole:?} against reads of {read} {chunked:?}"
-        );
+        assert_eq!(whole, chunked, "whole against reads of {read}");
     } else {
         let _ = framed(plan, input.split_inclusive(|&b| b == b'\n'));
     }
