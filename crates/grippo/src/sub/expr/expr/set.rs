@@ -34,6 +34,7 @@ pub const MAX_SET_FIELDS: usize = 64;
 
 /// The text that took a [`ProgramSet`] past [`MAX_SET_FIELDS`] field paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SetError {
     /// The text's place in the texts.
     pub index: usize,

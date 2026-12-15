@@ -247,10 +247,7 @@ fn sd_split<'a>(line: &'a [u8], span: Range<usize>, out: &mut dyn FieldSink<'a>)
                     }
                     end += 2;
                 }
-                let value = FieldValue {
-                    bytes: sd_unescape(&sd[eq + 2..end]),
-                    hint: Hint::Text,
-                };
+                let value = FieldValue::new(sd_unescape(&sd[eq + 2..end]), Hint::Text);
                 out.field(name, value);
                 at = end + 1;
             }

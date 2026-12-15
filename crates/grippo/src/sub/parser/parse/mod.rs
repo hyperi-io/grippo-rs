@@ -128,6 +128,7 @@ pub use crate::sub::core::Hint;
 /// One field value: bytes from the input, or owned when the parser had to
 /// unescape them, plus how the parser saw them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldValue<'a> {
     /// The value's bytes.
     pub bytes: Cow<'a, [u8]>,
@@ -136,6 +137,12 @@ pub struct FieldValue<'a> {
 }
 
 impl<'a> FieldValue<'a> {
+    /// A value of `bytes`, borrowed or owned.
+    #[must_use]
+    pub const fn new(bytes: Cow<'a, [u8]>, hint: Hint) -> Self {
+        Self { bytes, hint }
+    }
+
     /// A borrowed value.
     #[must_use]
     pub const fn borrowed(bytes: &'a [u8], hint: Hint) -> Self {

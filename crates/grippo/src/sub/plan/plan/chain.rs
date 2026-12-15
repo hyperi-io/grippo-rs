@@ -29,6 +29,7 @@ pub use crate::sub::parser::parse::RESERVED;
 /// Why a string isn't a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("chain: {reason} at byte {offset}")]
+#[non_exhaustive]
 pub struct ChainError {
     /// Byte offset into the string.
     pub offset: usize,

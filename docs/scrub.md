@@ -55,7 +55,7 @@ Two calls take any record scrub reads whole. Both count into the `Report` you pa
 | `parse::Fields` | `record`, `parse` | masked |
 | `JsonBytes(Vec<u8>)` | `record` | masked |
 | `XmlBytes(Vec<u8>)` | `record`, `xml` | masked |
-| `LayeredBytes { plan, bytes }`, read through a `LayerPlan` | `record`, `parse` | masked |
+| `LayeredBytes::new(plan, bytes)`, read through a `LayerPlan` | `record`, `parse` | masked |
 
 Raw bytes don't say what format they are, so the newtype says it. Each record goes through its function in [Record calls](#record-calls), so the bytes and the counts are the same either way. A record of yours whose `Scrub::Error` is `Infallible` takes both calls.
 

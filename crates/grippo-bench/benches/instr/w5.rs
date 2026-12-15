@@ -6,7 +6,8 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! The worst JSON records the corpus holds, picked by shape:
+//! The worst JSON records the corpus holds, counting the fields the NDJSON reader writes by
+//! default.
 //!
 //! - `numbers-count` and `numbers-typed`: the 16 records with the most numbers for
 //!   their bytes, into a byte count and into a typed row.
@@ -16,9 +17,10 @@
 //! - `held-store`: the wide records into a store of the last 10,000.
 
 use grippo::format::ndjson::Ndjson;
-use grippo::parse::{Fields, Hint, Parser};
+use grippo::parse::{Fields, Parser};
 use grippo::record::{Json, Record};
 use grippo_testkit::corpus;
+use grippo_testkit::json_fields::{self, Kind};
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes;
@@ -33,29 +35,23 @@ struct Rec {
     key: String,
 }
 
+/// The corpus's JSON object records, counted and keyed from the JSON so every build picks the same
+/// ones.
 fn corpus_records() -> Vec<Rec> {
-    let ndjson = Ndjson::new();
     let mut out = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() {
+        let Some(fields) = json_fields::fields(r.bytes) else {
             return;
-        }
-        let numbers = fields
-            .iter()
-            .filter(|(_, v)| matches!(v.hint, Hint::Int | Hint::Float))
-            .count();
-        let key = fields
-            .name_at(fields.len() / 2)
-            .map(|name| name.split('.').next().unwrap_or_default().to_owned());
-        if let Some(key) = key {
-            out.push(Rec {
-                bytes: r.bytes.to_vec(),
-                fields: fields.len(),
-                numbers,
-                key,
-            });
-        }
+        };
+        let Some(middle) = fields.get(fields.len() / 2) else {
+            return;
+        };
+        out.push(Rec {
+            bytes: r.bytes.to_vec(),
+            fields: fields.len(),
+            numbers: fields.iter().filter(|f| f.kind == Kind::Number).count(),
+            key: middle.top().to_owned(),
+        });
     });
     out
 }

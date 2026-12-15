@@ -192,10 +192,7 @@ fn split_into<'a>(line: &'a [u8], out: &mut dyn FieldSink<'a>) {
         };
         let value = value.map_or_else(
             || FieldValue::borrowed(b"true", Hint::Bool),
-            |v| FieldValue {
-                bytes: undo(v),
-                hint: Hint::Text,
-            },
+            |v| FieldValue::new(undo(v), Hint::Text),
         );
         out.field(name, value);
     });

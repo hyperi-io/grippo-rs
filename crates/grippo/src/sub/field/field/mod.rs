@@ -96,6 +96,7 @@ pub enum Scan {
 
 /// A grok pattern with a native scan.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Field {
     /// The grok pattern name, such as `IPV4`.
     pub name: &'static str,

@@ -46,6 +46,8 @@ PASS_BELOW = 2.0
 REWORK_FROM = 5.0
 # Percent. A floor over this leaves a row ungated.
 UNGATED_FLOOR = 1.0
+# The table prints changes to 4 places, so a floor never reads finer than that.
+RESOLUTION = 0.0001
 # Valgrind appends the hash of a Rust symbol, which differs between two builds.
 SYMBOL_HASH = re.compile(r"::h[0-9a-f]{16}$")
 # What leads a source path that a build in a worktree or the registry wrote.
@@ -229,13 +231,17 @@ def key_of(summary: dict) -> str:
 def metric_of(summary: dict, tool: str, metric: str) -> dict:
     """The `metric` of the first part of the `tool` profile in a summary.
 
-    A hybrid CPU's perf names an event per core type, as `cpu_core/instructions:u/`,
-    and the performance cores' count is the one read.
+    A hybrid CPU's perf names an event per core type, as `cpu_core/instructions:u/`
+    or `cpu_core/instructions/u/`, and the performance cores' count is the one read.
     """
+    event, _, modifier = metric.partition(":")
+    hybrid = [f"cpu_core/{metric}/", f"cpu_core/{metric}"]
+    if modifier:
+        hybrid += [f"cpu_core/{event}/{modifier}", f"cpu_core/{event}/{modifier}/"]
     for profile in summary["profiles"]:
         if profile["tool"] == tool:
             metrics = profile["data"]["parts"][0]["metrics"]
-            for key in (metric, f"cpu_core/{metric}/", f"cpu_core/{metric}"):
+            for key in (metric, *hybrid):
                 if key in metrics:
                     return metrics[key]
             sys.exit(f"{key_of(summary)} has no {metric}: it has {sorted(metrics)}")
@@ -352,7 +358,7 @@ def report_ab(
     """Print the change table: median and range of the pairs, the floor and the verdicts."""
     medians = {k: statistics.median(p.change for p in v) for k, v in pairs.items()}
     floors = {
-        k: max(spread([p.before for p in v]), spread([p.after for p in v]))
+        k: max(spread([p.before for p in v]), spread([p.after for p in v]), RESOLUTION)
         for k, v in pairs.items()
     }
     controls = {
