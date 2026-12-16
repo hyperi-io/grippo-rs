@@ -65,6 +65,12 @@ GATE = 2.0
 # glibc's per-thread malloc cache. Its state differs between processes and moves
 # instruction counts by about 3%, so every measured run raises it unless `--tcache` says.
 TCACHE = 4096
+# Iterations: the first probe that sizes N, the least N, the most N for an
+# instruction count and the most N for a timed run.
+PROBE_N = 100
+MIN_N = 100
+INSTRUCTIONS_N = 100_000
+MAX_N = 100_000_000
 # What `--side` counts beside instructions, for the first build only.
 SIDE_EVENTS = ("cycles:u", "branch-misses:u")
 # Later flags win, so these undo the repo's own target flags.
@@ -320,27 +326,33 @@ def warm(exe: Path, mode: str, args: argparse.Namespace) -> None:
     """Keep the pinned core busy for `--warmup` seconds, so it reaches its steady clock."""
     end = time.monotonic() + args.warmup
     while time.monotonic() < end:
-        elapsed(exe, mode, args.n, args.pin, args.tcache)
+        elapsed(exe, mode, args.n or PROBE_N, args.pin, args.tcache)
 
 
 def iterations(exe: Path, mode: str, args: argparse.Namespace) -> int:
-    """`N` for an arm: `--n`, or in elapsed mode enough to run for `--seconds`."""
-    if not args.elapsed:
+    """`N` for an arm: `--n`, else enough to run for `--seconds`.
+
+    An instruction count is exact well below the old fixed N of 100,000, so it
+    stays the cap there, and an arm that builds its patterns on every pass
+    counts in seconds instead of minutes.
+    """
+    if args.n:
         return args.n
     setup = statistics.median(
         elapsed(exe, mode, 0, args.pin, args.tcache) for _ in range(3)
     )
-    probe = 2000
+    probe = PROBE_N
     while True:
         took = statistics.median(
             elapsed(exe, mode, probe, args.pin, args.tcache) for _ in range(3)
         )
         # A probe has to dwarf the start of a process, or it sizes N from noise.
-        if took - setup >= 0.25 or probe >= 100_000_000:
+        if took - setup >= 0.25 or probe >= MAX_N:
             break
         probe *= 8
     each = max((took - setup) / probe, 1e-9)
-    return max(args.n, min(int(args.seconds / each), 100_000_000))
+    cap = MAX_N if args.elapsed else INSTRUCTIONS_N
+    return max(MIN_N, min(int(args.seconds / each), cap))
 
 
 def per_iteration(
@@ -566,7 +578,9 @@ def main() -> None:
         help="with --instructions, also count cycles:u and branch-misses:u of the first build",
     )
     parser.add_argument("--arms", default="", help="arms to run, comma separated")
-    parser.add_argument("--n", type=int, default=100_000, help="iterations an arm runs")
+    parser.add_argument(
+        "--n", type=int, help="iterations an arm runs, in place of sizing to --seconds"
+    )
     parser.add_argument(
         "--tcache",
         type=int,
@@ -582,7 +596,7 @@ def main() -> None:
         "--seconds",
         type=float,
         default=2.0,
-        help="with --elapsed, the least time an arm's run takes: N grows to fit",
+        help="the time an arm's run takes: N grows to fit, up to 100,000 for a count",
     )
     parser.add_argument(
         "--raw", action="store_true", help="print each repeat to stderr"
