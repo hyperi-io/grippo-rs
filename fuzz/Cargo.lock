@@ -319,9 +319,11 @@ dependencies = [
 name = "grippo-fuzz"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "fancy-regex",
  "grippo",
  "libfuzzer-sys",
+ "serde_json",
 ]
 
 [[package]]
