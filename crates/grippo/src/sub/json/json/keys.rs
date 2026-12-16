@@ -973,5 +973,108 @@ fn string_back(json: &[u8], quote: usize) -> Option<usize> {
     (string_end(json, open + 1).ok()?.0 == quote).then_some(open)
 }
 
+/// A key some object in a record holds twice, from [`repeated_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepeatedKey {
+    /// The key, decoded.
+    pub name: String,
+    /// The opening quote of its second copy.
+    pub at: usize,
+}
+
+/// The first key that an object of the record `json` holds twice, at any
+/// depth, compared decoded, so `"user"` and `"\u0075ser"` are one key.
+///
+/// Every path read takes a repeated key's first copy, as sonic-rs does. A
+/// pipeline that filters a record and then stores it where the store reads
+/// the last copy calls this before filtering, and rejects a record that
+/// gives `Some`. It walks the record once and costs nothing unless called.
+///
+/// # Errors
+///
+/// [`KeyError::Malformed`] at the first token that isn't JSON. A string or
+/// number value is read by its extent, as [`KeyIndex::read`] reads it.
+pub fn repeated_key(json: &[u8]) -> Result<Option<RepeatedKey>, KeyError> {
+    let bad = |at| KeyError::Malformed { at };
+    // Each open container: its opening offset, which names an object's keys
+    // in `seen`, and whether it's an object.
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    let mut seen: std::collections::HashSet<(usize, Cow<'_, [u8]>), ahash::RandomState> =
+        std::collections::HashSet::default();
+    let mut at = space(json, 0);
+    let mut key = false;
+    loop {
+        if key {
+            let &(object, _) = open.last().ok_or_else(|| bad(at))?;
+            if json.get(at) != Some(&b'"') {
+                return Err(bad(at));
+            }
+            let (quote, escaped) = string_end(json, at + 1).map_err(|_| bad(at))?;
+            let raw = &json[at + 1..quote];
+            key_ok(raw, escaped).map_err(|_| bad(at))?;
+            let name = if escaped {
+                let mut decoded = Vec::with_capacity(raw.len());
+                unescape(raw, |part| decoded.extend_from_slice(part)).map_err(|_| bad(at))?;
+                Cow::Owned(decoded)
+            } else {
+                Cow::Borrowed(raw)
+            };
+            if let Some((_, name)) = seen.replace((object, name)) {
+                return Ok(Some(RepeatedKey {
+                    name: String::from_utf8_lossy(&name).into_owned(),
+                    at,
+                }));
+            }
+            let colon = space(json, quote + 1);
+            if json.get(colon) != Some(&b':') {
+                return Err(bad(colon));
+            }
+            at = space(json, colon + 1);
+        }
+        let kind = json
+            .get(at)
+            .copied()
+            .and_then(kind_of)
+            .ok_or_else(|| bad(at))?;
+        if matches!(kind, Kind::Map | Kind::List) {
+            let object = kind == Kind::Map;
+            open.push((at, object));
+            at = space(json, at + 1);
+            if json.get(at) != Some(if object { &b'}' } else { &b']' }) {
+                key = object;
+                continue;
+            }
+            open.pop();
+            at += 1;
+        } else {
+            at = value_end(json, at, kind).map_err(|_| bad(at))?;
+        }
+        // Past a value: close every container that ends here.
+        loop {
+            at = space(json, at);
+            let Some(&(_, object)) = open.last() else {
+                return if at < json.len() {
+                    Err(bad(at))
+                } else {
+                    Ok(None)
+                };
+            };
+            match json.get(at) {
+                Some(b',') => {
+                    at = space(json, at + 1);
+                    key = object;
+                    break;
+                }
+                Some(b'}') if object => {}
+                Some(b']') if !object => {}
+                _ => return Err(bad(at)),
+            }
+            open.pop();
+            at += 1;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

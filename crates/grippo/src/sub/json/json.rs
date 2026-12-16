@@ -31,7 +31,10 @@ mod literals;
 mod paths;
 pub use crate::sub::json::path::{MAX_DOTTED_PARTS, Path, PathError};
 pub use closer::{Closed, Closer};
-pub use keys::{Edit, KeyError, KeyIndex, Member, Members, Park, Spliced, Text, read_keys};
+pub use keys::{
+    Edit, KeyError, KeyIndex, Member, Members, Park, RepeatedKey, Spliced, Text, read_keys,
+    repeated_key,
+};
 #[cfg(feature = "compare-number")]
 pub use literals::number_form;
 pub use literals::{Compare, LiteralIndex, Scalar};

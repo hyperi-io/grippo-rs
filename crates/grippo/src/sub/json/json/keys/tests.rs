@@ -1752,3 +1752,50 @@ fn a_wide_record_leaves_no_large_index_with_the_thread() {
     assert_eq!(read_keys(json.as_bytes(), |m| m.len()), Ok(20_000));
     assert!(Lease::take(&super::KEYS).room() <= crate::sub::core::lease::KEEP_BYTES);
 }
+
+#[test]
+fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
+    let repeat = |name: &str, at| {
+        Ok(Some(RepeatedKey {
+            name: name.to_owned(),
+            at,
+        }))
+    };
+    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 14] = [
+        (r#"{"user":"guest","user":"admin"}"#, repeat("user", 16)),
+        (r#"{"user":"a","\u0075ser":"b"}"#, repeat("user", 12)),
+        (r#"{"a":{"x":1,"x":2}}"#, repeat("x", 12)),
+        (r#"{"a":{"x":1},"a":{"x":2}}"#, repeat("a", 13)),
+        (r#"[{"k":1},{"k":2},{"k":1,"k":2}]"#, repeat("k", 24)),
+        (r#"{"k":1,"z":{"k":9},"y":[]}"#, Ok(None)),
+        (r#"{"msg":"\"user\" set","user":"a"}"#, Ok(None)),
+        (r#"{"a":{"b":{}},"c":[[],{"d":[{"e":1,"f":2}]}]}"#, Ok(None)),
+        (" { } ", Ok(None)),
+        ("[1, \"x\", null]", Ok(None)),
+        (r#"{"a":1,}"#, Err(KeyError::Malformed { at: 7 })),
+        (r#"{"a":1} x"#, Err(KeyError::Malformed { at: 8 })),
+        (r#"{"a":[1}"#, Err(KeyError::Malformed { at: 7 })),
+        (r#"{"a":1,"b""#, Err(KeyError::Malformed { at: 10 })),
+    ];
+    for (json, want) in cases {
+        assert_eq!(repeated_key(json.as_bytes()), want, "{json}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(RECORD_CASES))]
+
+    #[test]
+    fn the_repeated_key_check_finds_a_members_second_copy(members in members(), seed in any::<u64>()) {
+        let second = (0..members.len()).find(|&i| members[..i].iter().any(|(k, _)| *k == members[i].0));
+        for mut style in styles(seed) {
+            let written = Record::new(&members, &mut style);
+            let want = second.map(|i| RepeatedKey { name: members[i].0.clone(), at: written.members[i].start });
+            prop_assert_eq!(repeated_key(written.json.as_bytes()), Ok(want.clone()), "{}", written.json);
+            let nested = format!("[0,{{\"r\":{}}}]", written.json);
+            let shift = nested.len() - written.json.len() - 2;
+            let want = want.map(|w| RepeatedKey { at: w.at + shift, ..w });
+            prop_assert_eq!(repeated_key(nested.as_bytes()), Ok(want), "{}", nested);
+        }
+    }
+}
