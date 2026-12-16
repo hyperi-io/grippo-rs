@@ -1614,6 +1614,23 @@ fn a_value_runs_on_through_invalid_utf8() {
         out.as_deref(),
         Some("caf\u{e9} password=[CREDENTIAL_FIELD_REDACTED]".as_bytes())
     );
+
+    // A pair after a junk `=>` still masks.
+    let bundled = Scrubber::bundled().unwrap();
+    let wrong: Vec<String> = [
+        &b"\x89\x07i=> db_password => hunter2Zx9q "[..],
+        b"\xff=> passwd => hunter2Zx9q \xff=\x90",
+    ]
+    .into_iter()
+    .flat_map(|text| [(&text_only, text), (&bundled, text)])
+    .filter_map(|(s, text)| {
+        let out = run(s, text).0.unwrap_or_else(|| text.to_vec());
+        out.windows(11)
+            .any(|w| w == b"hunter2Zx9q")
+            .then(|| String::from_utf8_lossy(&out).into_owned())
+    })
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -3378,6 +3395,13 @@ fn a_quote_inside_a_credential_value_hides_the_whole_value() {
             token,
             &["next=1"],
         ),
+        // A quote in a command's password, with no string open before the
+        // command, opens a run the C runtime reads on past a blank.
+        (
+            r#"mysql -u root -phunter" 2xyz" db"#.to_owned(),
+            &["hunter", "2xyz"],
+            &["-u root -p", " db"],
+        ),
     ]);
 }
 
@@ -3393,6 +3417,12 @@ fn a_quote_after_a_credential_value_leaves_what_follows() {
             r#"password="abc`" other="visible""#.to_owned(),
             &["abc"],
             &["other="],
+        ),
+        // A command's password ends at the quote closing the string it sits in.
+        (
+            r#"cmd="mysql -phunter2xyz" other=1"#.to_owned(),
+            &["hunter2xyz"],
+            &["\" other=1"],
         ),
         // The `","` between the fields survives in either key order.
         (
@@ -5319,6 +5349,7 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
     ] {
         assert_eq!(argument(flag, value), want, "{flag:?} {value}");
     }
+    let mut wrong = Vec::new();
     for (argv, want) in [
         (
             serde_json::json!(["curl", "-u", "admin:hunter2xyz", "https://x.example"]),
@@ -5356,6 +5387,15 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
             serde_json::json!(["mysql", "-uroot:x1", "db"]),
             serde_json::json!(["mysql", "-uroot:x1", "db"]),
         ),
+        // PowerShell's curl alias takes its web parameters as `-Name:value`.
+        (
+            serde_json::json!(["curl", "-Uri:https://x.example/a", "-UserAgent:Mozilla/5.0"]),
+            serde_json::json!(["curl", "-Uri:https://x.example/a", "-UserAgent:Mozilla/5.0"]),
+        ),
+        (
+            serde_json::json!(["pwsh", "-Command", "curl", "-unixsocket:/run/d.sock"]),
+            serde_json::json!(["pwsh", "-Command", "curl", "-unixsocket:/run/d.sock"]),
+        ),
     ] {
         // Scoped to the list, the password still masks.
         let only = ScrubRules::new(&RuleConfig::default())
@@ -5365,9 +5405,12 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
             let mut record = serde_json::json!({ "argv": argv });
             let (mut scratch, mut report) = (s.scratch(), s.report());
             s.scrub_value_with(&mut record, &mut scratch, &mut report);
-            assert_eq!(record["argv"], want);
+            if record["argv"] != want {
+                wrong.push(record["argv"].to_string());
+            }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// curl's password and a Secret's data mask whatever the credential terms,
@@ -5419,6 +5462,76 @@ fn a_curl_password_and_secret_data_mask_whatever_the_terms() {
             );
         }
     }
+    // Every row below that goes wrong, so one run shows them all.
+    let mut wrong = Vec::new();
+    // A member of a Secret's data masks under a scope below it, as it does whole.
+    let nested = serde_json::json!({
+        "kind": "Secret",
+        "data": {"tls": {"crt": "Y2VydA=="}, "host": "ZGI="},
+    });
+    for (only, want) in [
+        (
+            &["data.tls.crt"][..],
+            serde_json::json!({"kind": "Secret", "data": {"tls": {"crt": m}, "host": "ZGI="}}),
+        ),
+        (
+            &["data.tls"],
+            serde_json::json!({"kind": "Secret", "data": {"tls": m, "host": "ZGI="}}),
+        ),
+        (
+            &["data"],
+            serde_json::json!({"kind": "Secret", "data": {"tls": m, "host": m}}),
+        ),
+    ] {
+        let s = ScrubRules::new(&RuleConfig::default())
+            .and_then(|rules| rules.policy().only_fields(only.iter().copied()).build())
+            .unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let mut got = nested.clone();
+        s.scrub_value_with(&mut got, &mut scratch, &mut report);
+        if got != want {
+            wrong.push(format!("{only:?}: {got}"));
+        }
+    }
+    // With the FIELD layer off or observed, a Secret's data scrubs as a
+    // ConfigMap's does, its names read and its numbers kept, and an observed
+    // Secret counts each member once.
+    let data = serde_json::json!({
+        "auth": "Basic dXNlcjpodW50ZXIyeHl6",
+        "api_key": concat!("Zq0b1cdeZq00", "a0a0Xk9Wv"),
+        "n": 4_111_111_111_111_111_u64,
+    });
+    let rules = ScrubRules::bundled().unwrap();
+    for (how, policy, observed) in [
+        (
+            "off",
+            rules
+                .policy()
+                .layers(Layers::SECRET.with(Layers::PII).with(Layers::TEXT)),
+            0,
+        ),
+        ("observed", rules.policy().observe_rules([FIELD_RULE]), 3),
+    ] {
+        let s = policy.build().unwrap();
+        let mut got = Vec::new();
+        for kind in ["Secret", "ConfigMap"] {
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let mut record = serde_json::json!({"kind": kind, "data": data});
+            s.scrub_value_with(&mut record, &mut scratch, &mut report);
+            got.push((
+                record["data"].clone(),
+                report.count(FIELD_RULE, FindKind::Observed),
+            ));
+        }
+        assert_ne!(got[1].0["api_key"], data["api_key"], "{how}");
+        if got[0].0 != got[1].0 || got[0].1 != observed {
+            wrong.push(format!(
+                "{how}: Secret {} observed {}, ConfigMap {}",
+                got[0].0, got[0].1, got[1].0
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A Kubernetes Secret masks every member of its `data` and `stringData`, a

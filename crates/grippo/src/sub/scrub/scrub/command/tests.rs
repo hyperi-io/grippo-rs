@@ -96,15 +96,18 @@ fn masked(s: &Scrubber, text: &str) -> (String, usize) {
 }
 
 /// Each row's secret is gone with one find, or with none there is no find.
+/// Every row that fails is shown.
 fn check(net: Net, rows: &[(&str, Option<&str>)]) {
     let s = net.alone();
-    for &(text, secret) in rows {
-        let (out, count) = masked(&s, text);
-        match secret {
-            Some(secret) => assert!(!out.contains(secret) && count == 1, "{text}: {out}"),
-            None => assert_eq!(count, 0, "{text}: {out}"),
-        }
-    }
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|&(text, secret)| {
+            let (out, count) = masked(&s, text);
+            let right = secret.map_or(count == 0, |secret| !out.contains(secret) && count == 1);
+            (!right).then(|| format!("{text}: {out} ({count})"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The rows of main's regex rule and beta's two rules: what is no password,
@@ -162,6 +165,19 @@ fn net_user_masks_the_password_after_the_name() {
     check(
         Net::Use,
         &[(r"net use x: \\s\s [dead_beef]", Some("[dead_beef]"))],
+    );
+    // With no string open, a `"` then a blank opens a run the C runtime reads on.
+    check(
+        Net::User,
+        &[
+            (r#"net user bob pa" zz"#, Some("zz")),
+            (r#"net user bob pa" zz" x"#, Some("zz")),
+        ],
+    );
+    check(Net::Use, &[(r#"net use x: \\h\x pa" zz"#, Some("zz"))]);
+    assert_eq!(
+        masked(&s, r#"msg="net user bob pa" zz=1"#),
+        (r#"msg="net user bob [M]" zz=1"#.to_owned(), 1)
     );
     // With no `"` before the command on its line, a `"` closes no string around it.
     let s = Net::Use.alone();
@@ -511,9 +527,12 @@ fn a_command_after_an_escape_in_a_json_string_masks() {
     assert!(!masked(&s, text).0.contains("p4ss"), "{text}");
 }
 
-/// A pretty-printed member reads as the JSON string it is, escapes and all.
+/// A pretty-printed member reads as the JSON string it is, escapes and all,
+/// and so does a string away from the line's start whose quote follows
+/// `{`, `[`, `,` or `:` and whose close ends a value.
 #[test]
 fn a_pretty_printed_member_reads_as_json() {
+    let mut leaks = Vec::new();
     for (net, text, secret) in [
         (
             Net::Use,
@@ -521,10 +540,46 @@ fn a_pretty_printed_member_reads_as_json() {
             "p4ss",
         ),
         (Net::User, r#"  "cmd": "net user bob\tp4ss","#, "p4ss"),
+        (
+            Net::User,
+            r#"Dec 13 host app: "cmd": "net user bob\tp4ss","#,
+            "p4ss",
+        ),
+        (Net::User, r#"cmd: "net user bob\tp4ss""#, "p4ss"),
+        (
+            Net::User,
+            r#"Dec 13 host: [1, "net user bob\tp4ss"]"#,
+            "p4ss",
+        ),
+        (
+            Net::Use,
+            r#"Dec 13 host app: "cmd": "net use x: \\\\srv\\s\tp4ss","#,
+            "p4ss",
+        ),
     ] {
-        let s = net.alone();
-        assert!(!masked(&s, text).0.contains(secret), "{text}");
+        let out = masked(&net.alone(), text).0;
+        if out.contains(secret) {
+            leaks.push(out);
+        }
     }
+    // A switch's `:"` opens no member, so the line reads as it does in a JSON string.
+    let s = Net::Use.alone();
+    for line in [
+        r#"net use /user:"bob p4ss;x;x\tnet use /user:'bob Z: \\srv\share /savecred 1234""#,
+        "net use x: \\\\srv\\share 'pa \"ss'\nnext /user:\"bob&net use x: '\\\\srv\\my share' /user:CORP\\tom /delete \\\"\\\\\"",
+    ] {
+        let text = serde_json::json!({ "c": line }).to_string();
+        let moved =
+            |at: usize| r#"{"c":""#.len() + serde_json::to_string(&line[..at]).unwrap().len() - 2;
+        let want: Vec<Range<usize>> = finds(&s, line)
+            .into_iter()
+            .map(|r| moved(r.start)..moved(r.end))
+            .collect();
+        if finds(&s, &text) != want {
+            leaks.push(text);
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
 }
 
 /// A log line opening on a bracket that no JSON value follows reads as text.
@@ -2072,6 +2127,29 @@ fn a_flag_names_the_password_a_client_takes() {
     let hashed = ScrubRules::new(&config)
         .and_then(|rules| rules.policy().redaction(Redaction::Hash(key)).build())
         .unwrap();
+    // Every row whose finds go wrong, so one run shows them all.
+    let mut wrong = Vec::new();
+    let mut row = |text: &str, want: &[&str]| {
+        let got: Vec<&str> = finds(&s, text).into_iter().map(|r| &text[r]).collect();
+        if got != want {
+            wrong.push(format!("{text}: {got:?}"));
+        }
+        // A scrubbed line scrubs to itself, its tokens masked or hashed.
+        for s in [&s, &hashed] {
+            let once = scrubbed(s, text);
+            let (mut scratch, mut report) = (s.scratch(), s.report());
+            let twice = s.scrub_text_with(once.as_bytes(), &mut scratch, &mut report);
+            assert_eq!(twice, None, "{once}");
+        }
+    };
+    // Scrubbed tokens before a password leave the bound to read it.
+    row(
+        &format!(
+            "mysql {}-phunter2xyz db",
+            "-p[GRIPPO_MYSQL_PASSWORD_FLAG_REDACTED] ".repeat(40)
+        ),
+        &["hunter2xyz"],
+    );
     for (text, want) in [
         ("mysql -P 3306 -u root -phunter2xyz db", &["hunter2xyz"][..]),
         ("mysql -u root -p db", &[]),
@@ -2136,15 +2214,71 @@ fn a_flag_names_the_password_a_client_takes() {
             r#"{"cmd":"mysql -u root -phunter2xyz db","n":1}"#,
             &["hunter2xyz"],
         ),
+        // A string after `:` that ends a member reads as JSON, its `\t` a blank.
+        (
+            r#"Dec 13 host app: "cmd": "mysql -u root\t-phunter2xyz","#,
+            &["hunter2xyz"],
+        ),
+        // The string's close ends a quote the password left open.
+        (r#"x: "mysql -p'hunter2xyz", "k": 1"#, &["'hunter2xyz"]),
+        // Inside `"`, `''` is the password itself.
+        ("mysql -u root \"-p''\" db", &["''"]),
+        // A token keeps the `\"` a field mask wrote after it.
+        (
+            r#"msg="mysql --password=\"[CREDENTIAL_FIELD_REDACTED]\" db""#,
+            &[],
+        ),
+        // With no string open, a `"` then a blank opens a run the C runtime
+        // reads on, so the password goes on to its close or the line's end.
+        ("mysql -u root -phunter\" 2xyz\" db", &["hunter\" 2xyz\""]),
+        ("mysql -phunter\" 2xyz", &["hunter\" 2xyz"]),
+        (
+            "mysql -phunter\" 2xyz\" -pnew2secret db",
+            &["hunter\" 2xyz\"", "new2secret"],
+        ),
+        (
+            r#"{"cmd":"mysql -phunter\" 2xyz\" db"}"#,
+            &[r#"hunter\" 2xyz\""#],
+        ),
+        // A string open before the command closes at the quote.
+        (r#"cmd="mysql -phunter2xyz" other=1"#, &["hunter2xyz"]),
     ] {
-        let got: Vec<&str> = finds(&s, text).into_iter().map(|r| &text[r]).collect();
-        assert_eq!(got, want, "{text}");
-        // A scrubbed line scrubs to itself, its tokens masked or hashed.
-        for s in [&s, &hashed] {
-            let once = scrubbed(s, text);
-            let (mut scratch, mut report) = (s.scratch(), s.report());
-            let twice = s.scrub_text_with(once.as_bytes(), &mut scratch, &mut report);
-            assert_eq!(twice, None, "{once}");
+        row(text, want);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A flag command is read once, however many passwords it names, so the
+/// bound spends the command's length.
+#[test]
+fn a_flag_command_is_read_once() {
+    let config = RuleConfig::from_toml(BUNDLED).unwrap();
+    let spec = config
+        .rules
+        .iter()
+        .find(|r| r.id == "grippo-mysql-password-flag")
+        .and_then(|r| r.command.clone())
+        .unwrap();
+    let rule = CommandRule::new(&spec, &[]).unwrap();
+    let token = "-p[GRIPPO_MYSQL_PASSWORD_FLAG_REDACTED] ".repeat(40);
+    for (text, want) in [
+        ("mysql -psecret1 db".to_owned(), &["secret1"][..]),
+        (
+            "mysql -poldsecret -pnewsecret db".to_owned(),
+            &["oldsecret", "newsecret"],
+        ),
+        (format!("mysql {token}-phunter2xyz db"), &["hunter2xyz"]),
+    ] {
+        let mut starts = Vec::new();
+        rule.starts(text.as_bytes(), None, &mut starts);
+        let mut scan = CommandScan::new(text.len());
+        let full = scan.room;
+        let (mut from, mut got) = (0, Vec::new());
+        while let Some((_, secret)) = rule.next(text.as_bytes(), from, &starts, &mut scan) {
+            got.push(&text[secret.clone()]);
+            from = secret.end;
         }
+        assert_eq!(got, want, "{text}");
+        assert_eq!(full - scan.room, text.len() - "mysql ".len(), "{text}");
     }
 }

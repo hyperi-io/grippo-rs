@@ -87,7 +87,7 @@ impl Matcher {
 }
 
 /// A command rule's read of one text.
-type Scan = Option<CommandScan>;
+type Scan<'a> = Option<CommandScan<'a>>;
 
 #[derive(Debug)]
 pub(super) struct Rule {
@@ -635,14 +635,14 @@ impl Rule {
     /// for a rule that has [`KeywordStarts`], and the secret when the
     /// matcher picked it. `hits` are the keyword or command starts, and those
     /// at or before `past` are passed over.
-    fn next_match(
+    fn next_match<'a>(
         &self,
         regex: Option<&Regex>,
-        text: &[u8],
+        text: &'a [u8],
         at: usize,
         past: Option<usize>,
-        hits: Option<&[usize]>,
-        scan: &mut Scan,
+        hits: Option<&'a [usize]>,
+        scan: &mut Scan<'a>,
     ) -> Option<(Range<usize>, Option<usize>, Option<Range<usize>>)> {
         if at > text.len() {
             return None;
@@ -695,7 +695,7 @@ impl Rule {
         // Each allowlist's line-regex answer for `lines`, cleared when it moves.
         let mut line_hits: Vec<Option<bool>> = Vec::new();
         let mut reusable = false;
-        let mut reading: Scan = match &self.matcher {
+        let mut reading: Scan<'_> = match &self.matcher {
             Matcher::Command(c) => {
                 c.starts(text, located, keyword_hits);
                 Some(CommandScan::new(text.len()))

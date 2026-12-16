@@ -3035,7 +3035,7 @@ fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator)
             let mut after = at + len;
             if len == 1 {
                 // `==` compares. `=>` separates a key from its value as a hash rocket does,
-                // unless the key is itself what an earlier `=>` points at.
+                // unless the key is a quoted value an earlier `=>` points at.
                 match bytes.get(after) {
                     Some(b'=') => return None,
                     Some(b'>') if follows_rocket(&text[..start]) => return None,
@@ -3048,11 +3048,15 @@ fn separator_end(text: &str, start: usize, key_end: usize, separator: Separator)
     }
 }
 
-/// Whether `before`, less the blanks and quotes at its end, ends in `=>`.
+/// Whether `before` ends in a quote, and before that, past blanks and
+/// quotes, in `=>`. A bare word after `=>` is a key, so a junk `x=>` before
+/// `passwd => p4ss` doesn't hide the pair.
 fn follows_rocket(before: &str) -> bool {
-    before
-        .trim_end_matches(|c| is_gap(c) || is_closing_quote(c))
-        .ends_with("=>")
+    before.strip_suffix(is_closing_quote).is_some_and(|before| {
+        before
+            .trim_end_matches(|c| is_gap(c) || is_closing_quote(c))
+            .ends_with("=>")
+    })
 }
 
 /// How many bytes the `separator` starting at `at` takes, or `None` when none starts there.
@@ -4296,7 +4300,12 @@ impl<'a> Values<'a> {
         let bytes = self.text.as_bytes();
         let line_end = self.line(from);
         let end = line_end - usize::from(bytes[from..line_end].ends_with(b"\r"));
-        let blanks = |at: usize| bytes[at..end].iter().take_while(|&&b| b == b' ').count();
+        let blanks = |at: usize| {
+            bytes[at..end]
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                .count()
+        };
         let mut at = from;
         while at < end && matches!(bytes[at], b'!' | b'&') {
             let name = bytes[at + 1..end]
