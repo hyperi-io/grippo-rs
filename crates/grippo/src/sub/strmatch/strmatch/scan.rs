@@ -29,6 +29,7 @@ use aho_corasick::{
     MatchKind, PatternID, Span, StartKind,
 };
 
+use crate::sub::core::rare::rarest;
 use crate::sub::kernel::kernel::payback::{Payback, State, Terms};
 
 /// A set of literals, searched the way [`Rule`] picked for it.
@@ -180,10 +181,6 @@ pub(crate) struct Rare {
 /// Teddy's most patterns, where packed Teddy and regex-automata stop: rule 0's
 /// most literals and rule 2's most window cases.
 const TEDDY_PATTERNS: usize = 64;
-
-/// Rule 1's rank line: a byte ranked under it is rare enough to scan for,
-/// where regex-syntax draws its own (`hir/literal.rs`).
-const RARE_RANK: u8 = 200;
 
 /// Which pattern aho-corasick prefers at one start, which sets the order its
 /// Teddy reads patterns in.
@@ -1479,21 +1476,10 @@ fn sorted_walk<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u8]> {
         .collect()
 }
 
-/// The position of `needle`'s rarest byte, counting the commoner of its two
-/// cases. `None` when that byte ranks [`RARE_RANK`] or more.
-fn rarest(needle: &[u8]) -> Option<usize> {
-    let rank = |b: u8| -> u8 {
-        let rank = regex_syntax::hir::literal::rank;
-        rank(b.to_ascii_lowercase()).max(rank(b.to_ascii_uppercase()))
-    };
-    let at = (0..needle.len()).min_by_key(|&i| rank(needle[i]))?;
-    (rank(needle[at]) < RARE_RANK).then_some(at)
-}
-
 impl Rare {
     /// Rule 1's scan for `needle`, `None` when it doesn't hold.
     fn new(needle: &[u8]) -> Option<Self> {
-        let at = rarest(needle)?;
+        let (at, _) = rarest(needle)?;
         Some(Self {
             needle: needle.into(),
             at,

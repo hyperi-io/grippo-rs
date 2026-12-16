@@ -15,6 +15,7 @@
 //! turning lines away, and one line in [`PROBE_EVERY`] of the pattern's own
 //! runs it anyway.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
@@ -24,6 +25,7 @@ use regex_syntax::hir::{Hir, HirKind, Look};
 use super::ondemand::OnDemand;
 use super::parser::{SCORE_HIT, SCORE_MAX};
 use super::tables::Tables;
+use crate::sub::core::rare::rarest;
 
 /// While the chain is off, one line in this many runs it, so it comes back on
 /// once it rejects again.
@@ -51,6 +53,14 @@ impl Lit {
                 Box::new(memmem::Finder::new(bytes).into_owned()),
                 bytes.len(),
             ),
+        }
+    }
+
+    /// The literal's bytes.
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::One(b) => std::slice::from_ref(b),
+            Self::Many(finder, _) => finder.needle(),
         }
     }
 
@@ -144,6 +154,9 @@ pub(super) struct Needs {
     suffix: Option<Box<[u8]>>,
     /// Every required literal, in the pattern's order.
     chain: Box<[Lit]>,
+    /// The place in the chain of the literal with the rarest byte, tried
+    /// first: `None` when the chain has one literal or every byte is common.
+    rare: Option<u32>,
     chain_score: Score,
     /// The place in the chain of the literal that last turned a line away
     /// (`!ALONE` before any has), and [`ALONE`] while a line may be turned
@@ -152,6 +165,9 @@ pub(super) struct Needs {
     /// The finds of the lone pivot literal, for a test.
     #[cfg(test)]
     lone_finds: AtomicU32,
+    /// Every literal find, for a test.
+    #[cfg(test)]
+    finds: AtomicU32,
     /// The parser's own regex text, when every pattern is anchored at an end
     /// the tables may read and the list is small enough to parse for them.
     anchored: Option<Arc<[String]>>,
@@ -192,13 +208,27 @@ impl Needs {
         if suffix.is_none() && chain.is_empty() && anchored.is_none() {
             return None;
         }
+        // The lowest rank wins, then the longer literal, then the earlier.
+        let rare = chain
+            .iter()
+            .enumerate()
+            .filter_map(|(place, lit)| {
+                let (_, rank) = rarest(lit.bytes())?;
+                Some((rank, Reverse(lit.bytes().len()), place))
+            })
+            .min()
+            .filter(|_| chain.len() > 1)
+            .and_then(|(.., place)| u32::try_from(place).ok());
         Some(Self {
             suffix,
             chain,
+            rare,
             chain_score: Score::new(),
             pivot: AtomicU32::new(!ALONE),
             #[cfg(test)]
             lone_finds: AtomicU32::new(0),
+            #[cfg(test)]
+            finds: AtomicU32::new(0),
             anchored,
             tables: OnDemand::new(),
             table_score: Score::new(),
@@ -301,6 +331,17 @@ impl Needs {
         };
         let mut hint = self.pivot.load(Ordering::Relaxed);
         let place = (hint & !ALONE) as usize;
+        // The rarest literal is the likeliest to be missing anywhere in the
+        // line, so one find of it goes first unless the pivot is that find.
+        if let Some(rare) = self.rare
+            && hint != rare | ALONE
+            && let Some(lit) = self.chain.get(rare as usize)
+            && self.find(lit, h).is_none()
+        {
+            self.chain_score.record(now, true);
+            self.settle(rare as usize, place, hint);
+            return true;
+        }
         // The literal that turned the last line away is the likeliest to
         // turn this one away, and one find on its own decides it.
         if hint & ALONE != 0
@@ -308,7 +349,7 @@ impl Needs {
         {
             #[cfg(test)]
             self.lone_finds.fetch_add(1, Ordering::Relaxed);
-            if lit.find(h).is_none() {
+            if self.find(lit, h).is_none() {
                 self.chain_score.record(now, true);
                 return true;
             }
@@ -320,10 +361,39 @@ impl Needs {
             return false;
         };
         self.chain_score.record(now, true);
-        let flag = if failed == place { hint & ALONE } else { ALONE };
-        self.pivot
-            .store(u32::try_from(failed).unwrap_or(0) | flag, Ordering::Relaxed);
+        self.settle(failed, place, hint);
         true
+    }
+
+    /// Point the pivot at `failed`, the literal that just turned a line
+    /// away, from `hint` at `place`. It goes alone on a move to a literal
+    /// with a rare byte: one find of a common byte, a space say, almost
+    /// always hits.
+    fn settle(&self, failed: usize, place: usize, hint: u32) {
+        let flag = if failed == place {
+            hint & ALONE
+        } else if self
+            .chain
+            .get(failed)
+            .is_some_and(|lit| rarest(lit.bytes()).is_some())
+        {
+            ALONE
+        } else {
+            0
+        };
+        let next = u32::try_from(failed).unwrap_or(0) | flag;
+        if next != hint {
+            self.pivot.store(next, Ordering::Relaxed);
+        }
+    }
+
+    /// [`Lit::find`], counted for a test.
+    #[inline]
+    #[cfg_attr(not(test), expect(clippy::unused_self, reason = "only a test counts"))]
+    fn find(&self, lit: &Lit, h: &[u8]) -> Option<(usize, usize)> {
+        #[cfg(test)]
+        self.finds.fetch_add(1, Ordering::Relaxed);
+        lit.find(h)
     }
 
     /// Seed the pivot, for a test.
@@ -337,6 +407,12 @@ impl Needs {
     #[cfg(test)]
     pub(super) fn lone_finds(&self) -> u32 {
         self.lone_finds.load(Ordering::Relaxed)
+    }
+
+    /// Every literal find so far, for a test.
+    #[cfg(test)]
+    pub(super) fn finds(&self) -> u32 {
+        self.finds.load(Ordering::Relaxed)
     }
 
     /// How many literals the chain has, for a test.
@@ -356,7 +432,7 @@ impl Needs {
     fn walk(&self, h: &[u8]) -> Result<(), usize> {
         let mut at = 0;
         for (place, lit) in self.chain.iter().enumerate() {
-            let Some((start, len)) = lit.find(&h[at..]) else {
+            let Some((start, len)) = self.find(lit, &h[at..]) else {
                 return Err(place);
             };
             at += start + len;

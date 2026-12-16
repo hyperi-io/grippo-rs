@@ -33,6 +33,8 @@ pub mod lease;
 mod miss;
 pub mod number;
 pub mod path;
+#[cfg(feature = "strmatch")]
+pub(crate) mod rare;
 #[cfg(any(feature = "record", feature = "xml"))]
 pub(crate) mod siblings;
 #[doc(hidden)]

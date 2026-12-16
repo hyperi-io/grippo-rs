@@ -2384,6 +2384,44 @@ fn the_pivot_follows_the_stream() {
     );
 }
 
+/// The chain looks for its rarest literal first, `] "` here, so a line of
+/// another format costs one find a line once the pivot settles, where the
+/// leading spaces of the pattern always hit. Lines from `benches/grok.rs`: a
+/// JSON line, a syslog line that holds a `[`, the apache line cut short at its
+/// status, and the apache line, which pays one find more than its chain.
+#[test]
+fn the_chain_looks_for_its_rarest_literal_first() {
+    const OTHER: &[u8] =
+        br#"{"ts":"2026-11-27T08:00:00Z","level":"info","msg":"cache warm","n":42}"#;
+    const SYSLOG: &[u8] = b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey for alice from 10.0.0.5 port 50522 ssh2";
+    const LATE_MISS: &[u8] =
+        br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" OK 2326"#;
+    const HIT: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
+    let chain = grok("%{COMBINEDAPACHELOG}").needs().unwrap().chain_len();
+    // (line, rejected, finds on each call after the first)
+    let rows: [(&str, &[u8], bool, Option<u32>); 4] = [
+        ("json", OTHER, true, Some(1)),
+        ("syslog", SYSLOG, true, Some(1)),
+        ("late miss", LATE_MISS, true, None),
+        ("hit", HIT, false, u32::try_from(chain + 1).ok()),
+    ];
+    for (name, line, rejects, settled) in rows {
+        let g = grok("%{COMBINEDAPACHELOG}");
+        let needs = g.needs().unwrap();
+        assert_eq!(needs.holds(line), !rejects, "{name}");
+        for call in 0..4 {
+            let before = needs.finds();
+            assert_eq!(needs.rejects(line), rejects, "{name}");
+            let finds = needs.finds() - before;
+            if call > 0
+                && let Some(want) = settled
+            {
+                assert_eq!(finds, want, "{name}: finds on call {call}");
+            }
+        }
+    }
+}
+
 /// Every stock format on every real line: the compiled code and native
 /// steps write what the regex writes. Counted per file, a hit when any
 /// format matched.
