@@ -226,7 +226,14 @@ fn loop_helper(
     NAMES.set(n + 1);
     let name = quote::format_ident!("loop{n}");
     let block = Lifetime::new(&format!("'pass{n}"), proc_macro2::Span::call_site());
-    let miss = quote! { { w.far = w.far.max(i); break #block Steps::NoMatch } };
+    // A lazy run in the pass clears `forced`, and a miss after it is one the
+    // regex retries with the run taken to its next literal.
+    let miss = quote! {
+        {
+            w.far = w.far.max(i);
+            break #block if forced { Steps::NoMatch } else { Steps::Unsure };
+        }
+    };
     let pass: Vec<Tokens> = body.iter().map(|o| op_code(o, &miss)).collect();
     let unset_all = unset(&[body, rest]);
     let fail = fail();
@@ -240,12 +247,14 @@ fn loop_helper(
     let again = quote! {
         let tried: Steps = #block: {
             let start = i;
+            let outer = forced;
+            let mut forced = true;
             #(#pass)*
             // A pass that matched nothing ends the loop, as in the regex.
             if i == start {
                 break #block Steps::NoMatch;
             }
-            #name(h, i, caps, forced, w, count + 1)
+            #name(h, i, caps, outer && forced, w, count + 1)
         };
     };
     let order = if lazy {

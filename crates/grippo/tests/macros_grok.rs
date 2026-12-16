@@ -256,6 +256,51 @@ fn a_compiled_loop_over_a_long_line_leaves_the_regex_to_decide() {
     }
 }
 
+/// A lazy run inside a repeated group ends at the first literal it reaches,
+/// and a pass that misses after it is one the regex would retry with the run
+/// extended to the next literal, so the code can't end the loop there.
+#[test]
+fn a_pass_that_misses_after_a_lazy_run_agrees_with_the_regex() {
+    const OPEN: &str = "^(?:x.*?,%{INT})+%{GREEDYDATA:rest}$";
+    const HELD: &str = "^(?:x.*?,%{INT})+$";
+    const LAZY: &str = "^(?:x.*?,%{INT})+?%{GREEDYDATA:rest}$";
+    let rows: [(&str, &Compiled, &[&[u8]]); 3] = [
+        (
+            OPEN,
+            grippo_macros::grok!("^(?:x.*?,%{INT})+%{GREEDYDATA:rest}$"),
+            &[
+                b"x,1x,a,2",
+                b"x,1x,2",
+                b"x,1x,a",
+                b"x,a,1x,b,c,2tail",
+                b"x,1",
+                b"x,a",
+                b"",
+            ],
+        ),
+        (
+            HELD,
+            grippo_macros::grok!("^(?:x.*?,%{INT})+$"),
+            &[b"x,1x,a,2", b"x,1x,2", b"x,1x,a", b"x,a,1", b"x,1,", b"x"],
+        ),
+        (
+            LAZY,
+            grippo_macros::grok!("^(?:x.*?,%{INT})+?%{GREEDYDATA:rest}$"),
+            &[b"x,1x,a,2", b"x,a,1", b"x,a", b"y"],
+        ),
+    ];
+    for (pattern, parser, lines) in rows {
+        for &line in lines {
+            assert_eq!(
+                by_code(parser, line),
+                by_regex(pattern, line),
+                "{pattern} on {:?}",
+                String::from_utf8_lossy(line)
+            );
+        }
+    }
+}
+
 /// A recorder that sums each counter by name and labels.
 #[cfg(feature = "metrics")]
 #[derive(Default)]

@@ -22,6 +22,8 @@
 - Python: `MISSING`, `NULL` and `COMPOSITE` come back from `pickle` and `copy` as themselves, so `is MISSING` holds on a copied result.
 - These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`.
 - Build `Capture`, `FieldValue`, `LayeredBytes` and the three ua rules with `new`, `TimeDefaults` with `default()` and its `with_zone`, `with_year`, `with_now` and `with_year_rule`, and `Rules` from `default()` with its lists pushed to.
+- `StrMatcher::reason()` on the byte and literal tiers starts with the tier, `byte:` or `literal:`, in place of `shape:`. `shape:contains-byte` is `byte:contains`, `shape:byte-set` is `byte:set`, `shape:contains-literal` is `literal:contains`, `shape:exact-match` is `literal:exact`, and `starts-with`, `ends-with` and `exact` take `byte:` for one byte. Update any code or dashboard that matches on the old strings.
+- `StrMatcher::cost()` gives the row of the engine the plan runs: `literal`, a compare at a fixed place, for an anchored literal or start classes, where it gave `memchr` or `memmem`. A class run that ends the haystack has no row and gives `None`.
 
 ## Behaviour in 0.5
 
@@ -45,8 +47,9 @@
 - Both CEL parsers reject text over 100,000 code points.
 - `Record::value_exact` keeps the text of a number inside a list or a map. A long integer in a `Float` field is no longer rounded, `5` keeps its text, and a number past `f64` is written as a string of its text where it made a JSON list `Malformed`.
 
-## Behaviour in 0.5
+**Patterns:**
 
+- `EMAILLOCALPART`, and so `EMAILADDRESS`, is the grok library's ECS definition: dot-separated runs of RFC 5322 `atext`, with no cap on the number of runs. It takes a local part led by a digit, of one character, or with `'`, `!`, `#`, `%` and the rest, and no longer takes `,`, `:`, `;`, `<`, a second dot in a row or a last dot. `a@b.co` and `o'brien@example.ie` now match whole.
 - On the backtracking tier, a backreference to a repeated group whose content also repeats reads the group's last iteration, as the source language does. `^(?:(\d+)+,)\1$` now matches `12,2` and `^(a+)+\1$` matches `aaa`, where 0.4 folded the repeat into one iteration and missed both. Such a pattern can now reach the backtrack limit on a long line it doesn't match.
 - grok's Oniguruma dialect reads `\x{41 42}` and `\o{101 102}` as `A` then `B`, with or without `(?x)`. 0.4 failed the build on both, except `\x{41 42}` under `(?x)`, which matched U+4142. A run Oniguruma rejects, such as `\x{41 zz}` or `[A-\x{43-45}]`, fails the build with `GrokError::CodePoints`.
 - Under `(?x)` a space or `#` in an Oniguruma class is the character, and an `m` in any flag group, as in `(?im)`, sets whether `.` crosses a newline. 0.4 read both as Rust does.
