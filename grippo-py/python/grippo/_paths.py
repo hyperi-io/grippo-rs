@@ -8,7 +8,7 @@
 
 """What `read_path` finds at a field path: its text, or a marker."""
 
-from typing import Final, final
+from typing import Final, TypeAlias, final
 
 
 @final
@@ -23,6 +23,10 @@ class Marker:
 
     def __repr__(self) -> str:
         """Return the marker's name."""
+        return self._name
+
+    def __reduce__(self) -> str:
+        """Return the marker's name, so pickle and copy give back the one `grippo` holds."""
         return self._name
 
 
@@ -41,7 +45,8 @@ MISSING: Final = Marker("MISSING")
 NULL: Final = Marker("NULL")
 COMPOSITE: Final = Marker("COMPOSITE")
 
-type Found = str | Marker
+# `TypeAlias`, not the `type` statement, which Python 3.11 can't read.
+Found: TypeAlias = str | Marker
 """What a record holds at a path: its text, or a marker."""
 
 

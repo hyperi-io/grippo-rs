@@ -17,6 +17,9 @@
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
 - `strip_html` decodes character references in text with no tag too, as Lucene's `HTMLStripCharFilter` does: `a &lt; b` gives `a < b`, where 0.4 returned it as written.
 - `logfmt` undoes the escapes Go's `strconv.Quote` writes, so `msg="a\tb"` gives a tab where 0.4 kept `\t`. `KvConfig::escapes` picks the set, `basic` for 0.4's reading and `go` for logfmt's.
+- Python: the wheel is abi3 for Python 3.11 and later, where it needed 3.14.
+- Python: `known_rules()` returns `RuleId(rule, layer)` rows. They compare equal to the `(rule, layer)` tuples it returned and unpack the same.
+- Python: `MISSING`, `NULL` and `COMPOSITE` come back from `pickle` and `copy` as themselves, so `is MISSING` holds on a copied result.
 - These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`.
 - Build `Capture`, `FieldValue`, `LayeredBytes` and the three ua rules with `new`, `TimeDefaults` with `default()` and its `with_zone`, `with_year`, `with_now` and `with_year_rule`, and `Rules` from `default()` with its lists pushed to.
 

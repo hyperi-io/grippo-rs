@@ -9,7 +9,7 @@
 """Types for the compiled binding."""
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import Literal, Self, final
+from typing import Literal, Self, TypeAlias, final
 
 from grippo._errors import Refusal
 from grippo._paths import Found
@@ -55,10 +55,10 @@ PII_REGIONS: tuple[str, ...]
 PII_RULES: tuple[str, ...]
 SENSITIVE_FIELDS: frozenset[str]
 
-type _Json = dict[str, _Json] | list[_Json] | str | int | float | bool | None
-type _Allowlist = Mapping[str, str | Sequence[str]]
-type _Layer = Literal["secret", "field", "text", "pii"]
-type _LogFpName = Literal[
+_Json: TypeAlias = dict[str, _Json] | list[_Json] | str | int | float | bool | None
+_Allowlist: TypeAlias = Mapping[str, str | Sequence[str]]
+_Layer: TypeAlias = Literal["secret", "field", "text", "pii"]
+_LogFpName: TypeAlias = Literal[
     "epoch",
     "epoch_ms",
     "epoch_us",
@@ -370,6 +370,9 @@ def url_userinfos(text: str) -> list[str]:
     whole.
     """
 
+_ERROR_NAMES: tuple[str, ...]
+"""Every name `Outcome.error` gives, in order. Private: a test holds the list fixed."""
+
 def _detached_calls() -> int:
     """Return how many calls have released the GIL since the module loaded.
 
@@ -379,8 +382,8 @@ def _detached_calls() -> int:
 def rule_token(rule: str) -> str:
     """Return the stem of the token a rule writes: `[<stem>_REDACTED]`."""
 
-def known_rules(config: str | None = None) -> list[tuple[str, str]]:
-    """Return `(rule, layer)` for every rule id a `Scrubber` from `config` accepts.
+def known_rules(config: str | None = None) -> list[RuleId]:
+    """Return a `RuleId(rule, layer)` for every rule id a `Scrubber` from `config` accepts.
 
     The config is grippo's bundled rules by default. Nothing is built.
 
@@ -509,8 +512,8 @@ class Outcome:
         """Return the name of the error cel would raise, None for true or false.
 
         The names are `missing_root`, `missing_field`, `type_mismatch`,
-        `malformed`, `overflow`, `conversion`, `out_of_range`, `undeclared`,
-        `function`, `duplicate_key` and `other`.
+        `malformed`, `overflow`, `conversion`, `out_of_range`, `duplicate_key`,
+        `undeclared`, `function` and `other`.
         """
 
     def __bool__(self) -> bool:

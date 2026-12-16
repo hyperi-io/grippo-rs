@@ -23,7 +23,9 @@ Real data:
 The hand-written rows add the markers, the escapes and the refusals.
 """
 
+import copy
 import json
+import pickle
 import re
 import threading
 from collections import deque
@@ -498,6 +500,23 @@ def test_the_markers_print_their_names() -> None:
     ]
     assert len({id(MISSING), id(NULL), id(COMPOSITE)}) == 3
     assert read_path('{"a":null}', ["a"]) is NULL
+
+
+@pytest.mark.parametrize("marker", [MISSING, NULL, COMPOSITE])
+@pytest.mark.parametrize(
+    "through",
+    [
+        lambda m: pickle.loads(pickle.dumps(m)),  # noqa: S301
+        lambda m: pickle.loads(pickle.dumps(m, protocol=0)),  # noqa: S301
+        copy.copy,
+        copy.deepcopy,
+        lambda m: copy.deepcopy([m])[0],
+    ],
+    ids=["pickle", "pickle-0", "copy", "deepcopy", "deepcopy-nested"],
+)
+def test_a_marker_comes_back_as_itself(marker: Any, through: Any) -> None:
+    """A caller that caches or ships a result still tests it with `is MISSING`."""
+    assert through(marker) is marker
 
 
 def test_real_json_logs_read_as_a_dict_walk_reads_them() -> None:

@@ -217,8 +217,15 @@ impl LiteralSet {
                 }
                 all.push(literal);
             }
+            // Without `boundary` no match is rejected, so the leftmost-longest walk is the
+            // answer. A boundary can reject the longest, so every overlapping candidate is read.
+            let kind = if boundary {
+                MatchKind::Standard
+            } else {
+                MatchKind::LeftmostLongest
+            };
             let search = AhoCorasick::builder()
-                .match_kind(MatchKind::Standard)
+                .match_kind(kind)
                 .ascii_case_insensitive(ascii_case_insensitive)
                 .build(&all)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -239,8 +246,8 @@ impl LiteralSet {
     /// two literals that match the same text, the first in the set.
     ///
     /// The GIL stays held while the work is cheap. A text of `DETACH_MIN` bytes
-    /// or more releases it at once. A short text releases it once the candidates the
-    /// scan yields pass `CANDIDATE_BUDGET`, then finishes the scan released.
+    /// or more releases it at once. With `boundary`, a short text releases it once the
+    /// candidates the scan yields pass `CANDIDATE_BUDGET`, then finishes the scan released.
     /// Turning the result into Python objects holds the GIL for time in
     /// proportion to the number of matches.
     fn find_all(&self, text: &Bound<'_, PyString>) -> PyResult<Vec<(usize, usize, usize)>> {
@@ -248,6 +255,9 @@ impl LiteralSet {
             let raw = hand_over(text)?;
             let (valid, bytes) = (raw.valid(), raw.bytes());
             let py = text.py();
+            if !self.boundary {
+                return detached_over(py, bytes.len(), || self.leftmost(valid, bytes));
+            }
             if bytes.len() >= DETACH_MIN {
                 return detached(py, || {
                     let hay = resolve(valid, bytes)?;
@@ -275,6 +285,24 @@ impl LiteralSet {
 }
 
 impl LiteralSet {
+    /// The leftmost-longest matches, the answer when no boundary rejects one. They number
+    /// at most the text's bytes, so the text's length bounds the work.
+    fn leftmost(&self, valid: Option<&str>, bytes: &[u8]) -> PyResult<Vec<(usize, usize, usize)>> {
+        let hay = resolve(valid, bytes)?;
+        let mut index = Indices::new(&hay);
+        Ok(self
+            .search
+            .find_iter(hay.as_bytes())
+            .map(|m| {
+                (
+                    index.of(m.start()),
+                    index.of(m.end()),
+                    m.pattern().as_usize(),
+                )
+            })
+            .collect())
+    }
+
     /// Whether `m` passes the boundary check: no ASCII letter or digit beside it.
     fn keeps(&self, bytes: &[u8], m: &aho_corasick::Match) -> bool {
         let alnum = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_alphanumeric);
