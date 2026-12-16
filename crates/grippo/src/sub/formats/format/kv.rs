@@ -61,6 +61,9 @@ pub struct KvConfig {
     /// What spaces and tabs around the separator do under
     /// [`KvReading::Line`]. Default [`KvWhitespace::Lenient`].
     pub whitespace: KvWhitespace,
+    /// Which backslash escapes a quoted key or value undoes under
+    /// [`KvReading::Line`]. Default [`KvEscapes::Basic`].
+    pub escapes: KvEscapes,
     /// Drop the `\r`s that end the record before reading it, as a line split
     /// at `\n` leaves them: `a=1;b=2\r` gives `b` = `2`, and `a="x"\r` reads
     /// the quoted value. Off by default. The default whitespace pair takes
@@ -109,6 +112,7 @@ impl Default for KvConfig {
             standalone: false,
             reading: KvReading::Pairs,
             whitespace: KvWhitespace::Lenient,
+            escapes: KvEscapes::Basic,
             trim_cr: false,
             pair_pattern: None,
             separator_pattern: None,
@@ -124,6 +128,7 @@ impl KvConfig {
     /// [`KvWhitespace::Strict`]: a logfmt writer puts nothing around the `=`,
     /// so `a= b=2` is an empty `a` and then `b`, where a lenient reading takes
     /// the blanks as space around the separator and gives `a` the value `b=2`.
+    /// Quoted text undoes [`KvEscapes::Go`].
     #[must_use]
     pub fn logfmt() -> Self {
         Self {
@@ -132,6 +137,7 @@ impl KvConfig {
             standalone: true,
             reading: KvReading::Line,
             whitespace: KvWhitespace::Strict,
+            escapes: KvEscapes::Go,
             ..Self::default()
         }
     }
@@ -154,7 +160,7 @@ pub enum KvReading {
     ///   only when its closing quote is followed by the delimiter after it,
     ///   or by spaces and tabs to the end. Otherwise it reads as plain text,
     ///   quotes kept, and a quote never closed reads the same way.
-    /// - Inside quotes `\n`, `\\` and `\"` are undone. Any other backslash
+    /// - Inside quotes the [`KvEscapes`] set is undone. Any other backslash
     ///   stays, with the character after it.
     /// - Plain text runs to the next delimiter and loses the whitespace
     ///   around it, as `str::trim` drops it.
@@ -182,6 +188,24 @@ pub enum KvWhitespace {
     /// The value starts straight after the separator, so `a= 1` gives `a`
     /// an empty value and leaves `1` as the next key.
     Strict,
+}
+
+/// Which backslash escapes a quoted key or value undoes under
+/// [`KvReading::Line`]. An escape outside the set stays as written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum KvEscapes {
+    /// `\n`, `\\` and `\"`.
+    #[default]
+    Basic,
+    /// What Go's `strconv.Quote` writes, as `slog`'s text handler does:
+    /// `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, `\"`, a byte as
+    /// `\xNN`, and a character as `\uNNNN` or `\UNNNNNNNN`. A run of `\x`
+    /// bytes that isn't UTF-8, and a `\u` or `\U` that names no character,
+    /// read as U+FFFD. One without all its hex digits stays as written.
+    Go,
 }
 
 /// Why a key=value config can't build a parser.
@@ -1236,16 +1260,17 @@ impl Kv {
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
         let mark = out.mark();
+        let undo = self.line_undo();
         let read = if let Ok(text) = std::str::from_utf8(input) {
             out.input_text(text);
             self.read_line(d, line, text, &mut |name, value| match value {
-                Some(raw) => raw.write(name, out, undo_line_escapes),
+                Some(raw) => raw.write(name, out, undo),
                 None => out.field(name, TRUE),
             })
         } else {
             let text = String::from_utf8_lossy(input);
             self.read_line(d, line, &text, &mut |name, value| match value {
-                Some(raw) => raw.write_copy(name, out, undo_line_escapes),
+                Some(raw) => raw.write_copy(name, out, undo),
                 None => out.field(name, TRUE),
             })
         };
@@ -1281,12 +1306,13 @@ impl Kv {
         let mut bare: Vec<LineKey<'s>> = Vec::new();
         let mut valued: Vec<LineKey<'s>> = Vec::new();
         let (mut before, mut end) = (0, 0);
+        let undo = self.line_undo();
         walk.pairs(|pair| {
             if let Some(value) = pair.value {
                 if !bare.is_empty() {
                     valued.push(pair.key);
                 }
-                emit(&pair.key.name(), Some(value));
+                emit(&pair.key.name(undo), Some(value));
             } else {
                 if bare.is_empty() {
                     before = end;
@@ -1306,11 +1332,19 @@ impl Kv {
             });
         }
         for (n, &key) in bare.iter().enumerate() {
-            if !valued.iter().chain(&bare[..n]).any(|&k| k.same(key)) {
-                emit(&key.name(), None);
+            if !valued.iter().chain(&bare[..n]).any(|&k| k.same(key, undo)) {
+                emit(&key.name(undo), None);
             }
         }
         Ok(())
+    }
+
+    /// What undoes the escapes in quoted text under the line reading.
+    const fn line_undo(&self) -> Undo {
+        match self.config.escapes {
+            KvEscapes::Basic => undo_line_escapes,
+            KvEscapes::Go => undo_go_escapes,
+        }
     }
 }
 
@@ -1331,29 +1365,31 @@ struct LineKey<'s> {
 }
 
 impl<'s> LineKey<'s> {
-    /// The key as written, escapes undone.
-    fn text(self) -> Cow<'s, str> {
+    /// The key as written, escapes undone by `undo`.
+    fn text(self, undo: Undo) -> Cow<'s, str> {
         match self.kind {
-            KeyKind::Quoted(true) => unescape(self.raw),
+            KeyKind::Quoted(true) => unescape(self.raw, undo),
             KeyKind::Plain(_) | KeyKind::Quoted(false) => Cow::Borrowed(self.raw),
         }
     }
 
     /// Whether the two keys read as the same text.
-    fn same(self, other: Self) -> bool {
+    fn same(self, other: Self, undo: Undo) -> bool {
         match (self.kind, other.kind) {
-            (KeyKind::Quoted(true), _) | (_, KeyKind::Quoted(true)) => self.text() == other.text(),
+            (KeyKind::Quoted(true), _) | (_, KeyKind::Quoted(true)) => {
+                self.text(undo) == other.text(undo)
+            }
             _ => self.raw == other.raw,
         }
     }
 
     /// The key as one part of a field name.
     #[inline]
-    fn name(self) -> Cow<'s, str> {
+    fn name(self, undo: Undo) -> Cow<'s, str> {
         match self.kind {
             KeyKind::Plain(false) => Cow::Borrowed(self.raw),
             KeyKind::Plain(true) => key_part_flagged(self.raw, true),
-            KeyKind::Quoted(_) => key_part(self.text()),
+            KeyKind::Quoted(_) => key_part(self.text(undo)),
         }
     }
 }
@@ -1800,11 +1836,10 @@ fn delimiter_at(h: &[u8], term: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-/// A quoted key with its escapes undone by [`undo_line_escapes`], which only
-/// swaps ASCII bytes, so the text stays UTF-8.
-fn unescape(inner: &str) -> Cow<'_, str> {
+/// A quoted key with its escapes undone by `undo`, which keeps the text UTF-8.
+fn unescape(inner: &str, undo: Undo) -> Cow<'_, str> {
     let mut out = Vec::with_capacity(inner.len());
-    undo_line_escapes(inner.as_bytes(), &mut out);
+    undo(inner.as_bytes(), &mut out);
     Cow::Owned(String::from_utf8_lossy_owned(out))
 }
 
@@ -2072,6 +2107,86 @@ fn undo_line_escapes(inner: &[u8], buf: &mut Vec<u8>) {
     buf.extend_from_slice(rest);
 }
 
+/// `inner` with the [`KvEscapes::Go`] set undone. A run of `\x` bytes is
+/// read as UTF-8 once the run ends, so the text stays UTF-8.
+fn undo_go_escapes(inner: &[u8], buf: &mut Vec<u8>) {
+    let mut rest = inner;
+    // Where the run of `\x` bytes being read starts in `buf`.
+    let mut run = None;
+    while let Some(k) = memchr::memchr(b'\\', rest) {
+        let after = &rest[k + 1..];
+        let byte = match after {
+            [b'x', digits @ ..] => hex(digits, 2).and_then(|v| u8::try_from(v).ok()),
+            _ => None,
+        };
+        if (k > 0 || byte.is_none())
+            && let Some(start) = run.take()
+        {
+            settle(buf, start);
+        }
+        buf.extend_from_slice(&rest[..k]);
+        if let Some(byte) = byte {
+            run = run.or(Some(buf.len()));
+            buf.push(byte);
+            rest = &after[3..];
+            continue;
+        }
+        let (one, used) = match after.first() {
+            Some(b'a') => (Some('\u{7}'), 1),
+            Some(b'b') => (Some('\u{8}'), 1),
+            Some(b'f') => (Some('\u{c}'), 1),
+            Some(b'n') => (Some('\n'), 1),
+            Some(b'r') => (Some('\r'), 1),
+            Some(b't') => (Some('\t'), 1),
+            Some(b'v') => (Some('\u{b}'), 1),
+            Some(&c @ (b'\\' | b'"')) => (Some(char::from(c)), 1),
+            Some(b'u') => (hex(&after[1..], 4).map(code), 5),
+            Some(b'U') => (hex(&after[1..], 8).map(code), 9),
+            _ => (None, 0),
+        };
+        if let Some(c) = one {
+            buf.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+            rest = &after[used..];
+        } else {
+            buf.push(b'\\');
+            rest = after;
+        }
+    }
+    if let Some(start) = run {
+        settle(buf, start);
+    }
+    buf.extend_from_slice(rest);
+}
+
+/// The value of the `n` hex digits that start `digits`, `None` when fewer.
+fn hex(digits: &[u8], n: usize) -> Option<u32> {
+    digits
+        .get(..n)?
+        .iter()
+        .try_fold(0, |v, &d| Some((v << 4) | char::from(d).to_digit(16)?))
+}
+
+/// The character `point` names, U+FFFD when it names none.
+fn code(point: u32) -> char {
+    char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
+
+/// Reads `buf` from `start`, a run of `\x` bytes, as UTF-8, each broken
+/// sequence as U+FFFD.
+#[cold]
+fn settle(buf: &mut Vec<u8>, start: usize) {
+    if std::str::from_utf8(&buf[start..]).is_ok() {
+        return;
+    }
+    let run = buf.split_off(start);
+    for chunk in run.utf8_chunks() {
+        buf.extend_from_slice(chunk.valid().as_bytes());
+        if !chunk.invalid().is_empty() {
+            buf.extend_from_slice("\u{fffd}".as_bytes());
+        }
+    }
+}
+
 /// The quoted value whose `quote` opens at `open`, and where its closing
 /// quote ends.
 #[cfg(feature = "format-kv-patterns")]
@@ -2148,8 +2263,7 @@ mod reference {
     use memchr::memmem::Finder;
 
     use super::{
-        Delimiters, Kv, KvWhitespace, Raw, delimiter_at, key_part, quote_end, run,
-        undo_line_escapes, unescape,
+        Delimiters, Kv, KvWhitespace, Raw, delimiter_at, key_part, quote_end, run, unescape,
     };
 
     /// A key, its value or `None` for a bare key, and where the pair ends.
@@ -2183,7 +2297,7 @@ mod reference {
                 Some(raw) => {
                     let mut bytes = Vec::new();
                     if raw.escaped {
-                        undo_line_escapes(raw.inner, &mut bytes);
+                        kv.line_undo()(raw.inner, &mut bytes);
                     } else {
                         bytes.extend_from_slice(raw.inner);
                     }
@@ -2375,7 +2489,7 @@ mod reference {
         fn quoted(&self, i: usize, terms: &[&[u8]]) -> Option<(Cow<'s, str>, usize)> {
             let (inner, escaped, next) = self.quoted_text(i, terms)?;
             let key = if escaped {
-                unescape(inner)
+                unescape(inner, self.kv.line_undo())
             } else {
                 Cow::Borrowed(inner)
             };
@@ -2614,6 +2728,26 @@ mod tests {
             (b"   ", Err(0)),
             (b"=x", Ok(r#"{"=x":true}"#)),
             (b"\"\"=x", Err(0)),
+            // Lines Go 1.27's slog text handler wrote, quoted by strconv.Quote.
+            (
+                br#"level=INFO msg="tab\there" path=C:\tmp ctl="bell\a back\b ff\f vt\v cr\r nl\n" nul="a\x00b\x7f""#,
+                Ok(
+                    r#"{"level":"INFO","msg":"tab\there","path":"C:\\tmp","ctl":"bell\u0007 back\b ff\f vt\u000b cr\r nl\n","nul":"a\u0000b\u007f"}"#,
+                ),
+            ),
+            (
+                br#"level=INFO msg=runes bad="x\xffy\xe2\x82z" nonprint="zw\u200bsp\u2028ls" astral="a\U000e0001b" quote="say \"hi\"""#,
+                Ok(
+                    r#"{"level":"INFO","msg":"runes","bad":"x\ufffdy\ufffdz","nonprint":"zw\u200bsp\u2028ls","astral":"a\udb40\udc01b","quote":"say \"hi\""}"#,
+                ),
+            ),
+            // A code that names no character is U+FFFD, a short escape stays.
+            (
+                br#"a="\ud800|\U00110000|\u12|\q|\xc3\xa9|\x4" b="\x41\xff\x42" c="\u00E9\U0001F600" "k\x41\u0042"=1"#,
+                Ok(
+                    r#"{"a":"\ufffd|\ufffd|\\u12|\\q|\u00e9|\\x4","b":"A\ufffdB","c":"\u00e9\ud83d\ude00","kAB":"1"}"#,
+                ),
+            ),
         ];
         for (line, want) in rows {
             let shown = String::from_utf8_lossy(line);

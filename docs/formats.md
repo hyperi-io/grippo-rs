@@ -56,13 +56,14 @@ A file's header line parses in 136 ns under `auto`. Detecting it costs text that
 
 ## Key=value lines
 
-`kv` reads each pair where it sits and skips what isn't one. Six settings change that:
+`kv` reads each pair where it sits and skips what isn't one. Nine settings change that:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `extra_quotes` | none | More quote characters, each closed by itself: `'` beside `"` |
 | `reading` | `pairs` | `line` reads the line whole as pairs, else it's `ParseError::Malformed` with nothing written |
 | `whitespace` | `lenient` | Under `line`, `strict` starts a value straight after the separator: `a= 1` gives `a` empty and `1` is the next key |
+| `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes: `basic` is `\n`, `\\` and `\"`, and `go` is what Go's `strconv.Quote` writes, as logfmt below reads it |
 | `trim_cr` | off | Drops the `\r`s that end the record before it reads, as a line split at `\n` leaves them: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does |
 | `pair_pattern` | none | A linear-time regex between pairs in place of `pair`, such as `,\s*`. Lookaround and backreferences are refused. Under `pairs` only, with `format-kv-patterns` |
 | `separator_pattern` | none | A linear-time regex between key and value in place of `separator`. A key runs to its first match, and a pair delimiter before that leaves the key no value |
@@ -72,7 +73,7 @@ A file's header line parses in 136 ns under `auto`. Detecting it costs text that
 Under `line`:
 
 - Keys quote as values do. A closing quote counts only before the next delimiter or spaces and tabs to the end, else the text reads plain, quotes kept: `a="open` gives `"open`.
-- Inside quotes `\n`, `\\` and `\"` are undone. Any other backslash stays.
+- Inside quotes the `escapes` set is undone. Any other backslash stays.
 - Plain text runs to the next delimiter, trimmed as `str::trim` trims. With `standalone` off a key runs to the next separator: `a b=1` gives `a b` = `1`.
 - `pair` unset is one space, which takes a run of spaces. One that starts with a space, such as ` | `, matches as written, and any other takes the spaces before it.
 - A bare key is `true` only where the line gives it no value, written once after the values: `Cc Cc:"bob"` gives `Cc` = `bob`.
@@ -89,7 +90,7 @@ Delimiters match between quote bytes on the linear-time regex tiers, and one tha
 `Kv::logfmt()` reads a line as logfmt, the `key=value` pairs Go's `slog` text handler and most logfmt libraries write. It is `KvConfig::logfmt()` under the line reading above, with `whitespace: strict`, because a logfmt writer puts nothing around the `=`:
 
 - `level=info msg="hello world"` gives `level` = `info` and `msg` = `hello world`.
-- Inside quotes `\"`, `\\` and `\n` are undone. Any other backslash stays.
+- Inside quotes the escapes Go's `strconv.Quote` writes are undone: `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, `\"`, a byte as `\xNN` and a character as `\uNNNN` or `\UNNNNNNNN`. `\x` bytes that aren't UTF-8, and a `\u` or `\U` that names no character, read as U+FFFD. Any other backslash stays, and so does an escape short of its hex digits.
 - `'` quotes as `"` does, so `a='x y'` gives `x y`.
 - A bare key is `true` unless the line gives it a value: `debug level=warn` gives `debug` = `true`.
 - `a=` and `a=""` give `a` empty, and so does `a= b=2` before `b`, where a lenient reading would give `a` the value `b=2`. A key written twice is a list.
