@@ -7,10 +7,10 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! The real-world corpus every area's tests read, what the false-positive
-//! counts share, and the Windows lab text.
+//! counts share, the Windows lab text, and the counting allocator the
+//! allocation tests install.
 //! A dev-dependency alone: no published crate links it.
 
-#![forbid(unsafe_code)]
 #![allow(
     missing_docs,
     clippy::panic,
@@ -23,6 +23,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[allow(unsafe_code, reason = "a global allocator implements an unsafe trait")]
+pub mod alloc;
 pub mod corpus;
 pub mod fp;
 pub mod instructions;

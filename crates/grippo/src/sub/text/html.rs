@@ -19,10 +19,10 @@ use crate::sub::core::fold::lower_into;
 /// The longest reference body [`entity`] resolves: `#1114111` and `thetasym`.
 const MAX_ENTITY_BODY: usize = 8;
 
-/// `text` with its markup removed.
+/// `text` with its markup removed and its character references decoded.
 ///
-/// Text with no `<` or no `>` comes back as written, entities included.
-/// Otherwise, in one pass over the tags:
+/// Text with no `<` or no `>` keeps its markup. Only its references decode,
+/// and with none it comes back borrowed. Otherwise, in one pass over the tags:
 ///
 /// - A block element's open or close tag becomes `\n`. An inline one's
 ///   (`a`, `b`, `span`, `img` and the rest of the HTML 4 inline list less
@@ -51,7 +51,15 @@ const MAX_ENTITY_BODY: usize = 8;
 #[must_use]
 pub fn strip_html(text: &str) -> Cow<'_, str> {
     if !text.contains('<') || !text.contains('>') {
-        return Cow::Borrowed(text);
+        if !text.contains('&') {
+            return Cow::Borrowed(text);
+        }
+        let mut out = text.to_owned();
+        return if decode_in_place(&mut out, 0) {
+            Cow::Owned(out)
+        } else {
+            Cow::Borrowed(text)
+        };
     }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
@@ -221,13 +229,14 @@ fn raw_text_end(text: &str, name: &str, name_end: usize) -> Option<usize> {
 /// Decodes each character reference in `text` once, left to right, in place:
 /// a decoded character is never longer than the reference it replaces. A
 /// reference with no `;` decodes only when it ends the text at or after
-/// `tail`, where the text after the last tag starts.
-fn decode_in_place(text: &mut String, tail: usize) {
+/// `tail`, where the text after the last tag starts. `true` when one decoded.
+fn decode_in_place(text: &mut String, tail: usize) -> bool {
     if !text.contains('&') {
-        return;
+        return false;
     }
     let mut bytes = std::mem::take(text).into_bytes();
     let (mut read, mut write) = (0, 0);
+    let mut decoded = false;
     while let Some(offset) = bytes[read..].iter().position(|&b| b == b'&') {
         let amp = read + offset;
         bytes.copy_within(read..amp, write);
@@ -248,6 +257,7 @@ fn decode_in_place(text: &mut String, tail: usize) {
         if let Some((ch, used)) = found {
             write += ch.encode_utf8(&mut bytes[write..]).len();
             read = amp + used;
+            decoded = true;
         } else {
             bytes[write] = b'&';
             write += 1;
@@ -259,6 +269,7 @@ fn decode_in_place(text: &mut String, tail: usize) {
     bytes.truncate(write + tail);
     *text = String::from_utf8(bytes)
         .unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned());
+    decoded
 }
 
 /// The character `&<body>;` stands for.

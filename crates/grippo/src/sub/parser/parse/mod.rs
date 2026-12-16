@@ -294,7 +294,7 @@ pub enum FrameError {
     /// The input breaks the framing at `offset`.
     #[error("malformed at byte {offset}: {reason}")]
     Malformed {
-        /// Byte offset into the input.
+        /// Byte offset into the input, or for a stream framing into the stream.
         offset: usize,
         /// What is wrong there.
         reason: &'static str,
@@ -395,6 +395,7 @@ pub trait Parser: Send + Sync {
     /// # Errors
     ///
     /// As [`Parser::parse`].
+    #[doc(hidden)]
     fn parse_counted<'a>(
         &self,
         input: &'a [u8],

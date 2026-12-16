@@ -10,33 +10,8 @@
 //! Lowering takes that limit too, so the memory a build allocates stops growing
 //! once the limit is reached, however many references follow.
 
-#![allow(
-    unsafe_code,
-    reason = "a counting allocator wraps the system one to read what a build allocates"
-)]
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use grippo::grok::{Grok, GrokBuildError, GrokError, Library};
-
-struct Counting;
-
-static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: every call is the system allocator's, with the same layout.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED.fetch_add(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller's layout, passed on.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `alloc` with this layout.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use grippo_testkit::alloc::{self, Counting};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -47,12 +22,12 @@ fn allocated_by(refs: usize) -> usize {
     let mut library = Library::empty();
     library.add("SMALL", "(?:ab|cd|ef|gh)".repeat(30));
     let pattern = format!("^{}", "%{SMALL}".repeat(refs));
-    let before = ALLOCATED.load(Ordering::Relaxed);
-    let built = Grok::builder("lowering:budget")
-        .pattern(pattern)
-        .library(library)
-        .build();
-    let after = ALLOCATED.load(Ordering::Relaxed);
+    let (built, used) = alloc::requested_by(|| {
+        Grok::builder("lowering:budget")
+            .pattern(pattern)
+            .library(library)
+            .build()
+    });
     assert!(
         matches!(
             built,
@@ -64,7 +39,7 @@ fn allocated_by(refs: usize) -> usize {
         "{refs} references: {:?}",
         built.err()
     );
-    after - before
+    used
 }
 
 #[test]

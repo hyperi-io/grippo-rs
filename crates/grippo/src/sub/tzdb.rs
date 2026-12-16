@@ -9,6 +9,8 @@
 //! The tz database jiff bundles, so a zone name means the same on every host
 //! for one jiff-tzdb version, whatever zoneinfo the host has.
 
+#![forbid(unsafe_code)]
+
 use std::sync::LazyLock;
 
 use jiff::tz::{TimeZone, TimeZoneDatabase};

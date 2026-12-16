@@ -54,7 +54,7 @@ enum Fault {
 impl Fault {
     fn message(&self) -> Cow<'static, str> {
         match self {
-            Self::TooDeep => Cow::Borrowed("the record nests deeper than 64 levels"),
+            Self::TooDeep => Cow::Owned(format!("the record nests deeper than {MAX_DEPTH} levels")),
             Self::Malformed => Cow::Borrowed("the record is malformed where the path was read"),
             Self::Kind => Cow::Borrowed("the value is of a kind this binding can't read"),
             Self::Repeated(path) => Cow::Owned(format!(

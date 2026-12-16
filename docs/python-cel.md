@@ -12,7 +12,7 @@ The reference for `StrMatcher`, `Program`, `ValueProgram` and `names` in the Pyt
 - `fallback=True` runs a form grippo doesn't lower on cel-rust 0.16.1 inside grippo, reading only the root fields it names, and `engine` says `"lowered"` or `"cel"`. A `Refusal` then means cel can't compile it either, or it calls `matches()` without `allow_regex`.
 - `ValueProgram.compile` takes the same keywords, for an expression that gives a value. Its `eval` returns a `str`, `int` (a uint past 2**63 too), `float` (NaN and infinities too), `bool`, `None`, `list` or `dict`, and raises `ValueError` with the error's name.
 - `eval(record)` takes the record as `bytes` or `str` and gives an `Outcome`. It's true only for a match, so an error reads as no match in an `if`, and `matches(record)` is `bool(eval(record))`.
-- `Outcome.error` is `None` for true or false, else the name of the error cel would raise: `missing_root`, `missing_field`, `type_mismatch`, `malformed`, `overflow` or `conversion`.
+- `Outcome.error` is `None` for true or false, else the name of the error cel would raise: `missing_root`, `missing_field`, `type_mismatch`, `malformed`, `overflow`, `conversion`, `out_of_range`, `duplicate_key`, `undeclared`, `function` or `other`.
 - The rest of the names: `out_of_range` for a division by zero or an index past the end, `undeclared` for a function cel doesn't declare, `function` for a function's own failure, `duplicate_key` for a map with two keys that are one key, or `other` for the rest of cel's errors.
 
 ## Explaining, presence and names

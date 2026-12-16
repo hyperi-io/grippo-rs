@@ -17,6 +17,7 @@ mod strmatch;
 mod walk;
 
 use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
 
 use grippo::scrub::field::{self, CredentialMatcher};
 use grippo::scrub::{
@@ -407,8 +408,7 @@ impl Scrubber {
             if let Some(regions) = regions {
                 compile = compile.regions(regions);
             }
-            let compiled = py
-                .detach(|| compile.build(&rules))
+            let compiled = gil::detached(py, || compile.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             let (inner, credentials) = args.build(&compiled)?;
             Ok(Self { inner, credentials })
@@ -568,8 +568,7 @@ impl ScrubRules {
             if let Some(regions) = regions {
                 builder = builder.regions(regions);
             }
-            let inner = py
-                .detach(|| builder.build(&rules))
+            let inner = gil::detached(py, || builder.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self { inner })
         })
@@ -637,21 +636,27 @@ impl ScrubRules {
     }
 }
 
-/// `(rule, layer)` for every rule id a `Scrubber` built from `config`
+/// A `RuleId(rule, layer)` for every rule id a `Scrubber` built from `config`
 /// accepts, grippo's bundled rules by default.
 #[pyfunction]
 #[pyo3(signature = (config=None))]
-fn known_rules(config: Option<&str>) -> PyResult<Vec<(String, &'static str)>> {
+fn known_rules<'py>(py: Python<'py>, config: Option<&str>) -> PyResult<Vec<Bound<'py, PyAny>>> {
     guarded(|| {
         let rules = rule_config(config)?;
-        Ok(grippo::scrub::known_rules(&rules)
-            .map(|r| (r.id.to_owned(), r.layer.as_str()))
-            .collect())
+        rule_rows(py, grippo::scrub::known_rules(&rules))
     })
 }
 
-/// The default terms and `extra`, or `None` when `extra` adds nothing.
-fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<CredentialMatcher>> {
+/// The matchers [`with_extra`] built most recently, by the terms each adds.
+static EXTRA_MATCHERS: Mutex<Vec<(Vec<String>, Arc<CredentialMatcher>)>> = Mutex::new(Vec::new());
+
+/// The most `extra` term lists [`EXTRA_MATCHERS`] holds a matcher for.
+const EXTRA_MATCHERS_KEPT: usize = 8;
+
+/// The default terms and `extra`, or `None` when `extra` adds nothing. A matcher is built
+/// once for each of the last [`EXTRA_MATCHERS_KEPT`] term lists, so a caller passing the
+/// same `extra` on every call pays for the build once.
+fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Arc<CredentialMatcher>>> {
     let Some(extra) = extra else {
         return Ok(None);
     };
@@ -668,11 +673,24 @@ fn with_extra(extra: Option<&Bound<'_, PyAny>>) -> PyResult<Option<CredentialMat
     if added.is_empty() {
         return Ok(None);
     }
+    // A poisoned lock is passed over: the matcher is built again and not kept.
+    if let Ok(kept) = EXTRA_MATCHERS.lock()
+        && let Some((_, matcher)) = kept.iter().find(|(terms, _)| *terms == added)
+    {
+        return Ok(Some(Arc::clone(matcher)));
+    }
     let terms = field::SENSITIVE_FIELDS
         .iter()
         .map(|&term| term.to_owned())
-        .chain(added);
-    Ok(Some(matcher_over(terms)?))
+        .chain(added.iter().cloned());
+    let matcher = Arc::new(matcher_over(terms)?);
+    if let Ok(mut kept) = EXTRA_MATCHERS.lock() {
+        if kept.len() == EXTRA_MATCHERS_KEPT {
+            kept.remove(0);
+        }
+        kept.push((added, Arc::clone(&matcher)));
+    }
+    Ok(Some(matcher))
 }
 
 /// The matcher over `terms` alone, or the default terms when none are given.
@@ -723,9 +741,24 @@ fn mask_text(
     guarded(|| {
         let added = with_extra(extra)?;
         let matcher = added
-            .as_ref()
+            .as_deref()
             .unwrap_or_else(|| CredentialMatcher::default_terms());
-        Ok(field::mask_text(&fields::readable(text)?, matcher, mask).into_owned())
+        released_text(text, |hay| {
+            field::mask_text(hay, matcher, mask).into_owned()
+        })
+    })
+}
+
+/// `f` over `text` as `str`, a lone surrogate as U+FFFD, with the GIL released once the
+/// text is [`gil::DETACH_MIN`] bytes or more.
+fn released_text<T: Send>(
+    text: &Bound<'_, PyString>,
+    f: impl FnOnce(&str) -> T + Send,
+) -> PyResult<T> {
+    let raw = hand_over(text)?;
+    let (valid, bytes) = (raw.valid(), raw.bytes());
+    gil::detached_over(text.py(), bytes.len(), || {
+        Ok(f(&fields::resolve(valid, bytes)?))
     })
 }
 
@@ -735,8 +768,9 @@ fn mask_text(
 #[pyo3(signature = (text, mask=MASK_VALUE, *, keep_user=true))]
 fn mask_url_userinfo(text: &Bound<'_, PyString>, mask: &str, keep_user: bool) -> PyResult<String> {
     guarded(|| {
-        let text = fields::readable(text)?;
-        Ok(field::mask_url_userinfo(&text, mask, keep_user).into_owned())
+        released_text(text, |hay| {
+            field::mask_url_userinfo(hay, mask, keep_user).into_owned()
+        })
     })
 }
 
@@ -744,11 +778,12 @@ fn mask_url_userinfo(text: &Bound<'_, PyString>, mask: &str, keep_user: bool) ->
 #[pyfunction]
 fn url_passwords(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
     guarded(|| {
-        let text = fields::readable(text)?;
-        Ok(field::url_passwords(&text)
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
+        released_text(text, |hay| {
+            field::url_passwords(hay)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
     })
 }
 
@@ -757,11 +792,12 @@ fn url_passwords(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
 #[pyfunction]
 fn url_userinfos(text: &Bound<'_, PyString>) -> PyResult<Vec<String>> {
     guarded(|| {
-        let text = fields::readable(text)?;
-        Ok(field::url_userinfos(&text)
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
+        released_text(text, |hay| {
+            field::url_userinfos(hay)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
     })
 }
 
@@ -771,8 +807,8 @@ fn rule_token(rule: &str) -> PyResult<String> {
     guarded(|| Ok(grippo::scrub::rule_token(rule)))
 }
 
-/// `gil_used = false`: every class is `frozen` and the module holds no
-/// mutable global, so a free-threaded interpreter keeps the GIL off.
+/// `gil_used = false`: every class is `frozen` and the one mutable global sits behind a
+/// lock, so a free-threaded interpreter keeps the GIL off.
 #[pymodule(gil_used = false)]
 #[pyo3(name = "_grippo")]
 fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {

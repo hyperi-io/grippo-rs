@@ -56,13 +56,14 @@ A file's header line parses in 136 ns under `auto`. Detecting it costs text that
 
 ## Key=value lines
 
-`kv` reads each pair where it sits and skips what isn't one. Six settings change that:
+`kv` reads each pair where it sits and skips what isn't one. Nine settings change that:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `extra_quotes` | none | More quote characters, each closed by itself: `'` beside `"` |
 | `reading` | `pairs` | `line` reads the line whole as pairs, else it's `ParseError::Malformed` with nothing written |
 | `whitespace` | `lenient` | Under `line`, `strict` starts a value straight after the separator: `a= 1` gives `a` empty and `1` is the next key |
+| `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes: `basic` is `\n`, `\\` and `\"`, and `go` is what Go's `strconv.Quote` writes, as logfmt below reads it |
 | `trim_cr` | off | Drops the `\r`s that end the record before it reads, as a line split at `\n` leaves them: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does |
 | `pair_pattern` | none | A linear-time regex between pairs in place of `pair`, such as `,\s*`. Lookaround and backreferences are refused. Under `pairs` only, with `format-kv-patterns` |
 | `separator_pattern` | none | A linear-time regex between key and value in place of `separator`. A key runs to its first match, and a pair delimiter before that leaves the key no value |
@@ -72,7 +73,7 @@ A file's header line parses in 136 ns under `auto`. Detecting it costs text that
 Under `line`:
 
 - Keys quote as values do. A closing quote counts only before the next delimiter or spaces and tabs to the end, else the text reads plain, quotes kept: `a="open` gives `"open`.
-- Inside quotes `\n`, `\\` and `\"` are undone. Any other backslash stays.
+- Inside quotes the `escapes` set is undone. Any other backslash stays.
 - Plain text runs to the next delimiter, trimmed as `str::trim` trims. With `standalone` off a key runs to the next separator: `a b=1` gives `a b` = `1`.
 - `pair` unset is one space, which takes a run of spaces. One that starts with a space, such as ` | `, matches as written, and any other takes the spaces before it.
 - A bare key is `true` only where the line gives it no value, written once after the values: `Cc Cc:"bob"` gives `Cc` = `bob`.
@@ -89,7 +90,7 @@ Delimiters match between quote bytes on the linear-time regex tiers, and one tha
 `Kv::logfmt()` reads a line as logfmt, the `key=value` pairs Go's `slog` text handler and most logfmt libraries write. It is `KvConfig::logfmt()` under the line reading above, with `whitespace: strict`, because a logfmt writer puts nothing around the `=`:
 
 - `level=info msg="hello world"` gives `level` = `info` and `msg` = `hello world`.
-- Inside quotes `\"`, `\\` and `\n` are undone. Any other backslash stays.
+- Inside quotes the escapes Go's `strconv.Quote` writes are undone: `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, `\"`, a byte as `\xNN` and a character as `\uNNNN` or `\UNNNNNNNN`. `\x` bytes that aren't UTF-8, and a `\u` or `\U` that names no character, read as U+FFFD. Any other backslash stays, and so does an escape short of its hex digits.
 - `'` quotes as `"` does, so `a='x y'` gives `x y`.
 - A bare key is `true` unless the line gives it a value: `debug level=warn` gives `debug` = `true`.
 - `a=` and `a=""` give `a` empty, and so does `a= b=2` before `b`, where a lenient reading would give `a` the value `b=2`. A key written twice is a list.
@@ -263,7 +264,7 @@ The tree formats, YAML, TOML, MessagePack and protobuf, name fields as `ndjson` 
 - `yaml`: YAML 1.2. An alias expands up to 1,024 times, and noyalib bounds its node and event counts, past which the document is `ParseError::Limit`. An integer is written in decimal and a float in its shortest form. One document an input: split a stream with `multi_line` framing and `start: "---"`. A second document in one input is `Limit`, and a document that isn't a map is no match.
 - `toml`: a table's keys come out in key order. `[[server]]` tables are one field, `server`, the tables' JSON text. Hex, octal and binary integers are written in decimal, a date or time is hinted `Timestamp`, and `inf` and `nan` are text.
 - `http`: a request writes `method`, `path` and `version`, a response `version`, `status` and `reason`, and each header `headers.<name>` with the name in lower case. The body is `Parsed::Body`, bounded by `Content-Length`, with its `hint` from `Content-Type`: `ndjson` for JSON, `xml`, `csv`, `yaml`, `toml`, `msgpack` or `protobuf`. A length past the input is `Malformed`, except on a `1xx`, `204` or `304` response, which has no body. A response to `HEAD`, or a capture cut short, reads under `incomplete_body`, which hands on what is there. `headers` checks no body. A chunked body writes `chunked` = `true` and the parser returns `Done`, because chunks aren't one span. More than 128 headers is `Limit`. `headers` reads a block alone, closed by a blank line or the end of the input. A folded header line is `Malformed`.
-- `msgpack`: strings and binary values are borrowed. A number or boolean key is written as its text, and an extension value as its data bytes. Bytes after the map are `Malformed`.
+- `msgpack`: strings and binary values are borrowed. A number or boolean key is written as its text, and an extension value as its data bytes. Bytes after the map are `Malformed`, and nesting past 64 containers, the root counted, is `ParseError::Limit`.
 - `protobuf`: the descriptor set is what `protoc --descriptor_set_out` writes, in base64 as `descriptors` in settings, with the full name of the message as `message`. An enum writes its value's name, a map field `<field>.<key>` in key order, and bytes their raw bytes. A field left at its default writes nothing. In a field of JSON text an `int64` or `uint64` is a string, as protobuf's JSON mapping writes one.
 
 `otlp_protobuf` framing is the protobuf twin of `otlp_json` ([parse.md](parse.md#framing)). With `format-otlp`, `Protobuf::otlp(message)` reads an OTLP logs message, a `LogRecord`, `Resource` or `InstrumentationScope`, by the schema built in: opentelemetry-proto v1.11.1's common, resource and logs files, compiled by protox into `crates/grippo/src/sub/framing/frame/otlp_logs.binpb`. A test compiles the files under `proto/` again and holds the checked-in set to them. It writes OTLP/JSON's names and values, `body.stringValue`, `traceId`, `spanId` and `parentSpanId` in lower-case hex, every other bytes value such as `bytesValue` in base64, and `severityNumber` as its number, so a record reads as `ndjson` reads its JSON form. Every value is copied, the body too, because prost-reflect decodes into owned values. A protobuf field has no presence, so a zero one writes nothing.

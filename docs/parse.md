@@ -25,15 +25,17 @@ pub trait Parser: Send + Sync {
     fn name(&self) -> &str;
     fn tier(&self) -> Tier;
     fn signature(&self) -> &Signature;
+    fn body_signature(&self) -> &Signature;        // default: signature, the test for a body detected with no hop naming it
     fn cost(&self) -> Option<crate::cost::Cost>;   // default: the table row `parser.<name>`
+    fn is_stock(&self) -> bool;                    // default: false, true for a stock parser on the settings its estimate was counted on
+    fn fp_estimate(&self) -> Option<crate::fp::FpEstimate>;  // default: the counted estimate for a stock parser, else None
     fn detectable(&self) -> bool;                  // default: the signature has a literal
+    fn gated_by_signature(&self) -> bool;          // default: true, a chain naming it skips a span its signature rules out
     fn hands_on_body(&self) -> bool;               // default: true, it may return Body
     fn decodes(&self) -> bool;                     // default: false, it writes fields, not Decoded bytes
     fn escape_value(&self, input: &[u8], field: usize, at: Range<usize>, value: &[u8],
         out: &mut Vec<u8>) -> Option<Range<usize>>;  // default: the value as it is, for a write-back
     fn locate_all(&self, input: &[u8]) -> Option<Vec<Range<usize>>>;  // default: None, the write-back finds an owned value by its escaped form
-    fn parse_counted<'a>(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>,
-        counts: &mut ParserCounts) -> Result<Parsed, ParseError>;  // default: parse, counting at once
     fn parse<'a>(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>)
     -> Result<Parsed, ParseError>;
 }

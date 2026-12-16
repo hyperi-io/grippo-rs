@@ -76,6 +76,15 @@ fn character_references_decode_once() {
         ("<i>&&amp;</i>", "&&"),
         ("<i>&Amp;</i>", "&Amp;"),
         ("<i>&thetasym;&#x1F600;</i>", "\u{3d1}\u{1f600}"),
+        // Text with no tag decodes too, as Lucene's HTMLStripCharFilter does.
+        ("plain &amp; text", "plain & text"),
+        ("a &lt; b", "a < b"),
+        ("&lt;b&gt;", "<b>"),
+        ("&amp;lt;", "&lt;"),
+        ("x &amp", "x &"),
+        ("&ne;", "\u{2260}"),
+        ("1 &lt; 2 > 0", "1 < 2 > 0"),
+        ("a <b &amp;", "a <b &"),
     ];
     for &(input, want) in cases {
         assert_eq!(strip_html(input), want, "{input:?}");
@@ -84,7 +93,7 @@ fn character_references_decode_once() {
 
 #[test]
 fn text_without_a_tag_is_borrowed() {
-    for input in ["plain &amp; text", "a < b", "a > b", ""] {
+    for input in ["a & b", "&unknown;", "&amp x", "a < b", "a > b", ""] {
         assert!(
             matches!(strip_html(input), Cow::Borrowed(s) if s == input),
             "{input:?}"

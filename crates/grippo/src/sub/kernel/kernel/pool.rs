@@ -212,8 +212,8 @@ impl<T> Pool<T> {
         Self::with_slots(0)
     }
 
-    /// A pool with `slots` slots, rounded up to a power of two, 0 for one per
-    /// core.
+    /// A pool with `slots` slots, rounded up to a power of two and at most
+    /// [`MAX_SLOTS`], 0 for one per core.
     #[must_use]
     pub const fn with_slots(slots: usize) -> Self {
         Self {
@@ -403,7 +403,7 @@ impl<T> Pool<T> {
             let n = if self.slots == 0 {
                 slot_count()
             } else {
-                self.slots.next_power_of_two()
+                self.slots.min(MAX_SLOTS).next_power_of_two()
             };
             (0..n).map(|_| Slot(Mutex::new(None))).collect()
         })

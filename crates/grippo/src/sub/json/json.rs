@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/json/json.rs
-// Purpose:   JSON nesting-depth guard: a bounded, stack-safe check before a recursive parse
+// Purpose:   Raw JSON bytes read with no value tree: paths, key edits, literal rows and a depth guard
 // Language:  Rust
 //
 // License:   Apache-2.0

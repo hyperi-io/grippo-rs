@@ -214,20 +214,19 @@ impl Fast {
     }
 }
 
-/// The error `frame` stands for, when it stands for one, `base` the stream
-/// offset of the bytes it came from and `shift` where they start in the input.
+/// The error `frame` stands for, when it stands for one. A malformed offset
+/// counts from the stream's start, as only splits with no kernel raise one and
+/// their feed sees every byte.
 #[cold]
 #[inline(never)]
-fn error<B>(frame: &io::StreamFrame<B>, max: usize, base: u64, shift: usize) -> Option<FrameError> {
+fn error<B>(frame: &io::StreamFrame<B>, max: usize) -> Option<FrameError> {
     if let Some(len) = ended_inside(frame) {
         return Some(FrameError::Truncated { len });
     }
     match *frame {
         io::StreamFrame::Oversize { len, .. } => Some(FrameError::TooLong { len, max }),
         io::StreamFrame::Malformed { offset, reason } => Some(FrameError::Malformed {
-            offset: usize::try_from(offset.saturating_sub(base))
-                .unwrap_or(usize::MAX)
-                .saturating_add(shift),
+            offset: usize::try_from(offset).unwrap_or(usize::MAX),
             reason,
         }),
         io::StreamFrame::Cut { .. } | io::StreamFrame::Record(_) => None,
@@ -252,10 +251,6 @@ struct Records<'o, F> {
     first: Option<FrameError>,
     truncated: Option<u64>,
     max: usize,
-    /// The stream offset of the bytes framed.
-    base: u64,
-    /// Where those bytes start in the input.
-    shift: usize,
 }
 
 impl<'a, F: FnMut(Frame<'a>)> Emit<'a> for Records<'_, F> {
@@ -270,7 +265,7 @@ impl<'a, F: FnMut(Frame<'a>)> Emit<'a> for Records<'_, F> {
             other => {
                 self.truncated = self.truncated.or_else(|| ended_inside(&other));
                 if self.first.is_none() {
-                    self.first = error(&other, self.max, self.base, self.shift);
+                    self.first = error(&other, self.max);
                 }
             }
         }
@@ -332,8 +327,6 @@ fn slow<'a>(
 ) -> Result<(), FrameError> {
     let feed = feed(c, held, at > 0);
     let mut records = Records {
-        base: feed.fed(),
-        shift: at,
         each,
         first: None,
         truncated: None,
@@ -354,8 +347,6 @@ fn scanned<'a>(
 ) -> Result<(), FrameError> {
     let feed = feed(c, held, false);
     let mut records = Records {
-        base: feed.fed(),
-        shift: 0,
         each,
         first: None,
         truncated: None,
@@ -397,8 +388,6 @@ pub(super) fn finish(
     };
     let mut each = |frame| out.push(frame);
     let mut records = Records {
-        base: feed.fed(),
-        shift: 0,
         each: &mut each,
         first: None,
         truncated: None,

@@ -39,8 +39,8 @@ use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone as _};
 use chrono_tz::Tz;
 use grippo::Value;
 use grippo::time::{
-    BatchContext, EpochUnit, IsoProfile, ReadOptions, RecordContext, StrptimeDialect, TimeDefaults,
-    TimeFormat, TimeReader, parse, parse_any, parse_value,
+    BatchContext, EpochUnit, IsoProfile, ReadOptions, RecordContext, Stamp, StrptimeDialect,
+    TimeDefaults, TimeError, TimeFormat, TimeReader, parse, parse_any, parse_value,
 };
 use jiff::Timestamp;
 use jiff::fmt::rfc2822::DateTimeParser;
@@ -788,19 +788,41 @@ fn reader_arm<const ABORT: bool, T: Copy + 'static>(
     })
 }
 
-/// The four arms of grippo's reading of a number a caller builds a value from: `parse_value` and a
-/// reader, and the same two where the value is never dropped.
+/// A [`TimeReader`] of the one format `Epoch(unit)` reading the count by its typed entry `read`,
+/// which takes the number itself, so no value is built.
+fn typed_arm<T: Copy + 'static>(
+    unit: EpochUnit,
+    counts: &'static [T],
+    prec: Prec,
+    read: impl Fn(&TimeReader, T, &RecordContext<'_>) -> Result<Stamp, TimeError> + Copy + 'static,
+) -> ArmDef {
+    ArmDef::new("grippo-reader_typed".to_owned(), prec, move || {
+        let reader = TimeReader::new([TimeFormat::Epoch(unit)], ReadOptions::default()).unwrap();
+        let record = RecordContext::default();
+        let call: Call = Box::new(move |_, k| {
+            read(&reader, counts[k], &record)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        });
+        call
+    })
+}
+
+/// The five arms of grippo's reading of a number: `parse_value` and a reader of the value `make`
+/// builds, the same two where the value is never dropped, and the reader's typed entry `read`.
 fn count_arms<T: Copy + 'static>(
     unit: EpochUnit,
     counts: &'static [T],
     prec: Prec,
     make: impl Fn(T) -> Value<'static> + Copy + 'static,
+    read: impl Fn(&TimeReader, T, &RecordContext<'_>) -> Result<Stamp, TimeError> + Copy + 'static,
 ) -> Vec<ArmDef> {
     vec![
         count_arm::<false, T>(unit, counts, prec, make),
         reader_arm::<false, T>(unit, counts, prec, make),
         count_arm::<true, T>(unit, counts, prec, make),
         reader_arm::<true, T>(unit, counts, prec, make),
+        typed_arm(unit, counts, prec, read),
     ]
 }
 
@@ -946,11 +968,15 @@ fn digits_of(text: &'static str) -> Option<i64> {
 
 fn int_arms(nums: &'static [i64], unit: EpochUnit, unsigned: bool) -> Vec<ArmDef> {
     let mut arms = if unsigned {
-        count_arms(unit, nums, Prec::Nanos, |n: i64| {
-            Value::UInt(n.cast_unsigned())
-        })
+        count_arms(
+            unit,
+            nums,
+            Prec::Nanos,
+            |n: i64| Value::UInt(n.cast_unsigned()),
+            |reader, n: i64, record| reader.read_uint(n.cast_unsigned(), record),
+        )
     } else {
-        count_arms(unit, nums, Prec::Nanos, Value::Int)
+        count_arms(unit, nums, Prec::Nanos, Value::Int, TimeReader::read_int)
     };
     arms.extend(alternatives_of(nums, unit, Some));
     arms
@@ -1037,7 +1063,13 @@ fn frac_arms() -> Vec<ArmDef> {
 }
 
 fn float_arms(floats: &'static [f64], unit: EpochUnit) -> Vec<ArmDef> {
-    let mut arms = count_arms(unit, floats, Prec::Micros, Value::Float);
+    let mut arms = count_arms(
+        unit,
+        floats,
+        Prec::Micros,
+        Value::Float,
+        TimeReader::read_float,
+    );
     arms.extend([
         by_count(
             unit,

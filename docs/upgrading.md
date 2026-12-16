@@ -2,21 +2,48 @@
 
 ## To 0.5
 
-- `Refusal`'s `span` and `why` are methods: `span()` returns a `Range<usize>` and `why()` a `&str`.
+- `Refusal`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.
 - `ParseOutcome`'s `layers` and `rest` are methods: `layers()` returns a `usize` and `rest()` an `Option<Range<usize>>`.
 - `Scrubber::gitleaks()` and `ScrubRules::gitleaks()` are now `bundled()`, which adds grippo's own rules to gitleaks' defaults. Python's default config is the bundled rules too. `GITLEAKS` still holds gitleaks' rules alone, so code building from it doesn't get grippo's. Build from `BUNDLED` or `RuleConfig::bundled()` instead.
 - `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
 - `Fields::write_json` writes a repeated XML element as a list of objects. Code that handled `FieldsJsonError::Clash` for one can drop that path.
-- `record::KeyPath` is `&dyn Fn(KeyVisit<'_>) -> ControlFlow<()>`, where it was `&dyn Fn(&mut dyn FnMut(&str))`. A `KeyVisit` returns `Continue` to go on or `Break` to stop the walk.
 - A dissect pattern with a `\r` or `\n` that misses on the trimmed input is retried on the input as given, so `...\r\n\r\n` matches an HTTP request that ends in its blank line. A line that matches today reads the same. `DissectConfig::trim_line_end` set false skips the trim, so the last key keeps a line end.
 - `NumberText` no longer implements `fmt::Write`. Take a number's text from `write(number)`.
 - `TimeFormat::strptime`, `RenderFormat::strftime` and `FormatCache` return a `FormatError`. It holds the `Directive` and `Pattern` variants that `TimeError` had.
 - `TimeError` is `Copy`. `Range` holds a `RangeError` and `Syntax` a `&'static str`, so a refused time read no longer has jiff's message text or `source()`.
 - `ZoneError` is `Copy`.
+- `TimeReader` and `BatchReader` have `read_int`, `read_uint` and `read_float`. Each reads a number as `read_value` reads it, so code that builds a `Value::Int`, `Value::UInt` or `Value::Float` only to call `read_value` can pass the number.
 - `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
+- `strip_html` decodes character references in text with no tag too, as Lucene's `HTMLStripCharFilter` does: `a &lt; b` gives `a < b`, where 0.4 returned it as written.
+- `logfmt` undoes the escapes Go's `strconv.Quote` writes, so `msg="a\tb"` gives a tab where 0.4 kept `\t`. `KvConfig::escapes` picks the set, `basic` for 0.4's reading and `go` for logfmt's.
+- Python: the wheel is abi3 for Python 3.11 and later, where it needed 3.14.
+- Python: `known_rules()` returns `RuleId(rule, layer)` rows. They compare equal to the `(rule, layer)` tuples it returned and unpack the same.
+- Python: `MISSING`, `NULL` and `COMPOSITE` come back from `pickle` and `copy` as themselves, so `is MISSING` holds on a copied result.
 - These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`.
 - Build `Capture`, `FieldValue`, `LayeredBytes` and the three ua rules with `new`, `TimeDefaults` with `default()` and its `with_zone`, `with_year`, `with_now` and `with_year_rule`, and `Rules` from `default()` with its lists pushed to.
+
+## Behaviour in 0.5
+
+0.5 also changes what some inputs read as and what some rules mask. Check each item against your code.
+
+**Parse and formats:**
+
+- Three stock grok patterns are wider, as the upstream grok library's legacy patterns have them. `SYSLOG5424PRI` takes any number where it stopped at 191, `PROG` runs through a colon where it stopped before one, and `MONGO3_SEVERITY` is one word character where it took five letters. Lines they dropped or split wrongly now match. `SYSLOG5424SD` still follows RFC 5424.
+- `chain: auto` with the default `fallback: raw` detects the body of the last parser. A CEF or JSON message inside syslog is parsed where it stayed a plain `message` field. It needs `detect_bodies` on and room under `max_depth`, and `auto*` and `detect_bodies: false` read as before.
+- `Formats::register` and `register_factory` return `ResolveError::Undetectable` when `auto` detects neither the replacement nor any configured variant. A plan with an explicit `candidates` list gets the same check ([parse.md](parse.md#formats)).
+- A JSON reader rejects a raw byte under 0x20 inside a string, and a string with no closing quote. It took the last byte of an unclosed string for the quote.
+- Octet-counted framing reads the count once and stops at the first digit past the frame cap, so a long digit run costs time in proportion to its length.
+- A raw snappy block whose header length is over 22 times its size is rejected before a buffer is allocated.
+- YAML alias expansion stops where the nodes the aliases expand to pass 100 times the events read. The 64 MiB document cap alone let a 459-byte record grow to 27 MB.
+- MessagePack nests 64 containers, the root counted, then returns `ParseError::Limit`. It stopped near 31, because rmpv counts each container twice.
+
+**Scrub, expressions and records:**
+
+- The bundled scrub rules mask more. They catch a private key whose END line a size cap cut off, GitHub App installation tokens, Slack rotated access and refresh tokens, and the password after mysql's `-p` and sqlcmd's `-P`.
+- `expr::check` and `compile_with` reject `0X1F` (CEL hex is a lowercase `0x` only) and `1e999` (a double that overflows). The lowering accepted both.
+- Both CEL parsers reject text over 100,000 code points.
+- `Record::value_exact` keeps the text of a number inside a list or a map. A long integer in a `Float` field is no longer rounded, `5` keeps its text, and a number past `f64` is written as a string of its text where it made a JSON list `Malformed`.
 
 ## To 0.4
 

@@ -1,6 +1,6 @@
 # grippo
 
-Grok, regex, CEL and scrubbing on typed primitives. Up to 9 times faster than the stock Rust regex.
+Grok, regex, CEL and scrubbing on typed primitives. Up to 8 times faster than the stock Rust regex.
 
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)
@@ -57,12 +57,15 @@ Compose them. `compose` joins primitives into a parser with no pattern text:
 ```rust
 use grippo::compose::{field, literal, until};
 
-let parser = literal("<")
-    .then(field("NONNEGINT").named("pri"))
-    .then(literal(">"))
-    .then(until(" ").named("host"))
-    .then(field("GREEDYDATA").named("msg"))
-    .build("compose:pri")?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let parser = literal("<")
+        .then(field("NONNEGINT").named("pri"))
+        .then(literal(">"))
+        .then(until(" ").named("host"))
+        .then(field("GREEDYDATA").named("msg"))
+        .build("compose:pri")?;
+    Ok(())
+}
 ```
 
 That's the route to take for a new format. A composed parser runs on the same steps as the grok pattern it mirrors, gives the same fields, and costs no more.
@@ -73,7 +76,7 @@ Every matcher and parser reports a worst-case tier: `Fixed`, `Byte`, `Literal`, 
 
 ## Grok and regex
 
-Most rules are written as grok or regex today. grippo runs each pattern on the cheapest tier that gives the same answer. The regex engine runs only for a pattern nothing cheaper can take. On our rule corpus that's 35 of 2,445 grok patterns (29 Nov 2026).
+Most rules are written as grok or regex today. grippo runs each pattern on the cheapest tier that gives the same answer. The regex engine runs only for a pattern nothing cheaper can take. On our rule corpus, 2,415 of 2,445 grok patterns run on native steps. Of the other 30, 7 take the regex tier, 20 need backtracking and 3 don't build (6 Dec 2026).
 
 ```mermaid
 ---
@@ -188,13 +191,13 @@ cargo add grippo --features format-syslog,format-cef
 use grippo::format::Formats;
 use grippo::parse::{Fields, ParsePlan, ParseStatus};
 
-fn main() {
-    let plan = ParsePlan::from_chain("syslog > cef", &Formats::stock()).unwrap();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let plan = ParsePlan::from_chain("syslog > cef", &Formats::stock())?;
     let line =
         b"<13>Nov  6 08:01:02 fw01 CEF:0|Acme|Wall|1|100|blocked|7|src=10.1.2.3 act=deny";
     let mut out = Fields::new();
     let outcome = plan.parse(line, &mut out);
-    assert_eq!((outcome.status, outcome.layers), (ParseStatus::Parsed, 2));
+    assert_eq!((outcome.status, outcome.layers()), (ParseStatus::Parsed, 2));
     let get = |n: &str| {
         out.get(n)
             .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())
@@ -202,6 +205,7 @@ fn main() {
     assert_eq!(get("hostname").as_deref(), Some("fw01"));
     assert_eq!(get("cef.device_vendor").as_deref(), Some("Acme"));
     assert_eq!(get("cef.act").as_deref(), Some("deny"));
+    Ok(())
 }
 ```
 
@@ -222,8 +226,11 @@ Build the plan once per source. The parsers you name are the ones that run, and 
 ```rust
 use grippo::expr::{Outcome, Program};
 
-let p = Program::compile(r#"event.dns.type == "query" || event.dns.type == "answer""#)?;
-assert_eq!(p.eval(br#"{"event":{"dns":{"type":"answer"}}}"#), Outcome::True);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let p = Program::compile(r#"event.dns.type == "query" || event.dns.type == "answer""#)?;
+    assert_eq!(p.eval(br#"{"event":{"dns":{"type":"answer"}}}"#), Outcome::True);
+    Ok(())
+}
 ```
 
 Lowered filters run 48 to 158 times as fast as cel 0.16.1's interpreter on small records (6 Dec 2026). A filter outside the subset is refused when it compiles. [docs/expr.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) has the subset and the figures. With the `expr-cel` feature, grippo runs a refused filter on cel-rust itself, so you don't need a second interpreter ([docs/cel-fallback.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/cel-fallback.md)).
@@ -258,7 +265,7 @@ codegen-units = 1
 ## Docs, help and licence
 
 - API reference: <https://docs.rs/grippo>
-- [docs/architecture.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md): the parts, the crates and how a record moves through them. [docs/upgrading.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md) has what changed in 0.4.
+- [docs/architecture.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md): the parts, the crates and how a record moves through them. [docs/upgrading.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md) has what changed in 0.5.
 - [docs/record.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/record.md): the record a filter or scrub reads, from JSON, text, XML or parser fields.
 - [docs/async.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/async.md): threads, tokio, what to share, and `grippo::tokio` for a big record or a build.
 - [docs/testing.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/testing.md): the real-world corpus every test runs over, and how to add a source.

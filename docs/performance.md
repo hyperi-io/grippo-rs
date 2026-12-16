@@ -142,15 +142,14 @@ These lost on a bench and stay out.
 The W benches count a whole application step on corpus data. [benchmarks.md](benchmarks.md#whole-workloads-in-instructions) has every arm.
 
 | Workload | What it is | Where the cost sits |
-What the compiler takes grew in five steps:
-
-- A run that can give characters back, which the regex backtracks into, compiles to a loop over its ends from the longest down.
-- A choice or an optional group calls the rest of its sequence after each branch, so a branch with a rest that misses gives way to the next, as in the regex. That brought the access logs in.
-- A named group around a literal, as the nagios lines write, compiles, and so do a repeated group of plain steps and a lazy run with no literal after it, tried from its shortest end: 190 of the 200 formats.
-- Raising the field limit from 32 to 64, with a 32-slot size kept for the patterns that fit, brought in the two HAProxy HTTP formats for 192.
-- A repeated group whose passes start with a byte nothing after it can start with runs its passes straight through, most first and none given back, with a branch picked by its first byte. That brought in RFC 5424's structured data, so `SYSLOG5424BASE` and `SYSLOG5424LINE` compile.
-
-`^%{COMBINEDAPACHELOG}$` at 256 bytes went from 613-733 ns on the steps to 453-463 ns compiled, in two back-to-back pairs. Calling the rest as a function costs SYSLOGLINE about 9% of its compiled hit, against the steps in the same run. Writing each branch inline as a block, to save a call, made it about 10% slower again, and the access log no faster, so branches stay functions.
+| --- | --- | --- |
+| W1, a loader | JSON records into fields, typed rows and a store | Typing and building the row costs more than parsing it |
+| W2, a transform | grok the access log, then gsub, convert, a date and two CEL conditions | The steps cost twice the grok |
+| W3, a receiver | syslog framed, parsed, checked against 1,008 literals, filtered and scrubbed | Scrubbing is 74% of a line |
+| W4, an agent | Windows events as XML, twelve filters, a mask and a scrub | The walk of the record, not the rules |
+| W5, hostile records | the worst JSON records of the corpus | Reading one value from a wide record through `Fields` costs 4.3 times the raw read |
+| W6, binary records | MessagePack and OTLP protobuf into typed rows and fields | The typed row |
+| W7, the foundation arms | filter sets, first match, sizes, gzip, a compile of 632 rules | One `ProgramSet` against its rules run in turn |
 
 ## Compiled stock formats against PCRE2-JIT
 
@@ -215,7 +214,7 @@ What the crate's own callers gained, by the costs bench before and after (same h
 - A `NOTSPACE` that misses at its first byte costs 5.0 ns where it cost 2.4. The vector step runs before the first byte is known to be out.
 - `WINPATH` got there another way: `memchr3` finds the end of each segment.
 
-The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the seven files in grippo with `unsafe`, all in the kernel module, beside `kernel/base64.rs`, `kernel/float.rs`, `kernel/hex.rs`, `kernel/lower.rs`, `kernel/pool.rs` and `kernel/quoted.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
+The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the eight files in grippo with `unsafe`, all in the kernel module, beside `kernel/base64.rs`, `kernel/float.rs`, `kernel/hex.rs`, `kernel/json.rs`, `kernel/lower.rs`, `kernel/pool.rs` and `kernel/quoted.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
 
 ## Java's `$` and the field validators
 
@@ -223,13 +222,16 @@ The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the sev
 
 | Row | Before | After |
 | --- | --- | --- |
-| W1, a loader | JSON records into fields, typed rows and a store | Typing and building the row costs more than parsing it |
-| W2, a transform | grok the access log, then gsub, convert, a date and two CEL conditions | The steps cost twice the grok |
-| W3, a receiver | syslog framed, parsed, checked against 1,008 literals, filtered and scrubbed | Scrubbing is 74% of a line |
-| W4, an agent | Windows events as XML, twelve filters, a mask and a scrub | The walk of the record, not the rules |
-| W5, hostile records | the worst JSON records of the corpus | Reading one value from a wide record through `Fields` costs 4.3 times the raw read |
-| W6, binary records | MessagePack and OTLP protobuf into typed rows and fields | The typed row |
-| W7, the foundation arms | filter sets, first match, sizes, gzip, a compile of 632 rules | One `ProgramSet` against its rules run in turn |
+| `(..)(?!$)` to `$1:` on `001122aabbcc`, every Java option on | 2,900 | 2,280 |
+| the same, no Java options | 2,270 | 2,330 |
+| the same, fancy-regex's own `replace_all` | 2,270 | 2,320 |
+| `IPV4` scan of `10.1.2.3` | 15.1 | 16.1 |
+| `IPV4` scan, then `validator("IPV4")` | 54.9 | 29.9 |
+| `PORT` scan of `8443`, then `validator("PORT")` | 16.9 | 14.6 |
+
+- `java_line_end` was the whole Java cost: the backtracking tier read every `$` through a lookahead for a final line terminator. It builds the pattern a second time without the rewrite and runs that on a line that ends in no terminator, where Java's `$` is the end.
+- The validators read each octet or port as a byte loop, where they built a `&str` and parsed it.
+- `\d+$` to `X` on `connection 12345` stays within the spread with or without the Java options (114 to 138 ns), against 105 to 123 for the regex crate's own `replace_all`.
 
 ## Profile-guided builds
 
@@ -1129,7 +1131,7 @@ Crate versions are from the lockfile: jiff 1.0.3, chrono 0.4.45 with chrono-tz 0
 
 - The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
-- `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record already holds, and every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds below 2^33 that is a decimal of up to 6 places is a count of microseconds, and a float of milliseconds with 3 places is a count of thousandths: one multiply, one `cvtsd2si` and one divide, and the divide is also the test that the double is that decimal. The size test on the rounded count is the constructor's range test, so jiff's own folds away. Nanoseconds and `Auto` are read by the count kernel in a call that takes the number itself, and any other float is printed into a 32-byte buffer or split by the count kernel. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`. `grippo-reader_value` gives `TimeReader::read_value` the same number: the reader reads its first format once, when it is built, so a count reaches the count kernel with no format to test and no list to walk.
+- `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record already holds, and every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds below 2^33 that is a decimal of up to 6 places is a count of microseconds, and a float of milliseconds with 3 places is a count of thousandths: one multiply, one `cvtsd2si` and one divide, and the divide is also the test that the double is that decimal. The size test on the rounded count is the constructor's range test, so jiff's own folds away. Nanoseconds and `Auto` are read by the count kernel in a call that takes the number itself, and any other float is printed into a 32-byte buffer or split by the count kernel. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`. `grippo-reader_value` gives `TimeReader::read_value` the same number: the reader reads its first format once, when it is built, so a count reaches the count kernel with no format to test and no list to walk. `grippo-reader_typed` gives the number itself to the reader's typed entry, `read_int`, `read_uint` or `read_float`.
 - `epoch_s_frac` gives each arm the text of a count of seconds with a fraction. The crates parse it to an `f64` and round to the microsecond. grippo reads the whole part and the fraction as digit words, which is exact to the nanosecond.
 - A typed count arm tests the unit in grippo's order: seconds, then milliseconds, then microseconds. The `epoch_int_auto` arms of every crate size the count as `Auto` does and then read it in the unit its size implies, so no arm of a row does less than another.
 - Every `epoch_float` arm rounds the float to the microsecond, as a developer writes it. grippo reads the exact decimal the float prints and tests that the double is that decimal, which no other arm does.
@@ -1353,6 +1355,7 @@ Every count is from the build with the timestamp kernels, compiled strptime step
 - grippo's quickest reader takes the fewest instructions on 23 of the 32 sets that have an alternative. The widest leads are `invalid_clf` (213 against 1,379), `clf` (264 against 1,490), `invalid_syslog` (184 against 987) and `syslog_noyear` (234 against 1,060). The narrowest are `epoch_s_frac` (254 against 257) and `epoch_float_ms` (92 against 94).
 - An alternative takes fewer on the other 9: `epoch_int` (75 against 69), `epoch_uint_s` (74 against 69), `epoch_int_ms` (86 against 82), `epoch_uint_ms` (84 against 82), `epoch_int_us` (86 against 84), `epoch_int_ns` (83 against 78), `epoch_int_auto` (96 against 87), `epoch_float` and `epoch_float_neg` (92 against 91). The row is the quickest of `parse_value` and `TimeReader::read_value` in each case, and `parse_value` is 76, 74, 89, 85, 91, 121, 133, 96 and 96 on the nine count rows.
 - A count row's reader arm is 6 instructions over jiff's on `epoch_int` (29 against 23). Two are the stores of the `Value` the arm builds from its number, which stay because the cold call can unwind and a `Value` has drop glue. Two are moves of the registers kept across that call. Two are the jump on the reader's count unit against jiff's test of the unit. The other count rows add the unit's own chain, and `epoch_int_auto` also sizes its count in grippo's kernel.
+- `grippo-reader_typed` builds no `Value`, so those two stores go. On the bench host (16 Dec 2026) it takes 1 to 5 fewer than `grippo-reader_value` on every count row. It ties jiff on `epoch_int_ns`, `epoch_int_auto`, `epoch_float` and `epoch_float_neg`, and takes fewer on `epoch_uint_ms` (80 against 82), `epoch_int_us` (82 against 84) and `epoch_float_ms` (91 against 94). jiff stays ahead on `epoch_int` (73 against 69), `epoch_uint_s` (72 against 69) and `epoch_int_ms` (83 against 82).
 - `epoch_float`'s `parse_value` arm is 5 over jiff's and its reader arm 1 over, and the reader arm has the same extras less the 12 instructions jiff spends rounding. `epoch_s_frac` reads the text as digit words in 114 instructions (`epoch_fraction`) behind the 45 of `read_epoch` that test its head, and 14 in jiff's `Timestamp::constant`, where jiff's arm is one `f64` parse. `invalid_form_iso` decodes the format's tag in 8 instructions because the entry tests for ISO and for a count, where a test for ISO alone is 3. A refused stamp has nothing to drop, which took 24 instructions off `invalid_form_iso` and 35 off each of `invalid_iso` and `invalid_ymd_hms` (Callgrind).
 - By ns grippo is quicker on 8 of the 18 sets with an ns run and an alternative, ties on `ymd_hms_utc` and `splunk_n`, and an alternative is quicker on the other 8. The widest grippo leads are `any_after_3` (84 against 153 ns), `invalid_clf` (32 against 98) and `clf` (23 against 87). The widest losses are `invalid_ymd_hms` (34 against 10), `epoch_ms` (22 against 13) and `invalid_http_date` (33 against 25). `iso_offset` (24 against 22) and `iso_z` (23 against 20) trail `time` by 2 and 3 ns. The ns of `invalid_ymd_hms`, `invalid_iso` and `invalid_form_iso` are from before the `Copy` error.
 

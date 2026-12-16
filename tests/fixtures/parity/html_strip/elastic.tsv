@@ -1,4 +1,4 @@
-# html_strip in dfe-transform-elastic (codegen_api.rs:1959), Elasticsearch's html_strip processor on Lucene's HTMLStripCharFilter.
+# html_strip in dfe-transform-elastic (codegen_api.rs:1959), Elasticsearch's html_strip processor on Lucene's HTMLStripCharFilter. The consumer keeps the references in text with no tag, where Lucene decodes them anywhere, so those rows are gaps of intent.
 # Columns: input, the consumer's output, source of the input, status (same: the default call agrees, opt: only the opt-in call agrees, gap: neither), then each call's answer where it differs from the consumer's.
 # Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case.
 input	output	source	status	grippo
@@ -59,7 +59,7 @@ Modified secrets in <a class="text-purple-500 hover:underline" rel="noopener" hr
 <p>&#xD800;</p>	\n�\n	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
 <p>&#x110000;</p>	\n&#x110000;\n	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
 <p>&amp;lt;</p>	\n&lt;\n	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
-a &lt; b	a &lt; b	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
+a &lt; b	a &lt; b	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	gap	a < b
 2 > 1	2 > 1	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
 1 < 2 > 3	1 < 2 > 3	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
 <p>a<!-- a > b -->c</p>	\nac\n	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same	
@@ -70,18 +70,18 @@ a &lt; b	a &lt; b	consumer-test:dfe-runtime codegen_api.rs html_strip_tests	same
 <b>a</b> &eacute; &nbsp;	a &eacute; &nbsp;	edge	gap	a é  
 <a href="x>y">t</a>	y">t	edge	gap	t
 a <b	a <b	edge	same	
-&amp;	&amp;	edge	same	
-&lt;b&gt;	&lt;b&gt;	edge	same	
-&eacute;	&eacute;	edge	same	
-&nbsp;x	&nbsp;x	edge	same	
-&apos;	&apos;	edge	same	
-&#39;	&#39;	edge	same	
-&#x27;	&#x27;	edge	same	
-&#233;	&#233;	edge	same	
-&copy; 2026	&copy; 2026	edge	same	
+&amp;	&amp;	edge	gap	&
+&lt;b&gt;	&lt;b&gt;	edge	gap	<b>
+&eacute;	&eacute;	edge	gap	é
+&nbsp;x	&nbsp;x	edge	gap	 x
+&apos;	&apos;	edge	gap	'
+&#39;	&#39;	edge	gap	'
+&#x27;	&#x27;	edge	gap	'
+&#233;	&#233;	edge	gap	é
+&copy; 2026	&copy; 2026	edge	gap	© 2026
 &unknown;	&unknown;	edge	same	
 &l<b>t;	<	edge	same	
-&amp;lt;	&amp;lt;	edge	same	
+&amp;lt;	&amp;lt;	edge	gap	&lt;
 <!-- open	<!-- open	edge	same	
 <!-- a -- b -->c	c	edge	same	
 <![CDATA[x	<![CDATA[x	edge	same	
