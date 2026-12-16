@@ -537,7 +537,7 @@
       },
       "logtriage/samples/generic-csv/benign/generic_normal_api.csv": {
         "records": 13,
-        "sha256": "2e57e4708591a98b5d01ed9a54756148aec04590bf184b34ebda329ed03f5b7b"
+        "sha256": "4939b6c26853831039863f0353a970677e60587c5c1e09aab0ff7c2c82d32cb9"
       },
       "logtriage/samples/generic-csv/benign/generic_signups_normal.csv": {
         "records": 41,
@@ -625,7 +625,7 @@
       },
       "logtriage/samples/panos/benign/panos_normal_traffic.log": {
         "records": 3,
-        "sha256": "0b7ed2f332b438341678daea43d50c4f00185daae8a9591a836d73c94fda4841"
+        "sha256": "b6c25f4a75be1ac633a058c1a4a36000a16d3cf6d4e840b68e73f0904e9b9f36"
       },
       "logtriage/samples/panos/malicious/panos_threat_events.log": {
         "records": 4,
@@ -681,7 +681,7 @@
       },
       "own-syslog/3164/postfix.log": {
         "records": 88,
-        "sha256": "e677d10e9f5b817bac38175bb61f6ca6a68b594dd2d8f32386ab9bc27ca00e6e"
+        "sha256": "8650b1359b0a9c6ebd706ee75ae1abe0b99bf7762628c5609356d976ec8001df"
       },
       "own-syslog/3164/sshd.log": {
         "records": 166,
@@ -705,7 +705,7 @@
       },
       "own-syslog/5424/postfix.log": {
         "records": 88,
-        "sha256": "432a39c5eeec1532e5199ddbb186b0ed2f3edbad7631bc7fd310e1bf62a18c39"
+        "sha256": "507bcbe630a2dd3a8395160119afc1c10e83c5f164dad6f6713863353ed78e7d"
       },
       "own-syslog/5424/sshd.log": {
         "records": 166,
