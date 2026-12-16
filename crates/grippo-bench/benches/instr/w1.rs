@@ -18,7 +18,7 @@
 //!
 use grippo::format::ndjson::Ndjson;
 use grippo::parse::{Fields, Parser};
-use grippo_testkit::corpus;
+use grippo_testkit::{corpus, json_fields};
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
 use crate::sizes;
@@ -52,14 +52,12 @@ const SHAPES: [Shape; 3] = [
 
 /// Each JSON record of the corpus that has the shape.
 fn records(shape: &Shape) -> Vec<Vec<u8>> {
-    let ndjson = Ndjson::new();
     let mut out = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() {
+        let Some(fields) = json_fields::fields(r.bytes) else {
             return;
-        }
-        let nested = fields.iter().any(|(name, _)| name.contains('.'));
+        };
+        let nested = !json_fields::is_flat(&fields);
         if nested == shape.nested && shape.fields.contains(&fields.len()) {
             select(r.bytes);
             out.push(r.bytes.to_vec());

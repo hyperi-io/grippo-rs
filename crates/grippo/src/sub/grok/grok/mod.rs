@@ -170,6 +170,7 @@ pub enum Span {
 
 /// One capture: the field it writes and how its value is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Capture {
     /// The field name, with a `[a][b]` reference written `a.b` and
     /// `[a.b][c]` written `["a.b"].c`.
@@ -195,6 +196,16 @@ pub enum Filter {
 }
 
 impl Capture {
+    /// A capture writing `field`, typed by `hint` and passed through `filter`.
+    #[must_use]
+    pub fn new(field: impl Into<String>, hint: Hint, filter: Option<Filter>) -> Self {
+        Self {
+            field: field.into(),
+            hint,
+            filter,
+        }
+    }
+
     /// The value to write for `bytes`, after the filter. `None` when the
     /// filter drops it.
     #[must_use]

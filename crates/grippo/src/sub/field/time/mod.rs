@@ -168,6 +168,7 @@ pub enum EpochUnit {
 
 /// What a timestamp leaves out.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TimeDefaults {
     /// The zone for a timestamp that names no offset. UTC by default.
     /// `TimeZone::fixed` gives a fixed offset. A named zone, such as
@@ -192,6 +193,36 @@ impl Default for TimeDefaults {
             now: None,
             year_rule: YearRule::Nearest,
         }
+    }
+}
+
+impl TimeDefaults {
+    /// These defaults with `zone` for a timestamp that names no offset.
+    #[must_use]
+    pub fn with_zone(mut self, zone: TimeZone) -> Self {
+        self.zone = zone;
+        self
+    }
+
+    /// These defaults with `year` for a timestamp that names none.
+    #[must_use]
+    pub const fn with_year(mut self, year: i16) -> Self {
+        self.year = Some(year);
+        self
+    }
+
+    /// These defaults with `now` for a timestamp with no year.
+    #[must_use]
+    pub const fn with_now(mut self, now: Timestamp) -> Self {
+        self.now = Some(now);
+        self
+    }
+
+    /// These defaults with `rule` for the year of a timestamp with none.
+    #[must_use]
+    pub const fn with_year_rule(mut self, rule: YearRule) -> Self {
+        self.year_rule = rule;
+        self
     }
 }
 

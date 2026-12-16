@@ -37,6 +37,7 @@ pub const MAX_ALL_OF: usize = 64;
 
 /// Which of two firing signatures wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[non_exhaustive]
 pub enum Specificity {
     /// A catch-all, such as plain syslog. Loses to any `Specific` match.
     Generic,

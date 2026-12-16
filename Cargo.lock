@@ -952,6 +952,8 @@ dependencies = [
  "flate2",
  "perf-event",
  "proptest",
+ "serde",
+ "serde_json",
  "sha2",
  "toml",
 ]

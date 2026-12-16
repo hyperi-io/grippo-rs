@@ -27,12 +27,11 @@ use base64::Engine;
 use grippo::convert;
 use grippo::expr::{Outcome, Program};
 use grippo::format::msgpack::Msgpack;
-use grippo::format::ndjson::Ndjson;
 use grippo::format::protobuf::Protobuf;
 use grippo::framing::otlp_pool;
 use grippo::framing::{FrameState, FramingConfig, FramingPlan};
 use grippo::parse::{Fields, Parser};
-use grippo_testkit::corpus;
+use grippo_testkit::{corpus, json_fields};
 use prost::Message;
 use prost_reflect::DynamicMessage;
 
@@ -67,15 +66,12 @@ fn msgpack_of(value: &serde_json::Value) -> rmpv::Value {
 
 /// Each flat JSON record of the corpus with 12 to 20 fields, as `MessagePack`.
 fn msgpack_records() -> Vec<Vec<u8>> {
-    let ndjson = Ndjson::new();
     let mut out = Vec::new();
     corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let mut fields = Fields::new();
-        if ndjson.parse(r.bytes, &mut fields).is_err() {
+        let Some(fields) = json_fields::fields(r.bytes) else {
             return;
-        }
-        let flat = !fields.iter().any(|(name, _)| name.contains('.'));
-        if !flat || !(12..=20).contains(&fields.len()) {
+        };
+        if !json_fields::is_flat(&fields) || !(12..=20).contains(&fields.len()) {
             return;
         }
         let value: serde_json::Value = serde_json::from_slice(r.bytes).unwrap();

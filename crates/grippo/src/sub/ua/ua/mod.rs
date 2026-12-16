@@ -44,6 +44,7 @@ static NEXT_PARSER: AtomicU64 = AtomicU64::new(0);
 /// A rule table laid out as `regexes.yaml` is. Keys the reader doesn't know are
 /// ignored, and a missing list is empty.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct Rules {
     /// Browser rules, tried in order.
     #[serde(default)]
@@ -58,6 +59,7 @@ pub struct Rules {
 
 /// One browser rule.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct UserAgentRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
@@ -73,9 +75,21 @@ pub struct UserAgentRule {
     pub v4_replacement: Option<String>,
 }
 
+impl UserAgentRule {
+    /// A browser rule for `regex` with no replacements.
+    #[must_use]
+    pub fn new(regex: impl Into<String>) -> Self {
+        Self {
+            regex: regex.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// One operating system rule. A replacement holding `$N` is a template,
 /// expanded from the groups and trimmed.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct OsRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
@@ -91,9 +105,21 @@ pub struct OsRule {
     pub os_v4_replacement: Option<String>,
 }
 
+impl OsRule {
+    /// An operating system rule for `regex` with no replacements.
+    #[must_use]
+    pub fn new(regex: impl Into<String>) -> Self {
+        Self {
+            regex: regex.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// One device rule. A replacement holding `$N` is a template, expanded from
 /// the groups and trimmed.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[non_exhaustive]
 pub struct DeviceRule {
     /// The pattern, in the regex crate's syntax.
     pub regex: String,
@@ -107,8 +133,20 @@ pub struct DeviceRule {
     pub model_replacement: Option<String>,
 }
 
+impl DeviceRule {
+    /// A device rule for `regex` with no replacements.
+    #[must_use]
+    pub fn new(regex: impl Into<String>) -> Self {
+        Self {
+            regex: regex.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// A device rule's flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
 pub enum RegexFlag {
     /// Written `i`: the rule folds ASCII case.
     #[serde(rename = "i")]
@@ -184,6 +222,7 @@ pub enum UaError {
 
 /// The browser a rule named.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UserAgent<'a> {
     /// The browser family, empty when the rule gives none.
     pub family: Cow<'a, str>,
@@ -199,6 +238,7 @@ pub struct UserAgent<'a> {
 
 /// The operating system a rule named.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Os<'a> {
     /// The family, empty when the rule gives none.
     pub family: Cow<'a, str>,
@@ -214,6 +254,7 @@ pub struct Os<'a> {
 
 /// The device a rule named.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Device<'a> {
     /// The family, empty when the rule gives none.
     pub family: Cow<'a, str>,
@@ -226,6 +267,7 @@ pub struct Device<'a> {
 /// All three answers for one string. `None` where no rule matched, which
 /// uap-core reports as the family `Other`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Client<'a> {
     /// The browser.
     pub user_agent: Option<UserAgent<'a>>,
@@ -620,13 +662,8 @@ pub struct UaScratch {
 /// ```
 /// use grippo::ua::{Rules, UaParser, UserAgentRule};
 ///
-/// let rules = Rules {
-///     user_agent_parsers: vec![UserAgentRule {
-///         regex: r"(Firefox)/(\d+)\.(\d+)".into(),
-///         ..UserAgentRule::default()
-///     }],
-///     ..Rules::default()
-/// };
+/// let mut rules = Rules::default();
+/// rules.user_agent_parsers.push(UserAgentRule::new(r"(Firefox)/(\d+)\.(\d+)"));
 /// let parser = UaParser::new(&rules)?;
 /// let mut scratch = parser.scratch();
 /// let ua = parser.user_agent_with("Mozilla/5.0 Firefox/133.0", &mut scratch).unwrap();
