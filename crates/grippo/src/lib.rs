@@ -362,8 +362,8 @@ pub mod json {
     pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
         Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
-        Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,
-        Wanted, depth_within, read_keys,
+        Members, Park, Path, PathError, Paths, Raw, RepeatedKey, Scalar, Slot, Slots, Spliced,
+        Text, Values, Wanted, depth_within, read_keys, repeated_key,
     };
 }
 /// A record read by field path, whatever holds it: raw JSON bytes, a raw text

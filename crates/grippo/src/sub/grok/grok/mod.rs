@@ -16,6 +16,7 @@
 //! are held to.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use thiserror::Error;
 
@@ -293,6 +294,11 @@ pub enum GrokError {
     /// A dialect grok doesn't read yet.
     #[error("grok doesn't read {0:?} patterns yet")]
     Dialect(Dialect),
+    /// An Oniguruma `\x{...}` or `\o{...}` whose code points aren't each 1 to
+    /// 8 hex or 1 to 11 octal digits naming a character, apart by spaces or
+    /// newlines, or whose `-` in a class follows a range's `-`.
+    #[error("{0:?} isn't a run of Oniguruma code points")]
+    CodePoints(String),
 }
 
 /// Expand `pattern` against `library`, then apply `dialect`.
@@ -304,8 +310,9 @@ pub enum GrokError {
 ///
 /// # Errors
 ///
-/// [`GrokError`] for an unknown or self-referring name, a broken `%{...}`, or
-/// a pattern that expands to more than 1 MiB.
+/// [`GrokError`] for an unknown or self-referring name, a broken `%{...}`, an
+/// Oniguruma `\x{...}` or `\o{...}` that isn't a run of code points, or a
+/// pattern that expands to more than 1 MiB.
 pub fn expand(pattern: &str, library: &Library, dialect: Dialect) -> Result<Expanded, GrokError> {
     expand_as(
         pattern,
@@ -383,7 +390,7 @@ pub(super) fn expand_as(
         Span::Whole => format!("(?s)\\A(?:{})\\z", e.out),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&out)
+        oniguruma(&out)?
     } else {
         out
     };
@@ -704,16 +711,57 @@ fn field_path(field: &str) -> String {
 /// LS or PS. Oniguruma holds the match whole once made, which the regex can't.
 const LINE_BREAK: &str = r"(?:\r\n|[\n\x0B\x0C\r\x{85}\x{2028}\x{2029}])";
 
+/// What a class read last, which decides what a `-` after it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Member {
+    /// Nothing yet, so a `-` is the character.
+    Start,
+    /// A character or a set, which a `-` starts a range from.
+    One,
+    /// A `-` after one, so the next character ends a range.
+    Dash,
+    /// A whole range or class, so a `-` is the character.
+    Range,
+}
+
+impl Member {
+    /// After one more character or set.
+    const fn then_one(self) -> Self {
+        match self {
+            Self::Dash => Self::Range,
+            _ => Self::One,
+        }
+    }
+
+    /// After a `-`.
+    const fn then_dash(self) -> Self {
+        match self {
+            Self::One => Self::Dash,
+            Self::Dash => Self::Range,
+            Self::Start | Self::Range => Self::One,
+        }
+    }
+}
+
 /// Oniguruma's reading of a pattern, in Rust's syntax: the rewrites in
-/// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break.
-fn oniguruma(expanded: &str) -> String {
+/// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break, or
+/// [`GrokError::CodePoints`] for a `\x{...}` or `\o{...}` that isn't a run of
+/// code points.
+fn oniguruma(expanded: &str) -> Result<String, GrokError> {
     let mut out = String::with_capacity(expanded.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
     // Brackets open at the cursor: a class may hold another.
     let mut depth = 0_usize;
+    let mut member = Member::Start;
+    // Under `(?x)` Oniguruma skips spaces and `#` comments outside a class.
+    let mut extended = false;
+    // The `(?x)` setting each open group restores at its `)`.
+    let mut groups = Vec::new();
     while let Some(c) = rest.chars().next() {
         let mut len = c.len_utf8();
+        let was = member;
+        member = was.then_one();
         match c {
             '\\' => {
                 let next = rest[1..].chars().next();
@@ -743,10 +791,28 @@ fn oniguruma(expanded: &str) -> String {
                         });
                     }
                     (Some('H'), _) => out.push_str("[^0-9A-Fa-f]"),
-                    // A property or a code point keeps its braces.
-                    (Some('p' | 'P' | 'x'), _) if rest[len..].starts_with('{') => {
-                        len = rest.find('}').map_or(rest.len(), |end| end + 1);
-                        out.push_str(&rest[..len]);
+                    // A property or a hex code point keeps its braces, and an
+                    // octal one or a run of code points becomes an escape each.
+                    (Some(escape @ ('p' | 'P' | 'x' | 'o')), _) if rest[len..].starts_with('{') => {
+                        let end = rest.find('}');
+                        len = end.map_or(rest.len(), |end| end + 1);
+                        let radix = match escape {
+                            'x' => 16,
+                            'o' => 8,
+                            _ => 0,
+                        };
+                        match end.map(|end| &rest[3..end]) {
+                            Some(body)
+                                if radix == 8
+                                    || (radix == 16
+                                        && !body.bytes().all(|b| b.is_ascii_hexdigit())) =>
+                            {
+                                let class = (depth > 0).then_some(was);
+                                member = code_points(body, radix, class, &mut out)
+                                    .ok_or_else(|| GrokError::CodePoints(rest[..len].to_owned()))?;
+                            }
+                            _ => out.push_str(&rest[..len]),
+                        }
                     }
                     (Some(n), _) => {
                         out.push('\\');
@@ -767,12 +833,22 @@ fn oniguruma(expanded: &str) -> String {
                         .into_iter()
                         .find(|lead| rest[1..].starts_with(lead));
                     len += lead.map_or(0, str::len);
+                    member = if lead.is_some_and(|l| l.ends_with(']')) {
+                        Member::One
+                    } else {
+                        Member::Start
+                    };
                     out.push_str(&rest[..len]);
                 }
             }
             ']' if depth > 0 => {
                 depth -= 1;
+                member = Member::Range;
                 out.push(']');
+            }
+            '-' if depth > 0 => {
+                member = was.then_dash();
+                out.push('-');
             }
             // A `{` that opens no interval is the brace itself.
             '{' if depth == 0 => match interval(rest) {
@@ -783,10 +859,33 @@ fn oniguruma(expanded: &str) -> String {
                 }
                 None => out.push_str("\\{"),
             },
-            // Oniguruma's `m` flag is Rust's `s`: `.` crosses a newline.
-            '(' if depth == 0 && rest.starts_with("(?m)") => {
-                out.push_str("(?s)");
-                len = 4;
+            '(' if depth == 0 => {
+                let flags = inline_flags(rest, extended);
+                if flags.is_none_or(|(_, _, opens)| opens) {
+                    groups.push(extended);
+                }
+                if let Some((x, end, _)) = flags {
+                    extended = x;
+                    len = end;
+                }
+                // Oniguruma's `m` flag is Rust's `s`: `.` crosses a newline.
+                out.push_str(&rest[..len].replace('m', "s"));
+            }
+            ')' if depth == 0 => {
+                extended = groups.pop().unwrap_or(extended);
+                out.push(')');
+            }
+            // A comment, which the regex skips as it is.
+            '#' if depth == 0 && extended => {
+                len = rest.find('\n').map_or(rest.len(), |end| end + 1);
+                out.push_str(&rest[..len]);
+            }
+            // Under `(?x)` the regex skips these, where Oniguruma reads them.
+            c if extended
+                && (c == '#' || c.is_whitespace())
+                && (depth > 0 || !matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')) =>
+            {
+                let _ = write!(out, "\\x{{{:X}}}", u32::from(c));
             }
             _ => out.push(c),
         }
@@ -796,7 +895,72 @@ fn oniguruma(expanded: &str) -> String {
         out.pop();
         out.push_str("(?:\\r\\n|\\n|\\r)?$");
     }
-    out
+    Ok(out)
+}
+
+/// Writes the code points of an Oniguruma `\x{...}` or `\o{...}` body in
+/// `radix`, apart by spaces or newlines, each as its own escape so a repeat
+/// after it takes the last. In a class, given as what it read last, a `-`
+/// between two is a range. What the class has read after them, or `None` for
+/// a body Oniguruma reads no code points from.
+fn code_points(body: &str, radix: u32, class: Option<Member>, out: &mut String) -> Option<Member> {
+    let divider = [' ', '\n'];
+    let most = if radix == 8 { 11 } else { 8 };
+    let mut rest = body;
+    let mut count = 0_usize;
+    // After a `-`, the next code point ends a range, and no `-` may follow it.
+    let mut range = class == Some(Member::Dash);
+    loop {
+        let digits = rest
+            .find(|c: char| !c.is_digit(radix))
+            .unwrap_or(rest.len());
+        let named = u32::from_str_radix(&rest[..digits], radix)
+            .ok()
+            .and_then(char::from_u32)
+            .filter(|_| digits <= most)?;
+        let _ = write!(out, "\\x{{{:X}}}", u32::from(named));
+        count += 1;
+        let ended = std::mem::take(&mut range);
+        let after = rest[digits..].trim_start_matches(divider);
+        let spaced = after.len() < rest.len() - digits;
+        rest = after;
+        if rest.is_empty() {
+            // One code point stands alone only with nothing after it.
+            let last = if ended { Member::Range } else { Member::One };
+            return (count > 1 || !spaced).then_some(last);
+        }
+        if let Some(after) = rest.strip_prefix('-').filter(|_| class.is_some() && !ended) {
+            out.push('-');
+            range = true;
+            rest = after.trim_start_matches(divider);
+        } else if !spaced {
+            return None;
+        }
+    }
+}
+
+/// The flags at the start of `rest`, as `(?ix-m)` or `(?x:`, with the `(?x)`
+/// setting after them, their length, and whether they open a group.
+fn inline_flags(rest: &str, extended: bool) -> Option<(bool, usize, bool)> {
+    let body = rest.strip_prefix("(?")?;
+    let letters = body.find(|c: char| !c.is_ascii_alphabetic() && c != '-')?;
+    let opens = match body[letters..].chars().next() {
+        Some(')') => false,
+        Some(':') => true,
+        _ => return None,
+    };
+    if letters == 0 {
+        return None;
+    }
+    let (on, off) = body[..letters]
+        .split_once('-')
+        .unwrap_or((&body[..letters], ""));
+    let x = if off.contains('x') {
+        false
+    } else {
+        on.contains('x') || extended
+    };
+    Some((x, letters + 3, opens))
 }
 
 /// The `[:name:]` or `[:^name:]` at the start of `rest`, inside a class, as

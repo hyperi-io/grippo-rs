@@ -185,7 +185,7 @@ serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 xxhash-rust = { workspace = true }
 aho-corasick = { workspace = true, optional = true }
-ahash = { version = "0.8", optional = true }
+ahash = { version = ">=0.8.16, <0.9", optional = true }
 base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 cel = { workspace = true, features = ["regex", "parser_pratt"], optional = true }

@@ -137,7 +137,7 @@ flowchart LR
 | Question | Yes means | `reason()` |
 | --- | --- | --- |
 | Blocking feature? | A word boundary, a multi-line anchor, a quantifier of variable length, or a class too large to list as bytes | `word-boundary`, `multiline-anchor`, `unbounded-quantifier`, `unicode-class` |
-| One byte or one literal? | A byte, a set of up to three bytes, or one literal, anchored or not | `shape:...` |
+| One byte or one literal? | A byte, a set of up to three bytes, or one literal, anchored or not | `byte:...` on the byte tier, `literal:...` on the literal tier |
 | Exact literal set? | An alternation of exact literals, or a pattern regex-syntax's literal extractor reduces to one, such as `^/api/(orders\|users\|carts)$` | `literal-only:...` |
 
 A pattern that answers no to all three runs on the regex engine with the reason `complex-shape`. Each matcher has a `reason()`, and on the regex tier a `hint()` that says what to change.

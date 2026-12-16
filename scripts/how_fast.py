@@ -30,9 +30,11 @@ run, go in the TSV with `counted` set to no and stay out of the table.
 
 import argparse
 import csv
+import functools
 import json
 import math
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -48,6 +50,7 @@ import bench_vs_crates
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "crates" / "grippo" / "Cargo.toml"
+LOCK = ROOT / "Cargo.lock"
 METRIC = "instructions:u"
 # The build class of every figure: all targets from one cargo invocation.
 BUILD_CLASS = (
@@ -177,6 +180,23 @@ def versus(
     return tuple(Pair(job, alternative, g, a, equal) for g, a in arms)
 
 
+@functools.cache
+def lock_versions() -> dict[str, set[str]]:
+    """Every crate Cargo.lock holds, with its versions less build metadata."""
+    found: dict[str, set[str]] = {}
+    for package in tomllib.loads(LOCK.read_text(encoding="utf-8"))["package"]:
+        found.setdefault(package["name"], set()).add(package["version"].split("+")[0])
+    return found
+
+
+def locked(crate: str) -> str:
+    """`crate` and the one version Cargo.lock holds, such as `csv 1.4.0`."""
+    versions = sorted(lock_versions().get(crate, ()))
+    if len(versions) != 1:
+        raise SystemExit(f"Cargo.lock holds {crate} at {versions}, not one version")
+    return f"{crate} {versions[0]}"
+
+
 # ---- The pairs, one group an example.
 
 CSV = Group(
@@ -184,7 +204,7 @@ CSV = Group(
     "example",
     20,
     3,
-    versus("Read CSV", "csv 1.4.0", Equal.ASSERTED, [("grippo", "csv")]),
+    versus("Read CSV", locked("csv"), Equal.ASSERTED, [("grippo", "csv")]),
 )
 HTTP = Group(
     "instr_http",
@@ -193,7 +213,7 @@ HTTP = Group(
     3,
     versus(
         "Read an HTTP message",
-        "httparse 1.10.1",
+        locked("httparse"),
         Equal.ASSERTED,
         [("grippo", "httparse")],
     ),
@@ -205,7 +225,7 @@ INI = Group(
     3,
     versus(
         "Read an INI file",
-        "configparser 3.3.0",
+        locked("configparser"),
         Equal.ASSERTED,
         [("grippo", "configparser")],
     ),
@@ -215,14 +235,14 @@ TOML = Group(
     "example",
     20,
     3,
-    versus("Read a TOML file", "toml 1.2.3", Equal.ASSERTED, [("grippo", "toml")]),
+    versus("Read a TOML file", locked("toml"), Equal.ASSERTED, [("grippo", "toml")]),
 )
 MSGPACK = Group(
     "instr_msgpack",
     "example",
     20,
     3,
-    versus("Read MessagePack", "rmpv 1.3.1", Equal.ASSERTED, [("grippo", "rmpv")]),
+    versus("Read MessagePack", locked("rmpv"), Equal.ASSERTED, [("grippo", "rmpv")]),
 )
 PROTOBUF = Group(
     "instr_protobuf",
@@ -231,7 +251,7 @@ PROTOBUF = Group(
     3,
     versus(
         "Read protobuf (OTLP logs)",
-        "prost-reflect 0.16.5",
+        locked("prost-reflect"),
         Equal.ASSERTED,
         [("grippo", "prost-reflect")],
     ),
@@ -248,7 +268,9 @@ W3C = Group(
             Equal.ASSERTED,
             [("grippo", "split")],
         ),
-        *versus("Read W3C log lines", "csv 1.4.0", Equal.ASSERTED, [("grippo", "csv")]),
+        *versus(
+            "Read W3C log lines", locked("csv"), Equal.ASSERTED, [("grippo", "csv")]
+        ),
     ),
 )
 LOGFMT = Group(
@@ -278,7 +300,7 @@ LOGFMT = Group(
         ),
         *versus(
             "Read logfmt",
-            "regex 1.13.2 captures_iter, less work",
+            f"{locked('regex')} captures_iter, less work",
             Equal.NONE,
             [("grippo", "regex")],
         ),
@@ -291,7 +313,7 @@ FIELDS_JSON = Group(
     1_000,
     versus(
         "Write parsed fields as JSON",
-        "serde_json 1.0.157 Value built by hand",
+        f"{locked('serde_json')} Value built by hand",
         Equal.ASSERTED,
         [(f"{size}-grippo", f"{size}-hand") for size in ("small", "mid", "wide")],
     ),
@@ -303,7 +325,7 @@ UA = Group(
     2_000,
     versus(
         "Read a user agent",
-        "ua-parser 0.2.2",
+        locked("ua-parser"),
         Equal.SUMS,
         [(f"grippo/{d}", f"ua_parser/{d}") for d in ("user_agent", "os", "device")],
     ),
@@ -358,7 +380,7 @@ DIGITS = Group(
 
 HAND_LOOP = "a hand-written memchr or digit-parse loop"
 HAND_COUNT = "a hand-written bracket count"
-SERDE_JSON = "serde_json 1.0.157"
+SERDE_JSON = locked("serde_json")
 SPLIT = "Split a stream into records"
 
 
@@ -404,7 +426,7 @@ MSGPACK_FRAME = Group(
     (
         *versus(
             SPLIT,
-            "rmp-serde 1.3.1",
+            locked("rmp-serde"),
             Equal.SUMS,
             [
                 ("split-reuse", "rmp-serde"),
@@ -414,7 +436,7 @@ MSGPACK_FRAME = Group(
         ),
         *versus(
             SPLIT,
-            "a hand-written marker walk on rmp 0.8.15",
+            f"a hand-written marker walk on {locked('rmp')}",
             Equal.SUMS,
             [("split-reuse", "marker"), ("split-chunk", "marker-chunk")],
         ),
@@ -423,7 +445,7 @@ MSGPACK_FRAME = Group(
 
 GROK = "Run a grok pattern"
 GROK_STOCK = "Run a stock grok pattern, anchored"
-GROK_LIST_ALT = "regex 1.13.2 engine, one regex a pattern, captures reused"
+GROK_LIST_ALT = f"{locked('regex')} engine, one regex a pattern, captures reused"
 GROK_LIST = Group(
     "instr_grok_list",
     "example",
@@ -445,9 +467,9 @@ GROK_LIST = Group(
     ),
 )
 
-REGEX = "regex 1.13.2"
-AC = "aho-corasick 1.1.5, default match kind"
-AC_LF = "aho-corasick 1.1.5, leftmost-first"
+REGEX = locked("regex")
+AC = f"{locked('aho-corasick')}, default match kind"
+AC_LF = f"{locked('aho-corasick')}, leftmost-first"
 WORDS = "Find any of a word list"
 SSHD = "find-iter-set"
 
@@ -537,7 +559,7 @@ STRMATCH = Group("instr_strmatch", "example", 20_000, 3_000, strmatch_pairs())
 
 CEL = "Filter JSON records with a CEL expression"
 CEL_SET = "Pick the first of 986 CEL rules that matches"
-SONIC = "sonic-rs 0.5.12 reads, hand-written"
+SONIC = f"{locked('sonic-rs')} reads, hand-written"
 SET_RECORDS = (
     "hit_first",
     "hit_last",
@@ -567,7 +589,7 @@ SET = Group(
     (
         *versus(
             CEL_SET,
-            "two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written",
+            f"two {locked('sonic-rs')} reads and a HashMap lookup, hand-written",
             Equal.SUMS,
             [
                 (f"{arm}/{rec}", f"hand/{rec}")
@@ -666,9 +688,9 @@ def time_pairs(listed: list[str]) -> list[Pair]:
 TIME = Group("instr_time", "example", 100_000, 0, discover=time_pairs)
 
 VS_ALTS = (
-    ("regex", "regex 1.13.2, captures"),
-    ("regex_reuse", "regex 1.13.2, captures_read with locations reused"),
-    ("grok_crate", "grok 2.4.1 (Oniguruma)"),
+    ("regex", f"{locked('regex')}, captures"),
+    ("regex_reuse", f"{locked('regex')}, captures_read with locations reused"),
+    ("grok_crate", f"{locked('grok')} (Oniguruma)"),
 )
 VS_JOBS = (
     (GROK, ("syslog", "access", "firewall", "kv")),
@@ -1075,26 +1097,27 @@ def table(rows: list[Row]) -> list[str]:
 
 
 FORMATS = (
-    ("Read an INI file", "configparser 3.3.0"),
-    ("Read a TOML file", "toml 1.2.3"),
-    ("Read MessagePack", "rmpv 1.3.1"),
-    ("Read protobuf (OTLP logs)", "prost-reflect 0.16.5"),
+    ("Read an INI file", "configparser"),
+    ("Read a TOML file", "toml"),
+    ("Read MessagePack", "rmpv"),
+    ("Read protobuf (OTLP logs)", "prost-reflect"),
 )
-# README job and alternative, then the pair tables' own. Shared README words print a range.
+# README job and alternative, then the pair tables' own without the crate version.
+# Shared README words print a range.
 README_ROWS = (
-    (GROK, "regex `captures`", GROK, "regex 1.13.2, captures"),
+    (GROK, "regex `captures`", GROK, "regex captures"),
     (
         "Run a stock grok pattern (`^%{NAME}$`)",
         "regex `captures`",
         GROK_STOCK,
-        "regex 1.13.2, captures",
+        "regex captures",
     ),
-    (GROK, "the `grok` crate", GROK, "grok 2.4.1 (Oniguruma)"),
+    (GROK, "the `grok` crate", GROK, "grok (Oniguruma)"),
     (
         "Run a stock grok pattern (`^%{NAME}$`)",
         "the `grok` crate",
         GROK_STOCK,
-        "grok 2.4.1 (Oniguruma)",
+        "grok (Oniguruma)",
     ),
     (
         "Run a list of grok patterns",
@@ -1105,26 +1128,26 @@ README_ROWS = (
     ("Match a regex", "the regex crate", "Match a regex", REGEX),
     (WORDS, "a regex alternation", WORDS, REGEX),
     (WORDS, "aho-corasick", WORDS, AC),
-    (TIME_JOB, "jiff", TIME_JOB, "jiff 1.0.3"),
-    (TIME_JOB, "chrono", TIME_JOB, "chrono 0.4.45"),
-    ("Read CSV", "the csv crate", "Read CSV", "csv 1.4.0"),
-    ("Read W3C log lines", "the csv crate", "Read W3C log lines", "csv 1.4.0"),
-    ("Read an HTTP message", "httparse", "Read an HTTP message", "httparse 1.10.1"),
-    ("Read a user agent", "ua-parser", "Read a user agent", "ua-parser 0.2.2"),
+    (TIME_JOB, "jiff", TIME_JOB, "jiff"),
+    (TIME_JOB, "chrono", TIME_JOB, "chrono"),
+    ("Read CSV", "the csv crate", "Read CSV", "csv"),
+    ("Read W3C log lines", "the csv crate", "Read W3C log lines", "csv"),
+    ("Read an HTTP message", "httparse", "Read an HTTP message", "httparse"),
+    ("Read a user agent", "ua-parser", "Read a user agent", "ua-parser"),
     (
         "Write parsed fields as JSON",
         "serde_json `Value` built by hand",
         "Write parsed fields as JSON",
-        "serde_json 1.0.157 Value built by hand",
+        "serde_json Value built by hand",
     ),
     (SPLIT, "serde_json", SPLIT, SERDE_JSON),
-    (SPLIT, "rmp-serde", SPLIT, "rmp-serde 1.3.1"),
+    (SPLIT, "rmp-serde", SPLIT, "rmp-serde"),
     (CEL, "hand-written sonic-rs reads", CEL, SONIC),
     (
         CEL_SET,
         "hand-written sonic-rs reads and a `HashMap`",
         CEL_SET,
-        "two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written",
+        "two sonic-rs reads and a HashMap lookup, hand-written",
     ),
     (IPSET_JOB, "a hand-written matcher", IPSET_JOB, IPSET_ALT),
     (
@@ -1145,14 +1168,28 @@ README_ROWS = (
 )
 
 
+VERSION = re.compile(r" \d+(?:\.\d+)+,?")
+
+
+def unversioned(alternative: str) -> str:
+    """Return an alternative's label without its crate version."""
+    return VERSION.sub("", alternative)
+
+
 def readme_table(rows: list[Row]) -> list[str]:
     """The README table: a row a job, against what a developer would use."""
-    means = {key: mean_ratio(found) for key, found in grouped(rows).items()}
+    means: dict[tuple[str, str], float] = {}
+    for (job, alternative), found in grouped(rows).items():
+        key = (job, unversioned(alternative))
+        if key in means:
+            raise SystemExit(f"two {job} alternatives read {key[1]!r} unversioned")
+        means[key] = mean_ratio(found)
     shown: dict[tuple[str, str], list[float]] = {}
     for job, alternative, source_job, source_alt in README_ROWS:
-        if (source_job, source_alt) not in means:
-            raise SystemExit(f"no counted rows for {source_job} / {source_alt}")
-        shown.setdefault((job, alternative), []).append(means[source_job, source_alt])
+        key = (source_job, unversioned(source_alt))
+        if key not in means:
+            raise SystemExit(f"no counted rows for {source_job} / {key[1]}")
+        shown.setdefault((job, alternative), []).append(means[key])
     lines = [
         "| Job | What you'd use | grippo, N times fewer instructions on average |",
         "| --- | --- | --- |",

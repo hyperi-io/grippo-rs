@@ -398,6 +398,7 @@ let cri = grippo_macros::grok!(
 - The pattern has to start with `^`, in the Rust dialect, against the stock library.
 - The regex stays behind the code. A line the code can't settle goes to the same pattern built at run time, so the fields are always the regex's.
 - A pattern the compiler can't take is a compile error that says why. Build that one at run time.
+- A lazy run inside a repeated group, such as `(?:x.*?,%{INT})+`, settles a pass at the first literal it reaches. A pass that then misses goes to the regex, which tries the run up to its next one.
 - Keep `grippo` and `grippo-macros` on the same version, and turn on `grippo`'s `grok` feature.
 
 The stock formats come compiled. A lone `^%{NAME}$` on the stock library in the Rust dialect runs code generated ahead into `crates/grippo/src/sub/grok/grok/stock.rs`, and `explain` says so. A format stays on the steps or the regex when it has a repeated group that writes a field, a `(?<name>...)` group around a repeated one, more than 64 fields, or a `\b`.

@@ -1815,7 +1815,7 @@ fn has_stop(bytes: &[u8]) -> bool {
 /// The lanes of `block` that are a `\` or below 0x20.
 #[inline]
 fn block_stops(block: &[u8; 16]) -> u8x16 {
-    let v = u8x16::new(*block);
+    let v = u8x16::from(*block);
     v.simd_eq(u8x16::splat(b'\\')) | v.min(u8x16::splat(0x1f)).simd_eq(v)
 }
 
@@ -2915,6 +2915,108 @@ mod planned_tests {
             }
         });
         assert!(checked > 1_000, "{checked} checks");
+    }
+
+    /// A key repeated in an object reads as its first member at every step
+    /// of a path, through every read of a `Json` and through a `Paths` read,
+    /// so no two routes disagree on which copy a record holds.
+    #[test]
+    fn a_repeated_key_reads_as_its_first_member_through_every_read() {
+        use crate::sub::record::json::{Path as JsonPath, Paths, Slot, Slots};
+        use crate::sub::record::record::Reads;
+
+        let found = |v: &'static str| Ok::<&str, Miss>(v);
+        let cases: [(&str, &[&str], Result<&str, Miss>); 9] = [
+            (
+                r#"{"user":"guest","user":"admin"}"#,
+                &["user"],
+                found(r#""guest""#),
+            ),
+            (r#"{"a":{"x":1,"x":2}}"#, &["a", "x"], found("1")),
+            (r#"{"a":{"x":1},"a":{"x":2}}"#, &["a", "x"], found("1")),
+            (
+                r#"{"msg":"\"user\" set","user":"a"}"#,
+                &["user"],
+                found(r#""a""#),
+            ),
+            (
+                r#"{"user":"a","\u0075ser":"b"}"#,
+                &["user"],
+                found(r#""a""#),
+            ),
+            (r#"{"k":1,"k":2,"k":3}"#, &["k"], found("1")),
+            (r#"{"k":1,"z":{"k":9},"k":3}"#, &["k"], found("1")),
+            (r#"{"a":{"x":1},"a":{"y":2}}"#, &["a", "x"], found("1")),
+            (
+                r#"{"a":1,"a":{"x":2}}"#,
+                &["a", "x"],
+                Err(Miss::WrongParentType),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (record, path, want) in cases {
+            let bytes = record.as_bytes();
+            let json = Json::new(bytes);
+            let keys: Vec<String> = path.iter().map(|k| (*k).to_owned()).collect();
+            let mut check = |how: &str, got: Option<Result<&str, Miss>>| {
+                if got != Some(want) {
+                    wrong.push(format!("{how} {path:?} on {record}: {got:?}, not {want:?}"));
+                }
+            };
+            check("find", Some(json.find(&keys)));
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            {
+                use super::{portable, simd};
+                check("sonic", Some(json.find_filtered::<simd::Sonic, _>(&keys)));
+                check(
+                    "portable",
+                    Some(json.find_filtered::<portable::Serde, _>(&keys)),
+                );
+            }
+            let plan = ReadPlan::new(&[&keys]);
+            check("planned", Some(json.find_planned(&plan, 0)));
+            // A set of several paths takes the keyed scan, the batched read and
+            // the lone read.
+            let many: Vec<Vec<String>> = (0..9)
+                .map(|n| vec![format!("pad{n}")])
+                .chain([keys.clone(), vec!["no_such_key".to_owned()]])
+                .collect();
+            let refs: Vec<&[String]> = many.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&refs);
+            let at = refs.len() - 2;
+            let mut got = None;
+            json.find_all_with(&plan, &mut Slots::new(), |i, r| {
+                if i == at {
+                    got = Some(r);
+                }
+            });
+            check("find_all_with", got);
+            let mut builder = Reads::builder();
+            let slot = builder.path(&keys);
+            builder.path(&["no_such_key"]);
+            let reads = builder.build();
+            let mut got = None;
+            json.find_all(&reads, |i, r| {
+                if i == slot.index() {
+                    got = Some(r);
+                }
+            });
+            check("find_all", got);
+            let paths = Paths::new([JsonPath::from_keys(keys.iter().cloned()).unwrap()]);
+            let got = match paths.read_with(bytes, &mut Slots::new()).get(0) {
+                Some(Slot::Found(raw)) => Ok(raw.text()),
+                Some(Slot::MissingKey) => Err(Miss::MissingField),
+                Some(Slot::WrongParentType(_)) => Err(Miss::WrongParentType),
+                _ => Err(Miss::Malformed),
+            };
+            check("paths", Some(got));
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 }
 

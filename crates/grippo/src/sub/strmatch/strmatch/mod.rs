@@ -297,7 +297,7 @@ pub struct StrMatcher {
     groups: Groups,
     tier: Tier,
     pattern: String,
-    /// Short machine-readable reason (e.g. `"shape:starts-with"`,
+    /// Short machine-readable reason (e.g. `"literal:starts-with"`,
     /// `"literal-only:alternation"`, `"unbounded-quantifier"`).
     reason: &'static str,
     /// What to change to reach a faster tier. Empty on the fast tiers.
@@ -643,18 +643,12 @@ impl StrMatcher {
     }
 
     /// What a match costs on the reference host: the measured row of the
-    /// engine that runs the search. `None` for a tier with no row.
+    /// engine that runs the search. `None` for a plan with no row.
     #[must_use]
     pub fn cost(&self) -> Option<crate::sub::strmatch::cost::Cost> {
-        let engine = match self.tier {
-            Tier::Byte => "memchr",
-            Tier::Literal => "memmem",
-            Tier::LiteralSet if self.plan.runs_regex() => "lazy_dfa_find",
-            Tier::LiteralSet => "aho_corasick",
-            Tier::Regex => "lazy_dfa_find",
-            _ => return None,
-        };
-        crate::sub::strmatch::cost::of(engine)
+        self.plan
+            .cost_row()
+            .and_then(crate::sub::strmatch::cost::of)
     }
 
     /// The original pattern string passed to [`Self::new`] (or the
@@ -666,7 +660,7 @@ impl StrMatcher {
 
     /// Short machine-readable reason for the tier choice. For the
     /// fast-path tiers this is a "success" reason (e.g.
-    /// `"shape:starts-with"`). For Regex fall-through it names the
+    /// `"literal:starts-with"`). For Regex fall-through it names the
     /// disqualifying feature (`"unbounded-quantifier"`,
     /// `"word-boundary"`, ...).
     #[must_use]

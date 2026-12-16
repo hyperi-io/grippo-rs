@@ -183,7 +183,7 @@ fn costs_no_more(composed: &Grok, grok: &Grok, case: &str) {
 fn a_composed_access_log_parses_as_the_library_pattern() {
     let composed = access_log().build("compose:access").unwrap();
     let grok = grok("%{COMBINEDAPACHELOG}");
-    assert_eq!(same_fields(&composed, &grok, ACCESS_LINES), 8);
+    assert_eq!(same_fields(&composed, &grok, ACCESS_LINES), 9);
     assert_eq!(composed.tier(), Tier::Field);
     assert_eq!(composed.tier(), grok.tier());
     costs_no_more(&composed, &grok, "access log");

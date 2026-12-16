@@ -25,4 +25,6 @@ Out of scope:
 - theoretical vulnerabilities with no proof of exploitability
 - missing security headers, or SSL/TLS configuration that isn't directly exploitable
 
+A pipeline that filters JSON records with grippo and then stores them where the store reads a repeated key's last copy calls `grippo::json::repeated_key` on each record before filtering, since grippo reads the first copy.
+
 Anything that isn't a security issue goes in the project's issue tracker.

@@ -2881,7 +2881,7 @@ proptest::proptest! {
 /// A YAML block, tag or anchor after a credential key masks with its value.
 #[test]
 fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
-    for (text, want) in [
+    let wrong = [
         (
             "password: |\n  hunter2xyz\nnext: 1",
             format!("password: {MASK}\nnext: 1"),
@@ -2908,6 +2908,15 @@ fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
             format!("password: {MASK}"),
         ),
         ("password: &a |\n  hunter2xyz", format!("password: {MASK}")),
+        // A tab separates a property from its value as a space does.
+        (
+            "password: !!str\t\"hunter2xyz\"",
+            format!("password: {MASK}"),
+        ),
+        (
+            "password: &anchor\thunter2xyz next",
+            format!("password: {MASK} next"),
+        ),
         (
             "- password: |\n    hunter2xyz\n  username: alice",
             format!("- password: {MASK}\n  username: alice"),
@@ -2958,9 +2967,14 @@ fn a_yaml_block_tag_or_anchor_masks_with_its_value() {
             "password: \"hunter2xyz\nnext: 1",
             format!("password: \"{MASK}\""),
         ),
-    ] {
-        assert_eq!(masked(text), want, "{text:?}");
-    }
+    ]
+    .into_iter()
+    .filter_map(|(text, want)| {
+        let got = masked(text);
+        (got != want).then(|| format!("{text:?}: {got:?}"))
+    })
+    .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -2995,6 +3009,15 @@ fn a_separator_in_another_form_holds_the_key_and_value_together() {
             format!("password => {MASK} end"),
         ),
         ("password=>hunter2Zx9 end", format!("password=>{MASK} end")),
+        // A bare word after another `=>` is a key.
+        (
+            "x => passwd => hunter2Zx9 end",
+            format!("x => passwd => {MASK} end"),
+        ),
+        (
+            "i=> db_password => hunter2Zx9 end",
+            format!("i=> db_password => {MASK} end"),
+        ),
         (
             "{\"password\" => \"hunter2Zx9\"}",
             format!("{{\"password\" => \"{MASK}\"}}"),

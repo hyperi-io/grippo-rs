@@ -35,7 +35,7 @@ A property test holds every answer that isn't `Defer` to the regex's, and a seco
 
 The definitions are the ones grok patterns have long used under these names. [provenance.md](provenance.md) and `NOTICE` credit their source. Five kinds of change, three to stay on the linear engine and two to read characters as a value converts them, each still exact in its field:
 
-- `INT` and `BASE16NUM` drop their lookbehinds.
+- `BASE16NUM` drops its lookbehind.
 - `WINPATH` drops an atomic group that its first byte decides.
 - The timestamps inline `MONTH` and `TIME`.
 - The numeric fields and the timestamps read digits as `[0-9]`, where `\d` also takes Unicode digits, so a field matches only text that converts.
@@ -45,7 +45,9 @@ Two definitions match more than upstream. `TIMESTAMP_ISO8601` takes an offset of
 
 `NUMBER` and `BASE10NUM` read `1.234,56` as `1.234`, `1,234.56` as `1` and `1e5` as `1`, and `IPV6` reads `::ffff:192.168.1.1` as `::ffff:192`, as upstream does. `validate(true)` reads the address whole.
 
-`EMAILADDRESS` is the grok library's definition, not RFC 5322. Its local part starts with a letter and runs at least two characters of letters, digits and `_.+-=:` and the range between them, so `a@b.co`, `o'brien@example.ie`, a quoted local part and an `[address]` domain don't match. In free text, `cc o'brien@example.ie` matches `brien@example.ie`. To mask addresses, use scrub's email rule ([scrub.md](scrub.md)), not this field.
+`EMAILLOCALPART` is the grok library's ECS definition, not the legacy one: dot-separated runs of RFC 5322 `atext` (letters, digits and ``!#$%&'*+-/=?^_`{|}~``), the first at most 64 characters and each after at most 62. ECS also caps the runs at 64, which grippo leaves out because it multiplies the NFA states of an access-log pattern eightfold. So `a@b.co` and `o'brien@example.ie` match whole, and `;`, `<` and `,` end the local part.
+
+`EMAILADDRESS` is that local part, an `@` and a `HOSTNAME`, not all of RFC 5322: a quoted local part and an `[address]` domain don't match. To mask addresses, use scrub's email rule ([scrub.md](scrub.md)), not this field.
 
 Grok's `wide_ipv6_zone(true)` replaces `IPV6`, `IP` and `IPORHOST` with ones whose zone id runs to the end of the line, and `atomic_number(true)` reads `NUMBER` and `BASE10NUM` as atomic groups. [grok.md](grok.md) has both.
 

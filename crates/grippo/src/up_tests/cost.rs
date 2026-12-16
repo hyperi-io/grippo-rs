@@ -62,8 +62,22 @@ fn stock_parsers_and_matchers_report_their_measured_cost() {
     {
         assert!(p.cost().is_some(), "{} has no cost", p.name());
     }
-    let m = crate::strmatch::StrMatcher::new("needle").unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(m.cost(), of("memmem"));
-    let r = crate::strmatch::StrMatcher::new(r"a\d+b").unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(r.cost(), of("lazy_dfa_find"));
+    // The row is the engine the plan runs: a one-byte search, a compare at
+    // a fixed place, a substring search, a literal set or the lazy DFA.
+    for (pattern, row) in [
+        ("x", Some("memchr")),
+        ("[x,]", Some("memchr")),
+        ("^/", Some("literal")),
+        ("^/api", Some("literal")),
+        (r"\.log$", Some("literal")),
+        ("^foo$", Some("literal")),
+        ("^[0-7]", Some("literal")),
+        ("needle", Some("memmem")),
+        ("foo|bar", Some("aho_corasick")),
+        (r"a\d+b", Some("lazy_dfa_find")),
+        (r"\S+$", None),
+    ] {
+        let m = crate::strmatch::StrMatcher::new(pattern).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.cost(), row.and_then(of), "{pattern:?}");
+    }
 }
