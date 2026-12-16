@@ -303,18 +303,38 @@ fn single(pattern: &'static str, line: &'static [u8]) -> Iteration {
     })
 }
 
-/// [`single`] on the regex crate: the bytes of every group, and one for a match.
+/// The bytes of `regex`'s `named` groups on `line`, and whether it matched.
+fn named_bytes(regex: &Regex, named: &[usize], caps: &mut Captures, line: &[u8]) -> (bool, u64) {
+    regex.search_captures(&Input::new(line), caps);
+    let bytes: usize = named
+        .iter()
+        .filter_map(|&g| caps.get_group(g))
+        .map(|s| s.len())
+        .sum();
+    (caps.is_match(), bytes as u64)
+}
+
+/// [`single`] on the regex crate: the bytes of every named group, and one for a match.
+/// Setup holds it to [`single`]'s match or miss and field bytes.
 fn single_regex(pattern: &'static str, line: &'static [u8]) -> Iteration {
     let expanded = expand(pattern, &Library::default(), Dialect::Rust).unwrap();
     let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
     let mut caps = regex.create_captures();
+    let info = caps.group_info().clone();
+    let named: Vec<usize> = (1..info.group_len(PatternID::ZERO))
+        .filter(|&g| info.to_name(PatternID::ZERO, g).is_some())
+        .collect();
+    let grok = Grok::builder("single").pattern(pattern).build().unwrap();
+    let mut out = Count::default();
+    let done = grok.parse(line, &mut out).unwrap() == Parsed::Done;
+    assert_eq!(
+        (done, out.0),
+        named_bytes(&regex, &named, &mut caps, line),
+        "{pattern}: grok and the regex crate disagree"
+    );
     Box::new(move |_| {
-        regex.search_captures(&Input::new(line), &mut caps);
-        let bytes: usize = (1..caps.group_len())
-            .filter_map(|g| caps.get_group(g))
-            .map(|s| s.len())
-            .sum();
-        bytes as u64 + u64::from(caps.is_match())
+        let (matched, bytes) = named_bytes(&regex, &named, &mut caps, line);
+        bytes + u64::from(matched)
     })
 }
 
