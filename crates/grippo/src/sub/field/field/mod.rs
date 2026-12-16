@@ -772,7 +772,7 @@ thread_local! {
 
 /// A scanner reads input only through the accessors below. Each scalar read
 /// records the end of the byte or step it is about to read before it reads, so
-/// the recorder never depends on a count the read returns. Under the `meter`
+/// the recorder never depends on a count the read returns. Under the `grok-meter`
 /// feature a test holds a scan to the extent a charge for it covers. Otherwise
 /// this does nothing.
 ///

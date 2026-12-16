@@ -341,17 +341,17 @@ def iterations(exe: Path, mode: str, args: argparse.Namespace) -> int:
     setup = statistics.median(
         elapsed(exe, mode, 0, args.pin, args.tcache) for _ in range(3)
     )
+    cap = MAX_N if args.elapsed else INSTRUCTIONS_N
     probe = PROBE_N
     while True:
         took = statistics.median(
             elapsed(exe, mode, probe, args.pin, args.tcache) for _ in range(3)
         )
         # A probe has to dwarf the start of a process, or it sizes N from noise.
-        if took - setup >= 0.25 or probe >= MAX_N:
+        if took - setup >= 0.25 or probe >= cap:
             break
         probe *= 8
     each = max((took - setup) / probe, 1e-9)
-    cap = MAX_N if args.elapsed else INSTRUCTIONS_N
     return max(MIN_N, min(int(args.seconds / each), cap))
 
 
