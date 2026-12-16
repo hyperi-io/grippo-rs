@@ -2348,9 +2348,12 @@ fn the_tables_go_off_on_a_stream_they_never_refuse_and_back_on_when_they_do() {
     assert!(needs.refuses(json));
 }
 
-/// The chain tries the literal that turned the last line away on its own, so
-/// a stream of lines it lacks costs one find a line, and a stream that holds
-/// the literal elsewhere pays that find once.
+/// The rare literal's find turns the first JSON line away and becomes the
+/// pivot, which the chain then tries on its own, so a stream of lines that
+/// lack it costs one find a line. A stream that holds the literal pays the
+/// lone find once. That stream turns the chain and the rare find off, and a
+/// JSON stream after it gets both back through their probes, inside 96 lines,
+/// at one find a line again.
 #[test]
 fn the_pivot_follows_the_stream() {
     let g = grok("%{COMBINEDAPACHELOG}");
@@ -2374,21 +2377,22 @@ fn the_pivot_follows_the_stream() {
         "{} lone finds on lines that hold it",
         held - first
     );
-    for _ in 0..64 {
+    for _ in 0..96 {
         std::hint::black_box(needs.rejects(json));
     }
-    assert_eq!(
-        needs.lone_finds(),
-        held,
-        "an unchanged place stays off the lone find"
-    );
+    let before = needs.finds();
+    for _ in 0..32 {
+        assert!(needs.rejects(json), "back on inside 96 lines");
+    }
+    assert_eq!(needs.finds() - before, 32, "one find a json line");
 }
 
 /// The chain looks for its rarest literal first, `] "` here, so a line of
 /// another format costs one find a line once the pivot settles, where the
-/// leading spaces of the pattern always hit. Lines from `benches/grok.rs`: a
-/// JSON line, a syslog line that holds a `[`, the apache line cut short at its
-/// status, and the apache line, which pays one find more than its chain.
+/// leading spaces of the pattern always hit. A line that holds the literal
+/// pays one find more until that find goes off, then one probe line in 32.
+/// Lines from `benches/grok.rs`: a JSON line, a syslog line that holds a `[`,
+/// the apache line cut short at its status, and the apache line.
 #[test]
 fn the_chain_looks_for_its_rarest_literal_first() {
     const OTHER: &[u8] =
@@ -2397,27 +2401,29 @@ fn the_chain_looks_for_its_rarest_literal_first() {
     const LATE_MISS: &[u8] =
         br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" OK 2326"#;
     const HIT: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
-    let chain = grok("%{COMBINEDAPACHELOG}").needs().unwrap().chain_len();
-    // (line, rejected, finds on each call after the first)
-    let rows: [(&str, &[u8], bool, Option<u32>); 4] = [
-        ("json", OTHER, true, Some(1)),
-        ("syslog", SYSLOG, true, Some(1)),
-        ("late miss", LATE_MISS, true, None),
-        ("hit", HIT, false, u32::try_from(chain + 1).ok()),
+    let chain = u32::try_from(grok("%{COMBINEDAPACHELOG}").needs().unwrap().chain_len()).unwrap();
+    // (line, rejected, finds on each of calls 2 to 4, finds over calls 41 to 72).
+    // The late miss fails at the twelfth literal, a space, so its walk makes 12
+    // finds, and by call 33 the rare find is off but for one probe in 32.
+    let rows: [(&str, &[u8], bool, u32, Option<u32>); 4] = [
+        ("json", OTHER, true, 1, Some(32)),
+        ("syslog", SYSLOG, true, 1, Some(32)),
+        ("late miss", LATE_MISS, true, 13, Some(32 * 12 + 1)),
+        ("hit", HIT, false, chain + 1, None),
     ];
-    for (name, line, rejects, settled) in rows {
+    for (name, line, rejects, early, late) in rows {
         let g = grok("%{COMBINEDAPACHELOG}");
         let needs = g.needs().unwrap();
         assert_eq!(needs.holds(line), !rejects, "{name}");
-        for call in 0..4 {
+        let mut finds = Vec::new();
+        for _ in 0..72 {
             let before = needs.finds();
             assert_eq!(needs.rejects(line), rejects, "{name}");
-            let finds = needs.finds() - before;
-            if call > 0
-                && let Some(want) = settled
-            {
-                assert_eq!(finds, want, "{name}: finds on call {call}");
-            }
+            finds.push(needs.finds() - before);
+        }
+        assert!(finds[1..4].iter().all(|&f| f == early), "{name}: {finds:?}");
+        if let Some(want) = late {
+            assert_eq!(finds[40..].iter().sum::<u32>(), want, "{name}: {finds:?}");
         }
     }
 }

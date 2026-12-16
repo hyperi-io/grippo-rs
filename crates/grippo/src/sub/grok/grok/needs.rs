@@ -157,6 +157,9 @@ pub(super) struct Needs {
     /// The place in the chain of the literal with the rarest byte, tried
     /// first: `None` when the chain has one literal or every byte is common.
     rare: Option<u32>,
+    /// How the rare literal's own find has been doing, so a stream whose
+    /// lines hold it stops paying for it.
+    rare_score: Score,
     chain_score: Score,
     /// The place in the chain of the literal that last turned a line away
     /// (`!ALONE` before any has), and [`ALONE`] while a line may be turned
@@ -223,6 +226,7 @@ impl Needs {
             suffix,
             chain,
             rare,
+            rare_score: Score::new(),
             chain_score: Score::new(),
             pivot: AtomicU32::new(!ALONE),
             #[cfg(test)]
@@ -332,15 +336,20 @@ impl Needs {
         let mut hint = self.pivot.load(Ordering::Relaxed);
         let place = (hint & !ALONE) as usize;
         // The rarest literal is the likeliest to be missing anywhere in the
-        // line, so one find of it goes first unless the pivot is that find.
+        // line, so one find of it goes first, while it turns lines away,
+        // unless the pivot is that find.
         if let Some(rare) = self.rare
             && hint != rare | ALONE
             && let Some(lit) = self.chain.get(rare as usize)
-            && self.find(lit, h).is_none()
+            && let Some(due) = self.rare_score.due()
         {
-            self.chain_score.record(now, true);
-            self.settle(rare as usize, place, hint);
-            return true;
+            let absent = self.find(lit, h).is_none();
+            self.rare_score.record(due, absent);
+            if absent {
+                self.chain_score.record(now, true);
+                self.settle(rare as usize, place, hint);
+                return true;
+            }
         }
         // The literal that turned the last line away is the likeliest to
         // turn this one away, and one find on its own decides it.
