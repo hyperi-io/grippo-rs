@@ -28,7 +28,7 @@ use crate::sub::expr::strmatch::StrMatcher;
 #[cfg(feature = "expr-cel")]
 use super::fallback::CelProgram;
 use super::lex::{self, Lexed};
-use super::parse::{self, Ast, Cmp, Func, Lit, Method, Path, Refusal};
+use super::parse::{self, Ast, Cmp, Func, Lit, Method, Path, RefusalError};
 use super::value::{EvalError, read_error};
 
 /// The most distinct field paths, prefixes included, one program reads.
@@ -54,7 +54,7 @@ pub enum Outcome {
 /// ```
 /// use grippo::expr::{Fallback, Options};
 ///
-/// let options = Options::default().allow_regex(true).fallback(Fallback::Cel);
+/// let options = Options::default().with_allow_regex(true).with_fallback(Fallback::Cel);
 /// let mut same = Options::default();
 /// same.allow_regex = true;
 /// same.fallback = Fallback::Cel;
@@ -101,42 +101,42 @@ pub struct Options {
 impl Options {
     /// Sets `whole_record`.
     #[must_use]
-    pub const fn whole_record(mut self, on: bool) -> Self {
+    pub const fn with_whole_record(mut self, on: bool) -> Self {
         self.whole_record = on;
         self
     }
 
     /// Sets `allow_regex`.
     #[must_use]
-    pub const fn allow_regex(mut self, on: bool) -> Self {
+    pub const fn with_allow_regex(mut self, on: bool) -> Self {
         self.allow_regex = on;
         self
     }
 
     /// Sets `root_presence`.
     #[must_use]
-    pub const fn root_presence(mut self, on: bool) -> Self {
+    pub const fn with_root_presence(mut self, on: bool) -> Self {
         self.root_presence = on;
         self
     }
 
     /// Sets `missing_parent_false`.
     #[must_use]
-    pub const fn missing_parent_false(mut self, on: bool) -> Self {
+    pub const fn with_missing_parent_false(mut self, on: bool) -> Self {
         self.missing_parent_false = on;
         self
     }
 
     /// Sets `dotted_root_keys`.
     #[must_use]
-    pub const fn dotted_root_keys(mut self, on: bool) -> Self {
+    pub const fn with_dotted_root_keys(mut self, on: bool) -> Self {
         self.dotted_root_keys = on;
         self
     }
 
     /// Sets `fallback`.
     #[must_use]
-    pub const fn fallback(mut self, fallback: Fallback) -> Self {
+    pub const fn with_fallback(mut self, fallback: Fallback) -> Self {
         self.fallback = fallback;
         self
     }
@@ -146,13 +146,13 @@ impl Options {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Fallback {
-    /// It's a [`Refusal`].
+    /// It's a [`RefusalError`].
     #[default]
     Refuse,
     /// It runs on cel-rust when its refusal is classed
     /// [`ErrorClass::Refused`]. A malformed or over-limit text stays the
-    /// lowering's [`Refusal`]. Without the `expr-cel` feature it's a
-    /// [`Refusal`] naming the feature. `matches()` still needs
+    /// lowering's [`RefusalError`]. Without the `expr-cel` feature it's a
+    /// [`RefusalError`] naming the feature. `matches()` still needs
     /// `Options::allow_regex`.
     ///
     /// Each field path the text reads, and each `has()` of one, is read as
@@ -177,11 +177,11 @@ pub enum Engine {
 /// `expr-cel` feature, or `lowered` when the text is malformed or too deep
 /// for cel too.
 #[cfg(not(feature = "expr-cel"))]
-pub(super) fn no_cel(text: &str, lowered: Refusal) -> Refusal {
+pub(super) fn no_cel(text: &str, lowered: RefusalError) -> RefusalError {
     if !matches!(lowered.kind, ErrorClass::Refused) {
         return lowered;
     }
-    Refusal::new(
+    RefusalError::new(
         0..text.len(),
         Cow::Borrowed("Fallback::Cel, which runs only with the expr-cel feature"),
         ErrorClass::Refused,
@@ -191,13 +191,17 @@ pub(super) fn no_cel(text: &str, lowered: Refusal) -> Refusal {
 /// `refusal`, the lowering's of `text`, with cel's parse errors in its place
 /// when it's read and cel's parser rejects the text.
 #[cfg(feature = "expr-cel")]
-pub(super) fn with_parse_errors(text: &str, options: &Options, refusal: Refusal) -> Refusal {
+pub(super) fn with_parse_errors(
+    text: &str,
+    options: &Options,
+    refusal: RefusalError,
+) -> RefusalError {
     refusal.checked_by_cel(text, options.root_presence)
 }
 
 /// `refusal` as it is: without the `expr-cel` feature there's no cel parser.
 #[cfg(not(feature = "expr-cel"))]
-pub(super) const fn with_parse_errors(_: &str, _: &Options, refusal: Refusal) -> Refusal {
+pub(super) const fn with_parse_errors(_: &str, _: &Options, refusal: RefusalError) -> RefusalError {
     refusal
 }
 
@@ -674,8 +678,8 @@ impl Program {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] naming the form, so the caller can run its interpreter.
-    pub fn compile(text: &str) -> Result<Self, Refusal> {
+    /// A [`RefusalError`] naming the form, so the caller can run its interpreter.
+    pub fn compile(text: &str) -> Result<Self, RefusalError> {
         Self::compile_with(text, &Options::default())
     }
 
@@ -684,11 +688,11 @@ impl Program {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] naming the form, so the caller can run its interpreter.
+    /// A [`RefusalError`] naming the form, so the caller can run its interpreter.
     /// Under [`Fallback::Cel`] it means the text is malformed or over a
     /// limit, cel can't compile it either, it calls `matches()` without
     /// `Options::allow_regex`, or the `expr-cel` feature is off.
-    pub fn compile_with(text: &str, options: &Options) -> Result<Self, Refusal> {
+    pub fn compile_with(text: &str, options: &Options) -> Result<Self, RefusalError> {
         Self::compile_capped(text, options, MAX_FIELDS)
     }
 
@@ -698,7 +702,7 @@ impl Program {
         text: &str,
         options: &Options,
         max_fields: usize,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, RefusalError> {
         let lexed = lex::lex(text);
         match (options.fallback, Self::lower(&lexed, options, max_fields)) {
             (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
@@ -709,16 +713,20 @@ impl Program {
     }
 
     #[cfg(feature = "expr-cel")]
-    fn cel(lexed: &Lexed<'_>, options: &Options, _: Refusal) -> Result<Self, Refusal> {
+    fn cel(lexed: &Lexed<'_>, options: &Options, _: RefusalError) -> Result<Self, RefusalError> {
         CelProgram::compile(lexed, options).map(|cel| Self::from_cel(cel, options))
     }
 
     #[cfg(not(feature = "expr-cel"))]
-    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: Refusal) -> Result<Self, Refusal> {
+    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: RefusalError) -> Result<Self, RefusalError> {
         Err(no_cel(lexed.text, lowered))
     }
 
-    fn lower(lexed: &Lexed<'_>, options: &Options, max_fields: usize) -> Result<Self, Refusal> {
+    fn lower(
+        lexed: &Lexed<'_>,
+        options: &Options,
+        max_fields: usize,
+    ) -> Result<Self, RefusalError> {
         let ast = parse::parse(lexed)?;
         let mut lower = Lower::new(options, lexed.text.len(), max_fields);
         let root = lower.node(ast)?;
@@ -782,7 +790,7 @@ impl Program {
     /// Text cel runs whole, never lowered, so a test holds both engines to
     /// one answer.
     #[cfg(all(test, feature = "expr-cel"))]
-    pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, Refusal> {
+    pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, RefusalError> {
         CelProgram::compile(&lex::lex(text), options).map(|cel| Self::from_cel(cel, options))
     }
 
@@ -940,7 +948,7 @@ impl Program {
         text: &str,
         options: &Options,
         builder: &mut ReadsBuilder,
-    ) -> Result<Self, Refusal> {
+    ) -> Result<Self, RefusalError> {
         let mut program = Self::compile_with(text, options)?;
         program.share(builder);
         Ok(program)
@@ -1499,11 +1507,11 @@ impl Lower {
         }
     }
 
-    fn nodes(&mut self, terms: Vec<Ast>) -> Result<Vec<Node>, Refusal> {
+    fn nodes(&mut self, terms: Vec<Ast>) -> Result<Vec<Node>, RefusalError> {
         terms.into_iter().map(|t| self.node(t)).collect()
     }
 
-    pub(super) fn node(&mut self, ast: Ast) -> Result<Node, Refusal> {
+    pub(super) fn node(&mut self, ast: Ast) -> Result<Node, RefusalError> {
         Ok(match ast {
             Ast::Or(terms) => Node::Or(self.nodes(terms)?),
             Ast::And(terms) => Node::And(self.nodes(terms)?),
@@ -1515,7 +1523,7 @@ impl Lower {
                 };
                 if parent.is_empty() {
                     if !self.options.root_presence {
-                        return Err(Refusal::new(
+                        return Err(RefusalError::new(
                             at,
                             Cow::Borrowed(
                                 "has() on a bare name, which runs only with Options::root_presence",
@@ -1615,7 +1623,7 @@ impl Lower {
 
     /// A `matches()` leaf: refused unless the caller allows regex, or when
     /// cel's string regex wouldn't compile the pattern.
-    fn matches(&self, slot: usize, pattern: String) -> Result<Leaf, Refusal> {
+    fn matches(&self, slot: usize, pattern: String) -> Result<Leaf, RefusalError> {
         if !self.options.allow_regex {
             return Err(self.refuse("matches(), which runs only with Options::allow_regex"));
         }
@@ -1638,7 +1646,7 @@ impl Lower {
     }
 
     /// The slot for `path`, adding it and its prefixes when new.
-    fn slot(&mut self, path: &Path) -> Result<usize, Refusal> {
+    fn slot(&mut self, path: &Path) -> Result<usize, RefusalError> {
         // Each prefix takes a slot, so this bounds the recursion below.
         if path.0.len() > self.max_fields {
             return Err(parse::too_many_fields(self.len));
@@ -1699,7 +1707,7 @@ impl Lower {
     }
 
     /// The slot for `path`, recorded as read by one leaf.
-    pub(super) fn read(&mut self, path: &Path) -> Result<usize, Refusal> {
+    pub(super) fn read(&mut self, path: &Path) -> Result<usize, RefusalError> {
         let i = self.slot(path)?;
         self.read.push(i);
         self.inputs_at(i, &path.0);
@@ -1726,8 +1734,8 @@ impl Lower {
         }
     }
 
-    pub(super) const fn refuse(&self, why: &'static str) -> Refusal {
-        Refusal::new(0..self.len, Cow::Borrowed(why), ErrorClass::Refused)
+    pub(super) const fn refuse(&self, why: &'static str) -> RefusalError {
+        RefusalError::new(0..self.len, Cow::Borrowed(why), ErrorClass::Refused)
     }
 }
 

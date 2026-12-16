@@ -96,11 +96,11 @@ impl Mode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum PercentError {
-    /// A `%` at byte `at` of the text has fewer than two hex digits after it.
-    #[error("a % at byte {at} has no two hex digits after it")]
+    /// A `%` at byte `offset` of the text has fewer than two hex digits after it.
+    #[error("a % at byte {offset} has no two hex digits after it")]
     BadEscape {
         /// The byte offset of the `%` in the text.
-        at: usize,
+        offset: usize,
     },
     /// The decoded bytes stop being UTF-8 at byte `valid_up_to` of the decoded text.
     #[error("the decoded text is not UTF-8 from byte {valid_up_to}")]
@@ -205,7 +205,7 @@ fn unescape(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentEr
             _ => match mode.bad_escape {
                 BadEscape::Error => {
                     out.truncate(start);
-                    return Err(PercentError::BadEscape { at: i });
+                    return Err(PercentError::BadEscape { offset: i });
                 }
                 BadEscape::Keep => at = i + 1,
             },

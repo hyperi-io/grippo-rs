@@ -145,12 +145,13 @@ impl<'a> Raw<'a> {
 pub enum Slot<'a> {
     /// The value at the path.
     Found(Raw<'a>),
-    /// The last key isn't in its parent object, or the last index is past
-    /// the end of its array.
-    MissingKey,
-    /// The step at this index of the path, before the last, isn't in its
-    /// parent.
-    MissingParent(usize),
+    /// The path's first key isn't in the record, or its first index is past
+    /// the end of a root array.
+    MissingRoot,
+    /// The key or array index at this index of the path, after the first,
+    /// isn't in its parent: the last step's key is absent, or its index is
+    /// past the end of its array, or an earlier step is.
+    MissingField(usize),
     /// The value that should hold the step at this index of the path isn't
     /// an object for a key or an array for an index. 0 is the record itself.
     WrongParentType(usize),
@@ -680,10 +681,10 @@ impl<'a> Values<'_, 'a> {
             let visit = self.visits[node];
             let last = i + 1 == chain.len();
             let Some(kind) = visit.kind else {
-                return match (parent.closed, last) {
+                return match (parent.closed, i) {
                     (false, _) => Slot::Malformed,
-                    (true, true) => Slot::MissingKey,
-                    (true, false) => Slot::MissingParent(i),
+                    (true, 0) => Slot::MissingRoot,
+                    (true, _) => Slot::MissingField(i),
                 };
             };
             if last {

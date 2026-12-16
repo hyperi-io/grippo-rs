@@ -31,7 +31,7 @@ const INTERVAL_MAX: u32 = 1000;
 /// Why a Unicode `\b` needs the backtracking tier.
 const WORD_BOUNDARY: &str = "a Unicode \\b or \\B is written as lookaround over Python's \\w, \
      which only the backtracking tier reads: turn on StrMatcherBuilder::backtracking (the \
-     strmatch-backtracking feature), or use the a flag for ASCII";
+     backtracking feature), or use the a flag for ASCII";
 
 /// Flags a pattern can switch with `(?...)`.
 #[derive(Clone, Copy, Default)]

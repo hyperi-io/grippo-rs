@@ -36,7 +36,7 @@ pub(super) const MULTILINE_END_REFUSED: &str = "a multi-line `$` can't be read a
 /// Why [`java_line_ends`] refused a `$` with more pattern after it.
 pub(super) const NOT_LAST_END_REFUSED: &str = "a `$` followed by more pattern that can match \
      text or test a position can't be read at linear cost: end its branch with the \
-     `$`, or turn on backtracking (the strmatch-backtracking feature)";
+     `$`, or turn on backtracking (the backtracking feature)";
 
 /// Why [`java_line_ends_text`] refused a verbose pattern.
 #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
@@ -1185,7 +1185,9 @@ pub(super) fn java_replacement_check(
     let mut i = 0;
     while i < text.len() {
         i = match text[i] {
-            b'\\' if i + 1 == text.len() => return Err(ReplaceError::TrailingBackslash { at: i }),
+            b'\\' if i + 1 == text.len() => {
+                return Err(ReplaceError::TrailingBackslash { offset: i });
+            }
             b'\\' => i + 2,
             b'$' => java_reference_check(text, i, group_len, &named)?,
             _ => i + 1,
@@ -1204,13 +1206,13 @@ fn java_reference_check(
     named: &impl Fn(&str) -> bool,
 ) -> Result<usize, ReplaceError> {
     match text.get(at + 1) {
-        None => Err(ReplaceError::MissingGroup { at }),
+        None => Err(ReplaceError::MissingGroup { offset: at }),
         Some(d) if d.is_ascii_digit() => {
             let number = usize::from(d - b'0');
             if number < group_len {
                 Ok(at + 2)
             } else {
-                Err(ReplaceError::NoGroup { number, at })
+                Err(ReplaceError::NoGroup { number, offset: at })
             }
         }
         Some(b'{') => {
@@ -1222,7 +1224,7 @@ fn java_reference_check(
             let close = at + 2 + name.len();
             if !name.first().is_some_and(u8::is_ascii_alphabetic) || text.get(close) != Some(&b'}')
             {
-                return Err(ReplaceError::BadName { at });
+                return Err(ReplaceError::BadName { offset: at });
             }
             let name = String::from_utf8_lossy(name);
             if named(&name) {
@@ -1230,11 +1232,11 @@ fn java_reference_check(
             } else {
                 Err(ReplaceError::NoGroupNamed {
                     name: name.into_owned(),
-                    at,
+                    offset: at,
                 })
             }
         }
-        Some(_) => Err(ReplaceError::IllegalReference { at }),
+        Some(_) => Err(ReplaceError::IllegalReference { offset: at }),
     }
 }
 
@@ -1399,21 +1401,21 @@ pub(super) fn empty_retry(hir: &Hir) -> bool {
 
 /// Why a possessive quantifier needs the backtracking tier.
 pub(super) const POSSESSIVE: &str = "a possessive quantifier, *+ ++ ?+ or {n,m}+, runs only on the \
-     backtracking tier: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking \
+     backtracking tier: turn on StrMatcherBuilder::backtracking (the backtracking \
      feature)";
 
 /// Why an atomic group needs the backtracking tier.
 pub(super) const ATOMIC: &str = "an atomic group, (?>...), runs only on the backtracking tier: turn on \
-     StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
+     StrMatcherBuilder::backtracking (the backtracking feature)";
 
 /// Why lookaround needs the backtracking tier.
 pub(super) const LOOKAROUND: &str = "lookaround, (?=...) (?!...) (?<=...) (?<!...), runs only on the \
-     backtracking tier: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking \
+     backtracking tier: turn on StrMatcherBuilder::backtracking (the backtracking \
      feature)";
 
 /// Why a backreference needs the backtracking tier.
 pub(super) const BACKREFERENCE: &str = "a backreference, \\1 or \\k<name>, runs only on the backtracking \
-     tier: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
+     tier: turn on StrMatcherBuilder::backtracking (the backtracking feature)";
 
 /// A Java pattern in the regex crate's syntax, and what the rest of the build
 /// needs to read it as Java does.

@@ -91,12 +91,12 @@ pub enum XmlPathError {
     #[error("a path needs at least one element")]
     Empty,
     /// Path text that isn't a path.
-    #[error("{why} at byte {at}")]
+    #[error("{reason} at byte {offset}")]
     Syntax {
         /// The byte offset where reading stopped.
-        at: usize,
+        offset: usize,
         /// What was expected there.
-        why: &'static str,
+        reason: &'static str,
     },
     /// A prefix with no namespace bound to it.
     #[error("the prefix {prefix:?} has no namespace bound to it")]
@@ -185,7 +185,10 @@ impl FromStr for XmlPath {
 }
 
 const fn syntax(at: usize, why: &'static str) -> XmlPathError {
-    XmlPathError::Syntax { at, why }
+    XmlPathError::Syntax {
+        offset: at,
+        reason: why,
+    }
 }
 
 /// Path text as it's read.
@@ -391,6 +394,7 @@ impl<'a> Raw<'a> {
 
 /// What the document holds at one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Slot<'a> {
     /// The value at the path.
     Found(Raw<'a>),

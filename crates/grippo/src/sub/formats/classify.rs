@@ -140,6 +140,18 @@ impl Classify for crate::sub::formats::format::dissect::DissectError {
     }
 }
 
+#[cfg(feature = "format-access")]
+impl Classify for crate::sub::formats::format::access::AccessError {
+    /// [`ErrorClass::Refused`] for an Apache directive this doesn't translate,
+    /// and the dissect error's own class for a pattern that didn't build.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Directive(_) => ErrorClass::Refused,
+            Self::Dissect(e) => e.class(),
+        }
+    }
+}
+
 #[cfg(feature = "format-w3c")]
 impl Classify for crate::sub::formats::format::w3c::W3cError {
     /// [`ErrorClass::Missing`] for a record before any `#Fields:` line.
@@ -215,13 +227,16 @@ mod tests {
             pair_pattern: Some(",\\s*".to_owned()),
             ..KvConfig::default()
         };
-        assert!(matches!(Kv::new(&config), Err(KvConfigError::PatternsOff)));
+        assert!(matches!(
+            Kv::from_config(&config),
+            Err(KvConfigError::PatternsOff)
+        ));
         let next_key = KvConfig {
             next_key: true,
             ..KvConfig::default()
         };
         assert!(matches!(
-            Kv::new(&next_key),
+            Kv::from_config(&next_key),
             Err(KvConfigError::PatternsOff)
         ));
     }
@@ -318,6 +333,27 @@ mod tests {
             (DissectError::Modifier("->".into()), ErrorClass::Refused),
             (DissectError::NoKey, ErrorClass::Malformed),
             (DissectError::Unpaired("k".into()), ErrorClass::Malformed),
+        ];
+        for (error, class) in rows {
+            assert_eq!(error.class(), class, "{error}");
+        }
+    }
+
+    #[cfg(feature = "format-access")]
+    #[test]
+    fn each_access_failure_has_its_class() {
+        use crate::sub::formats::format::access::AccessError;
+        use crate::sub::formats::format::dissect::DissectError;
+        let rows = [
+            (AccessError::Directive("%Z".into()), ErrorClass::Refused),
+            (
+                AccessError::Dissect(DissectError::NoKey),
+                ErrorClass::Malformed,
+            ),
+            (
+                AccessError::Dissect(DissectError::Modifier("->".into())),
+                ErrorClass::Refused,
+            ),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");

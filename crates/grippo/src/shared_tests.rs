@@ -124,11 +124,11 @@ fn the_parse_types_are_shared() {
     shared::<ParseStatus>();
     shared::<TraceStep>();
     shared::<Trace>();
-    #[cfg(feature = "both-paths")]
+    #[cfg(feature = "parse-both-paths")]
     {
-        use crate::parse::both_paths::{CheckError, Disagreement, Written};
+        use crate::parse::both_paths::{CheckError, DisagreementError, Written};
         shared::<CheckError>();
-        shared::<Disagreement>();
+        shared::<DisagreementError>();
         shared::<Written>();
     }
 }
@@ -145,7 +145,7 @@ fn the_engines_built_once_are_shared() {
     #[cfg(feature = "json")]
     {
         shared::<crate::json::KeyIndex>();
-        shared::<crate::json::LiteralIndex>();
+        shared::<crate::json::LiteralRowSet>();
         shared::<crate::json::Paths>();
     }
     #[cfg(any(

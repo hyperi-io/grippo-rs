@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -659,6 +660,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.verb == "ab" and args.blocks < 1:
         parser.error("--blocks is at least 1")
+    # A stopped job still runs the `finally` that removes its worktree.
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda num, _: sys.exit(128 + num))
     args.run(args)
 
 

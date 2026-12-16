@@ -143,7 +143,21 @@ pub fn resolve_error(name: &str) -> ResolveError {
 
 #[cfg(test)]
 mod tests {
-    use super::{missing_feature, resolve_error};
+    use super::{FORMAT_FEATURES, Formats, missing_feature, resolve_error};
+
+    /// Every format the stock registry holds is in the table with its feature
+    /// on, so a format added to the registry and not the table fails here. The
+    /// table also names formats the registry leaves to the caller (`yaml`).
+    #[test]
+    fn the_feature_table_names_what_the_stock_registry_holds() {
+        for name in Formats::stock().formats() {
+            let format = super::format_of(name);
+            assert!(
+                FORMAT_FEATURES.iter().any(|&(n, _, on)| n == format && on),
+                "{name} is in the stock registry and not the feature table"
+            );
+        }
+    }
 
     #[test]
     fn a_format_left_out_names_its_feature() {

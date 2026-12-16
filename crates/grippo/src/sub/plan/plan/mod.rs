@@ -15,7 +15,7 @@ mod config;
 mod driver;
 mod trace;
 
-#[cfg(feature = "both-paths")]
+#[cfg(feature = "parse-both-paths")]
 pub mod both_paths;
 
 pub use chain::ChainError;

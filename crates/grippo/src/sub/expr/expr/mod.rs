@@ -11,7 +11,7 @@
 //!
 //! The result is cel's, with each root field a variable holding that field's
 //! value. Raw JSON bytes go straight to `eval`, and a raw line or a parser
-//! chain's fields to `eval_record`. An expression outside the lowered subset is a [`Refusal`]
+//! chain's fields to `eval_record`. An expression outside the lowered subset is a [`RefusalError`]
 //! naming the first form that left it, so the caller runs its interpreter.
 //! With the `expr-cel` feature and [`Fallback::Cel`], grippo runs that
 //! text on cel-rust itself, and [`Program::engine`] says which ran.
@@ -22,7 +22,7 @@
 //! let p = Program::compile(r#"event.dns.type == "query" || event.dns.type == "answer""#)?;
 //! assert_eq!(p.eval(br#"{"event":{"dns":{"type":"answer"}}}"#), Outcome::True);
 //! assert!(!p.matches(b"{}"));
-//! # Ok::<(), grippo::expr::Refusal>(())
+//! # Ok::<(), grippo::expr::RefusalError>(())
 //! ```
 
 #[cfg(feature = "expr-cel")]
@@ -43,7 +43,7 @@ pub use crate::sub::core::Value;
 #[cfg(feature = "expr-cel")]
 pub use check::{Diag, Stats, check};
 pub use names::{Call, Names, names};
-pub use parse::Refusal;
+pub use parse::RefusalError;
 pub use program::{Engine, Fallback, MAX_FIELDS, Options, Outcome, Program};
 pub use set::{MAX_SET_FIELDS, ProgramSet, SetError};
 pub use value::EvalError;

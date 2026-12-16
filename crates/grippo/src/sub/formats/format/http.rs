@@ -9,7 +9,7 @@
 //! HTTP/1.x messages and RFC 822 header blocks, read with httparse.
 //!
 //! A message is an envelope: its start line and headers are fields, and its
-//! body goes on to the next hop as [`Parsed::Body`], hinted with the format
+//! body goes on to the next hop as [`Parsed::Body`], with the format
 //! its `Content-Type` names.
 //!
 //! - A request writes `method`, `path` and `version`, a response `version`,
@@ -187,19 +187,19 @@ const fn http_error(e: httparse::Error) -> ParseError {
     }
 }
 
-/// Write each header under `headers.`, returning the body's hint and whether
+/// Write each header under `headers.`, returning the body's format and whether
 /// it is chunked, and its declared length.
 fn headers<'a>(
     list: &[Header<'a>],
     out: &mut dyn FieldSink<'a>,
 ) -> Result<(Option<&'static str>, bool, Option<usize>), ParseError> {
-    let (mut hint, mut chunked, mut length) = (None, false, None);
+    let (mut format, mut chunked, mut length) = (None, false, None);
     out.push_prefix("headers.");
     let mut buf = [0_u8; FOLD_BYTES];
     for h in list {
         let (name, plain) = lower_part(h.name, &mut buf);
         match &*name {
-            "content-type" => hint = body_format(h.value),
+            "content-type" => format = body_format(h.value),
             "transfer-encoding" => {
                 chunked |= h
                     .value
@@ -224,7 +224,7 @@ fn headers<'a>(
         }
     }
     out.pop_prefix();
-    Ok((hint, chunked, length))
+    Ok((format, chunked, length))
 }
 
 /// A `Content-Length` value as `str::parse::<usize>` reads it: digits through
@@ -261,7 +261,7 @@ const fn bodyless(status: u16) -> bool {
 fn body<'a>(
     input: &'a [u8],
     head: usize,
-    (hint, chunked, length): (Option<&'static str>, bool, Option<usize>),
+    (format, chunked, length): (Option<&'static str>, bool, Option<usize>),
     bound: Bound,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<Parsed, ParseError> {
@@ -284,7 +284,7 @@ fn body<'a>(
     }
     Ok(Parsed::Body {
         span: head..end,
-        hint,
+        format,
     })
 }
 
@@ -699,8 +699,8 @@ mod tests {
                         rows.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
                     assert_eq!(rows, fields, "{shown}");
                     let got = match parsed {
-                        Parsed::Body { span, hint } => {
-                            Some((std::str::from_utf8(&input[span]).unwrap(), hint))
+                        Parsed::Body { span, format } => {
+                            Some((std::str::from_utf8(&input[span]).unwrap(), format))
                         }
                         Parsed::Done => None,
                         other => panic!("{shown}: {other:?}"),

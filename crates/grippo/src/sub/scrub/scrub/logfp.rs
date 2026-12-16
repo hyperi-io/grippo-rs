@@ -24,6 +24,7 @@
 //! the member, set apart by a blank, a quote, a bracket or a separator. A
 //! value joined to more text by a dash, a dot, a slash or a letter is none.
 
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::ops::Range;
@@ -85,7 +86,7 @@ pub enum LogFp {
 
 impl LogFp {
     /// Every member, epoch first.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: &'static [Self] = &[
         Self::Epoch,
         Self::EpochMs,
         Self::EpochUs,
@@ -140,7 +141,8 @@ impl FromStr for LogFp {
 
     fn from_str(name: &str) -> Result<Self, UnknownLogFp> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|m| m.name() == name)
             .ok_or_else(|| UnknownLogFp(name.to_owned()))
     }
@@ -158,12 +160,20 @@ impl Default for LogFps {
 }
 
 impl LogFps {
-    pub(super) fn with(self, members: impl IntoIterator<Item = LogFp>) -> Self {
-        Self(members.into_iter().fold(self.0, |bits, m| bits | m.bit()))
+    pub(super) fn with<M: Borrow<LogFp>>(self, members: impl IntoIterator<Item = M>) -> Self {
+        Self(
+            members
+                .into_iter()
+                .fold(self.0, |bits, m| bits | m.borrow().bit()),
+        )
     }
 
-    pub(super) fn without(self, members: impl IntoIterator<Item = LogFp>) -> Self {
-        Self(members.into_iter().fold(self.0, |bits, m| bits & !m.bit()))
+    pub(super) fn without<M: Borrow<LogFp>>(self, members: impl IntoIterator<Item = M>) -> Self {
+        Self(
+            members
+                .into_iter()
+                .fold(self.0, |bits, m| bits & !m.borrow().bit()),
+        )
     }
 
     pub(super) const fn has(self, member: LogFp) -> bool {

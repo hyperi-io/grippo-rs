@@ -301,8 +301,8 @@ fn digest(set: &Set) {
             asked += 1;
             counts[match slot {
                 Slot::Found(_) => 0,
-                Slot::MissingKey => 1,
-                Slot::MissingParent(_) => 2,
+                Slot::MissingRoot => 1,
+                Slot::MissingField(_) => 2,
                 Slot::WrongParentType(_) => 3,
                 _ => 4,
             }] += 1;

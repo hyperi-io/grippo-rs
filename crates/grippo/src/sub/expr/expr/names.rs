@@ -14,7 +14,7 @@ use std::ops::Range;
 use crate::sub::core::ErrorClass;
 
 use super::lex::{self, Tok, Token};
-use super::parse::{Refusal, is_name};
+use super::parse::{RefusalError, is_name};
 use crate::sub::expr::path::Path;
 
 /// The method calls cel's parser expands as macros, by name, argument count
@@ -98,13 +98,13 @@ pub struct Call<'a> {
 ///
 /// # Errors
 ///
-/// A [`Refusal`] classed [`ErrorClass::Malformed`] for text cel's lexer
+/// A [`RefusalError`] classed [`ErrorClass::Malformed`] for text cel's lexer
 /// rejects, which neither engine compiles: a character `CEL.g4` has no
 /// token for, a vertical tab or a no-break space among them, an unclosed or
 /// broken literal, or a lone backtick.
-pub fn names(text: &str) -> Result<Names<'_>, Refusal> {
-    let tokens =
-        lex::tokens(text).map_err(|e| Refusal::new(e.span, e.why.into(), ErrorClass::Malformed))?;
+pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
+    let tokens = lex::tokens(text)
+        .map_err(|e| RefusalError::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut out = scan(text, &tokens);
     #[cfg(feature = "expr-cel")]
     if let Some(read) = super::fallback::reads(text, true) {

@@ -211,12 +211,16 @@ mod parsers {
     #[test]
     fn csv_reads_real_lines() {
         use crate::format::csv::{Csv, CsvConfig};
-        check("csv", &Csv::new(CsvConfig::default()).unwrap(), &["csv"]);
+        check(
+            "csv",
+            &Csv::from_config(&CsvConfig::default()).unwrap(),
+            &["csv"],
+        );
         let tab = CsvConfig {
             delimiter: '\t',
             ..CsvConfig::default()
         };
-        check("tsv", &Csv::new(tab).unwrap(), &["tsv"]);
+        check("tsv", &Csv::from_config(&tab).unwrap(), &["tsv"]);
     }
 
     #[cfg(feature = "format-cri")]
@@ -654,8 +658,8 @@ mod parsers {
                         .collect()
                 };
                 (
-                    (a.status, a.layers(), rows(&alone)),
-                    (m.status, m.layers(), rows(&out)),
+                    (a.status(), a.layers(), rows(&alone)),
+                    (m.status(), m.layers(), rows(&out)),
                 )
             }) else {
                 return;

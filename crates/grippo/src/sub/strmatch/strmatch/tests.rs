@@ -728,7 +728,7 @@ fn set_earliest_match_returns_lowest_start() {
     // "bar" appears later (at offset 8) but "foo" appears at offset 4.
     assert_eq!(m.start, 4);
     assert_eq!(m.end, 7);
-    assert_eq!(m.pattern_idx, 1); // "foo" was second in input
+    assert_eq!(m.index, 1); // "foo" was second in input
 }
 
 #[test]
@@ -1420,14 +1420,14 @@ fn set_find_iter_merges_across_patterns_sorted_by_position() {
     // Sorted by start: "bar" (pattern 1) at 0, "foo" (pattern 0) at 6,
     // "baz" (pattern 2) at 12.
     assert_eq!(hits[0].start, 0);
-    assert_eq!(hits[0].pattern_idx, 1);
+    assert_eq!(hits[0].index, 1);
     assert_eq!(hits[1].start, 6);
-    assert_eq!(hits[1].pattern_idx, 0);
+    assert_eq!(hits[1].index, 0);
     assert_eq!(hits[2].start, 12);
-    assert_eq!(hits[2].pattern_idx, 2);
+    assert_eq!(hits[2].index, 2);
 }
 
-/// 50 literals merge into one AC. `pattern_idx` maps to input order.
+/// 50 literals merge into one AC. `index` maps to input order.
 #[test]
 fn set_merged_ac_pattern_indices_survive_across_merge_boundary() {
     let patterns: Vec<String> = (0..50).map(|i| format!("tok{i:03}")).collect();
@@ -1436,8 +1436,8 @@ fn set_merged_ac_pattern_indices_survive_across_merge_boundary() {
 
     let hits: Vec<SetMatch> = set.find_iter(b"tok042 ... tok007").collect();
     assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].pattern_idx, 42);
-    assert_eq!(hits[1].pattern_idx, 7);
+    assert_eq!(hits[0].index, 42);
+    assert_eq!(hits[1].index, 7);
 }
 
 /// One alternation pattern -> N literals, all mapping back to the
@@ -1447,9 +1447,9 @@ fn set_merged_ac_alternation_patterns_map_to_one_input_index() {
     let set = StrMatcherSet::new(["foo|bar|baz", "qux"]).unwrap();
     let hits: Vec<SetMatch> = set.find_iter(b"--foo-- --qux-- --baz--").collect();
     assert_eq!(hits.len(), 3);
-    assert_eq!(hits[0].pattern_idx, 0); // foo
-    assert_eq!(hits[1].pattern_idx, 1); // qux
-    assert_eq!(hits[2].pattern_idx, 0); // baz
+    assert_eq!(hits[0].index, 0); // foo
+    assert_eq!(hits[1].index, 1); // qux
+    assert_eq!(hits[2].index, 0); // baz
 }
 
 /// Anchored patterns stay individual. Unanchored fold into merged.
@@ -1457,15 +1457,14 @@ fn set_merged_ac_alternation_patterns_map_to_one_input_index() {
 fn set_merged_and_individual_partitions_both_yield_correct_matches() {
     let set = StrMatcherSet::new(["AKIA", "^/api/", "ghp_", "_END$"]).unwrap();
     let hits: Vec<SetMatch> = set.find_iter(b"/api/foo AKIA1234 ghp_xyz _END").collect();
-    let idxs: Vec<usize> = hits.iter().map(|h| h.pattern_idx).collect();
+    let idxs: Vec<usize> = hits.iter().map(|h| h.index).collect();
     assert!(idxs.contains(&0));
     assert!(idxs.contains(&1));
     assert!(idxs.contains(&2));
     assert!(idxs.contains(&3));
 
     assert!(
-        !set.find_iter(b"prefix /api/foo")
-            .any(|h| h.pattern_idx == 1),
+        !set.find_iter(b"prefix /api/foo").any(|h| h.index == 1),
         "^/api/ must not fire mid-string"
     );
 }
@@ -1476,7 +1475,7 @@ fn set_merged_ac_leftmost_longest_returns_the_longer_literal() {
     let set = StrMatcherSet::new(["AKIA", "AKIA1234"]).unwrap();
     let hits: Vec<SetMatch> = set.find_iter(b"prefix AKIA1234 suffix").collect();
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].pattern_idx, 1);
+    assert_eq!(hits[0].index, 1);
     assert_eq!(hits[0].end - hits[0].start, "AKIA1234".len());
 }
 
@@ -1524,7 +1523,7 @@ fn set_merges_inline_folded_members_as_case_variants() {
                     .collect();
                 let got: Vec<(usize, usize)> = set
                     .find_iter(hay.as_bytes())
-                    .filter(|m| m.pattern_idx == i)
+                    .filter(|m| m.index == i)
                     .map(|m| (m.start, m.end))
                     .collect();
                 assert_eq!(got, want, "{label} pattern {p} on {hay:?}");
@@ -1971,7 +1970,7 @@ mod ops {
         let m = StrMatcher::new("(a)(?<n>b)").unwrap();
         let named = |name: &str, at| NoGroupNamed {
             name: name.into(),
-            at,
+            offset: at,
         };
         let rows: &[(&str, Option<ReplaceError>)] = &[
             ("$1_x", None),
@@ -1980,17 +1979,23 @@ mod ops {
             (r"\$1", None),
             (r"\\", None),
             ("plain", None),
-            ("$3", Some(NoGroup { number: 3, at: 0 })),
-            ("$", Some(MissingGroup { at: 0 })),
-            ("x$", Some(MissingGroup { at: 1 })),
-            ("$$", Some(IllegalReference { at: 0 })),
-            ("$n", Some(IllegalReference { at: 0 })),
+            (
+                "$3",
+                Some(NoGroup {
+                    number: 3,
+                    offset: 0,
+                }),
+            ),
+            ("$", Some(MissingGroup { offset: 0 })),
+            ("x$", Some(MissingGroup { offset: 1 })),
+            ("$$", Some(IllegalReference { offset: 0 })),
+            ("$n", Some(IllegalReference { offset: 0 })),
             ("${m}", Some(named("m", 0))),
-            ("${1}", Some(BadName { at: 0 })),
-            ("${}", Some(BadName { at: 0 })),
-            ("${n", Some(BadName { at: 0 })),
-            ("${my_n}", Some(BadName { at: 0 })),
-            (r"a\", Some(TrailingBackslash { at: 1 })),
+            ("${1}", Some(BadName { offset: 0 })),
+            ("${}", Some(BadName { offset: 0 })),
+            ("${n", Some(BadName { offset: 0 })),
+            ("${my_n}", Some(BadName { offset: 0 })),
+            (r"a\", Some(TrailingBackslash { offset: 1 })),
         ];
         for (text, want) in rows {
             let got = m.try_replacement(text, ReplaceSyntax::Java);
@@ -3013,14 +3018,11 @@ mod ops {
             .unwrap();
         let hits: Vec<(usize, usize, usize)> = set
             .find_iter(b"foo 12\n")
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_eq!(hits, [(0, 3, 1), (4, 6, 0)]);
         let first = set.find(b"x\r\n");
-        assert_eq!(
-            first.map(|m| (m.start, m.end, m.pattern_idx)),
-            Some((0, 1, 2))
-        );
+        assert_eq!(first.map(|m| (m.start, m.end, m.index)), Some((0, 1, 2)));
         assert!(!set.is_match(b"12\n\n"));
     }
 
@@ -3292,7 +3294,7 @@ mod ops {
             .unwrap();
         let hits: Vec<(usize, usize, usize)> = set
             .find_iter(b"ab")
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_eq!(hits, [(0, 1, 0), (1, 1, 0), (1, 2, 1), (2, 2, 0)]);
     }
@@ -3305,13 +3307,10 @@ mod ops {
                 matches!(err, BuildError::Syntax { .. }),
                 "{pattern}: {err:?}"
             );
-            assert!(
-                err.to_string().contains("strmatch-backtracking"),
-                "{pattern}: {err}"
-            );
+            assert!(err.to_string().contains("backtracking"), "{pattern}: {err}");
         }
         let err = StrMatcher::new("(unclosed").unwrap_err();
-        assert!(!err.to_string().contains("strmatch-backtracking"), "{err}");
+        assert!(!err.to_string().contains("backtracking"), "{err}");
     }
 
     #[test]
@@ -3849,10 +3848,10 @@ mod ops {
             let hay = format!("{}b", "a".repeat(40));
             let (bytes, text) = (hay.as_bytes(), hay.as_str());
 
-            assert_eq!(m.try_is_match(bytes), Err(BacktrackLimit));
-            assert_eq!(m.try_is_match_str(text), Err(BacktrackLimit));
-            assert_eq!(m.try_find(bytes), Err(BacktrackLimit));
-            assert_eq!(m.try_find_str(text), Err(BacktrackLimit));
+            assert_eq!(m.try_is_match(bytes), Err(BacktrackLimitError));
+            assert_eq!(m.try_is_match_str(text), Err(BacktrackLimitError));
+            assert_eq!(m.try_find(bytes), Err(BacktrackLimitError));
+            assert_eq!(m.try_find_str(text), Err(BacktrackLimitError));
             assert!(m.try_find_iter(bytes).is_err());
             assert!(m.try_find_iter_str(text).is_err());
             assert!(m.try_captures(bytes).is_err());
@@ -3864,7 +3863,7 @@ mod ops {
                 assert!(m.try_replacen(bytes, 0, rep).is_err());
                 assert!(m.try_replacen_str(text, 0, rep).is_err());
             }
-            assert_eq!(BacktrackLimit.class(), ErrorClass::Limit);
+            assert_eq!(BacktrackLimitError.class(), ErrorClass::Limit);
 
             assert!(!m.is_match(bytes));
             assert_eq!(m.find(bytes), None);
@@ -4634,7 +4633,7 @@ mod java_dialect {
             .unwrap();
         let hits: Vec<(usize, usize, usize)> = set
             .find_iter(b"HELLO world WORLD")
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_eq!(hits, [(0, 5, 0), (12, 17, 1)]);
     }
@@ -7823,7 +7822,7 @@ mod walk {
                         assert_eq!(got, spans);
                         let got: Found = set
                             .find_iter(&hay)
-                            .map(|g| (g.start, g.end, g.pattern_idx))
+                            .map(|g| (g.start, g.end, g.index))
                             .collect();
                         assert_eq!(got, merged);
                         let got: Vec<(usize, usize)> =

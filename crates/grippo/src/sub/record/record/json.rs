@@ -192,7 +192,7 @@ impl<'a> Json<'a> {
             if !head.is_ascii() && std::str::from_utf8(head).is_err() {
                 return Err(Miss::Malformed);
             }
-            from_slot(slot, path.len())
+            from_slot(slot)
         })
     }
 
@@ -630,8 +630,7 @@ impl<'a> Json<'a> {
                 read.routes
                     .learn(SEARCH, searched + key_search_cost(len), len);
             }
-            self.find_all_alone::<Active>(read, &absent, wanted, out);
-            return false;
+            return self.find_one_left(read, tree, wanted, &absent, skip, out);
         };
         let (skipped, walked) = self.find_keyed(read, tree, wanted, live, absent.low, skip, out);
         if pick.learn {
@@ -639,6 +638,43 @@ impl<'a> Json<'a> {
                 .learn(SEARCH, searched + walk_cost(tree, walked), len);
         }
         skipped
+    }
+
+    /// The paths `wanted` names where the roots `absent` rules out leave a
+    /// keyed scan one tree path at most, so `tree` has no leaves: that path
+    /// found alone at its root's hit, and the rest `MissingRoot`, which with
+    /// `skip` `out` isn't given. Gives `skip`.
+    fn find_one_left(
+        self,
+        read: &ReadPlan,
+        tree: &keyed::KeyTree,
+        wanted: &Wanted,
+        absent: &Absent,
+        skip: bool,
+        mut out: impl FnMut(usize, Result<&'a str, Miss>),
+    ) -> bool {
+        let want = tree.want(wanted);
+        let gone = want & tree.ruled_out(absent.low);
+        let mut bits = want & !gone;
+        while bits != 0 {
+            let i = tree.path(bits.trailing_zeros());
+            bits &= bits - 1;
+            out(
+                i,
+                self.find_planned_at::<Active>(read, i, absent.hit(read.root_of[i])),
+            );
+        }
+        if !skip {
+            let mut bits = gone;
+            while bits != 0 {
+                out(tree.path(bits.trailing_zeros()), Err(Miss::MissingRoot));
+                bits &= bits - 1;
+            }
+            for i in tree.empty().filter(|&i| wanted.has(i)) {
+                out(i, Err(Miss::MissingRoot));
+            }
+        }
+        skip
     }
 
     /// The paths `wanted` names read in one strict pass with `tree`: the tree
@@ -803,7 +839,7 @@ impl<'a> Json<'a> {
         };
         // What `slot` gives for path `i`, before the check that the record is
         // UTF-8 as far as the value ends.
-        let settle = |slot: Slot<'a>, i: usize| match from_slot(slot, read.paths_keys[i].len()) {
+        let settle = |slot: Slot<'a>| match from_slot(slot) {
             Err(Miss::WrongParentType) if !Json::is_closed(self.bytes) => Err(Miss::Malformed),
             got => got.and_then(|raw| finished(self.bytes, raw)),
         };
@@ -816,7 +852,7 @@ impl<'a> Json<'a> {
             let slot = read_slot(i);
             limit = limit.max(end_of(slot));
             if let Some(slot) = slot
-                && let Ok(raw) = settle(slot, i)
+                && let Ok(raw) = settle(slot)
                 && let Some(span) = span_in(self.bytes, raw)
             {
                 last_value = last_value.max(Some((span.end, i)));
@@ -838,7 +874,7 @@ impl<'a> Json<'a> {
             if end_of(Some(slot)) > valid {
                 return Err(Miss::Malformed);
             }
-            settle(slot, i)
+            settle(slot)
         };
         let whole = valid == limit;
         let last = if !B::STRICT {
@@ -1249,21 +1285,13 @@ fn has_unicode_escape(json: &[u8], escape: &mut Option<bool>) -> bool {
     })
 }
 
-/// What [`Record::find`] gives for a path of `keys` keys, from its slot in a
-/// [`Paths`] read of an object record.
-fn from_slot(slot: Slot<'_>, keys: usize) -> Result<&str, Miss> {
-    let missing = |step: usize| {
-        if step == 0 {
-            Miss::MissingRoot
-        } else {
-            Miss::MissingField
-        }
-    };
+/// What [`Record::find`] gives for a path, from its slot in a [`Paths`] read
+/// of an object record.
+const fn from_slot(slot: Slot<'_>) -> Result<&str, Miss> {
     match slot {
         Slot::Found(raw) => Ok(raw.text()),
-        Slot::MissingKey => Err(missing(keys.saturating_sub(1))),
-        Slot::MissingParent(step) => Err(missing(step)),
-        Slot::WrongParentType(0) => Err(Miss::MissingRoot),
+        Slot::MissingRoot | Slot::WrongParentType(0) => Err(Miss::MissingRoot),
+        Slot::MissingField(_) => Err(Miss::MissingField),
         Slot::WrongParentType(_) => Err(Miss::WrongParentType),
         // A fault, and a slot a later release adds: the read fails closed.
         _ => Err(Miss::Malformed),
@@ -2092,7 +2120,7 @@ mod portable {
         let mut slots = Slots::new();
         match paths.read_with(json, &mut slots).get(0) {
             Some(Slot::Found(raw)) => Ok(Some(raw.text())),
-            Some(Slot::MissingKey) => Ok(None),
+            Some(Slot::MissingRoot) => Ok(None),
             _ => Err(Miss::Malformed),
         }
     }
@@ -2245,7 +2273,8 @@ mod planned_tests {
     /// A set read gives what `find` gives each path alone whichever route
     /// each record takes: the keyed scan, or the root keys ruled out first.
     /// One plan reads each record cut at 16 places, its route flipped from
-    /// read to read, so a wrong pick costs only time.
+    /// read to read, so a wrong pick costs only time. A read that may skip a
+    /// missing root gives the same answers once the skipped are filled in.
     #[test]
     fn a_route_flip_between_records_changes_no_answer() {
         use super::{ROUTE, SCAN, SEARCH, Wanted};
@@ -2273,13 +2302,27 @@ mod planned_tests {
             for cut in (0..=r.bytes.len()).step_by(step) {
                 let json = Json::new(&r.bytes[..cut]);
                 let mut by_route = Vec::new();
-                for route in [Some(SCAN), Some(SEARCH), None, Some(SEARCH), Some(SCAN)] {
+                // (the route, whether the read may skip a missing root)
+                let routes = [
+                    (Some(SCAN), false),
+                    (Some(SEARCH), true),
+                    (None, true),
+                    (Some(SEARCH), false),
+                    (Some(SCAN), true),
+                ];
+                for (route, skip) in routes {
                     ROUTE.set(route);
                     let mut got = vec![None; paths.len()];
-                    json.find_some_leased(&plan, &Wanted::all(), |i, found| {
+                    let skipped = json.find_some_on(&plan, &Wanted::all(), skip, |i, found| {
                         assert!(got[i].is_none(), "slot {i} given twice");
                         got[i] = Some(found);
                     });
+                    assert!(skip || !skipped, "a read that may not skip skipped");
+                    if skipped {
+                        got.iter_mut()
+                            .filter(|g| g.is_none())
+                            .for_each(|g| *g = Some(Err(Miss::MissingRoot)));
+                    }
                     by_route.push(got);
                 }
                 ROUTE.set(None);
@@ -2300,43 +2343,105 @@ mod planned_tests {
         assert!(reads > 10_000, "{reads} reads");
     }
 
+    /// A search that rules out all roots but one finds the path left as
+    /// `find` does where its key repeats, or is spelt with an escape, or
+    /// shows up quoted inside another key or a value.
+    #[test]
+    fn a_search_leaving_one_root_reads_repeated_and_escaped_keys_as_find_does() {
+        use super::{ROUTE, SEARCH, Wanted};
+
+        let plans: [&[&[&str]]; 2] = [
+            &[&["a"], &["zz1"], &["zz2"], &["zz3"]],
+            &[&["a", "k"], &["zz1"], &["zz2"], &["zz3"]],
+        ];
+        let records = [
+            r#"{"a":1,"a":2}"#,
+            r#"{"b":0,"a":"x","a":"y","a":3}"#,
+            r#"{"a":{"k":1},"a":{"k":2}}"#,
+            r#"{"a":{"j":0},"a":{"k":2}}"#,
+            r#"{"\u0061":1,"a":2}"#,
+            r#"{"\u0061":{"k":1},"a":{"\u006b":2,"k":3}}"#,
+            r#"{"a":{"k":1},"a":{"k":2,"k":3}}"#,
+            r#"{"x\"a":1,"a":2}"#,
+            r#"{"x\"a":{"k":1},"a":{"k":2,"k":3}}"#,
+            r#"{"b":"\"a\"","a":{"k":"\"k\""}}"#,
+            r#"{"b":"\"zz1\"","a":{"k":4}}"#,
+        ];
+        let mut one_left = 0;
+        for paths in plans {
+            let paths: Vec<Vec<String>> = paths
+                .iter()
+                .map(|p| p.iter().map(|&k| k.to_owned()).collect())
+                .collect();
+            let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&keys);
+            let tree = plan.keyed().expect("a keyed plan");
+            for record in records {
+                let json = Json::new(record.as_bytes());
+                one_left += usize::from(tree.one_left(plan.roots.absent(json.bytes).low));
+                for skip in [false, true] {
+                    ROUTE.set(Some(SEARCH));
+                    let mut got = vec![None; paths.len()];
+                    let skipped = json.find_some_on(&plan, &Wanted::all(), skip, |i, found| {
+                        assert!(got[i].is_none(), "slot {i} given twice");
+                        got[i] = Some(found);
+                    });
+                    ROUTE.set(None);
+                    for (i, path) in paths.iter().enumerate() {
+                        let want = json.find(path);
+                        let got = got[i].or_else(|| skipped.then_some(Err(Miss::MissingRoot)));
+                        assert_eq!(got, Some(want), "{path:?} on {record}, skip {skip}");
+                    }
+                }
+            }
+        }
+        assert!(one_left >= 16, "{one_left} reads left one root");
+    }
+
     /// A plan's reads settle on the route that walks less, and give `find`'s
-    /// answers whichever it is: a search where the roots are missing from a
-    /// wide record, a scan where they come first in a narrow one.
+    /// answers whichever it is: a search where all the roots or all but one
+    /// are missing, a scan where they come first in a narrow record.
     #[test]
     fn reads_settle_on_the_cheaper_route_and_no_answer_changes() {
         use crate::sub::kernel::kernel::route::SAMPLE;
 
         use super::{SCAN, SEARCH, Wanted};
 
-        /// A record of `roots` keys if `present`, then `pads` other members.
-        fn record(roots: usize, present: bool, pads: usize) -> Vec<u8> {
-            let keys = (0..roots)
-                .filter(|_| present)
-                .map(|i| format!(r#""k{i}":{i}"#));
+        /// A record of the first `present` of the plan's keys, then `pads`
+        /// other members.
+        fn record(present: usize, pads: usize) -> Vec<u8> {
+            let keys = (0..present).map(|i| format!(r#""k{i}":{i}"#));
             let pads = (0..pads).map(|i| format!(r#""p{i}":0"#));
             format!("{{{}}}", keys.chain(pads).collect::<Vec<_>>().join(",")).into_bytes()
         }
 
-        // (root keys the plan wants, whether the record holds them, other
+        // (root keys the plan wants, how many the record holds, other
         // members, the route reads settle on)
         let cases = [
-            (2, false, 300, SEARCH),
-            (8, false, 300, SEARCH),
-            (16, false, 50, SEARCH),
-            (2, true, 400, SCAN),
-            (8, true, 2, SCAN),
-            (16, true, 2, SCAN),
+            (2, 0, 300, SEARCH),
+            (8, 0, 300, SEARCH),
+            (16, 0, 50, SEARCH),
+            (12, 1, 14, SEARCH),
+            (12, 1, 300, SEARCH),
+            (2, 2, 400, SCAN),
+            (8, 8, 2, SCAN),
+            (16, 16, 2, SCAN),
         ];
         for (roots, present, pads, settled) in cases {
             let paths: Vec<Vec<String>> = (0..roots).map(|i| vec![format!("k{i}")]).collect();
             let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
             let plan = ReadPlan::new(&keys);
-            let bytes = record(roots, present, pads);
+            let bytes = record(present, pads);
             let json = Json::new(&bytes);
-            for _ in 0..SAMPLE * 3 {
+            for read in 0..SAMPLE * 3 {
                 let mut got = vec![None; roots];
-                json.find_some_leased(&plan, &Wanted::all(), |i, found| got[i] = Some(found));
+                // A read that may skip a missing root gives it no answer.
+                let skip = read % 2 == 1;
+                if json.find_some_on(&plan, &Wanted::all(), skip, |i, found| got[i] = Some(found)) {
+                    got.iter_mut()
+                        .filter(|g| g.is_none())
+                        .for_each(|g| *g = Some(Err(Miss::MissingRoot)));
+                }
                 for (i, path) in paths.iter().enumerate() {
                     assert_eq!(got[i], Some(json.find(path)), "{path:?} of {roots}");
                 }
@@ -3005,7 +3110,8 @@ mod planned_tests {
             let paths = Paths::new([JsonPath::from_keys(keys.iter().cloned()).unwrap()]);
             let got = match paths.read_with(bytes, &mut Slots::new()).get(0) {
                 Some(Slot::Found(raw)) => Ok(raw.text()),
-                Some(Slot::MissingKey) => Err(Miss::MissingField),
+                Some(Slot::MissingRoot) => Err(Miss::MissingRoot),
+                Some(Slot::MissingField(_)) => Err(Miss::MissingField),
                 Some(Slot::WrongParentType(_)) => Err(Miss::WrongParentType),
                 _ => Err(Miss::Malformed),
             };

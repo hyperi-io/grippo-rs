@@ -10,7 +10,7 @@
 //! top-level key edits, a literal index and a depth guard for untrusted JSON.
 //!
 //! `Paths` reads many field paths from a raw record in one pass, and
-//! `LiteralIndex` answers many `path equals literal` rows over those reads.
+//! `LiteralRowSet` answers many `path equals literal` rows over those reads.
 //! `KeyIndex` finds a record's top-level keys, and strips and sets them on its
 //! raw bytes.
 //!
@@ -35,9 +35,9 @@ pub use keys::{
     Edit, KeyError, KeyIndex, Member, Members, Park, RepeatedKey, Spliced, Text, read_keys,
     repeated_key,
 };
-#[cfg(feature = "compare-number")]
+#[cfg(feature = "json-compare-number")]
 pub use literals::number_form;
-pub use literals::{Compare, LiteralIndex, Scalar};
+pub use literals::{Compare, LiteralRowSet, Scalar};
 #[doc(hidden)]
 pub use paths::in_range;
 pub use paths::{Kind, Paths, Raw, Slot, Slots, Values, Wanted};

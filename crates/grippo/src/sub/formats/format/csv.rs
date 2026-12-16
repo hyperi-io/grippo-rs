@@ -346,14 +346,14 @@ impl Csv {
     /// with no header, [`CsvConfigError::StripNul`] for `strip_nul` with
     /// a NUL delimiter or quote, and [`CsvConfigError::SpaceQuote`] for
     /// `skip_initial_space` with a space quote.
-    pub fn new(config: CsvConfig) -> Result<Self, CsvConfigError> {
+    pub fn from_config(config: &CsvConfig) -> Result<Self, CsvConfigError> {
         if config.header_row {
             return Err(CsvConfigError::HeaderRow);
         }
         if config.ragged == Ragged::Error && config.header.is_empty() {
             return Err(CsvConfigError::Ragged);
         }
-        Self::build(config)
+        Self::build(config.clone())
     }
 
     fn build(config: CsvConfig) -> Result<Self, CsvConfigError> {
@@ -1082,13 +1082,13 @@ impl CsvReader {
     ///
     /// # Errors
     ///
-    /// [`CsvConfigError::Separators`] as [`Csv::new`].
+    /// [`CsvConfigError::Separators`] as [`Csv::from_config`].
     /// [`CsvConfigError::HeaderRow`] for
     /// `header_row` with a `header`, [`CsvConfigError::MaxBytes`] for a
     /// `max_bytes` of 0, [`CsvConfigError::Ragged`] for [`Ragged::Error`]
     /// with no header and no `header_row`, and [`CsvConfigError::StripNul`]
     /// for `strip_nul`.
-    pub fn new(config: CsvConfig) -> Result<Self, CsvConfigError> {
+    pub fn from_config(config: &CsvConfig) -> Result<Self, CsvConfigError> {
         if config.header_row && !config.header.is_empty() {
             return Err(CsvConfigError::HeaderRow);
         }
@@ -1102,7 +1102,7 @@ impl CsvReader {
             return Err(CsvConfigError::StripNul);
         }
         let (header_row, max_bytes) = (config.header_row, config.max_bytes);
-        let csv = Csv::build(config)?;
+        let csv = Csv::build(config.clone())?;
         Ok(Self {
             bom: csv.strip_bom.then_some(0),
             csv,
@@ -1309,7 +1309,7 @@ mod tests {
     use proptest::prelude::*;
 
     fn csv(header: &[&str]) -> Csv {
-        Csv::new(CsvConfig {
+        Csv::from_config(&CsvConfig {
             header: header.iter().map(|h| (*h).to_owned()).collect(),
             ..CsvConfig::default()
         })
@@ -1356,7 +1356,7 @@ mod tests {
     #[test]
     fn split_values_follows_the_parsers_byte_rules() {
         let bom = |strip_bom| {
-            Csv::new(CsvConfig {
+            Csv::from_config(&CsvConfig {
                 strip_bom,
                 ..CsvConfig::default()
             })
@@ -1366,7 +1366,7 @@ mod tests {
         assert_eq!(bom(true).split_values(line).unwrap(), ["a", "b"]);
         assert_eq!(bom(false).split_values(line).unwrap(), ["\u{feff}a", "b"]);
 
-        let trimmer = Csv::new(CsvConfig {
+        let trimmer = Csv::from_config(&CsvConfig {
             trim: Trim::Fields,
             strip_nul: true,
             ..CsvConfig::default()
@@ -1379,7 +1379,7 @@ mod tests {
         // A byte that isn't UTF-8 is replaced.
         assert_eq!(csv(&[]).split_values(b"a,\xFF").unwrap(), ["a", "\u{fffd}"]);
 
-        let strict = Csv::new(CsvConfig {
+        let strict = Csv::from_config(&CsvConfig {
             quoting: Quoting::Strict,
             ..CsvConfig::default()
         })
@@ -1466,7 +1466,7 @@ mod tests {
             ("column_5", ""),
         ];
         assert_eq!(fields(&p, line).unwrap(), owned(&want));
-        let p = Csv::new(CsvConfig {
+        let p = Csv::from_config(&CsvConfig {
             columns: ColumnNames::Col0,
             ..CsvConfig::default()
         })
@@ -1477,7 +1477,7 @@ mod tests {
 
     #[test]
     fn a_tab_separated_record_and_a_newline_inside_quotes() {
-        let p = Csv::new(CsvConfig {
+        let p = Csv::from_config(&CsvConfig {
             delimiter: '\t',
             ..CsvConfig::default()
         })
@@ -1568,8 +1568,12 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(Csv::new(config.clone()).is_ok(), one_record, "{config:?}");
-            let reader = CsvReader::new(config.clone());
+            assert_eq!(
+                Csv::from_config(&config.clone()).is_ok(),
+                one_record,
+                "{config:?}"
+            );
+            let reader = CsvReader::from_config(&config);
             assert_eq!(reader.is_ok(), stream_ok, "{config:?}");
         }
     }
@@ -1588,7 +1592,7 @@ mod tests {
     /// the same answer as `Done`, `NoMatch` or `Malformed`.
     fn check_records(cases: &[One<'_>]) {
         for (name, config, first, input, want) in cases {
-            let p = Csv::new((*config).clone()).unwrap();
+            let p = Csv::from_config(&(*config).clone()).unwrap();
             let want: Result<Vec<Vec<u8>>, CsvError> =
                 want.map(|v| v.iter().map(|s| s.as_bytes().to_vec()).collect());
             assert_eq!(
@@ -1850,7 +1854,7 @@ mod tests {
                 Ok(&["2020-07-23 23:00:02", "jdoe", "192.0.2.1", "Allowed"]),
             ),
         ]);
-        let p = Csv::new(lenient).unwrap();
+        let p = Csv::from_config(&lenient).unwrap();
         let want = vec![b"foo".to_vec(), b"b\xffar".to_vec()];
         assert_eq!(
             values(&p, b"foo,b\xffar", true),
@@ -1910,17 +1914,17 @@ mod tests {
             skip_initial_space: true,
             ..CsvConfig::default()
         };
-        let one = Csv::new(skip.clone()).unwrap();
+        let one = Csv::from_config(&skip).unwrap();
         let space_quote = CsvConfig {
             quote: ' ',
             ..skip.clone()
         };
         assert!(matches!(
-            Csv::new(space_quote.clone()),
+            Csv::from_config(&space_quote),
             Err(CsvConfigError::SpaceQuote)
         ));
         assert!(matches!(
-            CsvReader::new(space_quote),
+            CsvReader::from_config(&space_quote),
             Err(CsvConfigError::SpaceQuote)
         ));
         let lines: Vec<&[u8]> = grippo_testkit::corpus::lines(&file)
@@ -1949,7 +1953,7 @@ mod tests {
         for title in ["Hi, Mom!", "The Godfather, Part II", "New York, New York"] {
             assert_eq!(titled(title), title);
         }
-        let plain = Csv::new(CsvConfig::default()).unwrap();
+        let plain = Csv::from_config(&CsvConfig::default()).unwrap();
         assert_eq!(
             plain.split_values(b"1970,  73, \"Hi, Mom!\"").unwrap(),
             ["1970", "  73", " \"Hi", " Mom!\""]
@@ -1961,7 +1965,10 @@ mod tests {
         };
         let mut first: Option<Got> = None;
         for chunks in splits(&file) {
-            let got = stream(&mut CsvReader::new(streamed.clone()).unwrap(), &chunks);
+            let got = stream(
+                &mut CsvReader::from_config(&streamed.clone()).unwrap(),
+                &chunks,
+            );
             match &first {
                 Some(want) => assert_eq!(&got, want, "cut at {}", chunks[0].len()),
                 None => first = Some(got),
@@ -2049,7 +2056,7 @@ mod tests {
                 .iter()
                 .map(|f| f.as_str().unwrap().to_owned())
                 .collect();
-            let got: Vec<String> = Csv::new(config(delimiter))
+            let got: Vec<String> = Csv::from_config(&config(delimiter))
                 .unwrap()
                 .split_values(line.as_bytes())
                 .unwrap()
@@ -2065,7 +2072,10 @@ mod tests {
         assert_eq!(streams.len(), 5);
         for (delimiter, (text, wants)) in &streams {
             let chunks: Vec<&[u8]> = text.chunks(7).collect();
-            let (rows, failed) = stream(&mut CsvReader::new(config(*delimiter)).unwrap(), &chunks);
+            let (rows, failed) = stream(
+                &mut CsvReader::from_config(&config(*delimiter)).unwrap(),
+                &chunks,
+            );
             assert_eq!(failed, None, "{delimiter:?}");
             let got: Vec<Vec<String>> = rows
                 .into_iter()
@@ -2085,7 +2095,7 @@ mod tests {
             (Trim::All, &["a", "b", "c", "", ""]),
         ];
         for &(trim, want) in cases {
-            let p = Csv::new(CsvConfig {
+            let p = Csv::from_config(&CsvConfig {
                 header: ["v", "w", "x", "y", "z"].map(str::to_owned).to_vec(),
                 trim,
                 ..CsvConfig::default()
@@ -2102,7 +2112,7 @@ mod tests {
             (Trim::All, ["source_field", "destination_field"]),
             (Trim::Fields, [" source_field", " destination_field "]),
         ] {
-            let mut reader = CsvReader::new(CsvConfig {
+            let mut reader = CsvReader::from_config(&CsvConfig {
                 header_row: true,
                 trim,
                 ..CsvConfig::default()
@@ -2164,7 +2174,7 @@ mod tests {
     fn check(cases: &[Case]) {
         for (name, config, chunks, rows, failed) in cases {
             let chunks: Vec<&[u8]> = chunks.iter().map(|c| c.as_bytes()).collect();
-            let mut reader = CsvReader::new(config.clone()).unwrap();
+            let mut reader = CsvReader::from_config(&config.clone()).unwrap();
             let got = stream(&mut reader, &chunks);
             let want: Vec<Result<Vec<(String, String)>, &str>> =
                 rows.iter().map(|r| r.map(owned)).collect();
@@ -2397,7 +2407,7 @@ mod tests {
                 let Some((header, rows)) = want.split_first() else {
                     continue;
                 };
-                let mut reader = CsvReader::new(CsvConfig {
+                let mut reader = CsvReader::from_config(&CsvConfig {
                     quoting,
                     ..fetcher(true)
                 })
@@ -2509,7 +2519,7 @@ mod tests {
 
     #[test]
     fn a_record_inside_a_chunk_is_borrowed_and_one_across_chunks_owned() {
-        let mut reader = CsvReader::new(CsvConfig::default()).unwrap();
+        let mut reader = CsvReader::from_config(&CsvConfig::default()).unwrap();
         let mut frames = Vec::new();
         reader.frame(b"a,b\nc,", &mut frames).unwrap();
         assert_eq!(reader.held(), 2);
@@ -2523,7 +2533,7 @@ mod tests {
     /// that never ends.
     #[test]
     fn the_held_record_stays_under_the_cap() {
-        let mut reader = CsvReader::new(CsvConfig {
+        let mut reader = CsvReader::from_config(&CsvConfig {
             max_bytes: 64,
             ..CsvConfig::default()
         })
@@ -2543,7 +2553,7 @@ mod tests {
 
     #[test]
     fn finish_starts_a_new_stream_with_its_own_header() {
-        let mut reader = CsvReader::new(config(true, ColumnNames::Col0, 1 << 20)).unwrap();
+        let mut reader = CsvReader::from_config(&config(true, ColumnNames::Col0, 1 << 20)).unwrap();
         for (body, want) in [("a\n1\n", [("a", "1")]), ("\u{feff}b\n2", [("b", "2")])] {
             let (rows, failed) = stream(&mut reader, &[body.as_bytes()]);
             assert_eq!((rows, failed), (vec![Ok(owned(&want))], None), "{body:?}");
@@ -2552,10 +2562,10 @@ mod tests {
         let marked: &[&[u8]] = &[b"\xef", b"", b"\xbb", b"\xbfc\n3\n"];
         let (rows, failed) = stream(&mut reader, marked);
         assert_eq!((rows, failed), (vec![Ok(owned(&[("c", "3")]))], None));
-        let mut reader = CsvReader::new(CsvConfig::default()).unwrap();
+        let mut reader = CsvReader::from_config(&CsvConfig::default()).unwrap();
         let (rows, _) = stream(&mut reader, &[b"\xef", b"\xbbx\n"]);
         assert_eq!(rows, vec![Ok(owned(&[("column_1", "\u{fffd}x")]))]);
-        let mut reader = CsvReader::new(config(false, ColumnNames::Column1, 1)).unwrap();
+        let mut reader = CsvReader::from_config(&config(false, ColumnNames::Column1, 1)).unwrap();
         assert_eq!(stream(&mut reader, &[b"\xef\xbb"]), (vec![], Some("limit")));
     }
 
@@ -2688,7 +2698,7 @@ mod tests {
     #[test]
     fn a_value_goes_in_plain_or_quoted_as_rfc_4180_writes_it() {
         let p = csv(&["a", "b", "c"]);
-        let trims = Csv::new(CsvConfig {
+        let trims = Csv::from_config(&CsvConfig {
             trim: Trim::Fields,
             strip_nul: true,
             ..CsvConfig::default()
@@ -2734,7 +2744,7 @@ mod tests {
             old in prop::sample::select(vec!["x", "\"x,y\"", "\"\""]),
             semicolon in any::<bool>(),
         ) {
-            let p = Csv::new(CsvConfig {
+            let p = Csv::from_config(&CsvConfig {
                 delimiter: if semicolon { ';' } else { ',' },
                 header: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
                 ..CsvConfig::default()
@@ -2775,11 +2785,11 @@ mod tests {
             } else {
                 (Vec::new(), &lines[..])
             };
-            let one = Csv::new(CsvConfig { header, ..CsvConfig::default() }).unwrap();
+            let one = Csv::from_config(&CsvConfig { header, ..CsvConfig::default() }).unwrap();
             let want: Vec<Result<Vec<(String, String)>, &str>> =
                 data.iter().map(|l| fields(&one, l).map_err(|e| kind(&e))).collect();
             prop_assert!(want.iter().all(Result::is_ok));
-            let mut reader = CsvReader::new(CsvConfig { header_row, ..CsvConfig::default() }).unwrap();
+            let mut reader = CsvReader::from_config(&CsvConfig { header_row, ..CsvConfig::default() }).unwrap();
             for chunks in splits(input.as_bytes()) {
                 prop_assert_eq!(stream(&mut reader, &chunks), (want.clone(), None), "{:?}", chunks);
             }
@@ -2800,7 +2810,7 @@ mod tests {
             let bytes = [head, body.as_bytes()].concat();
             let quoting = if lenient { Quoting::Lenient } else { Quoting::Strict };
             let config = CsvConfig { header_row, max_bytes, quoting, ..CsvConfig::default() };
-            let mut reader = CsvReader::new(config).unwrap();
+            let mut reader = CsvReader::from_config(&config).unwrap();
             let whole = stream(&mut reader, &[&bytes]);
             for chunks in splits(&bytes) {
                 prop_assert_eq!(&stream(&mut reader, &chunks), &whole, "{:?}", chunks);
@@ -2812,7 +2822,7 @@ mod tests {
                 }
                 prop_assert!(reader.held() <= max_bytes);
             }
-            let mut reader = CsvReader::new(CsvConfig::default()).unwrap();
+            let mut reader = CsvReader::from_config(&CsvConfig::default()).unwrap();
             let mut frames = Vec::new();
             reader.frame(&bytes, &mut frames).unwrap();
             reader.finish(&mut frames).unwrap();
@@ -2847,7 +2857,7 @@ mod tests {
                 columns: ColumnNames::Column1,
                 ..CsvConfig::default()
             };
-            let mut reader = CsvReader::new(config.clone()).unwrap();
+            let mut reader = CsvReader::from_config(&config).unwrap();
             let whole = stream(&mut reader, &[&body]);
             let mut chunks = Vec::new();
             let mut at = 0;
@@ -2865,7 +2875,7 @@ mod tests {
             reader.frame(&body, &mut frames).unwrap();
             reader.finish(&mut frames).unwrap();
             let framed: Vec<Vec<u8>> = frames.iter().map(|f| f.bytes.to_vec()).collect();
-            let one = Csv::new(CsvConfig { quoting: Quoting::Lenient, ..config.clone() }).unwrap();
+            let one = Csv::from_config(&CsvConfig { quoting: Quoting::Lenient, ..config.clone() }).unwrap();
             let mut walked = Vec::new();
             let mut rest = &body[..];
             while !rest.is_empty() {
@@ -2894,8 +2904,8 @@ mod tests {
                 );
             }
 
-            let nul = Csv::new(CsvConfig { strip_nul: true, ..config.clone() }).unwrap();
-            let plain = Csv::new(config).unwrap();
+            let nul = Csv::from_config(&CsvConfig { strip_nul: true, ..config.clone() }).unwrap();
+            let plain = Csv::from_config(&config).unwrap();
             let kept: Vec<u8> = body.iter().copied().filter(|&b| b != 0).collect();
             // An error's offset counts the NULs, so only its kind is compared.
             let kind = |r: Result<Vec<Vec<u8>>, CsvError>| r.map_err(|e| std::mem::discriminant(&e));
@@ -2912,10 +2922,10 @@ mod tests {
             let input = [head, body.as_bytes()].concat();
             let want = core_records(&input);
             let config = CsvConfig { quoting: Quoting::Lenient, ..CsvConfig::default() };
-            let one = Csv::new(config.clone()).unwrap();
+            let one = Csv::from_config(&config).unwrap();
             let first = values(&one, &input, true).unwrap();
             prop_assert_eq!(first, want.first().cloned().unwrap_or_default());
-            let mut reader = CsvReader::new(config).unwrap();
+            let mut reader = CsvReader::from_config(&config).unwrap();
             for chunks in splits(&input) {
                 prop_assert_eq!(&stream_values(&mut reader, &chunks), &want, "{:?}", chunks);
             }
@@ -2930,7 +2940,7 @@ mod tests {
             lenient in any::<bool>(),
         ) {
             let quoting = if lenient { Quoting::Lenient } else { Quoting::Strict };
-            let p = Csv::new(CsvConfig { quoting, strip_nul: true, ..CsvConfig::default() }).unwrap();
+            let p = Csv::from_config(&CsvConfig { quoting, strip_nul: true, ..CsvConfig::default() }).unwrap();
             let kept = text.replace('\0', "");
             let line = kept.trim_end_matches(['\r', '\n']);
             let want: Vec<Vec<u8>> = if line.is_empty() {
@@ -2946,7 +2956,7 @@ mod tests {
     /// `finish` ends it, and the next stream starts clean.
     #[test]
     fn a_failed_stream_refuses_chunks_until_finish() {
-        let mut reader = CsvReader::new(CsvConfig {
+        let mut reader = CsvReader::from_config(&CsvConfig {
             max_bytes: 4,
             ..CsvConfig::default()
         })

@@ -33,7 +33,7 @@ fn readout(plan: &ParsePlan, line: &[u8], rename: Option<(&str, &str)>) -> Reado
             (name, value.bytes.to_vec())
         })
         .collect();
-    (outcome.status, outcome.layers(), fields)
+    (outcome.status(), outcome.layers(), fields)
 }
 
 /// Every record of the corpus files tagged both syslog and kv.
@@ -750,14 +750,14 @@ fn a_detectable_variant_of_a_candidate_keeps_the_compile() {
         ("later hop", "cef > cef > auto", Some(1)),
     ] {
         let mut config = ParseConfig::from_chain(chain).unwrap();
-        config.chain.0[0]
+        config.chain[0]
             .settings
             .insert("cef".into(), json!({ "hidden": true }));
         match hop {
             Some(i) => {
-                config.chain.0[i].settings.insert("cef".into(), json!({}));
+                config.chain[i].settings.insert("cef".into(), json!({}));
                 // Stock cef hands no body on, so `auto` reads a field.
-                config.chain.0[i + 1].field = Some("msg".into());
+                config.chain[i + 1].field = Some("msg".into());
             }
             None => {
                 config.settings.insert("cef".into(), json!({}));
@@ -1156,7 +1156,7 @@ fn an_aliased_candidate_takes_the_name_the_config_gave_it() {
         let plan = ParsePlan::compile(&yaml(config), &registry).unwrap();
         let mut trace = crate::parse::Trace::new();
         let outcome = plan.parse_traced(line, &mut Fields::new(), &mut trace);
-        assert_eq!(outcome.status, ParseStatus::Parsed, "{config}");
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{config}");
         let named = (outcome.format(), outcome.instance(&plan));
         assert_eq!(named, (Some("cef"), Some(want)), "{config}");
         let ran: Vec<_> = trace
@@ -1172,6 +1172,6 @@ fn an_aliased_candidate_takes_the_name_the_config_gave_it() {
     let plan = ParsePlan::compile(&yaml(both), &counted).unwrap();
     // Settings for both names still try the object once a record.
     let outcome = plan.parse(line, &mut Fields::new());
-    assert_ne!(outcome.status, ParseStatus::Parsed);
+    assert_ne!(outcome.status(), ParseStatus::Parsed);
     assert_eq!(tally.1.load(Ordering::Relaxed), 1);
 }

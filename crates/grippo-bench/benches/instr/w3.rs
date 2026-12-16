@@ -50,7 +50,7 @@ fn lines() -> &'static [Vec<u8>] {
     let mut out = Vec::new();
     corpus::for_each_record("syslog", |r| {
         let mut fields = Fields::new();
-        if plan.parse(r.bytes, &mut fields).status == ParseStatus::Parsed {
+        if plan.parse(r.bytes, &mut fields).status() == ParseStatus::Parsed {
             select(r.bytes);
             let mut line = r.bytes.to_vec();
             line.push(b'\n');

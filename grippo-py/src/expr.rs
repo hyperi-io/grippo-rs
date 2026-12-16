@@ -15,7 +15,7 @@ use std::fmt;
 
 use grippo::expr::{
     Engine, EvalError, Fallback, Options, Outcome as RustOutcome, Program as RustProgram,
-    ProgramSet as RustProgramSet, Refusal as RustRefusal, Value, ValueProgram as RustValueProgram,
+    ProgramSet as RustProgramSet, RefusalError as RustRefusal, Value, ValueProgram as RustValueProgram,
     names as rust_names,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};

@@ -66,7 +66,7 @@ pub use json::ReadPlan;
 #[doc(hidden)]
 pub use json::{WalkBufs, Walked};
 pub use line::Line;
-pub use literal_rows::LiteralRows;
+pub use literal_rows::LiteralRowSet;
 #[cfg(feature = "parse")]
 #[doc(hidden)]
 pub use nested::FirstRead;

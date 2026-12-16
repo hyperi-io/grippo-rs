@@ -111,7 +111,9 @@ mod cel {
         ];
         let xml = Xml::new(EVENT_XML.as_bytes());
         let json = Json::new(EVENT_JSON.as_bytes());
-        let options = Options::default().allow_regex(true).root_presence(true);
+        let options = Options::default()
+            .with_allow_regex(true)
+            .with_root_presence(true);
         for (text, want) in rows {
             let program = Program::compile_with(text, &options).unwrap();
             assert_eq!(program.eval_record(xml), *want, "xml: {text}");

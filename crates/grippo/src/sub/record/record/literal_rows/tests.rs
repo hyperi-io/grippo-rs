@@ -1,6 +1,6 @@
 use serde_json::Value as Json;
 
-use super::LiteralRows;
+use super::LiteralRowSet;
 use crate::sub::record::json::{Compare, Slots};
 use crate::sub::record::path::Path;
 use crate::sub::record::record::{Found, Json as Raw, Line, Reads, Record};
@@ -64,13 +64,13 @@ fn rows_on_the_corpus_match_the_one_pass_rows() {
         if rows.is_empty() {
             return;
         }
-        let index = crate::sub::record::json::LiteralIndex::new(rows.iter().cloned());
-        let literal = LiteralRows::new(rows.iter().cloned());
+        let index = crate::sub::record::json::LiteralRowSet::new(rows.iter().cloned());
+        let literal = LiteralRowSet::new(rows.iter().cloned());
         let mut builder = Reads::builder();
-        let shared = LiteralRows::new_in(rows.iter().cloned(), &mut builder);
+        let shared = LiteralRowSet::new_in(rows.iter().cloned(), &mut builder);
         let reads = builder.build();
         index.matching_with(r.bytes, &mut slots, &mut want);
-        literal.matching(Raw::new(r.bytes), &mut got);
+        literal.matching_record(Raw::new(r.bytes), &mut got);
         assert_eq!(
             got,
             want,
@@ -79,7 +79,7 @@ fn rows_on_the_corpus_match_the_one_pass_rows() {
             String::from_utf8_lossy(r.bytes)
         );
         assert_eq!(
-            literal.first(Raw::new(r.bytes)),
+            literal.first_record(Raw::new(r.bytes)),
             want.first().copied(),
             "{}",
             r.file
@@ -88,9 +88,9 @@ fn rows_on_the_corpus_match_the_one_pass_rows() {
         let step = r.bytes.len().div_ceil(32).max(1);
         for cut in (0..=r.bytes.len()).step_by(step) {
             let record = Raw::new(&r.bytes[..cut]);
-            literal.matching(record, &mut got);
+            literal.matching_record(record, &mut got);
             assert_eq!(
-                literal.first(record),
+                literal.first_record(record),
                 got.first().copied(),
                 "{} cut at {cut}",
                 r.file
@@ -118,13 +118,13 @@ fn rows_on_raw_lines_match_their_message() {
     });
     assert!(lines.len() > 10, "{} lines", lines.len());
     let message = Path::from_keys(["message"]).expect("a path");
-    let literal = LiteralRows::new(lines.iter().map(|l| {
+    let literal = LiteralRowSet::new(lines.iter().map(|l| {
         let text = String::from_utf8_lossy(l).into_owned();
         (message.clone(), text, Compare::Str)
     }));
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        literal.matching(Line::new(line), &mut out);
+        literal.matching_record(Line::new(line), &mut out);
         let first = lines.iter().position(|l| l == line);
         assert_eq!(
             out.first().copied(),
@@ -133,8 +133,8 @@ fn rows_on_raw_lines_match_their_message() {
             String::from_utf8_lossy(line)
         );
         assert!(out.contains(&i));
-        assert_eq!(literal.first(Line::new(line)), first);
-        assert_eq!(literal.first(Line::named(line, "raw")), None);
+        assert_eq!(literal.first_record(Line::new(line)), first);
+        assert_eq!(literal.first_record(Line::named(line, "raw")), None);
     }
 }
 
@@ -144,18 +144,18 @@ fn rows_on_raw_lines_match_their_message() {
 fn a_path_is_read_by_its_key_readings() {
     let index_path = Path::parse("items[0]").expect("a path");
     let dotted = Path::whole_key_first("a.b").expect("a path");
-    let literal = LiteralRows::new([
+    let literal = LiteralRowSet::new([
         (index_path, "x", Compare::Str),
         (dotted.clone(), "root", Compare::Str),
         (dotted, "nested", Compare::Str),
     ]);
     let mut out = Vec::new();
-    literal.matching(
+    literal.matching_record(
         Raw::new(br#"{"items":["x"],"a.b":"root","a":{"b":"nested"}}"#),
         &mut out,
     );
     assert_eq!(out, [1]);
-    literal.matching(Raw::new(br#"{"a":{"b":"nested"}}"#), &mut out);
+    literal.matching_record(Raw::new(br#"{"a":{"b":"nested"}}"#), &mut out);
     assert_eq!(out, [2]);
     assert!(Raw::new(b"{}").find(&["items"]).is_err());
 }

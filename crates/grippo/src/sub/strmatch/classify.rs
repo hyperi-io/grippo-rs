@@ -11,7 +11,7 @@ use std::error::Error;
 use crate::sub::core::{Classify, ErrorClass};
 use regex_automata::meta;
 
-use crate::sub::strmatch::strmatch::{BacktrackLimit, BuildError, ReplaceError};
+use crate::sub::strmatch::strmatch::{BacktrackLimitError, BuildError, ReplaceError};
 
 impl Classify for BuildError {
     /// `regex_error_class` for an engine's error, [`ErrorClass::Limit`]
@@ -75,7 +75,7 @@ fn nested_too_deep(error: &regex_syntax::Error) -> bool {
     )
 }
 
-impl Classify for BacktrackLimit {
+impl Classify for BacktrackLimitError {
     /// [`ErrorClass::Limit`]: the search ran past its step budget.
     fn class(&self) -> ErrorClass {
         ErrorClass::Limit
@@ -157,7 +157,7 @@ mod tests {
         rows.extend([(
             BuildError::GlobSyntax {
                 pattern: pattern(),
-                at: 0,
+                offset: 0,
                 hint: "",
             },
             ErrorClass::Malformed,
@@ -218,40 +218,52 @@ mod tests {
     fn each_replace_failure_has_its_class() {
         let name = || "n".to_owned();
         let rows = [
-            (ReplaceError::MissingGroup { at: 0 }, ErrorClass::Malformed),
             (
-                ReplaceError::IllegalReference { at: 0 },
+                ReplaceError::MissingGroup { offset: 0 },
                 ErrorClass::Malformed,
             ),
             (
-                ReplaceError::NoGroup { number: 3, at: 0 },
+                ReplaceError::IllegalReference { offset: 0 },
+                ErrorClass::Malformed,
+            ),
+            (
+                ReplaceError::NoGroup {
+                    number: 3,
+                    offset: 0,
+                },
                 ErrorClass::Missing,
             ),
-            (ReplaceError::BadName { at: 0 }, ErrorClass::Malformed),
+            (ReplaceError::BadName { offset: 0 }, ErrorClass::Malformed),
             (
                 ReplaceError::NoGroupNamed {
                     name: name(),
-                    at: 0,
+                    offset: 0,
                 },
                 ErrorClass::Missing,
             ),
             (
-                ReplaceError::TrailingBackslash { at: 0 },
+                ReplaceError::TrailingBackslash { offset: 0 },
                 ErrorClass::Malformed,
             ),
             (
-                ReplaceError::GroupRef { number: 3, at: 0 },
+                ReplaceError::GroupRef {
+                    number: 3,
+                    offset: 0,
+                },
                 ErrorClass::Missing,
             ),
             (
                 ReplaceError::UnknownName {
                     name: name(),
-                    at: 0,
+                    offset: 0,
                 },
                 ErrorClass::Missing,
             ),
-            (ReplaceError::BadReference { at: 0 }, ErrorClass::Malformed),
-            (ReplaceError::BadEscape { at: 0 }, ErrorClass::Malformed),
+            (
+                ReplaceError::BadReference { offset: 0 },
+                ErrorClass::Malformed,
+            ),
+            (ReplaceError::BadEscape { offset: 0 }, ErrorClass::Malformed),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");

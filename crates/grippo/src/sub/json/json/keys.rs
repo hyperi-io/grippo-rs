@@ -56,10 +56,10 @@ pub enum KeyError {
     #[error("the record is {0:?}, not an object")]
     NotAnObject(Kind),
     /// The record, or a [`Text::json`] value, isn't JSON where it was read.
-    #[error("malformed JSON at byte {at}")]
+    #[error("malformed JSON at byte {offset}")]
     Malformed {
         /// The offset of the token being read.
-        at: usize,
+        offset: usize,
     },
     /// Two edits of one splice name the same key.
     #[error("edits {first} and {second} name the same key")]
@@ -277,7 +277,7 @@ impl<'a> Members<'_, 'a> {
         }
         for span in self.spans {
             valid(self.json, span.value, span.end, DEPTH)
-                .map_err(|at| KeyError::Malformed { at })?;
+                .map_err(|at| KeyError::Malformed { offset: at })?;
         }
         Ok(())
     }
@@ -572,7 +572,7 @@ impl<'v> Text<'v> {
             .first()
             .copied()
             .and_then(kind_of)
-            .ok_or(KeyError::Malformed { at: 0 })?;
+            .ok_or(KeyError::Malformed { offset: 0 })?;
         let end = match kind {
             Kind::Map | Kind::List => close(bytes, 1).ok(),
             Kind::Str => string_end(bytes, 1).ok().map(|(quote, _)| quote + 1),
@@ -588,7 +588,7 @@ impl<'v> Text<'v> {
             && checked(kind, bytes).is_some();
         if !whole {
             return Err(KeyError::Malformed {
-                at: end.unwrap_or(0),
+                offset: end.unwrap_or(0),
             });
         }
         Ok(Self {
@@ -748,9 +748,11 @@ fn top_level(json: &[u8], spans: &mut Vec<Span>) -> Result<usize, KeyError> {
     match json.get(open) {
         Some(b'{') => {}
         Some(&b) => {
-            return Err(kind_of(b).map_or(KeyError::Malformed { at: open }, KeyError::NotAnObject));
+            return Err(
+                kind_of(b).map_or(KeyError::Malformed { offset: open }, KeyError::NotAnObject)
+            );
         }
-        None => return Err(KeyError::Malformed { at: open }),
+        None => return Err(KeyError::Malformed { offset: open }),
     }
     let mut at = space(json, open + 1);
     let close = if json.get(at) == Some(&b'}') {
@@ -763,20 +765,20 @@ fn top_level(json: &[u8], spans: &mut Vec<Span>) -> Result<usize, KeyError> {
             match json.get(at) {
                 Some(b',') => at = space(json, at + 1),
                 Some(b'}') => break at,
-                _ => return Err(KeyError::Malformed { at }),
+                _ => return Err(KeyError::Malformed { offset: at }),
             }
         }
     };
     let rest = space(json, close + 1);
     if rest < json.len() {
-        return Err(KeyError::Malformed { at: rest });
+        return Err(KeyError::Malformed { offset: rest });
     }
     Ok(close)
 }
 
 /// The member whose key's opening quote should be at `at`.
 fn member(json: &[u8], at: usize) -> Result<Span, KeyError> {
-    let bad = |at| KeyError::Malformed { at };
+    let bad = |at| KeyError::Malformed { offset: at };
     if json.get(at) != Some(&b'"') {
         return Err(bad(at));
     }
@@ -996,7 +998,7 @@ pub struct RepeatedKey {
 /// [`KeyError::Malformed`] at the first token that isn't JSON. A string or
 /// number value is read by its extent, as [`KeyIndex::read`] reads it.
 pub fn repeated_key(json: &[u8]) -> Result<Option<RepeatedKey>, KeyError> {
-    let bad = |at| KeyError::Malformed { at };
+    let bad = |at| KeyError::Malformed { offset: at };
     // Each open container: its opening offset, which names an object's keys
     // in `seen`, and whether it's an object.
     let mut open: Vec<(usize, bool)> = Vec::new();

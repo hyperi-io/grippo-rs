@@ -272,7 +272,7 @@ mod tests {
         for (chain, want) in rows {
             let got = ParsePlan::from_chain(chain, &mine).map(|plan| {
                 let outcome = plan.parse(line, &mut Fields::new());
-                (outcome.status, outcome.layers())
+                (outcome.status(), outcome.layers())
             });
             match (got, want) {
                 (Ok(got), Ok(want)) => assert_eq!(got, *want, "{chain}"),
@@ -297,7 +297,10 @@ mod tests {
             b"<13>Nov  6 08:01:02 fw01 CEF:0|Acme|Wall|1|100|blocked|7|src=10.1.2.3 act=deny";
         let mut out = Fields::new();
         let outcome = plan.parse(line, &mut out);
-        assert_eq!((outcome.status, outcome.layers()), (ParseStatus::Parsed, 2));
+        assert_eq!(
+            (outcome.status(), outcome.layers()),
+            (ParseStatus::Parsed, 2)
+        );
         let get = |n: &str| {
             out.get(n)
                 .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())
@@ -342,14 +345,14 @@ mod tests {
         for (record, name) in rows {
             let mut out = Fields::new();
             let outcome = auto.parse(record.as_bytes(), &mut out);
-            assert_eq!(outcome.status, ParseStatus::Parsed, "{record}");
+            assert_eq!(outcome.status(), ParseStatus::Parsed, "{record}");
             let taken = ["f", "_f"].into_iter().find(|n| out.get(n).is_some());
             assert_eq!(taken, name, "{record}");
         }
         let mut out = Fields::new();
         let none = r#"{"version":"1.1","short_message":"x","_f":1}"#;
         let outcome = gelf.parse(none.as_bytes(), &mut out);
-        assert_ne!(outcome.status, ParseStatus::Parsed, "{none}");
+        assert_ne!(outcome.status(), ParseStatus::Parsed, "{none}");
         assert!(out.is_empty(), "{none}");
     }
 

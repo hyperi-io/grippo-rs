@@ -8,7 +8,7 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::scrub::scrub::{ScrubError, SkipReason};
+use crate::sub::scrub::scrub::{ScrubError, SkipReason, UnknownLogFp};
 
 impl Classify for ScrubError {
     /// [`ErrorClass::Missing`] for a rule id or a layer the build doesn't
@@ -26,6 +26,13 @@ impl Classify for ScrubError {
             Self::Skipped { .. } | Self::FieldRuleAllowlist => ErrorClass::Refused,
             Self::Keywords(e) => e.class(),
         }
+    }
+}
+
+impl Classify for UnknownLogFp {
+    /// [`ErrorClass::Missing`]: no `LogFp` member has the name.
+    fn class(&self) -> ErrorClass {
+        ErrorClass::Missing
     }
 }
 
@@ -49,7 +56,7 @@ impl Classify for SkipReason {
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
-    use crate::sub::scrub::scrub::{Layers, ScrubError, SkipReason, SkipTarget};
+    use crate::sub::scrub::scrub::{Layers, ScrubError, SkipReason, SkipTarget, UnknownLogFp};
     use crate::sub::scrub::strmatch::SignatureError;
 
     #[test]
@@ -127,6 +134,7 @@ mod tests {
             (SkipReason::TooLarge("x".into()), ErrorClass::Limit),
             (SkipReason::BadFieldPath, ErrorClass::Malformed),
         ];
+        assert_eq!(UnknownLogFp("x".into()).class(), ErrorClass::Missing);
         for (reason, class) in reasons {
             assert_eq!(reason.class(), class, "{reason}");
         }

@@ -24,7 +24,7 @@ license = "Apache-2.0"
 [package.metadata.docs.rs]
 # Listed, not all-features: a feature left off is missing from docs.rs, so add each new one here.
 features = [
-    "parse", "schemars", "both-paths", "glob", "field", "time", "time-tz",
+    "parse", "schemars", "parse-both-paths", "glob", "field", "time", "time-tz",
     "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-hec",
     "format-beats", "format-csv",
     "format-kv", "format-kv-patterns", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
@@ -32,7 +32,7 @@ features = [
     "format-toml", "format-http", "format-msgpack", "format-protobuf", "format-otlp",
     "grok", "compose", "backtracking", "framing", "tokio",
     "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-zstd", "decode-snappy",
-    "decode-text", "decode-rsyslog", "scrub", "scrub-json", "scrub-phone", "json", "compare-number", "charset",
+    "decode-text", "decode-rsyslog", "scrub", "scrub-json", "scrub-phone", "json", "json-compare-number", "charset",
     "xml", "strmatch", "record", "expr", "expr-cel", "domain", "convert", "html", "ua", "uri", "uri-whatwg", "windows",
     "macros", "tracing", "metrics",
 ]
@@ -44,7 +44,7 @@ default = ["strmatch", "parse"]
 
 parse = ["strmatch", "dep:ahash", "dep:hashbrown", "dep:serde_json"]
 schemars = ["parse", "dep:schemars"]
-both-paths = ["parse"]
+parse-both-paths = ["parse"]
 glob = ["strmatch", "dep:globset"]
 # The grok field scanners and their checks, with no parser.
 field = ["dep:regex-syntax"]
@@ -122,12 +122,12 @@ decode-snappy = ["parse", "dep:snap"]
 decode-text = ["parse", "charset"]
 # The control characters rsyslog escapes on receive, such as #011 for a tab.
 decode-rsyslog = ["parse"]
-# Every format and decoder, grok and backtracking.
-full = [
+# Every format and decoder, and grok and backtracking, for a build that wants them all.
+all-formats = [
     "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-hec",
     "format-beats", "format-csv",
-    "format-kv", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
-    "grok", "backtracking", "format-uri", "format-query", "format-prometheus",
+    "format-kv", "format-kv-patterns", "format-dissect", "format-cri", "format-w3c", "format-xml",
+    "format-access", "grok", "backtracking", "format-uri", "format-query", "format-prometheus",
     "format-cloud", "format-ini", "format-yaml", "format-toml", "format-http", "format-msgpack",
     "format-protobuf", "format-otlp", "decode-base64", "decode-hex", "decode-gzip",
     "decode-zlib", "decode-zstd", "decode-snappy", "decode-text", "decode-rsyslog",
@@ -141,7 +141,7 @@ scrub-phone = ["scrub", "dep:rlibphonenumber"]
 # Raw JSON records: a stack-safe depth check, many field paths read in one pass, and top-level keys set in place.
 json = ["dep:ahash", "dep:wide"]
 # A literal row that compares numbers as serde_json prints them. Pulls serde_json.
-compare-number = ["json", "dep:serde_json"]
+json-compare-number = ["json", "dep:serde_json"]
 # Bytes in UTF-16 or a legacy code page turned to UTF-8 a chunk at a time.
 charset = ["dep:encoding_rs"]
 xml = ["charset", "dep:quick-xml", "dep:ahash", "dep:hashbrown"]
@@ -173,7 +173,7 @@ windows = []
 # strmatch, glob and grok.
 macros = []
 # For tests: counts the bytes that missed field scans are charged for.
-meter = ["grok"]
+grok-meter = ["grok"]
 
 # Facades only: the application installs the subscriber and the recorder.
 tracing = ["dep:tracing"]

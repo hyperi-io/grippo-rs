@@ -12,7 +12,7 @@ use crate::sub::framing::frame::FramingConfigError;
 #[cfg(feature = "framing")]
 use crate::sub::framing::frame::PointerError;
 #[cfg(feature = "framing")]
-use crate::sub::framing::io::WriteRefused;
+use crate::sub::framing::io::WriteError;
 
 impl Classify for FramingConfigError {
     /// The regex engine's class for a `start` that doesn't build,
@@ -41,7 +41,7 @@ impl Classify for PointerError {
 }
 
 #[cfg(feature = "framing")]
-impl Classify for WriteRefused {
+impl Classify for WriteError {
     /// [`ErrorClass::Refused`] for a record a scanner with the same config
     /// wouldn't read back as itself, and [`ErrorClass::Limit`] for one over
     /// `max_bytes`.
@@ -67,7 +67,7 @@ mod tests {
     #[cfg(feature = "framing")]
     use crate::sub::framing::frame::PointerError;
     #[cfg(feature = "framing")]
-    use crate::sub::framing::io::WriteRefused;
+    use crate::sub::framing::io::WriteError;
 
     #[test]
     fn each_framing_failure_has_its_class() {
@@ -103,13 +103,13 @@ mod tests {
                 assert_eq!(error.class(), class, "{error}");
             }
             let writes = [
-                (WriteRefused::Empty, ErrorClass::Refused),
-                (WriteRefused::Delimiter, ErrorClass::Refused),
-                (WriteRefused::CarriageReturn, ErrorClass::Refused),
-                (WriteRefused::NotCounted, ErrorClass::Refused),
-                (WriteRefused::NotOneValue, ErrorClass::Refused),
-                (WriteRefused::ByteOrderMark, ErrorClass::Refused),
-                (WriteRefused::TooLong { len: 9, max: 8 }, ErrorClass::Limit),
+                (WriteError::Empty, ErrorClass::Refused),
+                (WriteError::Delimiter, ErrorClass::Refused),
+                (WriteError::CarriageReturn, ErrorClass::Refused),
+                (WriteError::NotCounted, ErrorClass::Refused),
+                (WriteError::NotOneValue, ErrorClass::Refused),
+                (WriteError::ByteOrderMark, ErrorClass::Refused),
+                (WriteError::TooLong { len: 9, max: 8 }, ErrorClass::Limit),
             ];
             for (error, class) in writes {
                 assert_eq!(error.class(), class, "{error}");

@@ -341,17 +341,17 @@ def iterations(exe: Path, mode: str, args: argparse.Namespace) -> int:
     setup = statistics.median(
         elapsed(exe, mode, 0, args.pin, args.tcache) for _ in range(3)
     )
+    cap = MAX_N if args.elapsed else INSTRUCTIONS_N
     probe = PROBE_N
     while True:
         took = statistics.median(
             elapsed(exe, mode, probe, args.pin, args.tcache) for _ in range(3)
         )
         # A probe has to dwarf the start of a process, or it sizes N from noise.
-        if took - setup >= 0.25 or probe >= MAX_N:
+        if took - setup >= 0.25 or probe >= cap:
             break
         probe *= 8
     each = max((took - setup) / probe, 1e-9)
-    cap = MAX_N if args.elapsed else INSTRUCTIONS_N
     return max(MIN_N, min(int(args.seconds / each), cap))
 
 
@@ -525,10 +525,10 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
         warm(keep, names[0], args)
     rows = []
     sides: dict[str, dict[str, tuple[float, float]]] = {}
-    iterations_run = 0
+    n_of: dict[str, int] = {}
     centre = statistics.median if args.elapsed else statistics.mean
     for mode in names:
-        iterations_run, runs = per_iteration(exes, mode, args)
+        n_of[mode], runs = per_iteration(exes, mode, args)
         if args.raw:
             scale = 1e9 if args.elapsed else 1.0
             for exe, r in zip(exes, runs, strict=True):
@@ -538,9 +538,10 @@ def run_builds(args: argparse.Namespace, keep: Path, names: list[str]) -> None:
         if args.side and not args.elapsed:
             sides[mode] = side_events(exes[0], mode, args)
     print(
-        f"{args.bench}, {iterations_run:,} iterations the last arm, "
-        f"{args.repeats} repeats, {platform.node()}, {time.strftime('%Y-%m-%d')}"
+        f"{args.bench}, {args.repeats} repeats, {platform.node()}, "
+        f"{time.strftime('%Y-%m-%d')}"
     )
+    print("N: " + ", ".join(f"{mode} {n:,}" for mode, n in n_of.items()))
     report([(mode, both[0][0], both[0][1]) for mode, both in rows], unit)
     if sides:
         report_side([(mode, both[0][0]) for mode, both in rows], sides)

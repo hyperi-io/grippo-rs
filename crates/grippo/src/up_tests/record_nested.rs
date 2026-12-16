@@ -687,7 +687,7 @@ mod escapes {
     /// record after, or why it was refused.
     fn write(chain: &str, record: &str, path: &[&str], value: &str) -> Result<Vec<u8>, Miss> {
         let mut parsers = stock();
-        let csv = Csv::new(CsvConfig {
+        let csv = Csv::from_config(&CsvConfig {
             header: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
             ..CsvConfig::default()
         })
@@ -711,7 +711,7 @@ mod escapes {
     /// The string at `path` of `record`, read through `chain`.
     fn read(chain: &str, record: &[u8], path: &[&str]) -> String {
         let mut parsers = stock();
-        let csv = Csv::new(CsvConfig {
+        let csv = Csv::from_config(&CsvConfig {
             header: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
             ..CsvConfig::default()
         })
@@ -983,7 +983,7 @@ mod layer_roots {
     /// Each text lowered, and the same text on cel's fallback: `.doc` is the
     /// absolute name the lowering refuses.
     fn programs() -> Vec<(ValueProgram, ValueProgram)> {
-        let cel = Options::default().fallback(Fallback::Cel);
+        let cel = Options::default().with_fallback(Fallback::Cel);
         [
             ("doc", ".doc"),
             (r#"x == 1 ? doc : "n""#, r#"x == 1 ? .doc : "n""#),
@@ -1052,7 +1052,7 @@ mod layer_roots {
         ];
         // A repeated key is outside what a record defines, and a lookup
         // takes the first, on both engines and one object down.
-        let cel = Options::default().fallback(Fallback::Cel);
+        let cel = Options::default().with_fallback(Fallback::Cel);
         for (lowered, forced, first) in [("doc.a", ".doc.a", 1), ("doc.b.c", ".doc.b.c", 3)] {
             let pair = (
                 ValueProgram::compile(lowered).unwrap(),
@@ -1117,7 +1117,7 @@ mod layer_roots {
     /// with `.doc` on cel's fallback, over a mounted XML or kv document.
     #[test]
     fn a_predicate_on_a_mounted_root_answers_alike_on_both_engines() {
-        let cel = Options::default().fallback(Fallback::Cel);
+        let cel = Options::default().with_fallback(Fallback::Cel);
         let texts = [
             "doc != null",
             "doc == null",

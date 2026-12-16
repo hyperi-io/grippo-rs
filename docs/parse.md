@@ -41,7 +41,7 @@ pub trait Parser: Send + Sync {
 }
 ```
 
-`parse` returns `NoMatch`, `Done`, `Body { span, hint }`, or `Decoded(bytes)` ([Decoding layers](#decoding-layers)). `span` is the next hop's input inside the same buffer, so the body isn't copied. `hint` names the body's format when the envelope says, for a caller running the parser itself: the driver goes by the chain alone. A `ParseError` means the input was this parser's but broken.
+`parse` returns `NoMatch`, `Done`, `Body { span, format }`, or `Decoded(bytes)` ([Decoding layers](#decoding-layers)). `span` is the next hop's input inside the same buffer, so the body isn't copied. `format` names the body's format when the envelope says, for a caller running the parser itself: the driver goes by the chain alone. A `ParseError` means the input was this parser's but broken.
 
 A parser that never returns `Body` says so with `hands_on_body` returning `false`, as every stock parser does but `syslog`, `cri`, `http` and the decoders. A [layer plan](record.md#layers) then rejects a body hop after it, and so does a parse plan: `ndjson > cef` and `cef > kv` don't compile, as `PlanError::NoBody`. A decoder writes no field, so `base64 > each:ndjson` is `PlanError::NoFields`.
 
@@ -352,7 +352,7 @@ flowchart LR
 
 An `each:` value, and every level below the first under `auto*`, is tried and left alone when nothing takes it. In a list, a later parser makes good an earlier one's error. A parser that fails has its fields rolled back.
 
-`ParseOutcome` has the `status`, `layers()` (the parsers that kept their fields), `rest()` (the unparsed range) and the `error` behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ. `outcome.missed()` is a record no parser took and `fallback: raw` left as written, `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured), and `outcome.instance(&plan)` the name the plan configured it under (`arcsight`). A router reads either after parsing, at no allocation.
+`ParseOutcome` has `status()`, `layers()` (the parsers that kept their fields), `rest()` (the unparsed range) and `error()`, the parser error behind the status. The status is `Parsed`, `Fallback`, `DepthLimit`, `Truncated` or `Rejected`, the later one when branches differ. `outcome.missed()` is a record no parser took and `fallback: raw` left as written, `outcome.format()` is the stock name of the parser that took the first hop (`cef` however it was configured), and `outcome.instance(&plan)` the name the plan configured it under (`arcsight`), `None` for a plan that didn't parse the record. A router reads either after parsing, at no allocation.
 
 `plan.parse_traced(input, &mut sink, &mut trace)` also fills a `Trace`: a step for each parser that ran and each hop that missed, with its input, its parent and what it came to.
 
@@ -361,7 +361,7 @@ An `each:` value, and every level below the first under `auto*`, is tried and le
 A record's work is bounded three ways:
 
 - `max_depth` (4) is the most parsers on one branch, from 1 to 64. A longer chain doesn't compile. `auto*` that gets there with something still detectable ends `DepthLimit`.
-- `max_invocations` (256) is the most parser calls a record takes. A parser a chain names counts when it misses. An `auto` candidate that takes nothing is given back, and its input stays charged to the byte budget.
+- `max_invocations` (256) is the most parser calls a record takes, from 1 to 65,536. A parser a chain names counts when it misses. An `auto` candidate that takes nothing is given back, and its input stays charged to the byte budget.
 - A byte budget of 8 x `max_depth` x the record's length, at least 64 KiB. Every `auto` signature scan, parser call and copy the driver makes is charged its input's length, and every value kept for the next hop 8 bytes. A parser its signature gate skips is charged its input's length and isn't a call. A chain that scans and parses each level once never reaches it.
 - Past the invocation limit or the budget, the record ends `Truncated` and keeps what parsed before.
 - Body detection has its own limit and budget of the same size, so a record does at most twice the configured work. Bytes a decoder writes add to both budgets, except inside a detection, where they add to the detection's alone. A detection past either drops its fields and layers. Parser counters keep its calls.
@@ -464,7 +464,7 @@ With the `metrics` feature the plan registers its counters at compile, so a reco
 | `grippo_parse_truncated_total{plan}` | A record that ended `Truncated` |
 | `grippo_parse_error_total{plan,format}` | A parser error |
 
-Each parse adds to them as it goes. Threads that share a plan add to the same counters, which costs 20 to 40% with two or more ([async.md](async.md) has the figures). `plan.batch()` gives a scope that parses the same way and adds once, when it's dropped or on `publish()`, so the counters are late by the length of the batch and no more. The batch calls each parser through `Parser::parse_counted`, and grok keeps its tier counts with the batch that way. The default is `parse`, so a parser of yours counts as it always did. One that wraps a stock parser passes `parse_counted` through to it.
+Each parse adds to them as it goes. Threads that share a plan add to the same counters, which costs 20 to 40% with two or more ([async.md](async.md) has the figures). `plan.batch()` gives a scope that parses the same way and adds once, when it's dropped or on `publish()`, so the counters are late by the length of the batch and no more. A parser of yours counts as it always did, and grok keeps its tier counts with the batch.
 
 ## For AI agents
 

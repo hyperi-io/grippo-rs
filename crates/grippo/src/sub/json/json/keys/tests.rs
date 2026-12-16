@@ -75,7 +75,7 @@ enum Out {
 }
 
 const fn bad(at: usize) -> Out {
-    Out::Err(KeyError::Malformed { at })
+    Out::Err(KeyError::Malformed { offset: at })
 }
 
 const fn not_object(kind: Kind) -> Out {
@@ -398,24 +398,24 @@ const READS: &[(&[u8], Read)] = &[
     (b" 7", Err(KeyError::NotAnObject(Kind::Number))),
     (b"not json", Err(KeyError::NotAnObject(Kind::Null))),
     // Malformed where read.
-    (b"", Err(KeyError::Malformed { at: 0 })),
-    (b"   ", Err(KeyError::Malformed { at: 3 })),
-    (b"x", Err(KeyError::Malformed { at: 0 })),
-    (b"\xEF\xBB\xBF{}", Err(KeyError::Malformed { at: 0 })),
-    (br#"{"a":1} x"#, Err(KeyError::Malformed { at: 8 })),
-    (br#"{"a":1}{"b":2}"#, Err(KeyError::Malformed { at: 7 })),
-    (br#"{"a":1"#, Err(KeyError::Malformed { at: 5 })),
-    (br#"{"a" 1}"#, Err(KeyError::Malformed { at: 5 })),
-    (br#"{"a":}"#, Err(KeyError::Malformed { at: 5 })),
-    (b"{a:1}", Err(KeyError::Malformed { at: 1 })),
-    (br#"{"a":1,}"#, Err(KeyError::Malformed { at: 7 })),
-    (br#"{"a":1 "b":2}"#, Err(KeyError::Malformed { at: 7 })),
-    (br#"{"a\q":1}"#, Err(KeyError::Malformed { at: 1 })),
-    (br#"{"a\ud800":1}"#, Err(KeyError::Malformed { at: 1 })),
-    (b"{\"a\nb\":1}", Err(KeyError::Malformed { at: 1 })),
-    (b"{\"\xff\":1}", Err(KeyError::Malformed { at: 1 })),
-    (br#"{"a":"x"#, Err(KeyError::Malformed { at: 5 })),
-    (br#"{"a":[1,2"#, Err(KeyError::Malformed { at: 5 })),
+    (b"", Err(KeyError::Malformed { offset: 0 })),
+    (b"   ", Err(KeyError::Malformed { offset: 3 })),
+    (b"x", Err(KeyError::Malformed { offset: 0 })),
+    (b"\xEF\xBB\xBF{}", Err(KeyError::Malformed { offset: 0 })),
+    (br#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
+    (br#"{"a":1}{"b":2}"#, Err(KeyError::Malformed { offset: 7 })),
+    (br#"{"a":1"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a" 1}"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a":}"#, Err(KeyError::Malformed { offset: 5 })),
+    (b"{a:1}", Err(KeyError::Malformed { offset: 1 })),
+    (br#"{"a":1,}"#, Err(KeyError::Malformed { offset: 7 })),
+    (br#"{"a":1 "b":2}"#, Err(KeyError::Malformed { offset: 7 })),
+    (br#"{"a\q":1}"#, Err(KeyError::Malformed { offset: 1 })),
+    (br#"{"a\ud800":1}"#, Err(KeyError::Malformed { offset: 1 })),
+    (b"{\"a\nb\":1}", Err(KeyError::Malformed { offset: 1 })),
+    (b"{\"\xff\":1}", Err(KeyError::Malformed { offset: 1 })),
+    (br#"{"a":"x"#, Err(KeyError::Malformed { offset: 5 })),
+    (br#"{"a":[1,2"#, Err(KeyError::Malformed { offset: 5 })),
 ];
 
 #[test]
@@ -518,7 +518,11 @@ fn json_text_is_one_value() {
         ("[1]]", 3),
         ("{\"a\":1} ", 7),
     ] {
-        assert_eq!(Text::json(bad), Err(KeyError::Malformed { at }), "{bad:?}");
+        assert_eq!(
+            Text::json(bad),
+            Err(KeyError::Malformed { offset: at }),
+            "{bad:?}"
+        );
     }
 }
 
@@ -544,7 +548,7 @@ fn errors_say_where() {
         "the record is List, not an object"
     );
     assert_eq!(
-        KeyError::Malformed { at: 3 }.to_string(),
+        KeyError::Malformed { offset: 3 }.to_string(),
         "malformed JSON at byte 3"
     );
     assert_eq!(
@@ -591,13 +595,13 @@ const LOADER: &[(&[u8], Result<(usize, usize), KeyError>)] = &[
     ),
     (
         br#"{"_org_id":"a"}{"_org_id":"b"}"#,
-        Err(KeyError::Malformed { at: 15 }),
+        Err(KeyError::Malformed { offset: 15 }),
     ),
     (
         br#"{"_org_id":"unterminated"#,
-        Err(KeyError::Malformed { at: 11 }),
+        Err(KeyError::Malformed { offset: 11 }),
     ),
-    (b"", Err(KeyError::Malformed { at: 0 })),
+    (b"", Err(KeyError::Malformed { offset: 0 })),
 ];
 
 #[test]
@@ -1158,29 +1162,29 @@ const TAILS: &[(&str, &[&str], Reached)] = &[
     (
         r#"{"a":1 "_source":"web","_org_id":"acme"}"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 7 }),
+        Reached::Err(KeyError::Malformed { offset: 7 }),
     ),
     (
         r#"x{"_source":"web","_org_id":"acme"}"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 0 }),
+        Reached::Err(KeyError::Malformed { offset: 0 }),
     ),
     (
         r#"{"_source":"web"} x"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 18 }),
+        Reached::Err(KeyError::Malformed { offset: 18 }),
     ),
     (
         r#"{"a":1,"_org_id":"ac"#,
         HEADER,
-        Reached::Err(KeyError::Malformed { at: 17 }),
+        Reached::Err(KeyError::Malformed { offset: 17 }),
     ),
     (
         r#"[{"_source":"web"}]"#,
         HEADER,
         Reached::Err(KeyError::NotAnObject(Kind::List)),
     ),
-    ("", HEADER, Reached::Err(KeyError::Malformed { at: 0 })),
+    ("", HEADER, Reached::Err(KeyError::Malformed { offset: 0 })),
 ];
 
 #[test]
@@ -1601,7 +1605,7 @@ fn a_check_refuses_what_serde_json_refuses() {
             "{text}: grippo {ours:?}, serde_json refuses: {theirs}"
         );
         if let Some(at) = at {
-            assert_eq!(ours, Some(KeyError::Malformed { at }), "{text}");
+            assert_eq!(ours, Some(KeyError::Malformed { offset: at }), "{text}");
         }
     }
 }
@@ -1772,10 +1776,10 @@ fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
         (r#"{"a":{"b":{}},"c":[[],{"d":[{"e":1,"f":2}]}]}"#, Ok(None)),
         (" { } ", Ok(None)),
         ("[1, \"x\", null]", Ok(None)),
-        (r#"{"a":1,}"#, Err(KeyError::Malformed { at: 7 })),
-        (r#"{"a":1} x"#, Err(KeyError::Malformed { at: 8 })),
-        (r#"{"a":[1}"#, Err(KeyError::Malformed { at: 7 })),
-        (r#"{"a":1,"b""#, Err(KeyError::Malformed { at: 10 })),
+        (r#"{"a":1,}"#, Err(KeyError::Malformed { offset: 7 })),
+        (r#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
+        (r#"{"a":[1}"#, Err(KeyError::Malformed { offset: 7 })),
+        (r#"{"a":1,"b""#, Err(KeyError::Malformed { offset: 10 })),
     ];
     for (json, want) in cases {
         assert_eq!(repeated_key(json.as_bytes()), want, "{json}");

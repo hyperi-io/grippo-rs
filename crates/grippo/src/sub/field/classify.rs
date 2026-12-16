@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/field/classify.rs
-// Purpose:   The error class of each timestamp failure
+// Purpose:   The error class of each timestamp and network failure
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -8,8 +8,11 @@
 
 use crate::sub::core::{Classify, ErrorClass};
 
-use crate::sub::field::time::{FormatError, TimeError, ZoneError};
+use crate::sub::field::ip::{IpNetworkError, IpSetError};
+#[cfg(feature = "time")]
+use crate::sub::field::time::{FormatError, RangeError, TimeError, ZoneError};
 
+#[cfg(feature = "time")]
 impl Classify for FormatError {
     /// [`ErrorClass::Malformed`]: a format that doesn't build is the writer's error.
     fn class(&self) -> ErrorClass {
@@ -17,6 +20,7 @@ impl Classify for FormatError {
     }
 }
 
+#[cfg(feature = "time")]
 impl Classify for TimeError {
     /// [`ErrorClass::Missing`] for a year neither the text nor the defaults
     /// give, [`ErrorClass::Range`] for parts that make no instant, and
@@ -26,16 +30,61 @@ impl Classify for TimeError {
         match self {
             Self::NoYear => ErrorClass::Missing,
             Self::Range(_) | Self::Never | Self::UnitNeeded => ErrorClass::Range,
-            Self::Dst(_) | Self::Zone(ZoneError::Ambiguous { .. }) => ErrorClass::Refused,
-            Self::Shape(_) | Self::Syntax(_) | Self::Zone(_) => ErrorClass::Malformed,
+            Self::Dst(_) => ErrorClass::Refused,
+            Self::Zone(zone) => zone.class(),
+            Self::Shape(_) | Self::Syntax(_) => ErrorClass::Malformed,
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "time")]
+impl Classify for RangeError {
+    /// [`ErrorClass::Range`]: every variant is a value outside what its field holds.
+    fn class(&self) -> ErrorClass {
+        ErrorClass::Range
+    }
+}
+
+#[cfg(feature = "time")]
+impl Classify for ZoneError {
+    /// [`ErrorClass::Refused`] for an abbreviation that names more than one
+    /// zone, and [`ErrorClass::Malformed`] for a name that names none or a
+    /// host with no system zone.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Ambiguous { .. } => ErrorClass::Refused,
+            Self::Unknown | Self::NoSystemZone => ErrorClass::Malformed,
+        }
+    }
+}
+
+impl Classify for IpNetworkError {
+    /// [`ErrorClass::Malformed`] for text that isn't CIDR, and
+    /// [`ErrorClass::Range`] for a prefix length past the family's width.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Shape => ErrorClass::Malformed,
+            Self::Prefix { .. } => ErrorClass::Range,
+        }
+    }
+}
+
+impl Classify for IpSetError {
+    /// The entry's own class, or [`ErrorClass::Refused`] for a prefix length
+    /// on an IPv4-mapped IPv6 address, which grippo declines as Elasticsearch does.
+    fn class(&self) -> ErrorClass {
+        match self {
+            Self::Entry { cause, .. } => cause.class(),
+            Self::MappedPrefix { .. } => ErrorClass::Refused,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "time"))]
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
+    use crate::sub::field::ip::{IpNetworkError, IpSetError};
     use crate::sub::field::time::{FormatError, RangeError, TimeError, ZoneError};
 
     #[test]
@@ -77,6 +126,39 @@ mod tests {
         for error in builds {
             assert_eq!(error.class(), ErrorClass::Malformed, "{error}");
         }
+    }
+
+    /// The zone, range and network errors a caller sees bare, apart from `TimeError`.
+    #[test]
+    fn a_zone_range_or_network_failure_has_its_class() {
+        use crate::sub::field::ip::{IpNetwork, IpSet};
+
+        let rows: [(&dyn Classify, ErrorClass); 7] = [
+            (&ZoneError::Unknown, ErrorClass::Malformed),
+            (&ZoneError::NoSystemZone, ErrorClass::Malformed),
+            (
+                &ZoneError::Ambiguous {
+                    name: "IST",
+                    meanings: &["Asia/Kolkata +05:30"],
+                },
+                ErrorClass::Refused,
+            ),
+            (&RangeError::Month, ErrorClass::Range),
+            (&IpNetworkError::Shape, ErrorClass::Malformed),
+            (
+                &IpNetworkError::Prefix { len: 40, max: 32 },
+                ErrorClass::Range,
+            ),
+            (&IpSetError::MappedPrefix { index: 0 }, ErrorClass::Refused),
+        ];
+        for (error, class) in rows {
+            assert_eq!(error.class(), class);
+        }
+        let net = IpNetwork::parse(b"10.0.0.0/33").unwrap_err();
+        assert_eq!(net.class(), ErrorClass::Range);
+        let set = IpSet::new(["10.0.0.0/8", "nope"]).unwrap_err();
+        assert!(matches!(set, IpSetError::Entry { index: 1, .. }), "{set}");
+        assert_eq!(set.class(), ErrorClass::Malformed);
     }
 
     /// Text jiff can't read is malformed and a date or time that can't be is out of range.

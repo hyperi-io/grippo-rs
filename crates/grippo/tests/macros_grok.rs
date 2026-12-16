@@ -562,9 +562,9 @@ const SCAN_PATTERNS: [&str; 6] = [
 /// pattern's size, and a charge that would pass it stops the line. A miss
 /// counts twice, as the slice its scanner got and as the run its charge read,
 /// and the first scan of a run counts once more.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 const READ_PER_BYTE: usize = 5;
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 const READ_SPARE: usize = 1024;
 
 fn scan_parsers() -> [&'static Compiled; 6] {
@@ -578,16 +578,16 @@ fn scan_parsers() -> [&'static Compiled; 6] {
     ]
 }
 
-/// Decide `line` on pattern `which` with the regex's answer. With the `meter`
+/// Decide `line` on pattern `which` with the regex's answer. With the `grok-meter`
 /// feature, scanners are handed slices cut one byte past the run they are
 /// charged for, and the bytes of those slices and of the charges' own runs
 /// stay inside 5 a byte and 1,024 over.
 fn scan_row(which: usize, line: &str) -> Result<(), String> {
     let parser = scan_parsers()[which];
-    #[cfg(feature = "meter")]
+    #[cfg(feature = "grok-meter")]
     grippo::__private::meter_reset();
     let steps = parser.steps(line.as_bytes());
-    #[cfg(feature = "meter")]
+    #[cfg(feature = "grok-meter")]
     {
         let read = grippo::__private::meter_read();
         let bound = READ_PER_BYTE * line.len() + READ_SPARE;
@@ -631,7 +631,7 @@ fn a_field_that_misses_after_a_long_read_pays_for_it() {
 /// each place to the end of the line, so the scans repeat and succeed. The
 /// matches are counted first, so a pattern whose scans don't happen fails the
 /// test, and then the bytes the scanners were handed are held to the bound.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[test]
 fn a_scan_that_succeeds_at_every_give_back_stays_in_the_bound() {
     const PATTERN: &str = "^[a-f]*%{BASE16NUM}!$";

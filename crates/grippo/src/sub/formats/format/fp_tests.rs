@@ -734,7 +734,7 @@ fn a_configured_parser_has_no_estimate() {
     }))
     .expect("an xml config");
     let configured: Vec<Box<dyn Parser>> = vec![
-        Box::new(Kv::new(&kv).expect("kv")),
+        Box::new(Kv::from_config(&kv).expect("kv")),
         Box::new(Ndjson::new().arrays(Arrays::Json)),
         Box::new(Ndjson::new().nulls(Nulls::Keep)),
         Box::new(Syslog::new().levels(Levels::Names)),
@@ -750,7 +750,7 @@ fn a_configured_parser_has_no_estimate() {
         assert_eq!(p.fp_estimate(), None, "{} with other settings", p.name());
     }
     let stock: Vec<Box<dyn Parser>> = vec![
-        Box::new(Kv::new(&KvConfig::default()).expect("kv")),
+        Box::new(Kv::from_config(&KvConfig::default()).expect("kv")),
         Box::new(Ndjson::new()),
         Box::new(Syslog::new()),
         Box::new(Syslog::pri_optional()),

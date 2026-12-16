@@ -624,8 +624,7 @@ fn found_values_borrow_when_they_can() {
 
 #[test]
 fn path_text_is_checked() {
-    let syntax =
-        |at| move |e: &XmlPathError| matches!(e, XmlPathError::Syntax { at: a, .. } if *a == at);
+    let syntax = |at| move |e: &XmlPathError| matches!(e, XmlPathError::Syntax { offset: a, .. } if *a == at);
     let cases: &[(&str, &dyn Fn(&XmlPathError) -> bool)] = &[
         ("", &|e| *e == XmlPathError::Empty),
         ("a..b", &syntax(2)),

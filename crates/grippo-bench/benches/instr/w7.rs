@@ -39,7 +39,7 @@ use grippo::format::{self, ndjson::Ndjson};
 use grippo::json::Compare;
 use grippo::parse::{Fields, ParsePlan, ParseStatus, Parser};
 use grippo::path::Path;
-use grippo::record::{Found, Json, LiteralRows, Reads, Record, Xml};
+use grippo::record::{Found, Json, LiteralRowSet, Reads, Record, Xml};
 use grippo_testkit::corpus;
 use grippo_testkit::json_fields::{self, Field, Kind as JsonKind};
 
@@ -345,7 +345,7 @@ fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
 /// The rows that take `record`, then how many of `programs` take it, all read
 /// through one stage of `reads` with the rows read first.
 fn rows_then_programs<'a, R: Record<'a>>(
-    rows: &LiteralRows,
+    rows: &LiteralRowSet,
     programs: &[Program],
     reads: &Reads,
     record: R,
@@ -384,11 +384,11 @@ fn rows_first_arm(family: &'static str, kind: Kindof) -> Arm {
         let path = Path::from_keys([field]).expect("a path");
         let literals = std::iter::once(seen).chain((1..8).map(|i| format!("zz_{i}")));
         let mut builder = Reads::builder();
-        let rows = LiteralRows::new_in(
+        let rows = LiteralRowSet::new_in(
             literals.map(|l| (path.clone(), l, Compare::Str)),
             &mut builder,
         );
-        let options = Options::default().root_presence(true);
+        let options = Options::default().with_root_presence(true);
         let programs: Vec<Program> = [
             format!(
                 "has({}) && int({}) > {}",
@@ -429,7 +429,7 @@ fn big_syslog() -> Vec<u8> {
     let mut line = None;
     corpus::for_each_record("syslog", |r| {
         let mut fields = Fields::new();
-        if line.is_none() && plan.parse(r.bytes, &mut fields).status == ParseStatus::Parsed {
+        if line.is_none() && plan.parse(r.bytes, &mut fields).status() == ParseStatus::Parsed {
             line = Some(r.bytes.to_vec());
         }
     });

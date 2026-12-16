@@ -86,7 +86,7 @@ fn cel_says(text: &str, record: &Json) -> Option<bool> {
 }
 
 fn agree(text: &str, record: &Json) -> Result<(), TestCaseError> {
-    agree_with(text, record, &Options::default().allow_regex(true))
+    agree_with(text, record, &Options::default().with_allow_regex(true))
 }
 
 fn agree_with(text: &str, record: &Json, options: &Options) -> Result<(), TestCaseError> {
@@ -715,7 +715,7 @@ fn as_cel(v: &Value<'_>) -> cel::Value {
 }
 
 fn agree_value(text: &str, record: &Json) -> Result<(), TestCaseError> {
-    agree_value_with(text, record, &Options::default().allow_regex(true))
+    agree_value_with(text, record, &Options::default().with_allow_regex(true))
 }
 
 fn agree_value_with(text: &str, record: &Json, options: &Options) -> Result<(), TestCaseError> {
@@ -810,7 +810,7 @@ fn computed_columns_agree_with_cel() {
 /// A set's matches are exactly the filters that are true alone, and its
 /// outcomes are what each filter gives alone.
 fn agree_set(texts: &[String], record: &Json) -> Result<(), TestCaseError> {
-    let options = Options::default().allow_regex(true);
+    let options = Options::default().with_allow_regex(true);
     let set =
         ProgramSet::compile(texts, &options).map_err(|r| TestCaseError::fail(r.to_string()))?;
     prop_assert!(set.refused().is_empty(), "{:?}", set.refused());
@@ -921,7 +921,7 @@ fn flatten(record: &Json) -> crate::sub::expr::parse::Fields<'static> {
 /// Every filter, value and set gives the same answer, errors included, over
 /// the record's JSON and over its fields as a parser writes them.
 fn agree_on_fields(text: &str, value: &str, record: &Json) -> Result<(), TestCaseError> {
-    let options = Options::default().allow_regex(true);
+    let options = Options::default().with_allow_regex(true);
     let bytes = serde_json::to_vec(record).map_err(|e| TestCaseError::fail(e.to_string()))?;
     let fields = flatten(record);
     let program = Program::compile_with(text, &options)
@@ -1050,7 +1050,7 @@ fn a_syslog_cef_chain_reads_as_its_json_record() {
         (r#"leef.src == "x""#, error(EvalError::MissingRoot)),
         (r#"!has(cef.dst) || cef.dst == "x""#, Outcome::True),
     ];
-    let options = Options::default().allow_regex(true);
+    let options = Options::default().with_allow_regex(true);
     for &(text, want) in cases {
         let program = Program::compile_with(text, &options).expect(text);
         assert_eq!(program.eval_record(&fields), want, "{text} on {record}");
@@ -1115,7 +1115,7 @@ fn a_raw_line_reads_as_its_message_field() {
         (r#"message.x == "y""#, error(EvalError::MissingField)),
         (r#"msg == "x" || message.contains("bob")"#, Outcome::True),
     ];
-    let options = Options::default().allow_regex(true);
+    let options = Options::default().with_allow_regex(true);
     for &(text, want) in cases {
         let program = Program::compile_with(text, &options).expect(text);
         assert_eq!(
@@ -1210,7 +1210,7 @@ fn deep_text_compiles_on_a_small_stack() {
                     let text = text.clone();
                     move || {
                         let refuse = Options::default();
-                        let cel = Options::default().fallback(Fallback::Cel);
+                        let cel = Options::default().with_fallback(Fallback::Cel);
                         [
                             Program::compile_with(&text, &refuse)
                                 .err()
@@ -1267,7 +1267,7 @@ fn long_chains_compile_on_a_small_stack() {
             let got = std::thread::Builder::new()
                 .stack_size(64 << 10)
                 .spawn(move || {
-                    let cel = Options::default().fallback(Fallback::Cel);
+                    let cel = Options::default().with_fallback(Fallback::Cel);
                     [
                         Program::compile_with(&text, &Options::default())
                             .err()
@@ -1358,7 +1358,7 @@ fn long_logic_chains_run_on_a_small_stack() {
             .spawn({
                 let text = text.clone();
                 move || {
-                    let cel = Options::default().fallback(Fallback::Cel);
+                    let cel = Options::default().with_fallback(Fallback::Cel);
                     [Options::default(), cel].map(|options| {
                         Program::compile_with(&text, &options)
                             .ok()
@@ -1398,7 +1398,7 @@ fn conformance_expressions_agree_with_cel() {
             return;
         };
         let Some(ours) = tally.caught("cel", r, || {
-            Program::compile_with(text, &Options::default().allow_regex(true))
+            Program::compile_with(text, &Options::default().with_allow_regex(true))
                 .ok()
                 .map(|p| want_cel(p.eval(b"{}")))
         }) else {
@@ -1430,7 +1430,7 @@ fn conformance_expressions_agree_with_cel() {
     };
     tally.scales_longest("cel", list, |input| {
         if let Ok(text) = std::str::from_utf8(input) {
-            let _ = Program::compile_with(text, &Options::default().allow_regex(true))
+            let _ = Program::compile_with(text, &Options::default().with_allow_regex(true))
                 .map(|p| p.eval(b"{}"));
         }
     });
@@ -1634,7 +1634,7 @@ fn a_root_key_holding_a_dot_reads_as_a_qualified_name() {
         r#"a.x["y"] == 3"#,
     ];
     let values = ["a.x", "a.x.y", r#"a.x["y"]"#];
-    let mut options = Options::default().allow_regex(true);
+    let mut options = Options::default().with_allow_regex(true);
     options.dotted_root_keys = true;
     let mut rows = 0;
     for a in &a {
@@ -1812,7 +1812,7 @@ fn mixed_expr() -> impl Strategy<Value = String> {
 fn fallback_agrees(text: &str, record: &Json) -> Result<(), TestCaseError> {
     use super::Engine;
 
-    let mut options = Options::default().allow_regex(true);
+    let mut options = Options::default().with_allow_regex(true);
     options.fallback = super::Fallback::Cel;
     let theirs = cel::Program::compile(text)
         .ok()
@@ -1917,7 +1917,7 @@ fn named_refused_forms_agree_with_cel() {
         "!tags.size() > 1",
         "!flag in [true, false]",
     ];
-    let mut options = Options::default().allow_regex(true);
+    let mut options = Options::default().with_allow_regex(true);
     options.fallback = super::Fallback::Cel;
     for text in texts {
         assert!(Program::compile(text).is_err(), "{text} lowers");
@@ -3136,7 +3136,7 @@ fn a_sets_first_is_the_first_it_matches_on_the_corpus() {
 #[test]
 fn a_sets_first_is_its_first_match_where_one_pass_reads_it() {
     const CHANGES: &[u8] = b"\\\"\xff,}{:x \x01]";
-    let options = Options::default().root_presence(true);
+    let options = Options::default().with_root_presence(true);
     let (mut sets, mut checked, mut hit) = (0, 0, 0);
     for (file, records) in corpus_json(20) {
         for json in records.iter().filter(|r| (1024..4096).contains(&r.len())) {
@@ -3348,7 +3348,7 @@ fn set_against_each_alone(
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_dotted_path_and_its_bracketed_form_index_apart() {
-    let options = Options::default().dotted_root_keys(true);
+    let options = Options::default().with_dotted_root_keys(true);
     let json = br#"{"a.b":"root","a":{"b":"nested"}}"#;
     for texts in [
         [r#"a.b == "root""#, r#"a["b"] == "nested""#],
@@ -3404,9 +3404,9 @@ mod dotted_set_props {
             bits in 0..4_usize,
         ) {
             let options = Options::default()
-                .dotted_root_keys(true)
-                .root_presence(bits & 1 != 0)
-                .missing_parent_false(bits & 2 != 0);
+                .with_dotted_root_keys(true)
+                .with_root_presence(bits & 1 != 0)
+                .with_missing_parent_false(bits & 2 != 0);
             let texts: Vec<String> = picks.iter().map(|&i| TEXTS[i].to_owned()).collect();
             let base = &corpus_pool()[pick.index(corpus_pool().len())];
             let mut record = match serde_json::from_slice::<Json>(base) {
@@ -3642,7 +3642,7 @@ fn rows_on_both_engines(records: &[&[u8]; 4], rows: &[Row]) -> Vec<String> {
                 (false, _) => plain,
             };
             let want = want.map(|w| w.to_vec());
-            let mut check = |engine: &str, got: Result<Program, super::Refusal>| {
+            let mut check = |engine: &str, got: Result<Program, super::RefusalError>| {
                 let got = got.map(|p| outcomes(&p)).map_err(|r| r.class());
                 let ok = match (&got, &want) {
                     (Ok(o), Some(w)) => o.as_ref() == Some(w),
@@ -4124,7 +4124,7 @@ impl<'a> Record<'a> for Passes<'a, '_> {
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_root_key_probed_and_read_is_read_once() {
-    let options = Options::default().root_presence(true);
+    let options = Options::default().with_root_presence(true);
     let mut checked = 0;
     for (file, records) in corpus_json(5) {
         for json in &records {
@@ -4158,7 +4158,7 @@ fn a_root_key_probed_and_read_is_read_once() {
     assert!(checked > 20, "{checked} records");
 }
 
-/// `record::LiteralRows` and a `ProgramSet` of the same `field == "value"`
+/// `record::LiteralRowSet` and a `ProgramSet` of the same `field == "value"`
 /// rows match the same rows, on the corpus's Sysmon events as XML and on its
 /// JSON records' fields as a parser writes them. The rows are each record's
 /// own values, those of the records before it and after it, so most rows miss.
@@ -4167,10 +4167,10 @@ fn a_root_key_probed_and_read_is_read_once() {
 fn literal_rows_match_what_a_set_of_the_same_rows_matches() {
     use crate::sub::expr::json::Compare;
     use crate::sub::expr::path::Path;
-    use crate::sub::expr::record::{LiteralRows, Xml};
+    use crate::sub::expr::record::{LiteralRowSet, Xml};
 
     let check = |rows: &[(Vec<String>, String)],
-                 records: &mut dyn FnMut(&LiteralRows, &ProgramSet)| {
+                 records: &mut dyn FnMut(&LiteralRowSet, &ProgramSet)| {
         let texts: Vec<String> = rows
             .iter()
             .map(|(keys, value)| {
@@ -4179,7 +4179,7 @@ fn literal_rows_match_what_a_set_of_the_same_rows_matches() {
             })
             .collect();
         let set = ProgramSet::compile(&texts, &Options::default()).expect("rows lower");
-        let literal = LiteralRows::new(rows.iter().filter_map(|(keys, value)| {
+        let literal = LiteralRowSet::new(rows.iter().filter_map(|(keys, value)| {
             let path = Path::from_keys(keys.iter().cloned()).ok()?;
             Some((path, value.clone(), Compare::Str))
         }));
@@ -4208,10 +4208,10 @@ fn literal_rows_match_what_a_set_of_the_same_rows_matches() {
     check(&rows, &mut |literal, set| {
         for event in &events {
             let xml = Xml::new(event);
-            literal.matching(xml, &mut ours);
+            literal.matching_record(xml, &mut ours);
             set.matching_record(xml, &mut theirs);
             assert_eq!(ours, theirs, "{}", String::from_utf8_lossy(event));
-            assert_eq!(literal.first(xml), theirs.first().copied());
+            assert_eq!(literal.first_record(xml), theirs.first().copied());
             hits += usize::from(!ours.is_empty());
         }
     });
@@ -4243,10 +4243,14 @@ fn literal_rows_match_what_a_set_of_the_same_rows_matches() {
         check(&rows, &mut |literal, set| {
             for record in &parsed {
                 let fields = flatten(record);
-                literal.matching(&fields, &mut ours);
+                literal.matching_record(&fields, &mut ours);
                 set.matching_record(&fields, &mut theirs);
                 assert_eq!(ours, theirs, "{file}");
-                assert_eq!(literal.first(&fields), theirs.first().copied(), "{file}");
+                assert_eq!(
+                    literal.first_record(&fields),
+                    theirs.first().copied(),
+                    "{file}"
+                );
                 hits += usize::from(!ours.is_empty());
             }
         });
@@ -4423,8 +4427,8 @@ fn read_once<'a, R: Record<'a>>(
     use crate::sub::expr::record::{Found, Reads};
 
     let options = Options::default()
-        .dotted_root_keys(true)
-        .root_presence(true);
+        .with_dotted_root_keys(true)
+        .with_root_presence(true);
     let mut builder = Reads::builder();
     let programs: Vec<Program> = texts
         .iter()
@@ -4571,7 +4575,7 @@ fn programs_on_one_stage_read_each_path_once() {
     assert!(reads > 200, "{reads} reads");
 }
 
-/// The raw reads `LiteralRows` and two programs on one stage make, with the
+/// The raw reads `LiteralRowSet` and two programs on one stage make, with the
 /// rows read first when `rows_first`, each as its kind and path, once each
 /// consumer gives what it gives alone.
 #[cfg(feature = "expr-cel")]
@@ -4582,11 +4586,11 @@ fn reads_in_order<'a, R: Record<'a>>(
 ) -> std::collections::BTreeMap<String, usize> {
     use crate::sub::expr::json::Compare;
     use crate::sub::expr::path::Path;
-    use crate::sub::expr::record::{Found, LiteralRows, Reads};
+    use crate::sub::expr::record::{Found, LiteralRowSet, Reads};
 
     let options = Options::default();
     let mut builder = Reads::builder();
-    let rows = LiteralRows::new_in(
+    let rows = LiteralRowSet::new_in(
         [(["x"].as_slice(), "y"), (["a", "c"].as_slice(), "x")].map(|(keys, value)| {
             let path = Path::from_keys(keys.iter().map(|k| (*k).to_owned())).expect("a path");
             (path, value, Compare::Str)
@@ -4602,7 +4606,7 @@ fn reads_in_order<'a, R: Record<'a>>(
     let mut frame: Vec<Found<R::At>> = vec![None; reads.len()];
     let mut stage = reads.stage(Counted(record, &counts), &mut frame);
     let (mut shared, mut alone) = (Vec::new(), Vec::new());
-    rows.matching(record, &mut alone);
+    rows.matching_record(record, &mut alone);
     if rows_first {
         rows.matching_in(&mut stage, &mut shared);
     }
@@ -4633,7 +4637,7 @@ fn calls(counts: &std::collections::BTreeMap<String, usize>) -> usize {
         .sum()
 }
 
-/// `LiteralRows` and two programs on one stage make each raw read once
+/// `LiteralRowSet` and two programs on one stage make each raw read once
 /// whichever reads first. On raw JSON one pass reads all three paths, in one
 /// call to the record. A parser's fields are found a path at a time in either
 /// order, one call each. On corpus records with the fields put in.
@@ -4727,7 +4731,7 @@ fn calls_on<'a, R: Record<'a>>(record: R, read: impl FnOnce(Counted<'_, R>)) -> 
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_sets_reads_are_no_more_than_a_stages() {
-    let options = Options::default().root_presence(true);
+    let options = Options::default().with_root_presence(true);
     let has =
         |n: usize| -> Vec<String> { (0..n).map(|k| format!("has(grippo_absent_{k})")).collect() };
     let keyed =
@@ -4803,7 +4807,7 @@ fn a_sets_reads_are_no_more_than_a_stages() {
 #[cfg(all(feature = "expr-cel", feature = "parse"))]
 #[test]
 fn root_presence_filters_read_each_key_once() {
-    let options = Options::default().root_presence(true);
+    let options = Options::default().with_root_presence(true);
     let many = |text: &str| vec![text.to_owned(); 64];
     let mut keyed = vec![r#"x == "no""#.to_owned()];
     keyed.extend(many("!has(x)"));
@@ -4941,7 +4945,7 @@ fn classifier_options() -> Options {
         fallback: super::Fallback::Cel,
         ..Options::default()
     }
-    .allow_regex(true)
+    .with_allow_regex(true)
 }
 
 /// Each scalo-py rule reads the fields the fixture lists for it, in that
@@ -5091,7 +5095,7 @@ fn conformance_reads_against_the_corpus() {
         fallback: super::Fallback::Cel,
         ..Options::default()
     }
-    .allow_regex(true);
+    .with_allow_regex(true);
     let mut compiled = 0;
     for_each_record("cel", |r| {
         let Ok(text) = std::str::from_utf8(r.bytes) else {
