@@ -79,50 +79,51 @@ To compare grippo against your own code, put both in one bench binary and altern
 
 `scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in, as `instructions:u` an iteration. A row is one rule, format or input run both ways and it counts when both return the same result. The figure is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows. A ratio over 1 means grippo takes fewer instructions.
 
-Counted on the bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 13 Dec 2026, revision 18b3ede1d. 328 of 331 pairs count. The three left out are two logfmt arms that do less work than grippo and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Gates, and where grippo still loses](performance.md#gates-and-where-grippo-still-loses) has the rows where grippo takes more instructions and the cycles cross-check.
+Counted on a bench host (an Intel Core i7-1355U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. 327 of 332 pairs count. The five left out are the four logfmt pairs, because the `instr_logfmt` example fails its own setup check at this revision (its pairs, query and prometheus counts moved), and the address list's `names` row, where the hand matcher counts 255.255.255.255 as unicast and the `network_direction` docs exclude it. [Gates, and where grippo still loses](performance.md#gates-and-where-grippo-still-loses) has the rows where grippo takes more instructions and the cycles cross-check.
 
 | Job | What you'd use | grippo, N times fewer instructions on average | Rows | Slowest row |
 | --- | --- | --- | --- | --- |
-| Run a grok pattern | regex 1.13.2, captures | 2.53 | 12 | syslog late miss (1.06) |
-| Run a grok pattern | regex 1.13.2, captures_read with locations reused | 2.24 | 12 | syslog late miss (1.02) |
-| Run a grok pattern | grok 2.4.1 (Oniguruma) | 19.7 | 12 | syslog hit (1.61) |
-| Run a stock grok pattern, anchored | regex 1.13.2, captures | 3.70 | 9 | syslog_anchored late miss (1.80) |
-| Run a stock grok pattern, anchored | regex 1.13.2, captures_read with locations reused | 2.81 | 9 | syslog_anchored late miss (1.23) |
-| Run a stock grok pattern, anchored | grok 2.4.1 (Oniguruma) | 38.7 | 9 | firewall_anchored hit (3.94) |
-| Run a grok pattern list | regex 1.13.2 engine, one regex a pattern, captures reused | 2.39 | 2 | grippo-miss vs regex-miss (2.27) |
-| Run a stock grok pattern, anchored | regex 1.13.2 engine, one regex a pattern, captures reused | 5.01 | 2 | rfc5424 vs regex-5424 (4.96) |
-| Match a regex | regex 1.13.2 | 1.75 | 18 | find-iter-regex-tier vs find-iter-regex-tier-regex (1.01) |
-| Find any of a word list | regex 1.13.2 | 2.29 | 43 | find-iter-set-32-regex-tier vs find-iter-set-32-regex-tier-regex (1.00) |
-| Find any of a word list | aho-corasick 1.1.5, default match kind | 1.90 | 20 | find-iter-set-32-clustered-lines vs find-iter-set-32-clustered-lines-ac (1.10) |
-| Find any of a word list | aho-corasick 1.1.5, leftmost-first | 2.17 | 20 | find-iter-set-12-hit-lines vs find-iter-set-12-hit-lines-ac-lf (1.29) |
-| Parse a timestamp | jiff 1.0.3 | 2.20 | 14 | epoch_float/grippo-parse_value vs epoch_float/jiff-1.0.3-epoch (0.86) |
-| Parse a timestamp | chrono 0.4.45 | 3.28 | 14 | zone_ignored/grippo-iso-grok vs zone_ignored/chrono-0.4.45-rfc3339+chrono-tz-0.10.4 (1.25) |
-| Parse a timestamp | time 0.3.55 | 2.44 | 10 | iso_z/grippo-iso-grok vs iso_z/time-0.3.55-rfc3339 (1.18) |
-| Parse a timestamp | speedate 0.18.0 | 2.09 | 8 | splunk_n/grippo-percent-n vs splunk_n/speedate-0.18.0 (1.29) |
-| Parse a timestamp | a hand-written reader | 28.9 | 14 | zone_ignored/grippo-iso-grok vs zone_ignored/hand (9.25) |
-| Parse a timestamp | chrono 0.4.45 (items) | 5.13 | 3 | splunk_n/grippo-percent-n vs splunk_n/chrono-0.4.45-items (4.28) |
-| Parse a timestamp | chrono 0.4.45 (items+chrono-tz-0.10.4) | 3.53 | 1 | ymd_hms_sydney/grippo-java vs ymd_hms_sydney/chrono-0.4.45-items+chrono-tz-0.10.4 (3.53) |
-| Parse a timestamp | httpdate 1.0.3 | 2.34 | 1 | http_date/grippo-rfc2822 vs http_date/httpdate-1.0.3 (2.34) |
-| Read CSV | csv 1.4.0 | 5.11 | 1 | grippo vs csv (5.11) |
-| Read logfmt | a hand-written byte loop, same fields | 0.75 (grippo does more) | 1 | grippo vs split-sink (0.75) |
+| Run a grok pattern | regex 1.13.2, captures | 2.60 | 12 | syslog late miss (1.06) |
+| Run a grok pattern | regex 1.13.2, captures_read with locations reused | 2.31 | 12 | syslog late miss (1.02) |
+| Run a grok pattern | grok 2.4.1 (Oniguruma) | 20.3 | 12 | syslog hit (1.59) |
+| Run a stock grok pattern, anchored | regex 1.13.2, captures | 3.67 | 9 | syslog_anchored late miss (1.78) |
+| Run a stock grok pattern, anchored | regex 1.13.2, captures_read with locations reused | 2.78 | 9 | syslog_anchored late miss (1.22) |
+| Run a stock grok pattern, anchored | grok 2.4.1 (Oniguruma) | 38.3 | 9 | firewall_anchored hit (3.96) |
+| Run a grok pattern list | regex 1.13.2 engine, one regex a pattern, captures reused | 2.29 | 2 | grippo-miss vs regex-miss (2.15) |
+| Run a stock grok pattern, anchored | regex 1.13.2 engine, one regex a pattern, captures reused | 4.97 | 2 | rfc5424 vs regex-5424 (4.95) |
+| Match a regex | regex 1.13.2 | 1.75 | 18 | is-match vs is-match-regex (1.01) |
+| Find any of a word list | regex 1.13.2 | 2.28 | 43 | find-iter-set-32-regex-tier vs find-iter-set-32-regex-tier-regex (0.99) |
+| Find any of a word list | aho-corasick 1.1.5, default match kind | 1.90 | 20 | find-iter-set-32-clustered-lines vs find-iter-set-32-clustered-lines-ac (1.11) |
+| Find any of a word list | aho-corasick 1.1.5, leftmost-first | 2.17 | 20 | find-iter-set-12-hit-lines vs find-iter-set-12-hit-lines-ac-lf (1.27) |
+| Parse a timestamp | jiff 1.1.1 | 2.33 | 14 | epoch_int/grippo-parse_value vs epoch_int/jiff-1.1.1-epoch (0.92) |
+| Parse a timestamp | chrono 0.4.46 | 3.49 | 14 | zone_ignored/grippo-iso-grok vs zone_ignored/chrono-0.4.46-rfc3339+chrono-tz-0.10.4 (1.28) |
+| Parse a timestamp | time 0.3.55 | 2.61 | 10 | iso_z/grippo-iso-grok vs iso_z/time-0.3.55-rfc3339 (1.25) |
+| Parse a timestamp | speedate 0.19.0 | 2.27 | 8 | splunk_n/grippo-percent-n vs splunk_n/speedate-0.19.0 (1.37) |
+| Parse a timestamp | a hand-written reader | 30.5 | 14 | zone_ignored/grippo-iso-grok vs zone_ignored/hand (9.48) |
+| Parse a timestamp | chrono 0.4.46 (items) | 5.46 | 3 | splunk_n/grippo-percent-n vs splunk_n/chrono-0.4.46-items (4.50) |
+| Parse a timestamp | chrono 0.4.46 (items+chrono-tz-0.10.4) | 3.66 | 1 | ymd_hms_sydney/grippo-java vs ymd_hms_sydney/chrono-0.4.46-items+chrono-tz-0.10.4 (3.66) |
+| Parse a timestamp | httpdate 1.0.4 | 2.48 | 1 | http_date/grippo-rfc2822 vs http_date/httpdate-1.0.4 (2.48) |
+| Read CSV | csv 1.4.0 | 5.26 | 1 | grippo vs csv (5.26) |
 | Read W3C log lines | a hand-written split loop | 1.04 | 1 | grippo vs split (1.04) |
 | Read W3C log lines | csv 1.4.0 | 14.4 | 1 | grippo vs csv (14.37) |
 | Read an HTTP message | httparse 1.10.1 | 1.18 | 1 | grippo vs httparse (1.18) |
-| Read an INI file | configparser 3.3.0 | 1.00 | 1 | grippo vs configparser (1.00) |
-| Read a TOML file | toml 1.2.3 | 1.00 | 1 | grippo vs toml (1.00) |
-| Read MessagePack | rmpv 1.3.1 | 1.05 | 1 | grippo vs rmpv (1.05) |
+| Read an INI file | configparser 3.3.1 | 1.00 | 1 | grippo vs configparser (1.00) |
+| Read a TOML file | toml 1.2.3 | 1.01 | 1 | grippo vs toml (1.01) |
+| Read MessagePack | rmpv 1.3.1 | 1.03 | 1 | grippo vs rmpv (1.03) |
 | Read protobuf (OTLP logs) | prost-reflect 0.16.5 | 1.01 | 1 | grippo vs prost-reflect (1.01) |
-| Read a user agent | ua-parser 0.2.2 | 1.24 | 3 | grippo/device vs ua_parser/device (0.97) |
-| Write parsed fields as JSON | serde_json 1.0.157 Value built by hand | 1.70 | 3 | small-grippo vs small-hand (1.39) |
-| Split a stream into records | a hand-written memchr or digit-parse loop | 0.30 (grippo does more) | 8 | seq-chunk vs seq-hand-chunk (0.13) |
-| Split a stream into records | a hand-written bracket count | 7.18 | 2 | concat-reuse vs concat-hand (5.95) |
-| Split a stream into records | serde_json 1.0.157 | 5.98 | 4 | concat-reuse vs concat-serde (3.66) |
-| Split a stream into records | rmp-serde 1.3.1 | 2.32 | 3 | split-reuse vs rmp-serde (1.63) |
-| Split a stream into records | a hand-written marker walk on rmp 0.8.15 | 0.55 (grippo does more) | 2 | split-reuse vs marker (0.44) |
-| Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.51 | 24 | set/swapped_miss vs hand/swapped_miss (0.97) |
-| Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 1.72 | 23 | in/lowered vs in/hand (0.97) |
+| Read a user agent | ua-parser 0.2.2 | 1.19 | 3 | grippo/device vs ua_parser/device (0.95) |
+| Write parsed fields as JSON | serde_json 1.0.157 Value built by hand | 3.51 | 3 | mid-grippo vs mid-hand (3.01) |
+| Split a stream into records | a hand-written memchr loop | 0.98 (grippo does more) | 4 | lf-each-reuse vs lf-memchr (0.73) |
+| Split a stream into records | a hand-written count loop with the receiver's checks | 0.98 (grippo does more) | 2 | counted-each-reuse vs counted-hand-checked (0.72) |
+| Split a stream into records | a hand-written RS split, each value parsed by sonic-rs | 3.42 | 2 | seq-each-reuse vs seq-split-sonic (2.81) |
+| Split a stream into records | a hand-written bracket count | 7.27 | 2 | concat-reuse vs concat-hand (6.06) |
+| Split a stream into records | serde_json 1.0.157 | 5.99 | 4 | concat-reuse vs concat-serde (3.72) |
+| Split a stream into records | rmp-serde 1.3.1 | 2.83 | 3 | split-reuse vs rmp-serde (1.86) |
+| Split a stream into records | a hand-written marker walk on rmp 0.8.15 | 0.77 (grippo does more) | 2 | split-each-reuse vs marker (0.58) |
+| Pick the first of 986 CEL rules that matches | two sonic-rs 0.5.12 reads and a HashMap lookup, hand-written | 1.68 | 24 | set/swapped_miss vs hand/swapped_miss (1.14) |
+| Filter JSON records with a CEL expression | sonic-rs 0.5.12 reads, hand-written | 1.96 | 23 | num/lowered vs num/hand (1.12) |
 | Test an address against a list of networks | a hand-written matcher (std predicates, CIDR parsed each call) | 12.0 | 2 | set/typical vs hand/typical (1.72) |
-| Read a decimal number | std `str::parse::<u64>` | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
+| Read a decimal number | std str::parse::<u64> | 1.73 | 8 | kernel/4 vs std/4 (1.22) |
 | Read a decimal number | std parse of a trimmed Content-Length | 1.75 | 4 | http/4 vs http-std/4 (1.71) |
 
 `scripts/how_fast.py --table how_fast.tsv` prints this table, the cycles cross-check and every loss from the TSV a run writes.
@@ -935,21 +936,21 @@ Base beta before the walk, in instructions an iteration (`scripts/bench_optimise
 
 ## Building on demand
 
-Three engines wait to build, priced as [performance.md](performance.md#building-on-demand) sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (`scripts/bench_optimised.py instr_strmatch --instructions`, bench host, 13 Dec 2026, 2,000 iterations, 3 repeats, spread at most 0.01%):
+Three engines wait to build, priced as [performance.md](performance.md#building-on-demand) sets out. A cold job builds the set and searches once. Against aho-corasick at its defaults, sshd heads, in instructions (the `instr_strmatch` rows of `scripts/success_table.py`, bench host, 17 Dec 2026, revision 937ba5777):
 
 | Cold job | grippo | aho-corasick |
 | --- | --- | --- |
-| 17 words, 64 KiB | 2.35M | 2.20M |
-| 17 words, 256 KiB | 7.29M | 7.40M |
+| 17 words, 64 KiB | 2.01M | 2.20M |
+| 17 words, 256 KiB | 7.30M | 7.40M |
 | 32 words, 16 KiB | 0.97M | 1.25M |
 | 32 words, 64 KiB | 2.22M | 2.68M |
 | 64 words, 64 KiB | 3.40M | 3.80M |
-| 256 words, one line | 1.34M | 1.57M |
-| PCRE kv regex, one firewall line | 760K | regex crate: 442K |
-| PCRE list regex, one line | 572K | regex crate: 879K |
+| 256 words, one line | 1.52M | 1.57M |
+| PCRE kv regex, one firewall line | 763K | regex crate: 443K |
+| PCRE list regex, one line | 575K | regex crate: 879K |
 
 - Built up front, 32 words at 64 KiB took 3.41M, 256 words 3.65M, the kv regex 2.50M and the list 1.02M.
-- 17 words at 64 KiB still loses to aho-corasick by 6.6%.
+- 17 words at 64 KiB takes 8.5% fewer instructions than aho-corasick. The PCRE kv regex takes 72.5% more than the regex crate (0.4.0: 184.2% more).
 - A plain word list skips regex-syntax's parse.
 - Counting from a sixteenth of the build rather than an eighth moved no cold row more than 3.6%.
 

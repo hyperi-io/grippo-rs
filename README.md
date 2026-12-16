@@ -19,32 +19,32 @@ Used to run this on regex, grok or a format crate? grippo does the same job in f
 
 | Job | What you'd use | grippo, N times fewer instructions on average |
 | --- | --- | --- |
-| Run a grok pattern | regex `captures` | 2.53 |
-| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.70 |
-| Run a grok pattern | the `grok` crate | 19.7 |
-| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.7 |
-| Run a list of grok patterns | one regex a pattern | 2.39 |
+| Run a grok pattern | regex `captures` | 2.60 |
+| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.67 |
+| Run a grok pattern | the `grok` crate | 20.3 |
+| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.3 |
+| Run a list of grok patterns | one regex a pattern | 2.29 |
 | Match a regex | the regex crate | 1.75 |
-| Find any of a word list | a regex alternation | 2.29 |
+| Find any of a word list | a regex alternation | 2.28 |
 | Find any of a word list | aho-corasick | 1.90 |
-| Parse a timestamp | jiff | 2.20 |
-| Parse a timestamp | chrono | 3.28 |
-| Read CSV | the csv crate | 5.11 |
+| Parse a timestamp | jiff | 2.33 |
+| Parse a timestamp | chrono | 3.49 |
+| Read CSV | the csv crate | 5.26 |
 | Read W3C log lines | the csv crate | 14.4 |
 | Read an HTTP message | httparse | 1.18 |
-| Read a user agent | ua-parser | 1.24 |
-| Write parsed fields as JSON | serde_json `Value` built by hand | 1.70 |
-| Split a stream into records | serde_json | 5.98 |
-| Split a stream into records | rmp-serde | 2.32 |
-| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 1.72 |
-| Pick the first of 986 CEL rules that matches | hand-written sonic-rs reads and a `HashMap` | 1.51 |
+| Read a user agent | ua-parser | 1.19 |
+| Write parsed fields as JSON | serde_json `Value` built by hand | 3.51 |
+| Split a stream into records | serde_json | 5.99 |
+| Split a stream into records | rmp-serde | 2.83 |
+| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 1.96 |
+| Pick the first of 986 CEL rules that matches | hand-written sonic-rs reads and a `HashMap` | 1.68 |
 | Test an address against a list of networks | a hand-written matcher | 12.0 |
 | Read a decimal number | `str::parse` | 1.73 |
-| Read INI, TOML, MessagePack or protobuf | the crate grippo wraps for each | 1.00 to 1.05 |
+| Read INI, TOML, MessagePack or protobuf | the crate grippo wraps for each | 1.00 to 1.03 |
 
 N is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows.
 
-Counted on the bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 13 Dec 2026. [docs/performance.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md) has where grippo still loses and the how and why, [docs/benchmarks.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/benchmarks.md) the method and every row.
+Counted on a bench host (an Intel Core i7-1355U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. [docs/performance.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md) has where grippo still loses and the how and why, [docs/benchmarks.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/benchmarks.md) the method and every row.
 
 ## Optimised Primitives
 
