@@ -349,7 +349,7 @@ pub mod path {
 pub mod expr {
     pub use crate::sub::expr::expr::{
         Call, Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Names, Options, Outcome,
-        Program, ProgramSet, Refusal, SetError, Value, ValueProgram, names,
+        Program, ProgramSet, RefusalError, SetError, Value, ValueProgram, names,
     };
     #[cfg(feature = "expr-cel")]
     pub use crate::sub::expr::expr::{Diag, Stats, check};

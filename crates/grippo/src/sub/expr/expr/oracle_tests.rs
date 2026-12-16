@@ -3642,7 +3642,7 @@ fn rows_on_both_engines(records: &[&[u8]; 4], rows: &[Row]) -> Vec<String> {
                 (false, _) => plain,
             };
             let want = want.map(|w| w.to_vec());
-            let mut check = |engine: &str, got: Result<Program, super::Refusal>| {
+            let mut check = |engine: &str, got: Result<Program, super::RefusalError>| {
                 let got = got.map(|p| outcomes(&p)).map_err(|r| r.class());
                 let ok = match (&got, &want) {
                     (Ok(o), Some(w)) => o.as_ref() == Some(w),

@@ -126,9 +126,9 @@ fn the_parse_types_are_shared() {
     shared::<Trace>();
     #[cfg(feature = "parse-both-paths")]
     {
-        use crate::parse::both_paths::{CheckError, Disagreement, Written};
+        use crate::parse::both_paths::{CheckError, DisagreementError, Written};
         shared::<CheckError>();
-        shared::<Disagreement>();
+        shared::<DisagreementError>();
         shared::<Written>();
     }
 }

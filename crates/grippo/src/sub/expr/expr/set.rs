@@ -21,7 +21,7 @@ use crate::sub::expr::record::{Json, ReadsBuilder, Record, Stage};
 #[cfg(feature = "expr-cel")]
 use super::fallback::CelProgram;
 use super::lex;
-use super::parse::{self, Cmp, Lit, Refusal};
+use super::parse::{self, Cmp, Lit, RefusalError};
 #[cfg(not(feature = "expr-cel"))]
 use super::program::no_cel;
 use super::program::{
@@ -39,7 +39,7 @@ pub struct SetError {
     /// The text's place in the texts.
     pub index: usize,
     /// The refusal, its span in that text.
-    pub refusal: Refusal,
+    pub refusal: RefusalError,
 }
 
 impl Classify for SetError {
@@ -77,7 +77,7 @@ pub struct ProgramSet {
     /// is an index row and the frame adds nothing to the read.
     plain: Option<Box<[(usize, usize)]>>,
     /// The filters that refused, by position, and why.
-    refused: Vec<(usize, Refusal)>,
+    refused: Vec<(usize, RefusalError)>,
     /// Whether a root key holding a dot had no probe left, so the set reads
     /// each path as its own lookup.
     starved: bool,
@@ -105,7 +105,7 @@ enum Source {
 
 /// The refusal `text` gets in an empty set, when it's refused for anything
 /// but the set's field paths.
-fn refused_alone(text: &str, options: &Options) -> Option<Refusal> {
+fn refused_alone(text: &str, options: &Options) -> Option<RefusalError> {
     let mut lower = Lower::new(options, text.len(), MAX_SET_FIELDS);
     let refusal = parse::parse(&lex::lex(text))
         .and_then(|ast| lower.node(ast))
@@ -263,7 +263,7 @@ impl ProgramSet {
 
     /// The filters that refused, by their position in the texts, and why.
     #[must_use]
-    pub fn refused(&self) -> &[(usize, Refusal)] {
+    pub fn refused(&self) -> &[(usize, RefusalError)] {
         &self.refused
     }
 

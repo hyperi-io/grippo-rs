@@ -30,7 +30,7 @@ use crate::sub::expr::record::{Miss, Record};
 
 use super::lex::{self, Lexed, Tok, Token};
 use super::names::names;
-use super::parse::{Ast, Path, RESERVED, Refusal};
+use super::parse::{Ast, Path, RESERVED, RefusalError};
 use super::program::{FRAME, Frame, Lower, Node, Options, Outcome, Program, parse_class};
 use super::value::{EvalError, read_error};
 
@@ -350,12 +350,12 @@ impl CelProgram {
     ///
     /// # Errors
     ///
-    /// A [`Refusal`] for text cel doesn't compile, or for a `matches()` call
+    /// A [`RefusalError`] for text cel doesn't compile, or for a `matches()` call
     /// without `Options::allow_regex`.
-    pub(super) fn compile(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+    pub(super) fn compile(lexed: &Lexed<'_>, options: &Options) -> Result<Self, RefusalError> {
         let text = lexed.text;
         if let Some(why) = &built().1 {
-            return Err(Refusal::new(
+            return Err(RefusalError::new(
                 0..text.len(),
                 Cow::Borrowed(why.as_str()),
                 ErrorClass::Refused,
@@ -370,7 +370,7 @@ impl CelProgram {
     }
 
     /// [`CelProgram::compile`] of text no deeper than cel parses.
-    fn parsed(lexed: &Lexed<'_>, options: &Options) -> Result<Self, Refusal> {
+    fn parsed(lexed: &Lexed<'_>, options: &Options) -> Result<Self, RefusalError> {
         let text = lexed.text;
         let (source, written) = rewrite(lexed, options.root_presence);
         let relexed = (!written.is_empty()).then(|| lex::lex(&source));
@@ -394,7 +394,7 @@ impl CelProgram {
             .refused
             .or_else(|| untested.map(|at| written[at].span.clone()))
         {
-            return Err(Refusal::new(
+            return Err(RefusalError::new(
                 span,
                 Cow::Borrowed("text cel doesn't compile"),
                 ErrorClass::Malformed,
@@ -405,7 +405,7 @@ impl CelProgram {
                 .ok()
                 .and_then(|n| n.calls.into_iter().find(|c| c.name == "matches"))
                 .map_or(0..text.len(), |c| c.span);
-            return Err(Refusal::new(
+            return Err(RefusalError::new(
                 span,
                 Cow::Borrowed("matches(), which runs only with Options::allow_regex"),
                 ErrorClass::Refused,
@@ -422,14 +422,14 @@ impl CelProgram {
         let vars = walk
             .wants
             .into_iter()
-            .map(|(name, want)| -> Result<(String, Read), Refusal> {
+            .map(|(name, want)| -> Result<(String, Read), RefusalError> {
                 let read = match want {
                     Want::Field(path) => Read::Field(lower.read(&path)?),
                     Want::Has(path) => Read::Has(lower.node(Ast::Has(path, 0..text.len()))?),
                 };
                 Ok((name, read))
             })
-            .collect::<Result<_, Refusal>>()?;
+            .collect::<Result<_, RefusalError>>()?;
         Ok(Self {
             expr,
             reads: Program::from_lower(lower),
@@ -580,10 +580,10 @@ impl fmt::Display for CelProgram {
 /// The refusal of `text` cel's parser rejects as `source`, the text
 /// [`rewrite`] wrote with every byte length kept: each of cel's messages a
 /// line of `why`, and the span the character its first error is at.
-fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> Refusal {
+fn parse_refusal(text: &str, source: &str, errors: &cel::ParseErrors) -> RefusalError {
     let at = errors.errors.first().map_or(0, |e| error_offset(source, e));
     let why: Vec<&str> = errors.errors.iter().map(|e| e.msg.as_str()).collect();
-    Refusal::new(
+    RefusalError::new(
         char_at(text, at),
         Cow::Owned(why.join("\n")),
         parse_class(errors),
@@ -747,7 +747,7 @@ pub(super) fn with_tree_on<R>(
 
 /// cel's refusal of `text` when its parser rejects it, `None` when it parses.
 /// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
-pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
+pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<RefusalError> {
     match with_tree(text, root_presence, |_| ()) {
         Ok(()) => None,
         Err(Unread::TooDeep) => Some(too_deep(text)),
@@ -757,8 +757,8 @@ pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<Refusal> {
 
 /// The refusal of `text` nested deeper than [`MAX_BRACKETS`], with or
 /// without the fallback.
-const fn too_deep(text: &str) -> Refusal {
-    Refusal::new(
+const fn too_deep(text: &str) -> RefusalError {
+    RefusalError::new(
         0..text.len(),
         Cow::Borrowed("nesting deeper than cel compiles"),
         ErrorClass::Limit,

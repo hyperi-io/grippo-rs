@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! The CEL subset grippo lowers, parsed to [`Ast`]. Text outside the subset
-//! is a [`Refusal`] naming the first form that left it.
+//! is a [`RefusalError`] naming the first form that left it.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -122,9 +122,9 @@ pub(super) enum Ast {
 /// it.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct Refusal {
+pub struct RefusalError {
     /// The lowering's own reading, before cel's parser has a say. Read
-    /// through [`Refusal::span`], [`Refusal::why`] and [`Refusal::class`] elsewhere.
+    /// through [`RefusalError::span`], [`RefusalError::why`] and [`RefusalError::class`] elsewhere.
     pub(crate) at: Range<usize>,
     pub(crate) reason: Cow<'static, str>,
     pub(crate) kind: ErrorClass,
@@ -138,10 +138,10 @@ pub struct Refusal {
 pub(crate) struct CelCheck {
     text: Box<str>,
     root_presence: bool,
-    read: std::sync::OnceLock<Option<Refusal>>,
+    read: std::sync::OnceLock<Option<RefusalError>>,
 }
 
-impl Refusal {
+impl RefusalError {
     pub(crate) const fn new(span: Range<usize>, why: Cow<'static, str>, class: ErrorClass) -> Self {
         Self {
             at: span,
@@ -207,22 +207,22 @@ impl Refusal {
     }
 }
 
-impl Classify for Refusal {
+impl Classify for RefusalError {
     fn class(&self) -> ErrorClass {
         Self::class(self)
     }
 }
 
-impl PartialEq for Refusal {
+impl PartialEq for RefusalError {
     fn eq(&self, other: &Self) -> bool {
         let (a, b) = (self.read(), other.read());
         a.at == b.at && a.reason == b.reason && a.kind == b.kind
     }
 }
 
-impl Eq for Refusal {}
+impl Eq for RefusalError {}
 
-impl std::fmt::Display for Refusal {
+impl std::fmt::Display for RefusalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let read = self.read();
         write!(
@@ -233,9 +233,9 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-impl std::error::Error for Refusal {}
+impl std::error::Error for RefusalError {}
 
-impl Refusal {
+impl RefusalError {
     /// Whether [`Fallback::Cel`](super::Fallback::Cel) runs text the lowering
     /// refused this way: a form outside the subset, or more field paths than
     /// a program holds, which cel has no limit on.
@@ -293,7 +293,7 @@ pub(super) fn too_long(text: &str) -> bool {
 }
 
 /// A parser over `lexed`'s tokens, or cel's lex error.
-fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, Refusal> {
+fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, RefusalError> {
     if too_long(lexed.text) {
         return Err(limit(
             0..lexed.text.len(),
@@ -302,7 +302,7 @@ fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, Refusal> {
     }
     let tokens = lexed
         .strict()
-        .map_err(|e| Refusal::new(e.span.clone(), e.why.into(), ErrorClass::Malformed))?;
+        .map_err(|e| RefusalError::new(e.span.clone(), e.why.into(), ErrorClass::Malformed))?;
     Ok(Parser {
         tokens,
         at: 0,
@@ -313,7 +313,7 @@ fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, Refusal> {
 }
 
 /// Parses the whole of `lexed` as the subset.
-pub(super) fn parse(lexed: &Lexed<'_>) -> Result<Ast, Refusal> {
+pub(super) fn parse(lexed: &Lexed<'_>) -> Result<Ast, RefusalError> {
     let mut p = parser(lexed)?;
     let ast = p.or()?;
     if let Some(t) = p.peek() {
@@ -339,7 +339,7 @@ pub(super) enum Value {
 }
 
 /// Parses the whole of `lexed` as a value expression.
-pub(super) fn parse_value(lexed: &Lexed<'_>) -> Result<Value, Refusal> {
+pub(super) fn parse_value(lexed: &Lexed<'_>) -> Result<Value, RefusalError> {
     let mut p = parser(lexed)?;
     let v = p.value()?;
     if let Some(t) = p.peek() {
@@ -495,8 +495,8 @@ impl<'a> Parser<'_, 'a> {
     /// can't overflow the stack.
     fn nested<T>(
         &mut self,
-        step: impl FnOnce(&mut Self) -> Result<T, Refusal>,
-    ) -> Result<T, Refusal> {
+        step: impl FnOnce(&mut Self) -> Result<T, RefusalError>,
+    ) -> Result<T, RefusalError> {
         if self.depth == MAX_NESTING {
             return Err(limit(self.here(), "nesting deeper than cel compiles"));
         }
@@ -508,7 +508,7 @@ impl<'a> Parser<'_, 'a> {
         out
     }
 
-    fn expect(&mut self, tok: &Tok<'_>, why: &'static str) -> Result<(), Refusal> {
+    fn expect(&mut self, tok: &Tok<'_>, why: &'static str) -> Result<(), RefusalError> {
         if self.eat(tok) {
             Ok(())
         } else {
@@ -518,13 +518,13 @@ impl<'a> Parser<'_, 'a> {
 
     /// The refusal where a token is needed: [`ErrorClass::Malformed`] when
     /// the text ends there, since no CEL expression does.
-    fn wanted(&self, why: &'static str) -> Refusal {
+    fn wanted(&self, why: &'static str) -> RefusalError {
         let class = if self.peek().is_none() {
             ErrorClass::Malformed
         } else {
             ErrorClass::Refused
         };
-        Refusal {
+        RefusalError {
             kind: class,
             ..refuse(self.here(), why)
         }
@@ -532,7 +532,7 @@ impl<'a> Parser<'_, 'a> {
 
     /// A ternary when a predicate is followed by `?`, a predicate alone, or a
     /// sum of fields and literals.
-    fn value(&mut self) -> Result<Value, Refusal> {
+    fn value(&mut self) -> Result<Value, RefusalError> {
         let start = self.at;
         let pred = self.or();
         if let Err(r) = &pred
@@ -573,7 +573,7 @@ impl<'a> Parser<'_, 'a> {
         })
     }
 
-    fn atom(&mut self) -> Result<Value, Refusal> {
+    fn atom(&mut self) -> Result<Value, RefusalError> {
         if self.eat(&Tok::LParen) {
             let inner = self.nested(Self::value)?;
             self.expect(&Tok::RParen, "an unclosed parenthesis")?;
@@ -598,7 +598,7 @@ impl<'a> Parser<'_, 'a> {
         }
     }
 
-    fn or(&mut self) -> Result<Ast, Refusal> {
+    fn or(&mut self) -> Result<Ast, RefusalError> {
         let mut terms = vec![self.and()?];
         while self.eat(&Tok::OrOr) {
             terms.push(self.and()?);
@@ -610,7 +610,7 @@ impl<'a> Parser<'_, 'a> {
         })
     }
 
-    fn and(&mut self) -> Result<Ast, Refusal> {
+    fn and(&mut self) -> Result<Ast, RefusalError> {
         let mut terms = vec![self.unary()?];
         while self.eat(&Tok::AndAnd) {
             terms.push(self.unary()?);
@@ -622,7 +622,7 @@ impl<'a> Parser<'_, 'a> {
         })
     }
 
-    fn unary(&mut self) -> Result<Ast, Refusal> {
+    fn unary(&mut self) -> Result<Ast, RefusalError> {
         // cel reads a run of `!`s as a loop, and `!!x` is `x` for a bool or
         // an error, so only the run's parity is kept.
         let mut negate = false;
@@ -646,7 +646,7 @@ impl<'a> Parser<'_, 'a> {
         })
     }
 
-    fn operand_of_not(&mut self) -> Result<Ast, Refusal> {
+    fn operand_of_not(&mut self) -> Result<Ast, RefusalError> {
         if self.eat(&Tok::LParen) {
             let inner = self.nested(Self::or)?;
             self.expect(&Tok::RParen, "an unclosed parenthesis")?;
@@ -657,7 +657,7 @@ impl<'a> Parser<'_, 'a> {
 
     /// A leaf, refused past cel's nesting limit with the levels its own
     /// calls, indexes and lists open.
-    fn leaf(&mut self) -> Result<Ast, Refusal> {
+    fn leaf(&mut self) -> Result<Ast, RefusalError> {
         let start = self.here();
         let ast = self.leaf_form()?;
         if self.depth + leaf_nesting(&ast) > MAX_NESTING {
@@ -666,7 +666,7 @@ impl<'a> Parser<'_, 'a> {
         Ok(ast)
     }
 
-    fn leaf_form(&mut self) -> Result<Ast, Refusal> {
+    fn leaf_form(&mut self) -> Result<Ast, RefusalError> {
         let start = self.here();
         match self.peek_tok(0) {
             Some(Tok::Ident("has")) if self.peek_tok(1) == Some(&Tok::LParen) => {
@@ -764,7 +764,7 @@ impl<'a> Parser<'_, 'a> {
         Ok(Ast::Cmp(path, cmp, lit))
     }
 
-    fn method(&mut self, path: Path) -> Result<Ast, Refusal> {
+    fn method(&mut self, path: Path) -> Result<Ast, RefusalError> {
         self.at += 1;
         let span = self.here();
         let method = match self.peek_tok(0) {
@@ -773,7 +773,7 @@ impl<'a> Parser<'_, 'a> {
             Some(Tok::Ident("contains")) => Method::Contains,
             Some(Tok::Ident("matches")) => Method::Matches,
             _ => {
-                return Err(Refusal {
+                return Err(RefusalError {
                     at: span,
                     ..self.wanted("a method outside the lowered subset")
                 });
@@ -785,7 +785,7 @@ impl<'a> Parser<'_, 'a> {
     }
 
     /// The string literal and `)` of `method`'s call on `path`.
-    fn string_call(&mut self, path: Path, method: Method) -> Result<Ast, Refusal> {
+    fn string_call(&mut self, path: Path, method: Method) -> Result<Ast, RefusalError> {
         let Some(Tok::Str(arg)) = self.peek_tok(0).cloned() else {
             return Err(self.wanted("a string method takes one string literal"));
         };
@@ -795,7 +795,7 @@ impl<'a> Parser<'_, 'a> {
     }
 
     /// A field, `size(field)`, `field.size()` or `int(field)`.
-    fn operand(&mut self) -> Result<(Option<Func>, Path), Refusal> {
+    fn operand(&mut self) -> Result<(Option<Func>, Path), RefusalError> {
         let func = match (self.peek_tok(0), self.peek_tok(1)) {
             (Some(Tok::Ident("size")), Some(Tok::LParen)) => Some(Func::Size),
             (Some(Tok::Ident("int")), Some(Tok::LParen)) => Some(Func::Int),
@@ -816,7 +816,7 @@ impl<'a> Parser<'_, 'a> {
         Ok((None, path))
     }
 
-    fn path(&mut self) -> Result<Path, Refusal> {
+    fn path(&mut self) -> Result<Path, RefusalError> {
         let mut segs = Vec::new();
         let mut named = 1;
         match self.peek_tok(0) {
@@ -850,7 +850,7 @@ impl<'a> Parser<'_, 'a> {
                     } else {
                         ErrorClass::Refused
                     };
-                    return Err(Refusal {
+                    return Err(RefusalError {
                         kind: class,
                         ..refuse(self.here(), "a path step outside the subset")
                     });
@@ -885,7 +885,7 @@ impl<'a> Parser<'_, 'a> {
         }
     }
 
-    fn lit(&mut self) -> Result<Lit, Refusal> {
+    fn lit(&mut self) -> Result<Lit, RefusalError> {
         let span = self.here();
         let negative = self.eat(&Tok::Minus);
         let lit = match (self.peek_tok(0).cloned(), negative) {
@@ -901,7 +901,7 @@ impl<'a> Parser<'_, 'a> {
                 return Err(refuse(span, "a bytes literal"));
             }
             _ => {
-                return Err(Refusal {
+                return Err(RefusalError {
                     at: span,
                     ..self.wanted("a literal")
                 });
@@ -924,18 +924,18 @@ const fn cmp_of(tok: &Tok<'_>) -> Option<Cmp> {
     })
 }
 
-const fn refuse(span: Range<usize>, why: &'static str) -> Refusal {
-    Refusal::new(span, Cow::Borrowed(why), ErrorClass::Refused)
+const fn refuse(span: Range<usize>, why: &'static str) -> RefusalError {
+    RefusalError::new(span, Cow::Borrowed(why), ErrorClass::Refused)
 }
 
-const fn limit(span: Range<usize>, why: &'static str) -> Refusal {
-    Refusal::new(span, Cow::Borrowed(why), ErrorClass::Limit)
+const fn limit(span: Range<usize>, why: &'static str) -> RefusalError {
+    RefusalError::new(span, Cow::Borrowed(why), ErrorClass::Limit)
 }
 
 /// Why a text that needs more field paths than the program holds is refused.
 pub(super) const TOO_MANY_FIELDS: &str = "more field paths than one program holds";
 
 /// The [`ErrorClass::Limit`] refusal of `len` bytes of text for want of field paths.
-pub(super) const fn too_many_fields(len: usize) -> Refusal {
+pub(super) const fn too_many_fields(len: usize) -> RefusalError {
     limit(0..len, TOO_MANY_FIELDS)
 }

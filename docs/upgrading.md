@@ -2,7 +2,7 @@
 
 ## To 0.5
 
-- `Refusal`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.
+- `RefusalError`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.
 - `ParseOutcome`'s `layers`, `rest`, `status` and `error` are methods: `layers()` returns a `usize`, `rest()` an `Option<Range<usize>>`, `status()` a `ParseStatus` and `error()` an `Option<&ParseError>`. `instance(&plan)` is `None` for a plan that didn't parse the record, where it gave the name at the same index in another plan.
 - `Scrubber::gitleaks()` and `ScrubRules::gitleaks()` are now `bundled()`, which adds grippo's own rules to gitleaks' defaults. Python's default config is the bundled rules too. `GITLEAKS` still holds gitleaks' rules alone, so code building from it doesn't get grippo's. Build from `BUNDLED` or `RuleConfig::bundled()` instead.
 - `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
@@ -34,7 +34,7 @@
 - An error's byte position is `offset`, and its words are `reason`: `at` is `offset` in `json::KeyError::Malformed`, `PathError::Syntax`, `xml::XmlPathError::Syntax`, `strmatch::BuildError::GlobSyntax`, every `ReplaceError` variant and `uri::percent::PercentError::BadEscape`, and `why` is `reason` in the two `Syntax` variants.
 - `json::Slot` reads as `xml::Slot` and `record::Miss` do: `MissingKey` and `MissingParent(i)` are `MissingRoot`, for the path's first key, and `MissingField(i)`, for the key or index at step `i` after it. `xml::Slot` is `#[non_exhaustive]`, so a `match` on it needs a `_` arm.
 - `json::LiteralIndex` and `record::LiteralRows` are both `LiteralRowSet`, as the other matcher sets end in `Set`. On `record::LiteralRowSet`, `first` and `matching` are `first_record` and `matching_record`, as `ProgramSet` names them, and `index()` is `json()`.
-- `framing::WriteRefused` is `WriteError` and `strmatch::BacktrackLimit` is `BacktrackLimitError`.
+- `framing::WriteRefused` is `WriteError`, `strmatch::BacktrackLimit` is `BacktrackLimitError`, `expr::Refusal` is `RefusalError` and `parse::both_paths::Disagreement` is `DisagreementError`. Python's `grippo.Refusal` keeps its name.
 - Cargo features: `full` is `all-formats` and now turns on `format-kv-patterns` too, `both-paths` is `parse-both-paths`, `compare-number` is `json-compare-number` and `meter` is `grok-meter`.
 - `scrub::LogFp::ALL` is a `&'static [LogFp]`. `log_fp` and `skip_log_fp` take any iterator of `LogFp` or `&LogFp`, so `log_fp(LogFp::ALL)` still reads.
 - `grippo::parse` exports `EditSink`, `FieldEdits` and `Scope`.

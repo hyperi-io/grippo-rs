@@ -54,7 +54,7 @@ impl Classify for crate::sub::plan::plan::both_paths::CheckError {
 }
 
 #[cfg(feature = "parse-both-paths")]
-impl Classify for crate::sub::plan::plan::both_paths::Disagreement {
+impl Classify for crate::sub::plan::plan::both_paths::DisagreementError {
     /// The parser's fields aren't the regex's: its output is malformed.
     fn class(&self) -> ErrorClass {
         ErrorClass::Malformed
