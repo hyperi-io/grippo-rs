@@ -30,7 +30,7 @@
 //! Before any arm runs, `split-sink` is held to grippo's names and values on
 //! every line, and on five written for both quotes, quoted keys and tabs. The
 //! `pairs`, `query` and `prometheus` arms are held to the lines their parser
-//! read, refused and wrote at 6452a276. Setup
+//! read, refused and wrote at 937ba577. Setup
 //! prints the value bytes each arm reads. Run `instr_logfmt grippo 200000`
 //! under `perf stat -e instructions:u`, or
 //! `scripts/bench_optimised.py --instructions instr_logfmt --features format-kv,format-query,format-prometheus`.
@@ -271,11 +271,11 @@ fn tally(parser: &impl Parser, lines: &[Vec<u8>]) -> [u64; 4] {
 }
 
 /// [`tally`] of the `pairs`, `query` and `prometheus` arms as the parsers at
-/// 6452a276 gave it on the same lines.
+/// 937ba577 gave it on the same lines.
 const OUTCOMES: [[u64; 4]; 3] = [
     [25, 0, 0, 3_001],
     [3_922, 0, 0, 167_377],
-    [2_613, 218, 59, 133_240],
+    [2_606, 218, 66, 133_217],
 ];
 
 /// Holds the arms that count a refused line's partial fields to [`OUTCOMES`], so

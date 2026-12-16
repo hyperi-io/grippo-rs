@@ -158,6 +158,7 @@ fn lines_read_by_the_stateless_parser() {
         ),
         ("up 1 # trace", Err(7)),
         ("up 1 # {a=\"b\"}", Err(14)),
+        (r#"a_total 1 # {a="b"} 0.5 NaN"#, Err(24)),
     ];
     let p = Prometheus::new();
     assert_eq!(p.name(), "prometheus");
