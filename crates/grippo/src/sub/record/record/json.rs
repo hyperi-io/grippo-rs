@@ -1815,7 +1815,7 @@ fn has_stop(bytes: &[u8]) -> bool {
 /// The lanes of `block` that are a `\` or below 0x20.
 #[inline]
 fn block_stops(block: &[u8; 16]) -> u8x16 {
-    let v = u8x16::new(*block);
+    let v = u8x16::from(*block);
     v.simd_eq(u8x16::splat(b'\\')) | v.min(u8x16::splat(0x1f)).simd_eq(v)
 }
 

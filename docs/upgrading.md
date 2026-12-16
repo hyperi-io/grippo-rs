@@ -45,6 +45,12 @@
 - Both CEL parsers reject text over 100,000 code points.
 - `Record::value_exact` keeps the text of a number inside a list or a map. A long integer in a `Float` field is no longer rounded, `5` keeps its text, and a number past `f64` is written as a string of its text where it made a JSON list `Malformed`.
 
+## Behaviour in 0.5
+
+- On the backtracking tier, a backreference to a repeated group whose content also repeats reads the group's last iteration, as the source language does. `^(?:(\d+)+,)\1$` now matches `12,2` and `^(a+)+\1$` matches `aaa`, where 0.4 folded the repeat into one iteration and missed both. Such a pattern can now reach the backtrack limit on a long line it doesn't match.
+- grok's Oniguruma dialect reads `\x{41 42}` and `\o{101 102}` as `A` then `B`, with or without `(?x)`. 0.4 failed the build on both, except `\x{41 42}` under `(?x)`, which matched U+4142. A run Oniguruma rejects, such as `\x{41 zz}` or `[A-\x{43-45}]`, fails the build with `GrokError::CodePoints`.
+- Under `(?x)` a space or `#` in an Oniguruma class is the character, and an `m` in any flag group, as in `(?im)`, sets whether `.` crosses a newline. 0.4 read both as Rust does.
+
 ## To 0.4
 
 0.4 changes what some parse calls match and what scrub masks by default. Check each item against your code.

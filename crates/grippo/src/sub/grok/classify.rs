@@ -22,9 +22,11 @@ impl Classify for GrokError {
             Self::Unknown(_) => ErrorClass::Missing,
             Self::TooDeep(_) | Self::TooLarge(_) => ErrorClass::Limit,
             Self::Dialect(_) => ErrorClass::Refused,
-            Self::Cycle(_) | Self::Malformed(_) | Self::Date(_) | Self::Json(_) => {
-                ErrorClass::Malformed
-            }
+            Self::Cycle(_)
+            | Self::Malformed(_)
+            | Self::Date(_)
+            | Self::Json(_)
+            | Self::CodePoints(_) => ErrorClass::Malformed,
         }
     }
 }
@@ -93,6 +95,7 @@ mod tests {
             (GrokError::Malformed(name()), ErrorClass::Malformed),
             (GrokError::Date(name()), ErrorClass::Malformed),
             (GrokError::Json(name()), ErrorClass::Malformed),
+            (GrokError::CodePoints(name()), ErrorClass::Malformed),
             (GrokError::Dialect(Dialect::Pcre), ErrorClass::Refused),
         ];
         for (error, class) in rows {

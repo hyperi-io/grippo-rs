@@ -4637,6 +4637,9 @@ mod java_dialect {
             (r"(a)\12", "aa2", &[(0, 3)]),
             (r"(a)\1", "aa", &[(0, 2)]),
             (r"(?<n>a)\k<n>", "aa", &[(0, 2)]),
+            // A backreference to a repeated group reads its last iteration.
+            (r"^(?:(\d+)+,)\1$", "12,2", &[(0, 4)]),
+            (r"^(a+)+\1$", "aaa", &[(0, 3)]),
             ("(?<=a)b", "ab", &[(1, 2)]),
             // A flag group's `)` never closes the group it sits in.
             ("(?:(?s).)(?=x)x", "\nx", &[(0, 2)]),
