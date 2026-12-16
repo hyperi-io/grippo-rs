@@ -1486,10 +1486,11 @@ fn the_oniguruma_line_break_is_one_break_whatever_the_platform() {
     assert_eq!(parse(&greedy, &lf), text(&[("name", "Administrator")]));
 }
 
-/// Code points apart by spaces or newlines in one `\x{...}` are those
-/// characters in turn, with or without `(?x)`, as Oniguruma reads them.
+/// Code points apart by spaces or newlines in one `\x{...}` or `\o{...}` are
+/// those characters in turn, and `(?x)` skips comments but not a class's `#`,
+/// as Oniguruma reads them.
 #[test]
-fn an_oniguruma_code_point_run_is_its_characters() {
+fn oniguruma_code_points_and_flags_read_as_oniguruma_reads_them() {
     let onig = |p: &str| {
         Grok::builder("grok:x")
             .pattern(p)
@@ -1503,12 +1504,25 @@ fn an_oniguruma_code_point_run_is_its_characters() {
         (r"^(?<m>\x{4142})$", "\u{4142}", Some("\u{4142}")),
         ("^(?<m>\\x{41  0042\n43})$", "ABC", Some("ABC")),
         (r"^(?<m>\x{41 42 })$", "AB", Some("AB")),
+        (r"^(?<m>\o{101 102})$", "AB", Some("AB")),
+        (r"^(?<m>\o{101})$", "A", Some("A")),
         // A repeat takes the last code point.
         (r"^(?<m>\x{41 42}+)$", "ABB", Some("ABB")),
         (r"^(?<m>\x{41 42}+)$", "ABAB", None),
         // In a class a `-` between two code points is a range.
         (r"^(?<m>[\x{41 43-45}]+)$", "ADE", Some("ADE")),
         (r"^(?<m>[\x{41 43-45}]+)$", "B", None),
+        (r"^(?<m>[\o{101 103-105}]+)$", "ADE", Some("ADE")),
+        (r"^(?<m>[-\x{43-45}]+)$", "-D", Some("-D")),
+        (r"^(?<m>[A-\x{43 45}]+)$", "BE", Some("BE")),
+        // `(?x)` skips a comment, and a `#` or space in a class is the character.
+        ("(?x)^(?<m>a+) # \\x{41 zz}\n$", "aa", Some("aa")),
+        ("(?ix)^(?<m>A+) # \\x{41 zz}\n$", "aa", Some("aa")),
+        (r"(?x)^(?<m>[#a ]+)$", "a# a", Some("a# a")),
+        (r"(?x)^(?<m>\#a)$", "#a", Some("#a")),
+        (r"^(?<m>a#b)$", "a#b", Some("a#b")),
+        // An `m` in any flag group lets `.` cross a newline.
+        (r"(?im)^(?<m>a.b)$", "A\nb", Some("A\nb")),
     ] {
         assert_eq!(
             parse(&onig(pattern).unwrap(), input),
@@ -1516,7 +1530,8 @@ fn an_oniguruma_code_point_run_is_its_characters() {
             "{pattern:?} on {input:?}"
         );
     }
-    // Each code point is 1 to 8 hex digits naming a character, or the build fails.
+    // Each code point is 1 to 8 hex or 1 to 11 octal digits naming a
+    // character, and a range ends at one, or the build fails.
     for pattern in [
         r"\x{41 110000}",
         r"\x{41 D800}",
@@ -1528,6 +1543,16 @@ fn an_oniguruma_code_point_run_is_its_characters() {
         r"\x{41-43}",
         r"[\x{41-}]",
         r"[\x{41-43-45}]",
+        r"[A-\x{43-45}]",
+        r"[\d-\x{43-45}]",
+        r"\o{101 8}",
+        r"\o{4200000}",
+        r"\o{101 154000}",
+        r"\o{101 777777777777}",
+        r"\o{101 }",
+        // Past the group `(?x)` scopes, or after `(?-x)`, `#` is the character.
+        r"(?x:a)# \x{41 zz}",
+        r"(?x)(?-x)# \x{41 zz}",
     ] {
         assert!(
             matches!(
