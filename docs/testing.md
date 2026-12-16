@@ -99,7 +99,7 @@ Fix the parser, and add the line as a hand-written case beside the fix so the re
 
 ## Hostile input
 
-`crates/grippo/tests/hostile_input.rs` runs every format, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states. Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran.
+`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states. Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran.
 
 ## Gaps
 

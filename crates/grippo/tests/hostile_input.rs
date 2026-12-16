@@ -863,17 +863,21 @@ fn all_formats() -> grippo::format::Formats {
 #[cfg(feature = "parse")]
 #[test]
 fn every_format_returns_on_hostile_data() {
-    use grippo::parse::{Fields, ParsePlan};
+    use grippo::parse::{Fields, ParsePlan, PlanError, ResolveError};
 
     let formats = all_formats();
     let mut chains: Vec<String> = formats.formats().into_iter().map(str::to_owned).collect();
     chains.extend(["auto*".to_owned(), "syslog > auto*".to_owned()]);
     let (rows, records) = (hostile_data(), Arc::new(corpus_records()));
     let total: usize = records.iter().map(Vec::len).sum();
-    let (mut skipped, mut broke) = (Vec::new(), Vec::new());
+    let (mut skipped, mut left_out, mut broke) = (Vec::new(), Vec::new(), Vec::new());
     for chain in &chains {
         let plan = match ParsePlan::from_chain(chain, &formats) {
             Ok(plan) => Arc::new(plan),
+            Err(e @ PlanError::Resolve(ResolveError::FeatureOff { .. })) => {
+                left_out.push(format!("{chain}: {e}"));
+                continue;
+            }
             Err(e) => {
                 skipped.push(format!("{chain}: {e}"));
                 continue;
@@ -936,6 +940,7 @@ fn every_format_returns_on_hostile_data() {
         }
     }
     eprintln!("hostile formats needing settings: {skipped:?}");
+    eprintln!("hostile chains SKIPPED, a feature left out: {left_out:?}");
     // A format that builds only from settings runs as an instance instead.
     let unbuilt: Vec<&String> = skipped
         .iter()
