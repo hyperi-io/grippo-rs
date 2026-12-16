@@ -47,7 +47,9 @@ fn lines() -> Vec<String> {
 fn grippo(name: &'static str, fallback: Fallback, read_span: bool) -> Arm {
     Arm::new(name, move || -> Iteration {
         let lines = lines();
-        let options = Options::default().allow_regex(true).fallback(fallback);
+        let options = Options::default()
+            .with_allow_regex(true)
+            .with_fallback(fallback);
         Box::new(move |_| {
             let mut compiled = 0;
             for text in &lines {

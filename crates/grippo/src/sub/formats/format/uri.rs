@@ -182,7 +182,7 @@ mod tests {
         let plan = ParsePlan::from_chain(r#"uri > field("query"):query"#, &parsers).unwrap();
         let mut out = Fields::new();
         let outcome = plan.parse(b"/s?q=caf%C3%A9&tag=a&tag=b", &mut out);
-        assert_eq!(outcome.status, ParseStatus::Parsed, "{outcome:?}");
+        assert_eq!(outcome.status(), ParseStatus::Parsed, "{outcome:?}");
         let all = |n: &str| -> Vec<String> {
             out.get_all(n)
                 .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())

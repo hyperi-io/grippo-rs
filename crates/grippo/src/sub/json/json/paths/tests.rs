@@ -58,17 +58,19 @@ const A: Kind = Kind::List;
 const B: Kind = Kind::Bool;
 const Z: Kind = Kind::Null;
 
-const KEY: Slot<'static> = Slot::MissingKey;
+const ROOT: Slot<'static> = Slot::MissingRoot;
+const FIELD1: Slot<'static> = Slot::MissingField(1);
+const FIELD2: Slot<'static> = Slot::MissingField(2);
 const BAD: Slot<'static> = Slot::Malformed;
 
 /// Record, path, the slot it reads.
 const CASES: &[(&str, P, Slot<'static>)] = &[
     // A step, and a key with a dot in it.
     (r#"{"a":{"b":"x"}}"#, P::Text("a.b"), found(r#""x""#, S)),
-    (r#"{"a":{"b":"x"}}"#, P::Text(r#"["a.b"]"#), KEY),
+    (r#"{"a":{"b":"x"}}"#, P::Text(r#"["a.b"]"#), ROOT),
     (r#"{"a":{"b":"x"}}"#, P::Whole("a.b"), found(r#""x""#, S)),
     (r#"{"a.b":"x"}"#, P::Text(r#"["a.b"]"#), found(r#""x""#, S)),
-    (r#"{"a.b":"x"}"#, P::Text("a.b"), Slot::MissingParent(0)),
+    (r#"{"a.b":"x"}"#, P::Text("a.b"), Slot::MissingRoot),
     (r#"{"a.b":"x"}"#, P::Whole("a.b"), found(r#""x""#, S)),
     (r#"{"a":{"b.c":1}}"#, P::Text(r#"a["b.c"]"#), found("1", N)),
     // Array elements by index, and JSON Pointers, whose numeric segment is a
@@ -93,12 +95,12 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
         P::Pointer("/data/1/x"),
         found("2", N),
     ),
-    (r#"{"data":[1,2]}"#, P::Text("data[2]"), KEY),
-    (r#"{"data":[]}"#, P::Text("data[0]"), KEY),
+    (r#"{"data":[1,2]}"#, P::Text("data[2]"), FIELD1),
+    (r#"{"data":[]}"#, P::Text("data[0]"), FIELD1),
     (
         r#"{"data":[]}"#,
         P::Text("data[0].x"),
-        Slot::MissingParent(1),
+        Slot::MissingField(1),
     ),
     (
         r#"{"data":{"0":"k"}}"#,
@@ -155,7 +157,7 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
     ),
     (r#" [1, {"a":2}] tail"#, P::Pointer("/1/a"), found("2", N)),
     (r#"{"a":1}"#, P::Pointer(""), found(r#"{"a":1}"#, O)),
-    (r#"{"a":1}"#, P::Pointer("/0"), KEY),
+    (r#"{"a":1}"#, P::Pointer("/0"), ROOT),
     ("[]", P::Pointer(""), found("[]", A)),
     ("{}", P::Pointer(""), found("{}", O)),
     (r#" "s\"q" "#, P::Pointer(""), found(r#""s\"q""#, S)),
@@ -284,17 +286,17 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
     // prefix, extension or escaped spelling must still match only its own.
     (r#"{"ab":1,"a":2}"#, P::Text("a"), found("2", N)),
     (r#"{"a":1,"ab":2}"#, P::Text("ab"), found("2", N)),
-    (r#"{"abc":1}"#, P::Text("ab"), KEY),
-    (r#"{"a":1}"#, P::Text("ab"), KEY),
+    (r#"{"abc":1}"#, P::Text("ab"), ROOT),
+    (r#"{"a":1}"#, P::Text("ab"), ROOT),
     (r#"{"ab\u0063":1}"#, P::Text("abc"), found("1", N)),
     (r#"{"a\u0062c":1,"abc":2}"#, P::Text("abc"), found("1", N)),
     (r#"{"abc":1,"a\u0062c":2}"#, P::Text("abc"), found("1", N)),
     (r#"{"":1}"#, P::Keys(&[""]), found("1", N)),
     (r#"{"x":1,"":2}"#, P::Keys(&[""]), found("2", N)),
     ("{\"\u{e9}\":3}", P::Keys(&["\u{e9}"]), found("3", N)),
-    ("{\"\u{e9}x\":3}", P::Keys(&["\u{e9}"]), KEY),
+    ("{\"\u{e9}x\":3}", P::Keys(&["\u{e9}"]), ROOT),
     (r#"{"a":{"ab":1,"b":2}}"#, P::Text("a.b"), found("2", N)),
-    (r#"{"a":{"ab":1}}"#, P::Text("a.b"), KEY),
+    (r#"{"a":{"ab":1}}"#, P::Text("a.b"), FIELD1),
     // Whitespace anywhere JSON allows it.
     ("{ \"a\" :\t{\n\"b\" : 1 } }", P::Text("a.b"), found("1", N)),
     (
@@ -331,11 +333,11 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
     (r#""s""#, P::Text("a"), Slot::WrongParentType(0)),
     ("7", P::Text("a"), Slot::WrongParentType(0)),
     // Missing keys and parents.
-    (r#"{"x":1}"#, P::Text("a"), KEY),
-    (r#"{"x":1}"#, P::Text("a.b"), Slot::MissingParent(0)),
-    (r#"{"a":{}}"#, P::Text("a.b.c"), Slot::MissingParent(1)),
-    (r#"{"a":{}}"#, P::Text("a.b"), KEY),
-    ("{}", P::Text("a"), KEY),
+    (r#"{"x":1}"#, P::Text("a"), ROOT),
+    (r#"{"x":1}"#, P::Text("a.b"), Slot::MissingRoot),
+    (r#"{"a":{}}"#, P::Text("a.b.c"), Slot::MissingField(1)),
+    (r#"{"a":{}}"#, P::Text("a.b"), FIELD1),
+    ("{}", P::Text("a"), ROOT),
     // The first of two equal keys wins.
     (r#"{"a":1,"a":2}"#, P::Text("a"), found("1", N)),
     (
@@ -343,7 +345,7 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
         P::Text("a.b"),
         found("1", N),
     ),
-    (r#"{"a":{"x":1},"a":{"b":2}}"#, P::Text("a.b"), KEY),
+    (r#"{"a":{"x":1},"a":{"b":2}}"#, P::Text("a.b"), FIELD1),
     (r#"{"\u0061":1,"a":2}"#, P::Text("a"), found("1", N)),
     // Malformed where read.
     ("", P::Text("a"), BAD),
@@ -381,7 +383,7 @@ const CASES: &[(&str, P, Slot<'static>)] = &[
     // What was decided before a fault keeps its answer.
     (r#"{"a":1,"b":tru"#, P::Text("a"), found("1", N)),
     (r#"{"a":1,"b":tru"#, P::Text("c"), BAD),
-    (r#"{"a":{"x":1},"b":tru"#, P::Text("a.y"), KEY),
+    (r#"{"a":{"x":1},"b":tru"#, P::Text("a.y"), FIELD1),
     (r#"{"a":{"x":1},"b":tru"#, P::Text("a.x"), found("1", N)),
     // Bytes after the last wanted value aren't read.
     (r#"{"a":1,"b":"#, P::Text("a"), found("1", N)),
@@ -833,7 +835,12 @@ fn paths_parse_from_text() {
         );
         assert_eq!(text.parse::<Path>(), Path::parse(text));
     }
-    let syntax = |at, why| Err(PathError::Syntax { at, why });
+    let syntax = |at, why| {
+        Err(PathError::Syntax {
+            offset: at,
+            reason: why,
+        })
+    };
     let bad: &[(&str, Result<Path, PathError>)] = &[
         ("", Err(PathError::Empty)),
         ("a..b", syntax(2, "a key name")),
@@ -926,9 +933,9 @@ fn whole_key_first_tries_the_whole_key_then_each_dot_from_the_left() {
         (r#"{"a.b.c":0,"a":{"b.c":1}}"#, found("0", N)),
         (r#"{"a.b":{"c":2},"a":{"b":{"c":3}}}"#, found("3", N)),
         (r#"{"a":5,"a.b":{"c":2}}"#, found("2", N)),
-        (r#"{"a":{"b":{}}}"#, KEY),
+        (r#"{"a":{"b":{}}}"#, FIELD2),
         (r#"{"a":{"b":7}}"#, Slot::WrongParentType(2)),
-        (r#"{"x":1}"#, Slot::MissingParent(0)),
+        (r#"{"x":1}"#, Slot::MissingRoot),
         (r#"{"a":{"b.c":tru}}"#, BAD),
         // A reading tried earlier and still open at a fault leaves the answer unknown.
         (r#"{"a":{"b.c":1},"a.b":"#, BAD),
@@ -967,9 +974,9 @@ fn the_receivers_paths_on_a_receiver_record() {
             ("_source", found(r#""syslog""#, S)),
             ("_org_id", found(r#""acme""#, S)),
             ("_timestamp_received", found(r#""2026-11-30T10:00:00Z""#, S)),
-            ("_timestamp_received_original", KEY),
+            ("_timestamp_received_original", ROOT),
             ("event.original", found(r#""raw""#, S)),
-            ("log.original", Slot::MissingParent(0)),
+            ("log.original", Slot::MissingRoot),
             (
                 "tags",
                 found(
@@ -991,7 +998,7 @@ fn the_receivers_paths_on_a_receiver_record() {
         false,
     );
     // A required `a.b` misses a literal dotted key, as the receiver's split does.
-    reads_as(r#"{"a.b":1}"#, &[("a.b", Slot::MissingParent(0))], false);
+    reads_as(r#"{"a.b":1}"#, &[("a.b", Slot::MissingRoot)], false);
 }
 
 #[test]
@@ -1005,7 +1012,7 @@ fn the_loaders_paths_on_a_loader_record() {
             ("_org_id", found(r#""acme""#, S)),
             ("event_category", found(r#""network""#, S)),
             ("tags.event.category", found(r#""flow""#, S)),
-            ("ResourceAttributes.service.name", Slot::MissingParent(1)),
+            ("ResourceAttributes.service.name", Slot::MissingField(1)),
         ],
         false,
     );
@@ -1017,16 +1024,16 @@ fn the_loaders_paths_on_a_loader_record() {
             ("ResourceAttributes.host.name", found(r#""n1""#, S)),
             ("_timestamp", found(r#""2026-11-30T10:00:00Z""#, S)),
             ("host.name", found(r#""web-1""#, S)),
-            ("src_ip", KEY),
+            ("src_ip", ROOT),
             ("srcip", found(r#""10.0.0.1""#, S)),
-            ("source_ip", KEY),
+            ("source_ip", ROOT),
         ],
         true,
     );
     // The two rules answer `a.b.c` differently on one record.
     let split = r#"{"a":{"b.c":1},"a.b":{"c":2}}"#;
     reads_as(split, &[("a.b.c", found("1", N))], true);
-    reads_as(split, &[("a.b.c", Slot::MissingParent(1))], false);
+    reads_as(split, &[("a.b.c", Slot::MissingField(1))], false);
 }
 
 #[test]
@@ -1044,11 +1051,7 @@ fn the_archivers_paths_on_an_archiver_record() {
     );
     // A literal dotted key is the default segment under the archiver's split, found whole key first.
     let dotted = r#"{"tags.event_type":"x"}"#;
-    reads_as(
-        dotted,
-        &[("tags.event_type", Slot::MissingParent(0))],
-        false,
-    );
+    reads_as(dotted, &[("tags.event_type", Slot::MissingRoot)], false);
     reads_as(dotted, &[("tags.event_type", found(r#""x""#, S))], true);
 }
 
@@ -1066,7 +1069,7 @@ fn scalos_rule_fields_on_a_windows_dns_event() {
             ("event.network.transport", found(r#""udp""#, S)),
             ("event.source.ip", found(r#""10.0.0.5""#, S)),
             ("event.destination.ip", found(r#""10.0.0.53""#, S)),
-            ("event.parse_error", KEY),
+            ("event.parse_error", FIELD1),
             ("n", found("1.50", N)),
         ],
         false,
@@ -1332,10 +1335,10 @@ fn expect<'v>(record: &'v Value, keys: &[String]) -> Result<&'v Value, Slot<'sta
         let Value::Object(map) = at else {
             return Err(Slot::WrongParentType(i));
         };
-        at = map.get(key).ok_or(if i + 1 == keys.len() {
-            Slot::MissingKey
+        at = map.get(key).ok_or(if i == 0 {
+            Slot::MissingRoot
         } else {
-            Slot::MissingParent(i)
+            Slot::MissingField(i)
         })?;
     }
     Ok(at)
@@ -1473,7 +1476,7 @@ proptest! {
                 let plain: Vec<String> = text.split('.').map(str::to_owned).collect();
                 let want = match &tree {
                     Value::Object(map) => whole_key_first(map, text)
-                        .ok_or_else(|| expect(&tree, &plain).err().unwrap_or(KEY)),
+                        .ok_or_else(|| expect(&tree, &plain).err().unwrap_or(ROOT)),
                     _ => Err(Slot::WrongParentType(0)),
                 };
                 agrees(got, want, &json)?;

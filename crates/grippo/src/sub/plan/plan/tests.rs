@@ -27,6 +27,18 @@ fn hops(text: &str) -> serde_json::Value {
 }
 
 #[test]
+fn a_format_is_held_for_the_first_names_only() {
+    let mut held = Vec::new();
+    let mut family = |name: &str| *driver::hold_family(&mut held, 3, name);
+    assert_eq!(family("a:one"), "a");
+    assert_eq!(family("b"), "b");
+    assert_eq!(family("a:two"), "a", "a held format serves every instance");
+    assert_eq!(family("c:one"), "c");
+    assert_eq!(family("d"), "other", "a name past the cap");
+    assert_eq!(family("a"), "a", "a held format still reads past the cap");
+}
+
+#[test]
 fn a_plan_label_is_kept_for_the_first_names_only() {
     let mut seen = std::collections::BTreeSet::new();
     let mut label = |name: &str| driver::admit(&mut seen, 3, name);
@@ -160,7 +172,7 @@ fn config_reads_a_string_a_list_and_a_mix_of_both() {
         "settings": {"grok:fw": {"patterns": ["x"]}},
     }))
     .unwrap();
-    let hops = &list.chain.0;
+    let hops = &list.chain;
     assert_eq!(
         hops[0],
         HopConfig::new(FormatChoice::Named(vec!["syslog".into()]))
@@ -314,7 +326,7 @@ fn the_byte_budget_runs_out_the_same_with_a_gate_on_or_off() {
             let mut out = Fields::new();
             let outcome = plan.parse(&record, &mut out);
             assert_eq!(
-                (outcome.status, outcome.layers()),
+                (outcome.status(), outcome.layers()),
                 (want, 0),
                 "{count} parsers over {len} bytes, priced {price:?}"
             );

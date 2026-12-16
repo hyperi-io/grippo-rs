@@ -38,7 +38,7 @@ use crate::sub::framing::frame::StreamConfig;
 use text::Text;
 
 pub use scan::{ScanStep, Scanner};
-pub use write::{WriteRefused, Writer};
+pub use write::{WriteError, Writer};
 
 /// One item of a framed stream, its bytes held as `B`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,7 +373,7 @@ impl<R: BufRead> Iterator for Frames<R> {
 /// # Errors
 ///
 /// The writer's error, or [`io::ErrorKind::InvalidInput`] holding the
-/// [`WriteRefused`] for a record that wouldn't read back as itself. The records
+/// [`WriteError`] for a record that wouldn't read back as itself. The records
 /// before it are written. [`write_error_class`] tells the two apart.
 pub fn write_frames<W, I>(mut writer: W, config: &StreamConfig, records: I) -> io::Result<()>
 where
@@ -400,12 +400,12 @@ where
 }
 
 /// The class of an error from [`write_frames`] or the tokio helpers: the
-/// [`WriteRefused`] class for a record they refused, and
+/// [`WriteError`] class for a record they refused, and
 /// [`ErrorClass::External`] for the writer's own error.
 #[must_use]
 pub fn write_error_class(error: &io::Error) -> ErrorClass {
     error
         .get_ref()
-        .and_then(|e| e.downcast_ref::<WriteRefused>())
+        .and_then(|e| e.downcast_ref::<WriteError>())
         .map_or(ErrorClass::External, Classify::class)
 }

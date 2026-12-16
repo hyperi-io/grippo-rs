@@ -192,7 +192,7 @@ impl<'a> Json<'a> {
             if !head.is_ascii() && std::str::from_utf8(head).is_err() {
                 return Err(Miss::Malformed);
             }
-            from_slot(slot, path.len())
+            from_slot(slot)
         })
     }
 
@@ -803,7 +803,7 @@ impl<'a> Json<'a> {
         };
         // What `slot` gives for path `i`, before the check that the record is
         // UTF-8 as far as the value ends.
-        let settle = |slot: Slot<'a>, i: usize| match from_slot(slot, read.paths_keys[i].len()) {
+        let settle = |slot: Slot<'a>| match from_slot(slot) {
             Err(Miss::WrongParentType) if !Json::is_closed(self.bytes) => Err(Miss::Malformed),
             got => got.and_then(|raw| finished(self.bytes, raw)),
         };
@@ -816,7 +816,7 @@ impl<'a> Json<'a> {
             let slot = read_slot(i);
             limit = limit.max(end_of(slot));
             if let Some(slot) = slot
-                && let Ok(raw) = settle(slot, i)
+                && let Ok(raw) = settle(slot)
                 && let Some(span) = span_in(self.bytes, raw)
             {
                 last_value = last_value.max(Some((span.end, i)));
@@ -838,7 +838,7 @@ impl<'a> Json<'a> {
             if end_of(Some(slot)) > valid {
                 return Err(Miss::Malformed);
             }
-            settle(slot, i)
+            settle(slot)
         };
         let whole = valid == limit;
         let last = if !B::STRICT {
@@ -1249,21 +1249,13 @@ fn has_unicode_escape(json: &[u8], escape: &mut Option<bool>) -> bool {
     })
 }
 
-/// What [`Record::find`] gives for a path of `keys` keys, from its slot in a
-/// [`Paths`] read of an object record.
-fn from_slot(slot: Slot<'_>, keys: usize) -> Result<&str, Miss> {
-    let missing = |step: usize| {
-        if step == 0 {
-            Miss::MissingRoot
-        } else {
-            Miss::MissingField
-        }
-    };
+/// What [`Record::find`] gives for a path, from its slot in a [`Paths`] read
+/// of an object record.
+const fn from_slot(slot: Slot<'_>) -> Result<&str, Miss> {
     match slot {
         Slot::Found(raw) => Ok(raw.text()),
-        Slot::MissingKey => Err(missing(keys.saturating_sub(1))),
-        Slot::MissingParent(step) => Err(missing(step)),
-        Slot::WrongParentType(0) => Err(Miss::MissingRoot),
+        Slot::MissingRoot | Slot::WrongParentType(0) => Err(Miss::MissingRoot),
+        Slot::MissingField(_) => Err(Miss::MissingField),
         Slot::WrongParentType(_) => Err(Miss::WrongParentType),
         // A fault, and a slot a later release adds: the read fails closed.
         _ => Err(Miss::Malformed),
@@ -2092,7 +2084,7 @@ mod portable {
         let mut slots = Slots::new();
         match paths.read_with(json, &mut slots).get(0) {
             Some(Slot::Found(raw)) => Ok(Some(raw.text())),
-            Some(Slot::MissingKey) => Ok(None),
+            Some(Slot::MissingRoot) => Ok(None),
             _ => Err(Miss::Malformed),
         }
     }
@@ -3005,7 +2997,8 @@ mod planned_tests {
             let paths = Paths::new([JsonPath::from_keys(keys.iter().cloned()).unwrap()]);
             let got = match paths.read_with(bytes, &mut Slots::new()).get(0) {
                 Some(Slot::Found(raw)) => Ok(raw.text()),
-                Some(Slot::MissingKey) => Err(Miss::MissingField),
+                Some(Slot::MissingRoot) => Err(Miss::MissingRoot),
+                Some(Slot::MissingField(_)) => Err(Miss::MissingField),
                 Some(Slot::WrongParentType(_)) => Err(Miss::WrongParentType),
                 _ => Err(Miss::Malformed),
             };

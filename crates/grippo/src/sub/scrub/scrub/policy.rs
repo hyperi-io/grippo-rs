@@ -9,6 +9,8 @@
 //! [`PolicyBuilder`] makes a [`Scrubber`] over [`ScrubRules`] without
 //! compiling a regex.
 
+use std::borrow::Borrow;
+
 use super::config::AllowlistConfig;
 use super::field::{CredentialMatcher, is_plain};
 use super::logfp::{LogFp, LogFps};
@@ -283,7 +285,8 @@ impl PolicyBuilder {
     /// number written with spaces, dashes or dots is checked either way.
     pub fn log_fp<I>(mut self, members: I) -> Self
     where
-        I: IntoIterator<Item = LogFp>,
+        I: IntoIterator,
+        I::Item: Borrow<LogFp>,
     {
         self.spec.log_fp = self.spec.log_fp.with(members);
         self
@@ -295,7 +298,8 @@ impl PolicyBuilder {
     /// unless this names it. Of two calls naming a member, the later wins.
     pub fn skip_log_fp<I>(mut self, members: I) -> Self
     where
-        I: IntoIterator<Item = LogFp>,
+        I: IntoIterator,
+        I::Item: Borrow<LogFp>,
     {
         self.spec.log_fp = self.spec.log_fp.without(members);
         self

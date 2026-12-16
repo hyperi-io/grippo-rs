@@ -22,7 +22,7 @@ use crate::sub::framing::frame::{Pack, PackStep};
 /// with the same config would have read it back as something else.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
-pub enum WriteRefused {
+pub enum WriteError {
     /// The record is empty, which a stream holds no record for.
     #[error("an empty record")]
     Empty,
@@ -76,7 +76,7 @@ pub enum WriteRefused {
 /// writer.finish(&mut out);
 /// assert_eq!(out, br#"[{"a":1},2]"#);
 /// assert!(writer.frame(b"1 2", &mut out).is_err());
-/// # Ok::<(), grippo::framing::WriteRefused>(())
+/// # Ok::<(), grippo::framing::WriteError>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct Writer {
@@ -119,9 +119,9 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// [`WriteRefused`] when a scanner with the same config wouldn't read the
+    /// [`WriteError`] when a scanner with the same config wouldn't read the
     /// record back as itself. `out` is left as it was.
-    pub fn frame(&mut self, record: &[u8], out: &mut Vec<u8>) -> Result<(), WriteRefused> {
+    pub fn frame(&mut self, record: &[u8], out: &mut Vec<u8>) -> Result<(), WriteError> {
         let around = self.around(record)?;
         out.reserve(around.head_len + record.len() + around.tail.len());
         out.extend_from_slice(around.head());
@@ -147,18 +147,18 @@ impl Writer {
     }
 
     /// Check `record` and say what goes before and after it.
-    pub(super) fn around(&mut self, record: &[u8]) -> Result<Around, WriteRefused> {
+    pub(super) fn around(&mut self, record: &[u8]) -> Result<Around, WriteError> {
         if record.is_empty() {
-            return Err(WriteRefused::Empty);
+            return Err(WriteError::Empty);
         }
         if record.len() > self.max {
-            return Err(WriteRefused::TooLong {
+            return Err(WriteError::TooLong {
                 len: record.len(),
                 max: self.max,
             });
         }
         if self.bom && !self.started && record.starts_with(crate::sub::core::UTF8_BOM) {
-            return Err(WriteRefused::ByteOrderMark);
+            return Err(WriteError::ByteOrderMark);
         }
         let mut around = Around {
             head: [0; 24],
@@ -168,22 +168,22 @@ impl Writer {
         match self.split {
             StreamSplit::Lf => {
                 if memchr(b'\n', record).is_some() {
-                    return Err(WriteRefused::Delimiter);
+                    return Err(WriteError::Delimiter);
                 }
                 if self.strip && record.last() == Some(&b'\r') {
-                    return Err(WriteRefused::CarriageReturn);
+                    return Err(WriteError::CarriageReturn);
                 }
                 around.tail = b"\n";
             }
             StreamSplit::Nul => {
                 if memchr(0, record).is_some() {
-                    return Err(WriteRefused::Delimiter);
+                    return Err(WriteError::Delimiter);
                 }
                 around.tail = b"\0";
             }
             StreamSplit::OctetCounted => {
                 if record[0] != b'<' {
-                    return Err(WriteRefused::NotCounted);
+                    return Err(WriteError::NotCounted);
                 }
                 let mut digits = NumBuffer::new();
                 let count = record.len().format_into(&mut digits).as_bytes();
@@ -216,25 +216,25 @@ impl Writer {
 
 /// Whether `record` is one JSON value as the scanner reads one, with nothing
 /// before or after it.
-fn one_value(record: &[u8], seq: bool) -> Result<(), WriteRefused> {
+fn one_value(record: &[u8], seq: bool) -> Result<(), WriteError> {
     let mut scan = record
         .first()
         .and_then(|&b| Scan::open(b))
-        .ok_or(WriteRefused::NotOneValue)?;
+        .ok_or(WriteError::NotOneValue)?;
     let scalar = scan.scalar();
     match scan.run(record, 1, seq) {
         JsonStep::End(end) if end == record.len() => Ok(()),
         JsonStep::More if scalar => Ok(()),
-        _ => Err(WriteRefused::NotOneValue),
+        _ => Err(WriteError::NotOneValue),
     }
 }
 
 /// Whether `record` is one `MessagePack` value as the scanner reads one, with
 /// nothing after it.
 #[cfg(feature = "format-msgpack")]
-fn one_pack(record: &[u8]) -> Result<(), WriteRefused> {
+fn one_pack(record: &[u8]) -> Result<(), WriteError> {
     match Pack::default().run(record, 0) {
         PackStep::End(end) if end == record.len() => Ok(()),
-        _ => Err(WriteRefused::NotOneValue),
+        _ => Err(WriteError::NotOneValue),
     }
 }

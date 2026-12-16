@@ -149,7 +149,7 @@ fn plain_syslog() -> Vec<Vec<u8>> {
     let plan = syslog(true);
     records(&["syslog"], |bytes| {
         let outcome = plan.parse(bytes, &mut Fields::new());
-        outcome.status == ParseStatus::Parsed && outcome.layers() == 1
+        outcome.status() == ParseStatus::Parsed && outcome.layers() == 1
     })
 }
 
@@ -158,7 +158,7 @@ fn misses() -> Vec<Vec<u8>> {
     let plan = auto();
     records(&MISS_TAGS, |bytes| {
         let outcome = plan.parse(bytes, &mut Fields::new());
-        outcome.status == ParseStatus::Fallback && outcome.layers() == 0
+        outcome.status() == ParseStatus::Fallback && outcome.layers() == 0
     })
 }
 
@@ -173,7 +173,7 @@ fn json_misses() -> Vec<Vec<u8>> {
                 return;
             }
             let outcome = plan.parse(r.bytes, &mut Fields::new());
-            if outcome.status == ParseStatus::Fallback && outcome.layers() == 0 {
+            if outcome.status() == ParseStatus::Fallback && outcome.layers() == 0 {
                 out.push(r.bytes.to_vec());
             }
         });
@@ -195,7 +195,7 @@ fn hits(format: &str, tags: &[&str]) -> Vec<Vec<u8>> {
             })
             .collect();
     }
-    lines.retain(|line| plan.parse(line, &mut Fields::new()).status == ParseStatus::Parsed);
+    lines.retain(|line| plan.parse(line, &mut Fields::new()).status() == ParseStatus::Parsed);
     lines
 }
 

@@ -2468,7 +2468,7 @@ mod tests {
                     merged.scan.force_rungs(rung);
                 }
                 let got: Vec<(usize, usize, usize)> =
-                    set.find_iter(&hay).map(|m| (m.start, m.end, m.pattern_idx)).collect();
+                    set.find_iter(&hay).map(|m| (m.start, m.end, m.index)).collect();
                 prop_assert_eq!(&got, &want, "rung {}", rung);
             }
         }
@@ -2830,7 +2830,7 @@ mod tests {
         let set = StrMatcherSet::new(&words).unwrap();
         let got: Vec<(usize, usize, usize)> = set
             .find_iter(&hay)
-            .map(|m| (m.start, m.end, m.pattern_idx))
+            .map(|m| (m.start, m.end, m.index))
             .collect();
         assert_ne!(want, []);
         assert_eq!(got, want);

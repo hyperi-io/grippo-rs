@@ -13,8 +13,8 @@ fn path(text: &str) -> Path {
     Path::parse(text).unwrap()
 }
 
-fn index(rows: &[(&str, &str, Compare)]) -> LiteralIndex {
-    LiteralIndex::new(rows.iter().map(|&(p, l, c)| (path(p), l, c)))
+fn index(rows: &[(&str, &str, Compare)]) -> LiteralRowSet {
+    LiteralRowSet::new(rows.iter().map(|&(p, l, c)| (path(p), l, c)))
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn rows_match_by_text_or_string_in_declared_order() {
 
 /// Each record's rows from `matching_with`, and the first of them from `first_with`,
 /// and the same from `matching_values` and `first_value` on the values read.
-fn check(rows: &LiteralIndex, cases: &[(&str, &[usize])]) {
+fn check(rows: &LiteralRowSet, cases: &[(&str, &[usize])]) {
     let mut slots = Slots::new();
     let mut out = Vec::new();
     for &(json, want) in cases {
@@ -138,7 +138,7 @@ fn a_supplied_value_replaces_the_record() {
 
 /// scalo's parity cases: each number's text, and what both of its rules
 /// engine's record kinds read it as.
-#[cfg(feature = "compare-number")]
+#[cfg(feature = "json-compare-number")]
 const PRINTED: &[(&str, &str)] = &[
     ("42", "42"),
     ("1.5", "1.5"),
@@ -158,7 +158,7 @@ const PRINTED: &[(&str, &str)] = &[
     ("15e-1", "1.5"),
 ];
 
-#[cfg(feature = "compare-number")]
+#[cfg(feature = "json-compare-number")]
 #[test]
 fn a_number_prints_as_serde_json_prints_it() {
     for &(text, printed) in PRINTED {
@@ -173,7 +173,7 @@ fn a_number_prints_as_serde_json_prints_it() {
     }
 }
 
-#[cfg(feature = "compare-number")]
+#[cfg(feature = "json-compare-number")]
 #[test]
 fn number_rows_read_a_number_as_serde_json_prints_it() {
     use Compare::{Number as N, Str as S, Text as T};
@@ -234,7 +234,7 @@ fn number_rows_read_a_number_as_serde_json_prints_it() {
 
 #[test]
 fn a_thousand_rows_on_one_path_are_one_lookup() {
-    let rows = LiteralIndex::new((0..1_008).map(|i| {
+    let rows = LiteralRowSet::new((0..1_008).map(|i| {
         (
             path("data_stream.dataset"),
             format!("app{i}.log"),
@@ -278,9 +278,9 @@ fn model(
                     Field::Number(text) => text == literal,
                     Field::Value(_) => &n.to_string() == literal,
                 },
-                #[cfg(feature = "compare-number")]
+                #[cfg(feature = "json-compare-number")]
                 (Some(Value::Bool(b)), Compare::Number) => &b.to_string() == literal,
-                #[cfg(feature = "compare-number")]
+                #[cfg(feature = "json-compare-number")]
                 (Some(Value::Number(n)), Compare::Number) => {
                     n.to_string()
                         == literal
@@ -355,9 +355,9 @@ fn field() -> impl Strategy<Value = Field> {
     ]
 }
 
-#[cfg(feature = "compare-number")]
+#[cfg(feature = "json-compare-number")]
 const COMPARES: &[Compare] = &[Compare::Text, Compare::Str, Compare::Number];
-#[cfg(not(feature = "compare-number"))]
+#[cfg(not(feature = "json-compare-number"))]
 const COMPARES: &[Compare] = &[Compare::Text, Compare::Str];
 
 proptest! {
@@ -378,7 +378,7 @@ proptest! {
             .into_iter()
             .map(|(k, l, c)| (k.to_owned(), l.to_owned(), c))
             .collect();
-        let index = LiteralIndex::new(rows.iter().map(|(k, l, c)| {
+        let index = LiteralRowSet::new(rows.iter().map(|(k, l, c)| {
             (Path::from_keys([k.as_str()]).unwrap(), l.as_str(), *c)
         }));
         let mut style = Style { seed: seed | 1, spaces, escapes };

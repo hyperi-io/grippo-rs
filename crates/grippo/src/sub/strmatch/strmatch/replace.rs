@@ -163,7 +163,7 @@ pub(super) fn python(text: &[u8], groups: &Groups<'_>) -> Result<Vec<Part>, Repl
             continue;
         }
         let Some(&c) = text.get(i + 1) else {
-            return Err(ReplaceError::TrailingBackslash { at: i });
+            return Err(ReplaceError::TrailingBackslash { offset: i });
         };
         i += match c {
             b'g' => python_named(text, i, groups, &mut out)?,
@@ -190,7 +190,7 @@ pub(super) fn python(text: &[u8], groups: &Groups<'_>) -> Result<Vec<Part>, Repl
                 out.text(&[byte]);
                 2
             }
-            _ if c.is_ascii_alphabetic() => return Err(ReplaceError::BadEscape { at: i }),
+            _ if c.is_ascii_alphabetic() => return Err(ReplaceError::BadEscape { offset: i }),
             _ => {
                 out.text(b"\\");
                 1
@@ -234,7 +234,7 @@ fn python_digits(
             .iter()
             .fold(0_u32, |v, d| v * 8 + u32::from(d - b'0'));
         if value > 0o377 {
-            return Err(ReplaceError::BadEscape { at });
+            return Err(ReplaceError::BadEscape { offset: at });
         }
         out.char(char::from_u32(value).unwrap_or_default());
         return Ok(4);
@@ -253,7 +253,7 @@ fn python_group(
     out: &mut Parts,
 ) -> Result<usize, ReplaceError> {
     if number >= groups.len {
-        return Err(ReplaceError::GroupRef { number, at });
+        return Err(ReplaceError::GroupRef { number, offset: at });
     }
     out.push(Part::Group(number));
     Ok(width)
@@ -267,17 +267,17 @@ fn python_named(
     out: &mut Parts,
 ) -> Result<usize, ReplaceError> {
     if text.get(at + 2) != Some(&b'<') {
-        return Err(ReplaceError::BadReference { at });
+        return Err(ReplaceError::BadReference { offset: at });
     }
     let rest = &text[at + 3..];
     let close = rest
         .iter()
         .position(|b| *b == b'>')
-        .ok_or(ReplaceError::BadReference { at })?;
+        .ok_or(ReplaceError::BadReference { offset: at })?;
     let name = &rest[..close];
     let width = 3 + close + 1;
     if name.is_empty() {
-        return Err(ReplaceError::BadReference { at });
+        return Err(ReplaceError::BadReference { offset: at });
     }
     if name.iter().all(u8::is_ascii_digit) {
         let number: usize = std::str::from_utf8(name)
@@ -290,7 +290,7 @@ fn python_named(
     let valid = name.chars().all(|c| c.is_alphanumeric() || c == '_')
         && !name.starts_with(|c: char| c.is_ascii_digit());
     if !valid {
-        return Err(ReplaceError::BadReference { at });
+        return Err(ReplaceError::BadReference { offset: at });
     }
     if let Some(index) = (groups.index_of)(&name) {
         out.push(Part::Group(index));
@@ -298,7 +298,7 @@ fn python_named(
     }
     Err(ReplaceError::UnknownName {
         name: name.into_owned(),
-        at,
+        offset: at,
     })
 }
 
@@ -318,7 +318,7 @@ pub(super) fn sed(text: &[u8], groups: &Groups<'_>) -> Result<Vec<Part>, Replace
                 out.push(Part::Group(0));
                 i += 1;
             }
-            b'\n' => return Err(ReplaceError::BadEscape { at: i }),
+            b'\n' => return Err(ReplaceError::BadEscape { offset: i }),
             b'\\' => i += sed_escape(text, i, groups, &mut out)?,
             _ => {
                 let end = text[i..]
@@ -341,7 +341,7 @@ fn sed_escape(
     out: &mut Parts,
 ) -> Result<usize, ReplaceError> {
     let Some(&c) = text.get(at + 1) else {
-        return Err(ReplaceError::TrailingBackslash { at });
+        return Err(ReplaceError::TrailingBackslash { offset: at });
     };
     let digits = |from: usize, most: usize, radix: u32| -> &[u8] {
         let n = text[from..]
@@ -361,7 +361,7 @@ fn sed_escape(
         b'0'..=b'9' => {
             let number = usize::from(c - b'0');
             if number >= groups.len {
-                return Err(ReplaceError::GroupRef { number, at });
+                return Err(ReplaceError::GroupRef { number, offset: at });
             }
             out.push(Part::Group(number));
             Ok(2)
@@ -378,7 +378,7 @@ fn sed_escape(
             out.text(&[byte]);
             Ok(2)
         }
-        b'L' | b'U' | b'l' | b'u' | b'E' => Err(ReplaceError::BadEscape { at }),
+        b'L' | b'U' | b'l' | b'u' | b'E' => Err(ReplaceError::BadEscape { offset: at }),
         b'c' => match text.get(at + 2) {
             Some(b'\\') if text.get(at + 3) == Some(&b'\\') => {
                 out.text(&[0x1C]);
@@ -388,7 +388,7 @@ fn sed_escape(
                 out.text(&[x.to_ascii_uppercase() ^ 0x40]);
                 Ok(3)
             }
-            _ => Err(ReplaceError::BadEscape { at }),
+            _ => Err(ReplaceError::BadEscape { offset: at }),
         },
         b'd' | b'o' | b'x' => {
             let (radix, most) = match c {

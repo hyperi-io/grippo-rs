@@ -197,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         b"<13>Nov  6 08:01:02 fw01 CEF:0|Acme|Wall|1|100|blocked|7|src=10.1.2.3 act=deny";
     let mut out = Fields::new();
     let outcome = plan.parse(line, &mut out);
-    assert_eq!((outcome.status, outcome.layers()), (ParseStatus::Parsed, 2));
+    assert_eq!((outcome.status(), outcome.layers()), (ParseStatus::Parsed, 2));
     let get = |n: &str| {
         out.get(n)
             .map(|v| String::from_utf8_lossy(&v.bytes).into_owned())
@@ -209,7 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Build the plan once per source. The parsers you name are the ones that run, and a chain naming one your build left out fails when it compiles, with the feature to turn on. `full` turns on every format and decoder. A chain whose last parser hands on a body, as `syslog` does its message, detects that body. Values are detected where a hop says so:
+Build the plan once per source. The parsers you name are the ones that run, and a chain naming one your build left out fails when it compiles, with the feature to turn on. `all-formats` turns on every format and decoder. A chain whose last parser hands on a body, as `syslog` does its message, detects that body. Values are detected where a hop says so:
 
 | Chain | What runs |
 | --- | --- |

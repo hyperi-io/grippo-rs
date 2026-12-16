@@ -40,7 +40,10 @@ fn read_record(plan: &ParsePlan, record: &[u8]) -> (Readout, Option<&'static str
         .iter()
         .map(|(name, value)| (name.to_owned(), value.bytes.to_vec()))
         .collect();
-    ((outcome.status, outcome.layers(), fields), outcome.format())
+    (
+        (outcome.status(), outcome.layers(), fields),
+        outcome.format(),
+    )
 }
 
 fn names(readout: &Readout) -> Vec<&str> {
@@ -665,7 +668,7 @@ fn a_detection_on_decoded_bytes_has_the_room_the_decoding_earned() {
             .iter()
             .map(|(name, value)| (name.to_owned(), value.bytes.to_vec()))
             .collect();
-        (outcome.status, outcome.layers(), fields)
+        (outcome.status(), outcome.layers(), fields)
     };
     let explicit = read("gzip > ndjson");
     assert_eq!(explicit.0, ParseStatus::Parsed);

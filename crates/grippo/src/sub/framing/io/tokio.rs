@@ -152,7 +152,7 @@ impl StreamCodec {
 
 /// A record refused as [`Writer::frame`] refuses one is an
 /// [`io::ErrorKind::InvalidInput`] error holding the
-/// [`WriteRefused`](super::WriteRefused).
+/// [`WriteError`](super::WriteError).
 impl Encoder<&[u8]> for StreamCodec {
     type Error = io::Error;
 
@@ -190,7 +190,7 @@ pub fn frames<R: AsyncRead>(reader: R, config: &StreamConfig) -> FramedRead<R, S
 /// # Errors
 ///
 /// The writer's error, or [`io::ErrorKind::InvalidInput`] holding the
-/// [`WriteRefused`](super::WriteRefused) for a record that wouldn't read back as
+/// [`WriteError`](super::WriteError) for a record that wouldn't read back as
 /// itself. The records before it are flushed.
 /// [`write_error_class`](super::write_error_class) tells the two apart.
 pub async fn write_frames<W, S>(writer: W, config: &StreamConfig, records: S) -> io::Result<()>

@@ -34,7 +34,7 @@ const INTERVAL_MAX: u32 = 1000;
 /// Why a multi-line `^` or `$` needs the backtracking tier.
 const MULTILINE: &str = "a multi-line ^ or $ runs only on the backtracking tier, since \
      JavaScript's also hold at \\r, U+2028 and U+2029: turn on StrMatcherBuilder::backtracking \
-     (the strmatch-backtracking feature)";
+     (the backtracking feature)";
 
 /// The line terminators JavaScript's `.`, `^` and `$` know.
 const TERMINATORS: &str = r"\n\r\x{2028}\x{2029}";

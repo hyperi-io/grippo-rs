@@ -14,9 +14,9 @@ use crate::sub::expr::shared_tests::corpus::for_each_record;
 /// back to cel on a refusal.
 fn scalo() -> Options {
     Options::default()
-        .allow_regex(true)
-        .missing_parent_false(true)
-        .fallback(Fallback::Cel)
+        .with_allow_regex(true)
+        .with_missing_parent_false(true)
+        .with_fallback(Fallback::Cel)
 }
 
 /// Every set of options a row is held to.
@@ -24,7 +24,7 @@ fn option_sets() -> [(&'static str, Options); 3] {
     [
         ("default", Options::default()),
         ("scalo", scalo()),
-        ("scalo with root_presence", scalo().root_presence(true)),
+        ("scalo with root_presence", scalo().with_root_presence(true)),
     ]
 }
 
@@ -172,7 +172,7 @@ fn rows() -> Vec<Row> {
 
 /// Text that compiles, and the count of cel's tree of it.
 fn stats_rows() -> Vec<Row> {
-    let (scalo, rp) = (scalo, || scalo().root_presence(true));
+    let (scalo, rp) = (scalo, || scalo().with_root_presence(true));
     let nodes = Want::Stats;
     vec![
         row("ok", "a == 1", scalo(), nodes(3, 0)),

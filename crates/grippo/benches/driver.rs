@@ -148,7 +148,10 @@ fn chain(
     for line in lines {
         let outcome = plan.parse_with(line, &mut scratch, &mut Count::default());
         assert!(
-            matches!(outcome.status, ParseStatus::Parsed | ParseStatus::Fallback),
+            matches!(
+                outcome.status(),
+                ParseStatus::Parsed | ParseStatus::Fallback
+            ),
             "{text}: {:?}",
             String::from_utf8_lossy(line)
         );

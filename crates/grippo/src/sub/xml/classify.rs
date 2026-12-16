@@ -87,7 +87,10 @@ mod tests {
         let paths = [
             (XmlPathError::Empty, ErrorClass::Malformed),
             (
-                XmlPathError::Syntax { at: 0, why: "x" },
+                XmlPathError::Syntax {
+                    offset: 0,
+                    reason: "x",
+                },
                 ErrorClass::Malformed,
             ),
             (

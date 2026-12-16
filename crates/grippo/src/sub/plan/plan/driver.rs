@@ -17,6 +17,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -88,7 +89,8 @@ pub enum PlanError {
         /// The config key.
         key: &'static str,
     },
-    /// `max_depth` over what a plan allocates a counter for.
+    /// `max_depth` over what a plan allocates a counter for, or
+    /// `max_invocations` over the most a record is allowed.
     #[error("{key} is over {max}")]
     OverLimit {
         /// The config key.
@@ -187,22 +189,37 @@ impl ParseStatus {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct ParseOutcome {
-    /// How it ended.
-    pub status: ParseStatus,
+    status: ParseStatus,
     layers: usize,
     rest: Option<Range<usize>>,
-    /// The parser error behind the status, when there was one. Errors from
-    /// a choice a later one made good, or on a value nothing had to parse,
-    /// are in the [`Trace`] alone.
-    pub error: Option<ParseError>,
+    error: Option<ParseError>,
     /// The parser that took the record's first hop, its index in the plan's
     /// names plus one, kept small because every record returns this.
     first: Option<NonZeroU32>,
+    /// The plan that parsed the record, so [`ParseOutcome::instance`] reads
+    /// `first` only against it.
+    plan: u32,
     /// That parser's stock name.
     family: Option<&'static &'static str>,
 }
 
 impl ParseOutcome {
+    /// How the record's parse ended.
+    #[must_use]
+    #[inline]
+    pub const fn status(&self) -> ParseStatus {
+        self.status
+    }
+
+    /// The parser error behind the status, when there was one. Errors from
+    /// a choice a later one made good, or on a value nothing had to parse,
+    /// are in the [`Trace`] alone.
+    #[must_use]
+    #[inline]
+    pub const fn error(&self) -> Option<&ParseError> {
+        self.error.as_ref()
+    }
+
     /// Parsers that took an input and kept their fields. 0 after a reject.
     #[must_use]
     #[inline]
@@ -226,7 +243,8 @@ impl ParseOutcome {
 
     /// The format of the parser that took the record's first hop, by its
     /// stock name: `cef` for a CEF parser however it was configured. `None`
-    /// when none did.
+    /// when none did. A process that registers more than 64 distinct formats
+    /// gets `other` for each past the 64th.
     #[must_use]
     pub const fn format(&self) -> Option<&'static str> {
         match self.family {
@@ -239,11 +257,13 @@ impl ParseOutcome {
     /// CEF parser configured under that name, else the same as
     /// [`Self::format`].
     ///
-    /// `plan` must be the plan that parsed the record. The outcome holds an
-    /// index into it, so another plan gives that index's name there, or
-    /// `None` when it has fewer parsers.
+    /// `None` when `plan` isn't the plan that parsed the record, since the
+    /// outcome holds an index into that plan's parsers alone.
     #[must_use]
     pub fn instance<'p>(&self, plan: &'p ParsePlan) -> Option<&'p str> {
+        if plan.id != self.plan {
+            return None;
+        }
         plan.names.get(slot(self.first?)).map(String::as_str)
     }
 }
@@ -463,20 +483,40 @@ impl Drop for Borrowed<'_> {
     }
 }
 
-/// The format part of a parser name, held for the life of the process.
-/// Formats come from registered parsers, not records, so the set stays small.
+/// The distinct formats [`family`] holds for the life of the process.
+const MAX_FAMILIES: usize = 64;
+
+/// The format part of a parser name, held for the life of the process, for
+/// the first [`MAX_FAMILIES`] distinct formats. Every later one is `other`, so
+/// a format name that comes from data can't grow the held set without bound.
 fn family(name: &str) -> &'static &'static str {
     static HELD: Mutex<Vec<&'static &'static str>> = Mutex::new(Vec::new());
-    let format = name.split_once(':').map_or(name, |(format, _)| format);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    hold_family(&mut held, MAX_FAMILIES, name)
+}
+
+/// `name`'s format from `held`, added while `held` has fewer than `max`.
+pub(super) fn hold_family(
+    held: &mut Vec<&'static &'static str>,
+    max: usize,
+    name: &str,
+) -> &'static &'static str {
+    static OTHER: &str = OTHER_PLANS;
+    let format = name.split_once(':').map_or(name, |(format, _)| format);
     if let Some(&known) = held.iter().find(|&&known| *known == format) {
         return known;
+    }
+    if held.len() >= max {
+        return &OTHER;
     }
     let text: &'static str = Box::leak(format.into());
     let known: &'static &'static str = Box::leak(Box::new(text));
     held.push(known);
     known
 }
+
+/// The next [`ParsePlan::id`]: one a compile, for the life of the process.
+static NEXT_PLAN: AtomicU32 = AtomicU32::new(0);
 
 /// A plan index from its `ParseOutcome::first` form.
 fn slot(first: NonZeroU32) -> usize {
@@ -485,6 +525,8 @@ fn slot(first: NonZeroU32) -> usize {
 
 /// A source's parse config, compiled.
 pub struct ParsePlan {
+    /// Which compile made this plan, so a [`ParseOutcome`] can tell its plan.
+    id: u32,
     parsers: Vec<Arc<dyn Parser>>,
     /// Per parser, the name the config gave it, such as `kv:fw`.
     names: Vec<String>,
@@ -770,6 +812,10 @@ impl<'r> Builder<'r> {
 /// each parser.
 const MAX_DEPTH: usize = 64;
 
+/// The most `max_invocations` a plan takes: 256 times the default, so a
+/// config can't turn the call bound off.
+const MAX_INVOCATIONS: usize = 65_536;
+
 /// The parsers a hop may run: the ones it names or detects, and its fallback.
 fn runs(hop: &Hop, detected: &[usize]) -> Vec<usize> {
     let mut ids = match &hop.choice {
@@ -1048,10 +1094,16 @@ impl ParsePlan {
                 max: MAX_DEPTH,
             });
         }
+        if config.max_invocations > MAX_INVOCATIONS {
+            return Err(PlanError::OverLimit {
+                key: "max_invocations",
+                max: MAX_INVOCATIONS,
+            });
+        }
         let framing = FramingPlan::new(config.framing.clone())?
             .with_max_records(config.framing_max_records)
             .with_max_groups(config.framing_max_groups);
-        let written = &config.chain.0;
+        let written: &[HopConfig] = &config.chain;
         if written.is_empty() {
             return Err(PlanError::EmptyChain);
         }
@@ -1137,6 +1189,7 @@ impl ParsePlan {
         let gated = parsers.iter().map(|p| gate_pays(p.as_ref())).collect();
         let families = parsers.iter().map(|p| family(p.name())).collect();
         Ok(Self {
+            id: NEXT_PLAN.fetch_add(1, Ordering::Relaxed),
             parsers,
             names,
             families,
@@ -1378,6 +1431,7 @@ impl ParsePlan {
             rest: cx.rest,
             error: cx.error,
             first: cx.first,
+            plan: self.id,
             family: cx.first.map(|first| self.families[slot(first)]),
         }
     }

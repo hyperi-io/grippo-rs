@@ -74,7 +74,7 @@ pub struct KvConfig {
     /// Rust's regex syntax on the linear-time tiers, so lookaround and
     /// backreferences are refused: `next_key` and `escape` cover what they
     /// were for. A pattern that can match no bytes is refused. Under
-    /// [`KvReading::Pairs`] only, and with the `parse-kv-patterns` feature.
+    /// [`KvReading::Pairs`] only, and with the `format-kv-patterns` feature.
     /// Default none.
     ///
     /// A quoted value still runs to its closing quote, and a backslash in it
@@ -91,14 +91,14 @@ pub struct KvConfig {
     /// the key one or more bytes that can't start the pair delimiter or the
     /// separator. With `pair` `, ` and separator `=` it reads as the
     /// lookahead `, (?=[^,=]+=)`: `user=a, b,c, ip=1` gives `user` =
-    /// `a, b,c`. Default off. Needs the `parse-kv-patterns` feature.
+    /// `a, b,c`. Default off. Needs the `format-kv-patterns` feature.
     pub next_key: bool,
     /// A delimiter after an odd run of this byte doesn't count, so with `\`
     /// and `pair` `,` the name `CN=Smith\, John,DC=net` gives `CN` =
     /// `Smith\, John`. It counts the whole run, as RFC 4514 does, so
     /// `a\\,b=1` is an escaped backslash and then a delimiter, where the
     /// lookbehind `(?<!\\),` skips it. An escaped match is tried again a byte
-    /// on. ASCII only. Default none. Needs the `parse-kv-patterns` feature.
+    /// on. ASCII only. Default none. Needs the `format-kv-patterns` feature.
     pub escape: Option<char>,
 }
 
@@ -262,9 +262,9 @@ pub enum KvConfigError {
     /// delimiters only.
     #[error("kv delimiter patterns read under the pairs reading only")]
     PatternReading,
-    /// A delimiter pattern in a build without the `parse-kv-patterns`
+    /// A delimiter pattern in a build without the `format-kv-patterns`
     /// feature.
-    #[error("kv delimiter patterns need the parse-kv-patterns feature")]
+    #[error("kv delimiter patterns need the format-kv-patterns feature")]
     PatternsOff,
 }
 
@@ -770,7 +770,7 @@ impl Line {
 
 impl Default for Kv {
     fn default() -> Self {
-        Self::new(&KvConfig::default())
+        Self::from_config(&KvConfig::default())
             .unwrap_or_else(|_| unreachable!("invariant: the default separators differ"))
     }
 }
@@ -786,8 +786,8 @@ impl Kv {
     /// doesn't build, [`KvConfigError::EmptyMatch`] for one that matches
     /// the empty text, [`KvConfigError::PatternReading`] for one under
     /// [`KvReading::Line`], and [`KvConfigError::PatternsOff`] for one in a
-    /// build without the `parse-kv-patterns` feature.
-    pub fn new(config: &KvConfig) -> Result<Self, KvConfigError> {
+    /// build without the `format-kv-patterns` feature.
+    pub fn from_config(config: &KvConfig) -> Result<Self, KvConfigError> {
         let quotes: Box<[u8]> = std::iter::once(config.quote)
             .chain(config.extra_quotes.chars())
             .map(|c| u8::try_from(c).ok().filter(u8::is_ascii))
@@ -852,7 +852,7 @@ impl Kv {
     /// The logfmt parser, registered as `logfmt`: [`KvConfig::logfmt`].
     #[must_use]
     pub fn logfmt() -> Self {
-        let kv = Self::new(&KvConfig::logfmt())
+        let kv = Self::from_config(&KvConfig::logfmt())
             .unwrap_or_else(|_| unreachable!("invariant: logfmt's separators differ"));
         Self {
             name: "logfmt",
@@ -2583,7 +2583,7 @@ mod tests {
     fn trim_cr_reads_a_split_windows_line_as_its_lf_twin() {
         let lf = &POWERSHELL_LINE[..POWERSHELL_LINE.len() - 1];
         let kv = |pair: Option<&str>, reading: KvReading, trim_cr: bool| {
-            Kv::new(&KvConfig {
+            Kv::from_config(&KvConfig {
                 pair: pair.map(str::to_owned),
                 reading,
                 trim_cr,
@@ -2629,7 +2629,7 @@ mod tests {
         assert_eq!(last(&quoted, b"a=1;b=\"x y\"\r"), field("b", "x y"));
         let line = kv(Some(" "), KvReading::Line, true);
         assert_eq!(last(&line, b"a=1 b=\"x y\"\r\r"), field("b", "x y"));
-        let bare = Kv::new(&KvConfig {
+        let bare = Kv::from_config(&KvConfig {
             pair: Some(";".to_owned()),
             standalone: true,
             trim_cr: true,
@@ -2782,19 +2782,19 @@ mod tests {
             (" | ", "::", "a::1 | b::'x | y' | c::3"),
             ("\u{2192}", "=", "a=1\u{2192}b='x\u{2192}y'\u{2192}c=3"),
         ] {
-            let p = Kv::new(&config(pair, separator)).unwrap();
+            let p = Kv::from_config(&config(pair, separator)).unwrap();
             let x_y = format!("x{pair}y");
             let (_, got) = pairs(&p, line).unwrap();
             assert_eq!(got, want(&[("a", "1"), ("b", &x_y), ("c", "3")]), "{line}");
         }
         // A key may hold a separator's first byte, and a value a delimiter's.
-        let p = Kv::new(&config(" | ", "::")).unwrap();
+        let p = Kv::from_config(&config(" | ", "::")).unwrap();
         let (_, got) = pairs(&p, "a:b::1 |c | d::2").unwrap();
         assert_eq!(got, want(&[("a:b", "1 |c"), ("d", "2")]));
         // One delimiter starting another, or an empty one, is refused.
         for (pair, separator) in [("::", ":"), ("=", "=="), ("", "="), ("|", ""), ("'x", "=")] {
             assert!(
-                Kv::new(&config(pair, separator)).is_err(),
+                Kv::from_config(&config(pair, separator)).is_err(),
                 "{pair:?} {separator:?}"
             );
         }
@@ -2811,7 +2811,7 @@ mod tests {
             Err(ParseError::Malformed { .. })
         ));
         assert!(
-            Kv::new(&KvConfig {
+            Kv::from_config(&KvConfig {
                 separator: "\"".to_owned(),
                 ..KvConfig::default()
             })
@@ -2822,7 +2822,7 @@ mod tests {
 
     #[test]
     fn a_standalone_key_reads_as_true_when_asked() {
-        let flags = Kv::new(&KvConfig {
+        let flags = Kv::from_config(&KvConfig {
             standalone: true,
             ..KvConfig::default()
         })
@@ -2885,7 +2885,11 @@ mod tests {
             extra_quotes: "'".to_owned(),
             ..KvConfig::default()
         };
-        let (_, got) = pairs(&Kv::new(&config).unwrap(), r#"a='x "y"' b="p q" c=it's"#).unwrap();
+        let (_, got) = pairs(
+            &Kv::from_config(&config).unwrap(),
+            r#"a='x "y"' b="p q" c=it's"#,
+        )
+        .unwrap();
         let want = [("a", r#"x "y""#), ("b", "p q"), ("c", "it's")];
         assert_eq!(
             got,
@@ -2911,7 +2915,7 @@ mod tests {
             ("", KvReading::Line, " ="),
         ] {
             assert!(
-                Kv::new(&bad(extra, reading, separator)).is_err(),
+                Kv::from_config(&bad(extra, reading, separator)).is_err(),
                 "{extra:?} {reading:?} {separator:?}"
             );
         }
@@ -2948,7 +2952,7 @@ mod tests {
     }
 
     fn line_reader(separator: &str, pair: &str, whitespace: KvWhitespace, standalone: bool) -> Kv {
-        Kv::new(&KvConfig {
+        Kv::from_config(&KvConfig {
             pair: Some(pair.to_owned()),
             separator: separator.to_owned(),
             extra_quotes: "'".to_owned(),
@@ -3558,7 +3562,7 @@ mod tests {
                     other => panic!("{other} in {row}"),
                 }
             }
-            let p = Kv::new(&config).unwrap();
+            let p = Kv::from_config(&config).unwrap();
             let (separator, pair) = (&config.separator, config.pair.as_deref().unwrap());
             let line = format!("k1{separator}v1{pair}k2{separator}'x y'{pair}flag");
             let got = object(&p, line.as_bytes()).unwrap();
@@ -3599,7 +3603,7 @@ mod line_reading {
     ];
 
     fn reader(separator: &str, pair: &str, standalone: bool, strict: bool) -> Kv {
-        Kv::new(&KvConfig {
+        Kv::from_config(&KvConfig {
             pair: Some(pair.to_owned()),
             separator: separator.to_owned(),
             extra_quotes: "'".to_owned(),
@@ -3715,7 +3719,7 @@ mod line_reading {
             pairs in prop::collection::btree_map("[a-z]{1,4}", ("[a-z ]{0,5}", 0_u8..3), 1..6),
             strict in any::<bool>(),
         ) {
-            let p = Kv::new(&KvConfig {
+            let p = Kv::from_config(&KvConfig {
                 pair: Some(",".to_owned()),
                 extra_quotes: "'".to_owned(),
                 reading: KvReading::Line,
@@ -3762,7 +3766,7 @@ mod escape {
     /// reading under either whitespace mode.
     fn readers() -> Vec<Kv> {
         let config = |pair: Option<&str>, separator: &str, reading, whitespace| {
-            Kv::new(&KvConfig {
+            Kv::from_config(&KvConfig {
                 pair: pair.map(str::to_owned),
                 separator: separator.to_owned(),
                 extra_quotes: "'".to_owned(),
@@ -3811,13 +3815,13 @@ mod escape {
             let got = written(&p, record, at.clone(), value);
             assert_eq!(got.as_deref(), *want, "{record} {value:?}");
         }
-        let line = Kv::new(&KvConfig {
+        let line = Kv::from_config(&KvConfig {
             reading: KvReading::Line,
             extra_quotes: "'".to_owned(),
             ..KvConfig::default()
         })
         .unwrap();
-        let only = Kv::new(&KvConfig {
+        let only = Kv::from_config(&KvConfig {
             reading: KvReading::Line,
             quote: '\'',
             ..KvConfig::default()
@@ -3858,7 +3862,7 @@ mod escape {
         assert_eq!(got, r#"x "name ='=' 'sshd'", y=1"#);
         assert_eq!(fields(&logfmt, &got), fields(&logfmt, line));
         // With `"` the one quote, there's none free, so the write is refused.
-        let one = Kv::new(&KvConfig {
+        let one = Kv::from_config(&KvConfig {
             pair: Some(" ".to_owned()),
             standalone: true,
             reading: KvReading::Line,
@@ -3961,7 +3965,7 @@ mod writer {
 
     fn readers() -> Vec<(&'static str, Kv)> {
         let custom = |pair: &str, separator: &str| {
-            Kv::new(&KvConfig {
+            Kv::from_config(&KvConfig {
                 pair: Some(pair.to_owned()),
                 separator: separator.to_owned(),
                 extra_quotes: "'".to_owned(),
@@ -3976,7 +3980,7 @@ mod writer {
             ("text", custom(" | ", "::")),
             (
                 "line,",
-                Kv::new(&KvConfig {
+                Kv::from_config(&KvConfig {
                     pair: Some(",".to_owned()),
                     reading: KvReading::Line,
                     ..KvConfig::default()
@@ -4221,7 +4225,7 @@ mod patterns {
     use super::{Kv, KvConfig, KvConfigError, KvReading, assert_keys_read_beside_broken_utf8};
 
     fn kv(pair: &str) -> Kv {
-        Kv::new(&KvConfig {
+        Kv::from_config(&KvConfig {
             pair_pattern: Some(pair.to_owned()),
             ..KvConfig::default()
         })
@@ -4301,7 +4305,7 @@ mod patterns {
 
     /// A kv parser for `pair` with `next_key` and `escape` set.
     fn ruled(pair: &str, next_key: bool, escape: Option<char>) -> Kv {
-        Kv::new(&KvConfig {
+        Kv::from_config(&KvConfig {
             pair: Some(pair.to_owned()),
             next_key,
             escape,
@@ -4489,7 +4493,7 @@ mod patterns {
     /// `^` and a separator `=^` that ends in it.
     #[test]
     fn a_trailing_escape_run_writes_so_it_reads_back() {
-        let caret = Kv::new(&KvConfig {
+        let caret = Kv::from_config(&KvConfig {
             pair: Some(",".to_owned()),
             separator: "=^".to_owned(),
             escape: Some('^'),
@@ -4586,7 +4590,7 @@ mod patterns {
     /// with `Limit`, and never reads more than one search past it.
     #[test]
     fn each_reading_stays_within_its_search_budget() {
-        let escapes = Kv::new(&KvConfig {
+        let escapes = Kv::from_config(&KvConfig {
             pair_pattern: Some(r"[\\,]".to_owned()),
             escape: Some('\\'),
             ..KvConfig::default()
@@ -4812,7 +4816,7 @@ mod patterns {
                     (k, v)
                 })
                 .collect();
-            let p = Kv::new(&KvConfig {
+            let p = Kv::from_config(&KvConfig {
                 pair: Some(pair.to_owned()),
                 next_key: true,
                 escape: Some('\\'),
@@ -4852,7 +4856,7 @@ mod patterns {
     #[test]
     fn a_backtracking_zero_width_or_broken_pattern_is_refused() {
         let build = |pair: &str| {
-            Kv::new(&KvConfig {
+            Kv::from_config(&KvConfig {
                 pair_pattern: Some(pair.to_owned()),
                 ..KvConfig::default()
             })
@@ -4882,13 +4886,13 @@ mod patterns {
                 "{empty}"
             );
         }
-        let separator = Kv::new(&KvConfig {
+        let separator = Kv::from_config(&KvConfig {
             separator_pattern: Some(":*".to_owned()),
             ..KvConfig::default()
         });
         assert!(matches!(separator, Err(KvConfigError::EmptyMatch { .. })));
         assert!(matches!(build("("), Err(KvConfigError::Pattern { .. })));
-        let escape = Kv::new(&KvConfig {
+        let escape = Kv::from_config(&KvConfig {
             escape: Some('\u{e9}'),
             ..KvConfig::default()
         });
@@ -4903,7 +4907,7 @@ mod patterns {
                 ..KvConfig::default()
             },
         ] {
-            let line = Kv::new(&KvConfig {
+            let line = Kv::from_config(&KvConfig {
                 reading: KvReading::Line,
                 ..reading
             });
@@ -4917,7 +4921,7 @@ mod patterns {
     #[test]
     fn next_key_refuses_a_pattern_it_cannot_read() {
         let build = |pair: Option<&str>, separator: Option<&str>| {
-            Kv::new(&KvConfig {
+            Kv::from_config(&KvConfig {
                 pair_pattern: pair.map(str::to_owned),
                 separator_pattern: separator.map(str::to_owned),
                 next_key: true,
@@ -4947,7 +4951,7 @@ mod patterns {
     /// writes nothing.
     #[test]
     fn a_separator_pattern_takes_the_key_to_its_first_match() {
-        let p = Kv::new(&KvConfig {
+        let p = Kv::from_config(&KvConfig {
             separator_pattern: Some(r"\s*[:=]\s*".to_owned()),
             ..KvConfig::default()
         })

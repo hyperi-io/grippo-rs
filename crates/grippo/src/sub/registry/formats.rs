@@ -353,7 +353,9 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
     #[cfg(feature = "format-kv")]
     all.push((
         "kv",
-        configured(None, |_, c| crate::sub::formats::format::kv::Kv::new(c)),
+        configured(None, |_, c| {
+            crate::sub::formats::format::kv::Kv::from_config(c)
+        }),
     ));
     #[cfg(feature = "format-xml")]
     all.push((
@@ -367,14 +369,14 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
     all.push((
         "csv",
         configured(Some(Default::default), |_, c| {
-            crate::sub::formats::format::csv::Csv::new(Clone::clone(c))
+            crate::sub::formats::format::csv::Csv::from_config(c)
         }),
     ));
     #[cfg(feature = "format-dissect")]
     all.push((
         "dissect",
         configured(None, |_, c| {
-            crate::sub::formats::format::dissect::Dissect::new(c)
+            crate::sub::formats::format::dissect::Dissect::from_config(c)
         }),
     ));
     #[cfg(feature = "grok")]

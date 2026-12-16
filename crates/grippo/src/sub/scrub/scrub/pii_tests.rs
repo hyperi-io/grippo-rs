@@ -1710,7 +1710,7 @@ fn each_log_fp_member_is_left_by_default_and_checked_once_opted_into() {
     assert_eq!("epoch_ms".parse::<LogFp>(), Ok(LogFp::EpochMs));
     assert!("nope".parse::<LogFp>().is_err());
     // Config names a member as its name does.
-    for member in LogFp::ALL {
+    for &member in LogFp::ALL {
         let named = serde_json::to_string(&member).unwrap();
         assert_eq!(named, format!("\"{}\"", member.name()));
         assert_eq!(serde_json::from_str::<LogFp>(&named).unwrap(), member);

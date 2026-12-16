@@ -785,52 +785,52 @@ fn percent_decode_by_mode() {
         ),
         (
             "100%",
-            Err(Bad { at: 3 }),
-            Err(Bad { at: 3 }),
+            Err(Bad { offset: 3 }),
+            Err(Bad { offset: 3 }),
             Ok("100%"),
-            Err(Bad { at: 3 }),
+            Err(Bad { offset: 3 }),
         ),
         (
             "%zz",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%zz"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%4",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%4"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%+5",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%+5"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%-5",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%-5"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%%41",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%A"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%\u{e9}1",
-            Err(Bad { at: 0 }),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
+            Err(Bad { offset: 0 }),
             Ok("%\u{e9}1"),
-            Err(Bad { at: 0 }),
+            Err(Bad { offset: 0 }),
         ),
         (
             "%FF",
@@ -913,7 +913,7 @@ fn reference(text: &str, mode: Mode) -> Result<String, PercentError> {
                     out.push(b'%');
                     i += 1;
                 }
-                None => return Err(PercentError::BadEscape { at: i }),
+                None => return Err(PercentError::BadEscape { offset: i }),
             }
         } else {
             out.push(b);

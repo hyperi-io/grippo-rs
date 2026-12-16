@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/record/record/literal_rows.rs
-// Purpose:   A LiteralIndex answered on any record through one set of paths
+// Purpose:   A JsonLiteralRowSet answered on any record through one set of paths
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -9,25 +9,25 @@
 //! `path equals literal` rows answered on any [`Record`]: raw JSON, a raw
 //! line, the fields a parser chain wrote or raw XML. Each path is read as
 //! [`Record::find`] reads it, through one compiled [`Reads`], and the rows of
-//! each value are one hash lookup in a [`LiteralIndex`].
+//! each value are one hash lookup in a [`JsonLiteralRowSet`].
 
 use super::{Kind, Reads, ReadsBuilder, Record, Slot, Stage};
-use crate::sub::record::json::{Compare, LiteralIndex, Scalar};
+use crate::sub::record::json::{Compare, LiteralRowSet as JsonLiteralRowSet, Scalar};
 use crate::sub::record::path::{Path, Step};
 
 /// Rows of `path equals literal` over any record.
 ///
 /// A path is read as its key lists: a dotted path read whole key first is
 /// tried as each of its readings in order, and the first that finds a value
-/// wins, as [`LiteralIndex`] reads raw JSON. A reading with an array index
+/// wins, as [`JsonLiteralRowSet`] reads raw JSON. A reading with an array index
 /// finds nothing, since [`Record::find`] takes keys alone. A value matches as
-/// [`LiteralIndex::rows_for`] matches it: a string decoded, a number as the
+/// [`JsonLiteralRowSet::rows_for`] matches it: a string decoded, a number as the
 /// record writes it, `true` or `false`.
 ///
-/// On raw JSON, [`LiteralIndex::matching_with`] reads every path in one pass.
+/// On raw JSON, [`JsonLiteralRowSet::matching_with`] reads every path in one pass.
 #[derive(Debug)]
-pub struct LiteralRows {
-    index: LiteralIndex,
+pub struct LiteralRowSet {
+    index: JsonLiteralRowSet,
     reads: Reads,
     /// Each index path's readings, as positions in `reads`, in the order tried.
     readings: Box<[Box<[usize]>]>,
@@ -37,9 +37,9 @@ pub struct LiteralRows {
     by_row: Box<[(usize, usize)]>,
 }
 
-impl LiteralRows {
+impl LiteralRowSet {
     /// Indexes `rows`, each a path, a literal and how they compare, as
-    /// [`LiteralIndex::new`] does. A row's id is its position in `rows`.
+    /// [`JsonLiteralRowSet::new`] does. A row's id is its position in `rows`.
     #[must_use]
     pub fn new<I, L>(rows: I) -> Self
     where
@@ -59,7 +59,7 @@ impl LiteralRows {
                 seen.push(path);
             }
         }
-        let index = LiteralIndex::new(rows.iter().cloned());
+        let index = JsonLiteralRowSet::new(rows.iter().cloned());
         let mut builder = Reads::builder();
         let readings: Box<[Box<[usize]>]> = index
             .paths()
@@ -78,8 +78,8 @@ impl LiteralRows {
         }
     }
 
-    /// [`LiteralRows::new`], with every path it reads added to `builder`, so
-    /// a [`Stage`] of the set it builds serves [`LiteralRows::matching_in`]
+    /// [`LiteralRowSet::new`], with every path it reads added to `builder`, so
+    /// a [`Stage`] of the set it builds serves [`LiteralRowSet::matching_in`]
     /// along with every other consumer added to it.
     #[must_use]
     pub fn new_in<I, L>(rows: I, builder: &mut ReadsBuilder) -> Self
@@ -98,16 +98,16 @@ impl LiteralRows {
         rows
     }
 
-    /// The index the rows are answered from.
+    /// The set the rows are answered from on raw JSON.
     #[must_use]
-    pub const fn index(&self) -> &LiteralIndex {
+    pub const fn json(&self) -> &JsonLiteralRowSet {
         &self.index
     }
 
     /// Every row true on `record`, by id, in order, into `out`, which is
     /// cleared first. A path that's missing, null, an object or an array, or
     /// malformed where it was read, matches no row.
-    pub fn matching<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<usize>) {
+    pub fn matching_record<'a, R: Record<'a>>(&self, record: R, out: &mut Vec<usize>) {
         out.clear();
         let mut lists = 0;
         for p in 0..self.readings.len() {
@@ -123,11 +123,11 @@ impl LiteralRows {
         }
     }
 
-    /// The first row true on `record`: what [`LiteralRows::matching`] lists
+    /// The first row true on `record`: what [`LiteralRowSet::matching_record`] lists
     /// first. The paths are read lowest row first, and the read stops once no
     /// path left can give a lower row.
     #[must_use]
-    pub fn first<'a, R: Record<'a>>(&self, record: R) -> Option<usize> {
+    pub fn first_record<'a, R: Record<'a>>(&self, record: R) -> Option<usize> {
         let mut best: Option<usize> = None;
         for &(low, p) in &self.by_row {
             if best.is_some_and(|b| b <= low) {
@@ -144,12 +144,12 @@ impl LiteralRows {
         best
     }
 
-    /// [`LiteralRows::matching`] over the record `stage` reads, each path
+    /// [`LiteralRowSet::matching_record`] over the record `stage` reads, each path
     /// read through the stage and kept for the other consumers of its set.
     /// Over raw JSON, or a source that sets [`Record::EAGER_MIN`], the stage
     /// reads its whole set with [`Stage::fill`] first, as a program on the
     /// stage does. A stage of a set these rows weren't added to with
-    /// [`LiteralRows::new_in`] reads the record as `matching` does.
+    /// [`LiteralRowSet::new_in`] reads the record as `matching_record` does.
     pub fn matching_in<'a, R: Record<'a>>(
         &self,
         stage: &mut Stage<'_, 'a, R>,
@@ -158,7 +158,7 @@ impl LiteralRows {
         let record = stage.record();
         let ours = self.shared.iter().flatten().next();
         if ours.is_none_or(|&slot| stage.reads().path(slot).is_none()) {
-            self.matching(record, out);
+            self.matching_record(record, out);
             return;
         }
         if R::EAGER_MIN != usize::MAX || record.raw_json().is_some() {

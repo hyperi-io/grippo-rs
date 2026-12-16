@@ -52,7 +52,7 @@
 //! it.
 //!
 //! On a tokio runtime, parse or scrub a record inline in the task that read
-//! it. The `tokio` feature's [`tokio`] module covers the rest:
+//! it. The `tokio` feature's `tokio` module covers the rest:
 //! `tokio::sized` runs a big record through `tokio::off_worker`, which on a
 //! multi-thread runtime's worker hands its other tasks to another thread
 //! where tokio allows it (its docs give the limits and a panic), and
@@ -92,10 +92,10 @@ pub use crate::sub::core::{Classify, Dialect, ErrorClass, Hint, Kind, Tier, Tier
 #[cfg(feature = "strmatch")]
 pub mod strmatch {
     pub use crate::sub::strmatch::strmatch::{
-        BacktrackLimit, BuildError, Captures, Dialect, MAX_ALL_OF, MAX_VERIFY, Match, OnBelowMin,
-        ReplaceError, ReplaceSyntax, Replacement, SetMatch, Signature, SignatureBuilder,
-        SignatureError, SignatureMatch, SignatureScratch, SignatureSet, Specificity, StrMatcher,
-        StrMatcherBuilder, StrMatcherSet, Tier, Verify,
+        BacktrackLimitError, BuildError, Captures, Dialect, MAX_ALL_OF, MAX_VERIFY, Match,
+        OnBelowMin, ReplaceError, ReplaceSyntax, Replacement, SetMatch, Signature,
+        SignatureBuilder, SignatureError, SignatureMatch, SignatureScratch, SignatureSet,
+        Specificity, StrMatcher, StrMatcherBuilder, StrMatcherSet, Tier, Verify,
     };
     #[cfg(feature = "glob")]
     pub use crate::sub::strmatch::strmatch::{GlobBuilder, GlobMatcher};
@@ -279,7 +279,7 @@ pub mod framing {
     pub use crate::sub::framing::io::tokio;
     #[cfg(feature = "framing")]
     pub use crate::sub::framing::io::{
-        Frames, ScanStep, Scanner, StreamFrame, WriteRefused, Writer, frames, write_error_class,
+        Frames, ScanStep, Scanner, StreamFrame, WriteError, Writer, frames, write_error_class,
         write_frames,
     };
 }
@@ -358,12 +358,12 @@ pub mod expr {
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
-    #[cfg(feature = "compare-number")]
+    #[cfg(feature = "json-compare-number")]
     pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
-        Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
-        Members, Park, Path, PathError, Paths, Raw, RepeatedKey, Scalar, Slot, Slots, Spliced,
-        Text, Values, Wanted, depth_within, read_keys, repeated_key,
+        Compare, Edit, KeyError, KeyIndex, Kind, LiteralRowSet, MAX_DEPTH, MAX_DOTTED_PARTS,
+        Member, Members, Park, Path, PathError, Paths, Raw, RepeatedKey, Scalar, Slot, Slots,
+        Spliced, Text, Values, Wanted, depth_within, read_keys, repeated_key,
     };
 }
 /// A record read by field path, whatever holds it: raw JSON bytes, a raw text
@@ -378,8 +378,8 @@ pub mod record {
         MAX_LAYERS, Source, SourceAt,
     };
     pub use crate::sub::record::record::{
-        Found, Json, Kind, Line, LiteralRows, Miss, Node, Reads, ReadsBuilder, Record, Slot, Stage,
-        Walk,
+        Found, Json, Kind, Line, LiteralRowSet, Miss, Node, Reads, ReadsBuilder, Record, Slot,
+        Stage, Walk,
     };
     #[cfg(feature = "xml")]
     pub use crate::sub::record::record::{Xml, XmlAt};

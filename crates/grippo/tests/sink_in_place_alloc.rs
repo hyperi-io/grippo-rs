@@ -62,12 +62,12 @@ fn a_second_rewritten_value_costs_no_more_calls() {
     let uppers = grok("%{WORD:a:uppercase} %{WORD:b:uppercase}");
     let mut config = CsvConfig::default();
     config.header = vec!["a".to_owned(), "b".to_owned()];
-    let csv = Csv::new(config).unwrap();
+    let csv = Csv::from_config(&config).unwrap();
     let (query, cef, prometheus, xml) = (Query::new(), Cef::new(), Prometheus::new(), Xml::new());
     let dissect = |pattern: &str| {
         let mut config = DissectConfig::default();
         config.pattern = pattern.to_owned();
-        Dissect::new(&config).unwrap()
+        Dissect::from_config(&config).unwrap()
     };
     let (join_one, join_two) = (dissect("%{a} %{+a} %{b}"), dissect("%{a} %{+a} %{b} %{+b}"));
     // An input with one value to rewrite, then one with two of them. A row

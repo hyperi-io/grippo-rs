@@ -942,7 +942,7 @@ fn only_a_whole_mark_at_the_stream_start_is_dropped() {
     let mut out = Vec::new();
     assert_eq!(
         Writer::new(&conf(StreamSplit::Lf, MB)).frame(b"\xef\xbb\xbfa", &mut out),
-        Err(WriteRefused::ByteOrderMark)
+        Err(WriteError::ByteOrderMark)
     );
     let mut writer = Writer::new(&conf(StreamSplit::Lf, MB));
     writer.frame(b"a", &mut out).unwrap();
@@ -1067,21 +1067,17 @@ fn a_writer_frames_each_split_and_refuses_what_would_not_read_back() {
         assert_eq!(empty, none, "{:?} with no record", c.split);
     }
     for (c, record, want) in [
-        (conf(Lf, MB), &b""[..], WriteRefused::Empty),
-        (conf(Lf, MB), b"a\nb", WriteRefused::Delimiter),
-        (conf(Lf, MB), b"a\r", WriteRefused::CarriageReturn),
-        (
-            conf(Lf, 2),
-            b"abc",
-            WriteRefused::TooLong { len: 3, max: 2 },
-        ),
-        (conf(Nul, MB), b"a\0", WriteRefused::Delimiter),
-        (conf(OctetCounted, MB), b"1 x", WriteRefused::NotCounted),
-        (conf(JsonConcat, MB), b" 1", WriteRefused::NotOneValue),
-        (conf(JsonConcat, MB), b"1 2", WriteRefused::NotOneValue),
-        (conf(JsonConcat, MB), b"{\"a\":1", WriteRefused::NotOneValue),
-        (conf(JsonSeq, MB), b"[\x1e]", WriteRefused::NotOneValue),
-        (conf(JsonArray, MB), b"{}x", WriteRefused::NotOneValue),
+        (conf(Lf, MB), &b""[..], WriteError::Empty),
+        (conf(Lf, MB), b"a\nb", WriteError::Delimiter),
+        (conf(Lf, MB), b"a\r", WriteError::CarriageReturn),
+        (conf(Lf, 2), b"abc", WriteError::TooLong { len: 3, max: 2 }),
+        (conf(Nul, MB), b"a\0", WriteError::Delimiter),
+        (conf(OctetCounted, MB), b"1 x", WriteError::NotCounted),
+        (conf(JsonConcat, MB), b" 1", WriteError::NotOneValue),
+        (conf(JsonConcat, MB), b"1 2", WriteError::NotOneValue),
+        (conf(JsonConcat, MB), b"{\"a\":1", WriteError::NotOneValue),
+        (conf(JsonSeq, MB), b"[\x1e]", WriteError::NotOneValue),
+        (conf(JsonArray, MB), b"{}x", WriteError::NotOneValue),
     ] {
         let mut out = b"kept".to_vec();
         assert_eq!(
@@ -2439,14 +2435,14 @@ mod msgpack {
         writer.finish(&mut out);
         assert_eq!(out, [a.clone(), nil.to_vec()].concat());
         for (c, record, want) in [
-            (conf(PACK, MB), &b""[..], WriteRefused::Empty),
-            (conf(PACK, MB), &[0xc0, 0xc0], WriteRefused::NotOneValue),
-            (conf(PACK, MB), &a[..5], WriteRefused::NotOneValue),
-            (conf(PACK, MB), &[0xc1], WriteRefused::NotOneValue),
+            (conf(PACK, MB), &b""[..], WriteError::Empty),
+            (conf(PACK, MB), &[0xc0, 0xc0], WriteError::NotOneValue),
+            (conf(PACK, MB), &a[..5], WriteError::NotOneValue),
+            (conf(PACK, MB), &[0xc1], WriteError::NotOneValue),
             (
                 conf(PACK, 4),
                 &a[..],
-                WriteRefused::TooLong { len: 18, max: 4 },
+                WriteError::TooLong { len: 18, max: 4 },
             ),
         ] {
             let mut out = b"kept".to_vec();
@@ -2459,7 +2455,7 @@ mod msgpack {
         }
         assert_eq!(
             Writer::new(&conf(PACK, MB)).frame(&nested(65), &mut Vec::new()),
-            Err(WriteRefused::NotOneValue)
+            Err(WriteError::NotOneValue)
         );
     }
 

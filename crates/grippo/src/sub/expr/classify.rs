@@ -176,7 +176,7 @@ mod tests {
         }
         // A literal matches() pattern the lowering can't build is refused,
         // so cel runs it under the fallback.
-        let regex = Options::default().allow_regex(true);
+        let regex = Options::default().with_allow_regex(true);
         for text in [r#"a.matches("(")"#, r#"a.matches("\\w{5000}")"#] {
             let got = Program::compile_with(text, &regex).expect_err(text);
             assert_eq!(got.class(), ErrorClass::Refused, "{text}");
@@ -209,8 +209,10 @@ mod tests {
 
     #[cfg(feature = "expr-cel")]
     fn conformance_syntax_errors() {
-        let refuse = Options::default().allow_regex(true);
-        let cel = Options::default().allow_regex(true).fallback(Fallback::Cel);
+        let refuse = Options::default().with_allow_regex(true);
+        let cel = Options::default()
+            .with_allow_regex(true)
+            .with_fallback(Fallback::Cel);
         let mut wrong = Vec::new();
         let mut rejected = 0;
         crate::sub::expr::shared_tests::corpus::for_each_record("cel", |r| {
@@ -330,8 +332,10 @@ mod tests {
             long_sum.as_str(),
             "-9223372036854775808",
         ];
-        let refuse = Options::default().allow_regex(true);
-        let cel = Options::default().allow_regex(true).fallback(Fallback::Cel);
+        let refuse = Options::default().with_allow_regex(true);
+        let cel = Options::default()
+            .with_allow_regex(true)
+            .with_fallback(Fallback::Cel);
         let mut wrong = Vec::new();
         for text in filters {
             let compiles = crate::sub::expr::expr::cel_parse(text).is_ok();

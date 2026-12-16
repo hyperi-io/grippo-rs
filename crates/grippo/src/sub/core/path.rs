@@ -68,12 +68,12 @@ pub enum PathError {
     #[error("a path needs at least one key")]
     Empty,
     /// [`Path::parse`] text that isn't a path.
-    #[error("{why} at byte {at}")]
+    #[error("{reason} at byte {offset}")]
     Syntax {
         /// The byte offset where reading stopped.
-        at: usize,
+        offset: usize,
         /// What was expected there.
-        why: &'static str,
+        reason: &'static str,
     },
     /// A whole-key-first path with more than [`MAX_DOTTED_PARTS`] parts.
     #[error("{parts} dotted parts, past the {max} a whole-key-first path takes", max = MAX_DOTTED_PARTS)]
@@ -304,7 +304,10 @@ impl FromStr for Path {
 }
 
 const fn syntax(at: usize, why: &'static str) -> PathError {
-    PathError::Syntax { at, why }
+    PathError::Syntax {
+        offset: at,
+        reason: why,
+    }
 }
 
 /// The key in the `["..."]` at `at`, and the offset just past its `]`.

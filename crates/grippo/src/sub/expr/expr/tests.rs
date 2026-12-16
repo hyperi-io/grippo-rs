@@ -818,7 +818,7 @@ fn lowering_refuses_what_it_cant_run() {
     }
     #[cfg(feature = "expr-cel")]
     {
-        let cel = super::Options::default().fallback(super::Fallback::Cel);
+        let cel = super::Options::default().with_fallback(super::Fallback::Cel);
         assert!(Program::compile_with(&wide, &cel).is_ok(), "{wide}");
     }
     #[cfg(not(feature = "expr-cel"))]
@@ -845,7 +845,7 @@ fn lowering_refuses_what_it_cant_run() {
         {
             use super::{Fallback, Options};
 
-            let cel = Options::default().fallback(Fallback::Cel);
+            let cel = Options::default().with_fallback(Fallback::Cel);
             assert_eq!(
                 refusal.class(),
                 crate::sub::core::ErrorClass::Malformed,
@@ -885,7 +885,8 @@ fn a_record_a_parser_rejects_is_an_error_not_a_pass() {
 
     let text = r#"a == "x""#;
     let ends = Program::compile(text).expect(text);
-    let whole = Program::compile_with(text, &Options::default().whole_record(true)).expect(text);
+    let whole =
+        Program::compile_with(text, &Options::default().with_whole_record(true)).expect(text);
     let torn = Outcome::Error(EvalError::Malformed);
     let (yes, missing) = (Outcome::True, Outcome::Error(EvalError::MissingRoot));
     // The record, what a read to the closing brace gives, and what a whole check gives.
@@ -933,8 +934,8 @@ fn a_sets_outcomes_are_each_filters_outcome_alone() {
     use super::{EvalError, Options, Outcome, Program, ProgramSet};
 
     let options = Options::default()
-        .root_presence(true)
-        .missing_parent_false(true);
+        .with_root_presence(true)
+        .with_missing_parent_false(true);
     let texts = [
         r#"status == "drop_me""#,
         r#"tags == owner && source != "internal""#,
@@ -1003,9 +1004,9 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
     let probes: Vec<String> = (0..64).map(|i| format!("has(p{i})")).collect();
     let rows = [r#"b == "q""#, r#"b.x == "q""#];
     let both = Options::default()
-        .root_presence(true)
-        .dotted_root_keys(true);
-    let present = Options::default().root_presence(true);
+        .with_root_presence(true)
+        .with_dotted_root_keys(true);
+    let present = Options::default().with_root_presence(true);
     let record: &[u8] = br#"{"b":{"x":"","y":""}}"#;
     let faulty: &[u8] = br#"{"b":{"x":"",#y":""}}"#;
     // The two rows after the probes, on the minimal case.
@@ -1070,8 +1071,8 @@ fn a_set_runs_a_filter_past_the_public_cap_alone() {
         format!(r#"{{"b":{{"x":"{x}",{quote}y":""}},{}}}"#, fields.join(","))
     };
     let options = Options::default()
-        .root_presence(true)
-        .dotted_root_keys(true);
+        .with_root_presence(true)
+        .with_dotted_root_keys(true);
     let (small, past) = (text(MAX_FIELDS), text(MAX_FIELDS + 1));
     // Reads all of `b`, so a fault inside it is a fault in the shared read.
     let whole_b = r#"b == "q""#;
@@ -1127,4 +1128,32 @@ fn a_set_runs_a_filter_past_the_public_cap_alone() {
             }
         }
     }
+}
+
+/// cel builds a `matches()` pattern with the regex crate, which refuses one
+/// whose compiled size passes its limit. A pattern grippo accepted and cel
+/// refused would run here and fail there.
+#[test]
+fn matches_refuses_a_pattern_cels_regex_finds_too_large() {
+    let options = super::Options::default().with_allow_regex(true);
+    let patterns = [
+        r"(?:\pL{100}){100}",
+        r"\pL{50000}",
+        r"(?:\w{500}){500}",
+        r"[a-z]{100000}",
+        r"(?:a{1000}){1000}",
+        r"[a-c]{20}",
+    ];
+    let mut too_large = 0;
+    for pattern in patterns {
+        let text = format!(r#"msg.matches("{}")"#, pattern.replace('\\', r"\\"));
+        let ours = super::Program::compile_with(&text, &options);
+        if regex::Regex::new(pattern).is_err() {
+            too_large += 1;
+            assert!(ours.is_err(), "{pattern} compiled here and not in cel");
+        } else {
+            assert!(ours.is_ok(), "{pattern} is refused here and built in cel");
+        }
+    }
+    assert!(too_large > 0, "no pattern passed the regex size limit");
 }

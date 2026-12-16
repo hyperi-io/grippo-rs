@@ -188,20 +188,23 @@ pub const DECODE_MAX_BYTES: usize = 16 << 20;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
     bytes: Vec<u8>,
-    hint: Option<&'static str>,
+    format: Option<&'static str>,
 }
 
 impl Decoded {
-    /// `bytes`, with no hint of their format.
+    /// `bytes`, with no format named for them.
     #[must_use]
     pub const fn new(bytes: Vec<u8>) -> Self {
-        Self { bytes, hint: None }
+        Self {
+            bytes,
+            format: None,
+        }
     }
 
     /// The same bytes, with the format they hold named.
     #[must_use]
-    pub const fn with_hint(mut self, hint: &'static str) -> Self {
-        self.hint = Some(hint);
+    pub const fn with_format(mut self, format: &'static str) -> Self {
+        self.format = Some(format);
         self
     }
 
@@ -213,8 +216,8 @@ impl Decoded {
 
     /// Their format, when the decoder knows it.
     #[must_use]
-    pub const fn hint(&self) -> Option<&'static str> {
-        self.hint
+    pub const fn format(&self) -> Option<&'static str> {
+        self.format
     }
 
     /// The decoded bytes, owned.
@@ -233,13 +236,13 @@ pub enum Parsed {
     /// Consumed it all. Nothing nested.
     Done,
     /// Read an envelope. `span` is the next hop's input, a range of the same
-    /// buffer. `hint` names its format when the envelope says, for a caller
+    /// buffer. `format` names its format when the envelope says, for a caller
     /// running the parser itself: the driver picks by the chain alone.
     Body {
         /// The body's range within this parser's input.
         span: Range<usize>,
         /// The body's format, when the envelope says.
-        hint: Option<&'static str>,
+        format: Option<&'static str>,
     },
     /// Decoded its input into bytes it owns, such as base64 text or a gzip
     /// stream: they are the next hop's input. It wrote no field.

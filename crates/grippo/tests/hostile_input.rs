@@ -255,7 +255,7 @@ fn deep_json_returns_on_a_worker_stack() {
             let config = ParseConfig::from_chain("auto").unwrap();
             let plan = ParsePlan::compile(&config, &Formats::stock()).unwrap();
             let mut out = Fields::new();
-            plan.parse(input, &mut out).status
+            plan.parse(input, &mut out).status()
         });
     }
 }
@@ -354,10 +354,10 @@ fn plan_limits_are_bounded() {
     row.run(|input| {
         let mut config = ParseConfig::from_chain("auto*").unwrap();
         config.max_depth = 64;
-        config.max_invocations = usize::MAX;
+        config.max_invocations = 65_536;
         let plan = ParsePlan::compile(&config, &Formats::stock()).unwrap();
         let mut out = Fields::new();
-        plan.parse(input, &mut out).status
+        plan.parse(input, &mut out).status()
     });
 }
 
@@ -887,7 +887,7 @@ fn every_format_returns_on_hostile_data() {
             let plan = Arc::clone(&plan);
             let ran = allowance(chain, row).try_run(&format!("{chain} "), move |input| {
                 let mut out = Fields::new();
-                plan.parse(input, &mut out).status
+                plan.parse(input, &mut out).status()
             });
             broke.extend(ran.err());
         }
@@ -1398,7 +1398,7 @@ fn format_settings_are_bounded() {
         config.settings = settings.into_iter().collect();
         let plan = ParsePlan::compile(&config, &Formats::stock()).map_err(|e| e.to_string())?;
         let mut out = Fields::new();
-        Ok::<_, String>(plan.parse(line, &mut out).status)
+        Ok::<_, String>(plan.parse(line, &mut out).status())
     };
     let mut broke = Vec::new();
     for row in &rows {

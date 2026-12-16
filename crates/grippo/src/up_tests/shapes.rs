@@ -143,8 +143,8 @@ fn arrays_read_the_same_through_every_tree_producer() {
         let input = case["input"].as_str().unwrap_or_default();
         let mut fields = Fields::new();
         let outcome = ndjson.parse(input.as_bytes(), &mut fields);
-        if outcome.status != ParseStatus::Parsed {
-            wrong.push(format!("ndjson {}: {:?}", case["name"], outcome.status));
+        if outcome.status() != ParseStatus::Parsed {
+            wrong.push(format!("ndjson {}: {:?}", case["name"], outcome.status()));
         }
         wrong.extend(check(case, "ndjson", &fields));
         // A key written twice is JSON that a YAML or msgpack map can't hold.
@@ -277,7 +277,7 @@ fn otlp_log_records_stay_apart() {
         .find(&["resourceLogs"])
         .and_then(|at| fields.text(at));
     let want = r#"[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"one"},"attributes":[{"key":"k","value":{"stringValue":"1"}}]},{"body":{"stringValue":"two"}}]}]}]"#;
-    assert_eq!(got.as_deref(), Ok(want), "{:?}", outcome.status);
+    assert_eq!(got.as_deref(), Ok(want), "{:?}", outcome.status());
     assert!(
         fields
             .find(&["resourceLogs", "scopeLogs", "logRecords", "body"])

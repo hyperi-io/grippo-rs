@@ -223,7 +223,7 @@ fn plan(chain: &str, line: &[u8], layers: usize) -> ParsePlan {
     let mut fields = Count::default();
     let outcome = plan.parse(line, &mut fields);
     assert_eq!(
-        (outcome.status, outcome.layers()),
+        (outcome.status(), outcome.layers()),
         (ParseStatus::Parsed, layers),
         "{chain}"
     );

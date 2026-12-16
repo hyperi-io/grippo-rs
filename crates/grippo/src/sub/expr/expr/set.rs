@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 use crate::sub::core::{Classify, Value};
 
-use crate::sub::expr::json::{Compare, LiteralIndex, Path as JsonPath, Scalar};
+use crate::sub::expr::json::{Compare, LiteralRowSet, Path as JsonPath, Scalar};
 use crate::sub::expr::record::{Json, ReadsBuilder, Record, Stage};
 
 #[cfg(feature = "expr-cel")]
@@ -67,7 +67,7 @@ pub struct ProgramSet {
     /// The filters of each path of `index`, ascending.
     index_filters: Vec<Vec<usize>>,
     /// The `field == "literal"` filters, a row each in position order.
-    literals: LiteralIndex,
+    literals: LiteralRowSet,
     /// The filter each row of `literals` stands for, ascending.
     row_filter: Vec<usize>,
     /// Every index and filter [`ProgramSet::first`] may ask, lowest
@@ -248,7 +248,7 @@ impl ProgramSet {
             residual,
             index,
             index_filters,
-            literals: LiteralIndex::new(rows),
+            literals: LiteralRowSet::new(rows),
             row_filter,
             sources,
             refused,
