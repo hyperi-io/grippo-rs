@@ -434,7 +434,7 @@ impl KeyTree {
             return None;
         }
         let want = self.want(wanted);
-        let live = want & !self.under_roots(absent);
+        let live = want & !self.ruled_out(absent);
         (self.leaves.is_some() || live.count_ones() >= 2).then_some((want, live))
     }
 
@@ -527,8 +527,22 @@ impl KeyTree {
         self.leaves.is_none() && (open == 0 || self.one_each && open.is_power_of_two())
     }
 
+    /// The tree paths of the root keys `absent` rules out, one bit a root,
+    /// from whichever of the ruled-out and the open roots are fewer.
+    #[inline]
+    pub(super) fn ruled_out(&self, absent: u128) -> u64 {
+        let gone = self.roots & absent;
+        let open = self.roots & !absent;
+        // A root past the 128 `roots` holds has paths no open bit names.
+        if self.by_root.len() <= 128 && open.count_ones() < gone.count_ones() {
+            self.paths & !self.under_roots(open)
+        } else {
+            self.under_roots(gone)
+        }
+    }
+
     /// The paths of the root keys in `roots`, one bit a root.
-    pub(super) fn under_roots(&self, mut roots: u128) -> u64 {
+    fn under_roots(&self, mut roots: u128) -> u64 {
         let mut paths = 0;
         while roots != 0 {
             let r = roots.trailing_zeros() as usize;
