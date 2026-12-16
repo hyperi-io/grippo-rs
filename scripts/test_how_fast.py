@@ -1,6 +1,7 @@
 """Tests for how_fast: the crate labels from Cargo.lock, the cycle cross-check and the TSV."""
 
 import argparse
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -184,3 +185,26 @@ def test_msgpack_marker_pairs_read_the_split_each_arms() -> None:
     assert ("split-each-reuse", "marker") in pairs
     assert ("split-each-chunk", "marker-chunk") in pairs
     assert ("split-reuse", "marker") not in pairs
+
+
+def test_the_namespace_gives_per_iteration_the_flags_it_reads() -> None:
+    args = how_fast.namespace(20, 3, "0", 0)
+
+    assert (args.elapsed, args.callgrind) == (False, False)
+
+
+def test_a_group_whose_example_fails_its_setup_is_left_out_not_fatal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(exe: Path, mode: str) -> list[str]:
+        raise subprocess.CalledProcessError(101, [str(exe), "list"])
+
+    monkeypatch.setattr(how_fast.bench_optimised, "arms", refuse)
+    pair = how_fast.Pair(
+        "Read CSV", "csv 1.4.0", "grippo", "csv", how_fast.Equal.ASSERTED
+    )
+    group = how_fast.Group("instr_demo", "example", 20, 3, (pair,))
+
+    got = how_fast.run_group(group, Path("demo"), argparse.Namespace(), {})
+
+    assert [(r.counted, r.note) for r in got] == [(False, "instr_demo list exited 101")]

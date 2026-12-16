@@ -380,8 +380,10 @@ def gungraun_rows(
             continue
         per = sum(counted) / n
         elapsed = None
-        if clock and units.get("task-clock:u") in TO_NS:
-            elapsed = metrics["task-clock:u"] * TO_NS[units["task-clock:u"]] / n
+        # perf names the event `task-clock:u`, or `task-clock` where the CPU mixes core types.
+        tick = next((e for e in ("task-clock:u", "task-clock") if e in units), "")
+        if clock and units.get(tick) in TO_NS:
+            elapsed = metrics[tick] * TO_NS[units[tick]] / n
         out[row] = Reading(warm=per, from_zero=per, n=n, elapsed_ns=elapsed)
     return out
 
