@@ -222,13 +222,12 @@ fn deep_gelf(n: usize) -> Vec<u8> {
 
 /// Deep JSON read by path through `record::Json`, one path at a time and as a
 /// plan: a typed answer on a worker's stack, never an overflow.
-#[cfg(feature = "record")]
+#[cfg(all(feature = "record", feature = "json"))]
 #[test]
 fn deep_json_reads_by_path_on_a_worker_stack() {
     use grippo::json::Slots;
     use grippo::record::{Json, ReadPlan, Record};
 
-    // Each row peaks at about 44 MB whatever its length, so the floor holds that peak.
     let deep = nested(r#"{"a":"#, 100_000, "1", "}");
     let rows = [
         Row::new("object 100,000 deep", deep.clone(), 16),
@@ -242,8 +241,7 @@ fn deep_json_reads_by_path_on_a_worker_stack() {
             deep[..deep.len() - 50_000].to_vec(),
             16,
         ),
-    ]
-    .map(|row| row.floor(48 << 20));
+    ];
     let paths: Vec<Vec<String>> = [1, 2, 1_000, 100_001]
         .map(|depth| vec!["a".to_owned(); depth])
         .into_iter()

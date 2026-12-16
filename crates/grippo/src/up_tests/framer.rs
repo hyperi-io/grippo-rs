@@ -20,9 +20,7 @@ use crate::framing::{
     FramingPlan, JsonPointer, JsonPointerConfig, MultiLineConfig, PointerError, StreamConfig,
     StreamEncoding, StreamFrame, StreamSplit, frames,
 };
-use crate::parse::{
-    FieldSink, Fields, ParseConfig, ParseError, ParsePlan, Parsed, Parser, Parsers,
-};
+use crate::parse::{FieldSink, ParseConfig, ParseError, ParsePlan, Parsed, Parser, Parsers};
 use crate::strmatch::Signature;
 
 /// What a run of inputs gave: each record, then each input's error.
@@ -1798,7 +1796,7 @@ fn a_joined_cri_line_keeps_the_tags_of_its_pieces() {
         (&got.records[0], Some("t1:t2:t2:t3:t3:t4"), "hello world"),
         (&got.records[1], Some("z"), "ab"),
     ] {
-        let mut out = Fields::new();
+        let mut out = crate::parse::Fields::new();
         let parsed = Cri::new().parse(record, &mut out).unwrap();
         assert!(matches!(parsed, Parsed::Body { .. }), "{parsed:?}");
         let text = |name: &str| {
@@ -2313,6 +2311,7 @@ proptest! {
 fn the_w3c_framer_and_the_w3c_reader_write_the_same_fields() {
     use crate::format::Formats;
     use crate::format::w3c::{W3c, W3cLine};
+    use crate::parse::Fields;
 
     let rows: &[(&str, &str)] = &[
         ("#Fields: date time cs-method", "2026-12-05 10:00:00 GET"),
