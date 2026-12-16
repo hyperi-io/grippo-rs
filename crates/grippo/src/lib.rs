@@ -7,11 +7,36 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! Grok, regex, CEL and scrubbing on typed primitives.
-//! Up to 9 times faster than the stock Rust regex.
+//! Up to 8 times faster than the stock Rust regex.
 //!
 //! Grok and regex are how a pattern is written, not how it runs. Every
 //! matcher and parser reports the [`Tier`] it runs on, and the regex
 //! engine runs only when no native route covers the pattern.
+//!
+//! # Quick start
+//!
+//! Build a parser once per source, then run it on each line. Grok needs the
+//! `grok` feature, and [docs/feature-flags.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/feature-flags.md)
+//! lists the rest.
+//!
+//! ```
+//! # #[cfg(feature = "grok")] {
+//! use grippo::Tier;
+//! use grippo::grok::Grok;
+//! use grippo::parse::{Fields, Parsed, Parser};
+//!
+//! let grok = Grok::builder("grok:app")
+//!     .pattern("^%{TIMESTAMP_ISO8601:ts} %{WORD:level} %{GREEDYDATA:msg}$")
+//!     .build()?;
+//! assert_eq!(grok.tier(), Tier::Field);
+//!
+//! let mut out = Fields::new();
+//! let parsed = grok.parse(b"2026-12-16T01:02:03Z WARN disk full", &mut out)?;
+//! assert_eq!(parsed, Parsed::Done);
+//! assert_eq!(out.len(), 3);
+//! # }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! # Sync by default, tokio when you ask
 //!
@@ -279,7 +304,7 @@ pub mod decode {
     };
 }
 
-/// Secret detection and redaction with gitleaks' rules and gitleaks' answers.
+/// Secret, credential and PII redaction with gitleaks' rules and grippo's own.
 #[cfg(feature = "scrub")]
 pub mod scrub {
     #[cfg(feature = "record")]
@@ -333,15 +358,12 @@ pub mod expr {
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.
 #[cfg(feature = "json")]
 pub mod json {
-    /// The slots of a [`Paths`] a read is wanted for, which `Paths::read_some_with` takes.
-    #[doc(hidden)]
-    pub use crate::sub::json::json::Wanted;
     #[cfg(feature = "compare-number")]
     pub use crate::sub::json::json::number_form;
     pub use crate::sub::json::json::{
         Compare, Edit, KeyError, KeyIndex, Kind, LiteralIndex, MAX_DEPTH, MAX_DOTTED_PARTS, Member,
         Members, Park, Path, PathError, Paths, Raw, Scalar, Slot, Slots, Spliced, Text, Values,
-        depth_within, read_keys,
+        Wanted, depth_within, read_keys,
     };
 }
 /// A record read by field path, whatever holds it: raw JSON bytes, a raw text
@@ -424,6 +446,17 @@ pub mod xml {
 
 #[cfg(feature = "tokio")]
 pub mod tokio;
+
+// The README's code blocks run as doctests, so an example that drifts from the API fails.
+#[cfg(all(
+    doctest,
+    feature = "compose",
+    feature = "expr",
+    feature = "format-cef",
+    feature = "format-syslog"
+))]
+#[doc = include_str!("../../../README.md")]
+mod readme_examples {}
 
 #[cfg(test)]
 mod corpus_tests;

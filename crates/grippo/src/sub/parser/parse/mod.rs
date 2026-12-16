@@ -395,6 +395,7 @@ pub trait Parser: Send + Sync {
     /// # Errors
     ///
     /// As [`Parser::parse`].
+    #[doc(hidden)]
     fn parse_counted<'a>(
         &self,
         input: &'a [u8],

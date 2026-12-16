@@ -612,7 +612,7 @@ What the crate's own callers gained, by the costs bench before and after (same h
 - A `NOTSPACE` that misses at its first byte costs 5.0 ns where it cost 2.4. The vector step runs before the first byte is known to be out.
 - `WINPATH` got there another way: `memchr3` finds the end of each segment.
 
-The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the four files in grippo with `unsafe`, beside `kernel/base64.rs`, `kernel/hex.rs` and `kernel/pool.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
+The vector steps are in `crates/grippo/src/sub/kernel/kernel.rs`, one of the eight files in grippo with `unsafe`, all in the kernel module, beside `kernel/base64.rs`, `kernel/float.rs`, `kernel/hex.rs`, `kernel/json.rs`, `kernel/lower.rs`, `kernel/pool.rs` and `kernel/quoted.rs`: the unaligned load, and the call into a function compiled for AVX2 or SSSE3 once the CPU is known to have it. On aarch64 the same steps use NEON, which every CPU there has, with `tbl` for the two lookups and a shift-and-narrow in place of the movemask, as memchr's aarch64 code does. Its tests run under emulation, and no arm64 host has benched it. An x86 CPU with neither tier, and wasm32, take the table.
 
 ## Java's `$` and the field validators
 
