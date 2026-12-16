@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/scrub/scrub/command/tests.rs
+// Purpose:   Tests for masking passwords in command lines
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::ops::{Range, RangeInclusive};
 
 use super::super::config::CommandSpec;
@@ -6,7 +14,7 @@ use super::super::tests::{opt_in_rule, scrubs_in_linear_time};
 use super::super::{
     BUNDLED, FindKind, GITLEAKS, HashKey, Redaction, RuleConfig, RuleSpec, ScrubRules, Scrubber,
 };
-use super::{CommandRule, CommandScan};
+use super::{CommandRule, CommandScan, LineHead};
 use crate::sub::strmatch::strmatch::dense::Deferred;
 
 /// The two `net` commands that take a password.
@@ -1207,6 +1215,66 @@ fn net_user_masks_the_t1078_events() {
     assert_eq!((masked, enabled), (3, 3));
 }
 
+/// Whether the line holding `at` opens on a `"` or has a `{` or `[` before `at` with a `"` or `\"`
+/// after it, past blanks and inside the text up to `at`.
+fn json_by_definition(text: &[u8], at: usize) -> bool {
+    let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\r');
+    let from = text[..at]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |p| p + 1);
+    if text[from..].iter().find(|b| !blank(b)) == Some(&b'"') {
+        return true;
+    }
+    (from..at).any(|open| {
+        let rest = &text[open + 1..at];
+        let after = &rest[rest.iter().take_while(|b| blank(b)).count()..];
+        matches!(text[open], b'{' | b'[')
+            && (after.starts_with(b"\"") || after.starts_with(b"\\\""))
+    })
+}
+
+/// A read on a line answers as a read of the line from its first byte does, at every position and
+/// after any reads before it, in any order.
+#[test]
+fn a_read_answers_as_one_from_the_line_start_does() {
+    for text in [
+        r#"{"a": 1} mysql -pa"#,
+        r#"x {  "k": mysql -pa"#,
+        r#"[ \"x\" ] y { z"#,
+        r#"  "lead" tail"#,
+        "plain {tag} text [ 1 ]",
+        "a {\n\"b\" c { \"d\"",
+        "{ [ { \\\"q",
+        "{\"k\": x mysql -pa",
+        "x {   \"k\" y [\"z\"",
+        "{ \t\r\"k\"\n{\"j\"",
+    ] {
+        let text = text.as_bytes();
+        for first in 0..=text.len() {
+            for second in 0..=text.len() {
+                let mut head = LineHead::default();
+                head.json(text, first);
+                assert_eq!(
+                    head.json(text, second),
+                    json_by_definition(text, second),
+                    "{text:?} read to {first}, then {second}"
+                );
+            }
+        }
+        for from in 0..=text.len() {
+            let mut head = LineHead::default();
+            for at in (0..=from).rev() {
+                assert_eq!(
+                    head.json(text, at),
+                    json_by_definition(text, at),
+                    "{text:?} read to {from}, then {at}"
+                );
+            }
+        }
+    }
+}
+
 /// Hostile commands scrub in linear time, each with a short twin showing what
 /// is masked. Past its bound the rule masks to the end of the text.
 #[test]
@@ -1239,6 +1307,36 @@ fn hostile_commands_scrub_in_linear_time() {
         found.len() == 1 && found[0].end == long.len() && found[0].start < 100,
         "{found:?}"
     );
+    // The flag rules of mysql and sqlcmd, on one line and in the members of a JSON one.
+    let clients = Scrubber::new(&client_config()).unwrap();
+    let mysql = |n: usize| format!("host: {}", "mysql -pa ".repeat(n));
+    let glued = |n: usize| format!("host: {}", "sqlcmd -Pa ".repeat(n));
+    let next = |n: usize| format!("host: {}", "sqlcmd -P a ".repeat(n));
+    let members = |n: usize| format!("{{{}}}", vec![r#""c": "mysql -pa""#; n].join(", "));
+    // Commands after a JSON value, then escaped quotes and no `"` to close a string.
+    let escaped = |n: usize| {
+        format!(
+            r#"{{"k": 1}} {}{}"#,
+            "mysql -pa ".repeat(2 * n),
+            r#"\""#.repeat(2 * n)
+        )
+    };
+    // A quoted command inside another's arguments starts a read behind the
+    // first's cursor. Eight times the units show a rewind that scans the line.
+    let behind = |n: usize| "mysql \"mysql -px\" -pa ".repeat(8 * n);
+    let behind_sql = |n: usize| "sqlcmd \"sqlcmd -Px\" -Pa ".repeat(8 * n);
+    for make in [
+        &mysql as &dyn Fn(usize) -> String,
+        &glued,
+        &next,
+        &members,
+        &escaped,
+        &behind,
+        &behind_sql,
+    ] {
+        let found = finds(&clients, &make(3));
+        assert!(found.len() >= 3, "{found:?}");
+    }
     for make in [
         &carets as &dyn Fn(usize) -> String,
         &open,
@@ -1250,6 +1348,17 @@ fn hostile_commands_scrub_in_linear_time() {
         &braced,
     ] {
         scrubs_in_linear_time(&s, make);
+    }
+    for make in [
+        &mysql as &dyn Fn(usize) -> String,
+        &glued,
+        &next,
+        &members,
+        &escaped,
+        &behind,
+        &behind_sql,
+    ] {
+        scrubs_in_linear_time(&clients, make);
     }
 }
 
@@ -2108,11 +2217,8 @@ fn a_pretty_printed_member_masks_each_command() {
     }
 }
 
-/// A flag names the password a database client takes: mysql's `-p` and
-/// `--password=` with it glued on, sqlcmd's `-P` glued or before it. mysql's
-/// bare `-p` prompts, its `-P` is a port, and sqlcmd's `-p` prints statistics.
-#[test]
-fn a_flag_names_the_password_a_client_takes() {
+/// The two bundled rules that name a password by its flag, mysql's and sqlcmd's.
+fn client_config() -> RuleConfig {
     let mut config = RuleConfig::default();
     let bundled = RuleConfig::from_toml(BUNDLED).unwrap();
     config.rules.extend(
@@ -2122,6 +2228,15 @@ fn a_flag_names_the_password_a_client_takes() {
             .filter(|r| r.command.as_ref().is_some_and(|c| !c.glued.is_empty())),
     );
     assert_eq!(config.rules.len(), 2);
+    config
+}
+
+/// A flag names the password a database client takes: mysql's `-p` and
+/// `--password=` with it glued on, sqlcmd's `-P` glued or before it. mysql's
+/// bare `-p` prompts, its `-P` is a port, and sqlcmd's `-p` prints statistics.
+#[test]
+fn a_flag_names_the_password_a_client_takes() {
+    let config = client_config();
     let s = Scrubber::new(&config).unwrap();
     let key = HashKey::new(b"command-tokens-16".to_vec()).unwrap();
     let hashed = ScrubRules::new(&config)

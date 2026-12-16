@@ -97,7 +97,7 @@ mod tests {
             );
             let pointers = [
                 (PointerError::NoSlash("a".into()), ErrorClass::Malformed),
-                (PointerError::Tilde { at: 1 }, ErrorClass::Malformed),
+                (PointerError::Tilde { offset: 1 }, ErrorClass::Malformed),
             ];
             for (error, class) in pointers {
                 assert_eq!(error.class(), class, "{error}");

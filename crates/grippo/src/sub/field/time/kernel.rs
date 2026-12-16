@@ -29,6 +29,7 @@ use super::{
     EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, TimeFormat, date_range,
     general, time_range, year_for,
 };
+#[cfg(test)]
 use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
 use crate::sub::kernel::kernel::float;

@@ -80,13 +80,15 @@ impl Classify for IpSetError {
     }
 }
 
-#[cfg(all(test, feature = "time"))]
+#[cfg(test)]
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
 
-    use crate::sub::field::ip::{IpNetworkError, IpSetError};
+    use crate::sub::field::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
+    #[cfg(feature = "time")]
     use crate::sub::field::time::{FormatError, RangeError, TimeError, ZoneError};
 
+    #[cfg(feature = "time")]
     #[test]
     fn each_time_failure_has_its_class() {
         let rows = [
@@ -128,12 +130,11 @@ mod tests {
         }
     }
 
-    /// The zone, range and network errors a caller sees bare, apart from `TimeError`.
+    /// The zone and range errors a caller sees bare, apart from `TimeError`.
+    #[cfg(feature = "time")]
     #[test]
-    fn a_zone_range_or_network_failure_has_its_class() {
-        use crate::sub::field::ip::{IpNetwork, IpSet};
-
-        let rows: [(&dyn Classify, ErrorClass); 7] = [
+    fn a_zone_or_range_failure_has_its_class() {
+        let rows: [(&dyn Classify, ErrorClass); 4] = [
             (&ZoneError::Unknown, ErrorClass::Malformed),
             (&ZoneError::NoSystemZone, ErrorClass::Malformed),
             (
@@ -144,6 +145,15 @@ mod tests {
                 ErrorClass::Refused,
             ),
             (&RangeError::Month, ErrorClass::Range),
+        ];
+        for (error, class) in rows {
+            assert_eq!(error.class(), class);
+        }
+    }
+
+    #[test]
+    fn a_network_failure_has_its_class() {
+        let rows: [(&dyn Classify, ErrorClass); 3] = [
             (&IpNetworkError::Shape, ErrorClass::Malformed),
             (
                 &IpNetworkError::Prefix { len: 40, max: 32 },
@@ -162,6 +172,7 @@ mod tests {
     }
 
     /// Text jiff can't read is malformed and a date or time that can't be is out of range.
+    #[cfg(feature = "time")]
     #[test]
     fn a_jiff_failure_is_malformed_or_out_of_range() {
         use crate::sub::field::time::{StrptimeDialect, TimeDefaults, TimeFormat, parse};
@@ -206,6 +217,7 @@ mod tests {
     }
 
     /// The Java and chrono readers class their text failures the same way.
+    #[cfg(feature = "time")]
     #[test]
     fn a_java_or_chrono_failure_is_malformed_or_out_of_range() {
         use crate::sub::field::time::{StrptimeDialect, TimeDefaults, TimeFormat, parse};
@@ -250,6 +262,7 @@ mod tests {
 
     /// A strftime directive jiff can't write is malformed, and fails when the
     /// format is built.
+    #[cfg(feature = "time")]
     #[test]
     fn a_bad_render_directive_is_malformed() {
         use jiff::Timestamp;

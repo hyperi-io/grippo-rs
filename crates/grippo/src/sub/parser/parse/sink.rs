@@ -19,6 +19,7 @@ pub struct SinkMark(pub usize);
 
 /// What [`FieldSink::push_scope`] marks: a name new to its parent, or a repeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Scope {
     /// A name its parent doesn't hold yet.
     First,

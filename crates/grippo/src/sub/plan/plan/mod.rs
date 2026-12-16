@@ -20,7 +20,7 @@ pub mod both_paths;
 
 pub use chain::ChainError;
 pub use config::{Chain, FallbackConfig, FormatChoice, HopConfig, ParseConfig, Settings};
-#[doc(hidden)]
+#[cfg(test)]
 pub use driver::gate_pays;
 pub use driver::{Batch, ParseOutcome, ParsePlan, ParseStatus, PlanError, ScanScratch};
 pub use trace::{Trace, TraceEvent, TraceFailure, TraceInput, TraceStep};

@@ -38,6 +38,7 @@ fn a_key_holding_a_path_byte_is_quoted_and_reads_back_as_one_key() {
         (&[r#"say "hi""#], r#"["say \"hi\""]"#),
         (&[r"back\slash.x"], r#"["back\\slash.x"]"#),
         (&["tab\t.x"], r#"["tab\u0009.x"]"#),
+        (&["us\u{1f}.x"], r#"["us\u001f.x"]"#),
         (&[r"plain\back"], r"plain\back"),
         (&[""], r#"[""]"#),
         (&["", "b"], r#"[""].b"#),

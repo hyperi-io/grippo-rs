@@ -20,6 +20,7 @@
 //! `logfmt`.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::ops::Range;
 #[cfg(feature = "format-kv-patterns")]
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::hex;
 use crate::sub::core::path::{KeyRun, key_part, key_part_flagged};
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
@@ -59,10 +61,12 @@ pub struct KvConfig {
     /// How a line reads. Default [`KvReading::Pairs`].
     pub reading: KvReading,
     /// What spaces and tabs around the separator do under
-    /// [`KvReading::Line`]. Default [`KvWhitespace::Lenient`].
+    /// [`KvReading::Line`], the only reading that takes
+    /// [`KvWhitespace::Strict`]. Default [`KvWhitespace::Lenient`].
     pub whitespace: KvWhitespace,
     /// Which backslash escapes a quoted key or value undoes under
-    /// [`KvReading::Line`]. Default [`KvEscapes::Basic`].
+    /// [`KvReading::Line`]. Default [`KvEscapes::Basic`], the only set
+    /// [`KvReading::Pairs`] takes.
     pub escapes: KvEscapes,
     /// Drop the `\r`s that end the record before reading it, as a line split
     /// at `\n` leaves them: `a=1;b=2\r` gives `b` = `2`, and `a="x"\r` reads
@@ -262,10 +266,19 @@ pub enum KvConfigError {
     /// delimiters only.
     #[error("kv delimiter patterns read under the pairs reading only")]
     PatternReading,
+    /// [`KvEscapes`] other than [`KvEscapes::Basic`] under
+    /// [`KvReading::Pairs`], where a backslash in quoted text takes the byte
+    /// after it as written.
+    #[error("kv escapes other than basic read under the line reading only")]
+    EscapesReading,
     /// A delimiter pattern in a build without the `format-kv-patterns`
     /// feature.
     #[error("kv delimiter patterns need the format-kv-patterns feature")]
     PatternsOff,
+    /// [`KvWhitespace::Strict`] under [`KvReading::Pairs`], which reads the
+    /// text around the separator as it splits it.
+    #[error("kv strict whitespace reads under the line reading only")]
+    WhitespaceReading,
 }
 
 /// Why [`Kv::write_into`] wrote nothing.
@@ -780,6 +793,8 @@ impl Kv {
     ///
     /// # Errors
     ///
+    /// [`KvConfigError::WhitespaceReading`] for [`KvWhitespace::Strict`]
+    /// under [`KvReading::Pairs`].
     /// [`KvConfigError::Separators`] when a delimiter is empty, a quote
     /// isn't one ASCII byte, or one of the delimiters and quotes starts
     /// another. `KvConfigError::Pattern` for a delimiter pattern that
@@ -787,7 +802,12 @@ impl Kv {
     /// the empty text, [`KvConfigError::PatternReading`] for one under
     /// [`KvReading::Line`], and [`KvConfigError::PatternsOff`] for one in a
     /// build without the `format-kv-patterns` feature.
+    /// [`KvConfigError::EscapesReading`] for escapes other than `basic` under
+    /// [`KvReading::Pairs`].
     pub fn from_config(config: &KvConfig) -> Result<Self, KvConfigError> {
+        if config.reading == KvReading::Pairs && config.whitespace != KvWhitespace::Lenient {
+            return Err(KvConfigError::WhitespaceReading);
+        }
         let quotes: Box<[u8]> = std::iter::once(config.quote)
             .chain(config.extra_quotes.chars())
             .map(|c| u8::try_from(c).ok().filter(u8::is_ascii))
@@ -815,6 +835,9 @@ impl Kv {
         });
         if overlap || whitespace {
             return Err(KvConfigError::Separators);
+        }
+        if config.reading == KvReading::Pairs && config.escapes != KvEscapes::Basic {
+            return Err(KvConfigError::EscapesReading);
         }
         let patterned = config.pair_pattern.is_some()
             || config.separator_pattern.is_some()
@@ -1331,8 +1354,17 @@ impl Kv {
                 }
             });
         }
+        let escaped = valued
+            .iter()
+            .chain(&bare)
+            .any(|k| matches!(k.kind, KeyKind::Quoted(true)));
+        if escaped || bare.len() > LINEAR_BARE {
+            emit_bare_once(&bare, &valued, undo, emit);
+            return Ok(());
+        }
+        // With no escape, two keys spell the same text when their raw text is the same.
         for (n, &key) in bare.iter().enumerate() {
-            if !valued.iter().chain(&bare[..n]).any(|&k| k.same(key, undo)) {
+            if !valued.iter().chain(&bare[..n]).any(|&k| k.raw == key.raw) {
                 emit(&key.name(undo), None);
             }
         }
@@ -1373,16 +1405,6 @@ impl<'s> LineKey<'s> {
         }
     }
 
-    /// Whether the two keys read as the same text.
-    fn same(self, other: Self, undo: Undo) -> bool {
-        match (self.kind, other.kind) {
-            (KeyKind::Quoted(true), _) | (_, KeyKind::Quoted(true)) => {
-                self.text(undo) == other.text(undo)
-            }
-            _ => self.raw == other.raw,
-        }
-    }
-
     /// The key as one part of a field name.
     #[inline]
     fn name(self, undo: Undo) -> Cow<'s, str> {
@@ -1390,6 +1412,47 @@ impl<'s> LineKey<'s> {
             KeyKind::Plain(false) => Cow::Borrowed(self.raw),
             KeyKind::Plain(true) => key_part_flagged(self.raw, true),
             KeyKind::Quoted(_) => key_part(self.text(undo)),
+        }
+    }
+
+    /// [`Self::name`] of a key whose [`Self::text`] is `text`.
+    fn name_of<'t>(self, text: &'t str) -> Cow<'t, str>
+    where
+        's: 't,
+    {
+        match self.kind {
+            KeyKind::Plain(quote) => key_part_flagged(self.raw, quote),
+            KeyKind::Quoted(_) => key_part(Cow::Borrowed(text)),
+        }
+    }
+}
+
+/// Bare keys a line may hold before their `true`s are deduplicated through a
+/// set, so a line of many distinct bare keys reads in linear time.
+const LINEAR_BARE: usize = 8;
+
+/// Writes each bare key's `true` unless a valued key or an earlier bare key
+/// spells the same text, undoing each key's escapes once.
+#[cold]
+#[inline(never)]
+#[allow(
+    clippy::set_contains_or_insert,
+    reason = "the name is written from the text before the set takes it"
+)]
+fn emit_bare_once<'s>(
+    bare: &[LineKey<'s>],
+    valued: &[LineKey<'s>],
+    undo: Undo,
+    emit: &mut impl FnMut(&str, Option<Raw<'s>>),
+) {
+    let mut seen: HashSet<Cow<'s, str>, ahash::RandomState> =
+        HashSet::with_capacity_and_hasher(bare.len() + valued.len(), ahash::RandomState::new());
+    seen.extend(valued.iter().map(|k| k.text(undo)));
+    for &key in bare {
+        let text = key.text(undo);
+        if !seen.contains(&*text) {
+            emit(&key.name_of(&text), None);
+            seen.insert(text);
         }
     }
 }
@@ -2116,7 +2179,10 @@ fn undo_go_escapes(inner: &[u8], buf: &mut Vec<u8>) {
     while let Some(k) = memchr::memchr(b'\\', rest) {
         let after = &rest[k + 1..];
         let byte = match after {
-            [b'x', digits @ ..] => hex(digits, 2).and_then(|v| u8::try_from(v).ok()),
+            [b'x', digits @ ..] => digits
+                .get(..2)
+                .and_then(hex::value)
+                .and_then(|v| u8::try_from(v).ok()),
             _ => None,
         };
         if (k > 0 || byte.is_none())
@@ -2140,8 +2206,8 @@ fn undo_go_escapes(inner: &[u8], buf: &mut Vec<u8>) {
             Some(b't') => (Some('\t'), 1),
             Some(b'v') => (Some('\u{b}'), 1),
             Some(&c @ (b'\\' | b'"')) => (Some(char::from(c)), 1),
-            Some(b'u') => (hex(&after[1..], 4).map(code), 5),
-            Some(b'U') => (hex(&after[1..], 8).map(code), 9),
+            Some(b'u') => (after.get(1..5).and_then(hex::value).map(code), 5),
+            Some(b'U') => (after.get(1..9).and_then(hex::value).map(code), 9),
             _ => (None, 0),
         };
         if let Some(c) = one {
@@ -2158,17 +2224,12 @@ fn undo_go_escapes(inner: &[u8], buf: &mut Vec<u8>) {
     buf.extend_from_slice(rest);
 }
 
-/// The value of the `n` hex digits that start `digits`, `None` when fewer.
-fn hex(digits: &[u8], n: usize) -> Option<u32> {
-    digits
-        .get(..n)?
-        .iter()
-        .try_fold(0, |v, &d| Some((v << 4) | char::from(d).to_digit(16)?))
-}
-
 /// The character `point` names, U+FFFD when it names none.
-fn code(point: u32) -> char {
-    char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
+fn code(point: u64) -> char {
+    u32::try_from(point)
+        .ok()
+        .and_then(char::from_u32)
+        .unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
 /// Reads `buf` from `start`, a run of `\x` bytes, as UTF-8, each broken
@@ -2262,9 +2323,7 @@ mod reference {
 
     use memchr::memmem::Finder;
 
-    use super::{
-        Delimiters, Kv, KvWhitespace, Raw, delimiter_at, key_part, quote_end, run, unescape,
-    };
+    use super::{Kv, KvWhitespace, Raw, delimiter_at, key_part, quote_end, run, unescape};
 
     /// A key, its value or `None` for a bare key, and where the pair ends.
     type Pair<'s> = (Cow<'s, str>, Option<Raw<'s>>, usize);
@@ -2698,6 +2757,21 @@ mod tests {
                 .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn go_escapes_read_under_the_line_reading_only() {
+        let pairs = Kv::from_config(&KvConfig {
+            escapes: KvEscapes::Go,
+            ..KvConfig::default()
+        });
+        assert!(matches!(pairs, Err(KvConfigError::EscapesReading)));
+        let line = Kv::from_config(&KvConfig {
+            reading: KvReading::Line,
+            escapes: KvEscapes::Go,
+            ..KvConfig::default()
+        });
+        assert!(line.is_ok());
     }
 
     #[test]
@@ -3492,13 +3566,30 @@ mod tests {
         assert!((0..out.len()).all(|i| !out.lent_at(i)));
     }
 
-    /// 100,000 bare keys before one far separator, and 100,000 spaces before
-    /// a pair delimiter that starts with one: a search per pair or per space
-    /// to the far end would take minutes here.
+    /// 100,000 bare keys before one far separator, 100,000 spaces before a
+    /// pair delimiter that starts with one, and 100,000 distinct bare keys,
+    /// plain and quoted with an escape: a search per pair or per space to the
+    /// far end, or a compare of each bare key with every key before it, would
+    /// take minutes here.
     #[test]
     fn the_line_reading_stays_linear_on_bare_keys() {
+        use std::fmt::Write as _;
+
         let n = 100_000;
         let spaces = " ".repeat(n);
+        let (mut distinct, mut escaped) = (String::new(), String::new());
+        for i in 0..n {
+            write!(distinct, "k{i} ").unwrap();
+            write!(escaped, r#""k\"{i}" "#).unwrap();
+        }
+        let want_of = |name: &dyn Fn(usize) -> String| {
+            let mut all: serde_json::Map<String, Value> =
+                (1..n).map(|i| (name(i), Value::Bool(true))).collect();
+            all.insert(name(0), Value::String("v".to_owned()));
+            serde_json::to_string(&all).unwrap()
+        };
+        let distinct_want = want_of(&|i| format!("k{i}"));
+        let escaped_want = want_of(&|i| format!(r#"["k\"{i}"]"#));
         let rows = [
             (
                 " ",
@@ -3517,6 +3608,8 @@ mod tests {
                 format!("k \u{a0}{}x=v", "\t".repeat(n)),
                 r#"{"k": true, "x": "v"}"#,
             ),
+            (" ", format!("{distinct}{distinct}k0=v"), &*distinct_want),
+            (" ", format!(r#"{escaped}"k\"0"=v"#), &*escaped_want),
         ];
         for (pair, line, want) in rows {
             let p = line_reader("=", pair, KvWhitespace::Lenient, true);
@@ -3580,9 +3673,25 @@ mod line_reading {
     use proptest::prelude::*;
 
     use super::reference::{self, Read};
-    use super::{Kv, KvConfig, KvReading, KvWhitespace};
+    use super::{Kv, KvConfig, KvConfigError, KvReading, KvWhitespace};
     use crate::sub::parser::parse::{Fields, Hint, ParseError, Parsed, Parser};
     use grippo_testkit::corpus;
+
+    #[test]
+    fn strict_whitespace_reads_under_the_line_reading_only() {
+        let strict = |reading| {
+            Kv::from_config(&KvConfig {
+                reading,
+                whitespace: KvWhitespace::Strict,
+                ..KvConfig::default()
+            })
+        };
+        assert!(matches!(
+            strict(KvReading::Pairs),
+            Err(KvConfigError::WhitespaceReading)
+        ));
+        assert!(strict(KvReading::Line).is_ok());
+    }
 
     /// The delimiters the line reading is held to its reference under, as
     /// separator and pair delimiter: the first four are the ones every line

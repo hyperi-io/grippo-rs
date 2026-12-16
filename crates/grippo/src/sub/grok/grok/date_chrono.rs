@@ -76,8 +76,10 @@ pub fn chrono_date_pattern(format: &str) -> Result<String, GrokError> {
                 out.push_str(&re);
                 out.push(')');
             }
+            // An absent fraction has no digit to run, so its white space may
+            // match nothing.
             Item::DotFraction(None) if spaced => {
-                out.push_str(r"(?:\.[0-9]+)?\s+");
+                out.push_str(r"(?:\.[0-9]+\s+|\s*)");
                 i += 1;
             }
             Item::Name(name) => out.push_str(&names(*name)),
@@ -221,6 +223,7 @@ mod tests {
         "%G-W%V-%u",
         "%Y %U %w",
         "%F %T%.f",
+        "%T%.f %Y",
         "%s%.3f",
         "%H:%M:%S.%f",
         "%+",
@@ -245,6 +248,24 @@ mod tests {
                 matches!(chrono_date_pattern(format), Err(GrokError::Date(_))),
                 "{format} built"
             );
+        }
+    }
+
+    /// An absent `%.f` before white space and a digit leaves the white space
+    /// free to match nothing, as chrono reads it.
+    #[test]
+    fn an_absent_fraction_leaves_its_white_space_optional() {
+        let format = "%T%.f %Y";
+        let re = whole(format);
+        for (text, hit) in [
+            ("18:30:00 2026", true),
+            ("18:30:002026", true),
+            ("18:30:00.5 2026", true),
+            ("18:30:00.52026", false),
+        ] {
+            assert_eq!(re.is_match(text), hit, "{text}");
+            let read = parse(&mut Parsed::new(), text, StrftimeItems::new(format)).is_ok();
+            assert_eq!(read, hit, "chrono on {text}");
         }
     }
 

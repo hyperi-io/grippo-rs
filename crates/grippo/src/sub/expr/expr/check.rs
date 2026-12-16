@@ -14,6 +14,7 @@ use std::ops::Range;
 use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr};
 
 use super::fallback::{self, Fault, Unread};
+use super::parse::length_refusal;
 use super::program::{Options, Program};
 
 /// What cel's tree of an accepted text weighs, counted as a node budget reads
@@ -57,11 +58,21 @@ pub struct Diag {
 ///
 /// # Errors
 ///
+/// One [`Diag`] for text over 100,000 code points, which neither parser reads.
 /// Every parse error cel makes of the text, in its order, or one [`Diag`] for
 /// the refusal `compile_with` makes of text that parses, such as a form outside
 /// the lowered subset without `Fallback::Cel`, or `matches()` without
 /// `Options::allow_regex`.
 pub fn check(text: &str, options: &Options) -> Result<Stats, Vec<Diag>> {
+    if let Some(refusal) = length_refusal(text) {
+        return Err(vec![diag(
+            text,
+            Fault {
+                span: Some(refusal.span()),
+                msg: refusal.why().to_owned(),
+            },
+        )]);
+    }
     let root_presence = options.root_presence;
     match Program::compile_with(text, options) {
         Ok(_) => fallback::with_tree(text, root_presence, stats).map_err(|u| diags(text, u)),

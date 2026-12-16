@@ -49,6 +49,7 @@ use std::sync::LazyLock;
 use super::prefix::{Fold, Prefixes};
 use super::written::Written;
 use super::{Role, ScrubError};
+use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use skeleton::{escape_before, escape_len, is_joiner, may_escape, sgr_before, sgr_len, skeleton};
 pub(super) use skeleton::{is_mark, skeleton as key_skeleton};
@@ -346,7 +347,7 @@ pub struct CredentialMatcher {
     /// The terms that end in each byte, so a name is compared only with the
     /// terms it could end in.
     by_last: Vec<Vec<usize>>,
-    /// What each term starts with, to rule a name out before it's spelled.
+    /// The terms, to rule a name out before it's spelled.
     starts: Prefixes,
     /// The terms among [`ANYWHERE`], which count as any whole word of a name.
     anywhere: Vec<String>,
@@ -394,7 +395,7 @@ impl CredentialMatcher {
                 by_last[usize::from(last)].push(i);
             }
         }
-        let starts = Prefixes::new(terms.iter().map(String::as_bytes));
+        let starts = Prefixes::exact(terms.iter().map(String::as_bytes));
         let anywhere = terms
             .iter()
             .filter(|term| ANYWHERE.contains(&term.as_str()))
@@ -436,16 +437,18 @@ impl CredentialMatcher {
         false
     }
 
-    /// `false` only when no name in `text` can spell a term: the term's
-    /// letters and digits would sit together in the text's, lower-cased.
+    /// `false` only when no name in `text` can spell a term.
     ///
-    /// `plain` says the caller knows `text` is [`is_plain`]. Plain text reads
-    /// in one pass. Any other text is read through its skeleton, and an escape
-    /// may spell any letter, so it rules nothing out.
+    /// `plain` says the caller knows `text` is [`is_plain`]. Plain text rules a
+    /// name out unless its letters and digits hold a whole term, lower-cased,
+    /// and so does ASCII with a `\"` or `\\`. A `\u` escape may spell any letter,
+    /// so it rules nothing out. A `\b`, `\f`, `\n`, `\r` or `\t` splits a name,
+    /// and text past ASCII reads through its skeleton, so both are asked for a
+    /// term's first three bytes, as written and with each escape decoded.
     fn may_name_in(&self, text: &str, plain: bool) -> bool {
         let bytes = text.as_bytes();
         if plain || is_plain(bytes) {
-            return self.starts.may_hold_folded(bytes, Fold::Alnum);
+            return self.starts.may_hold_whole_folded(bytes, Fold::Alnum);
         }
         self.may_name_in_unplain(text)
     }
@@ -456,16 +459,56 @@ impl CredentialMatcher {
         if may_escape(text) {
             return true;
         }
-        // ASCII with no escape is its own skeleton, so it folds in place.
+        // ASCII with no `\u` is its own skeleton and folds in place. A `\t` or `\r` decodes to a
+        // separator inside a quoted name, so the letter shows in the fold and not in the name.
         if text.is_ascii() {
-            return self.starts.may_hold_folded(text.as_bytes(), Fold::Alnum);
+            let bytes = text.as_bytes();
+            return if has_letter_escape(bytes) {
+                self.starts.may_hold_folded(bytes, Fold::Alnum)
+                    || self.may_hold_decoded(text, has_encoded_bracket(bytes), true)
+            } else {
+                self.starts.may_hold_whole_folded(bytes, Fold::Alnum)
+            };
         }
-        let spelt: String = skeleton(text)
-            .chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
-        self.starts.may_hold(spelt.bytes())
+        let bytes = text.as_bytes();
+        self.starts.may_hold(folded_letters(text).bytes())
+            || self.may_hold_decoded(text, has_encoded_bracket(bytes), has_letter_escape(bytes))
+    }
+
+    /// Whether `text`, with the `%5B`, `%5D`, `\b`, `\f`, `\n`, `\r` or `\t` in it read as the
+    /// bracket or separator each decodes to, may spell a term's first three bytes.
+    ///
+    /// `brackets` and `escapes` say which kinds the text holds. Each kind is read decoded and as
+    /// written, so a text where only one kind decodes is held to the same answer.
+    fn may_hold_decoded(&self, text: &str, brackets: bool, escapes: bool) -> bool {
+        let bytes = text.as_bytes();
+        let readings: &[Decoding] = match (brackets, escapes) {
+            (false, false) => return false,
+            (true, false) => &[Decoding::Brackets],
+            (false, true) => &[Decoding::Escapes],
+            (true, true) => &[Decoding::Brackets, Decoding::Escapes, Decoding::Both],
+        };
+        readings.iter().any(|&reading| {
+            if text.is_ascii() {
+                near_encodings(&self.starts, bytes, reading)
+            } else {
+                self.starts
+                    .may_hold(folded_letters(&without_encodings(text, reading)).bytes())
+            }
+        })
+    }
+
+    /// [`CredentialMatcher::may_name_in`] for the text layer, which reads a
+    /// key's `%5B` and `%5D` as the brackets they encode, so the bytes of
+    /// `api%5Bkey%5D` spell `api_key` from letters that don't sit together in
+    /// the text's. Text with one is read as a term's first three bytes, as
+    /// it is where it is no plain ASCII.
+    fn may_name_in_text(&self, text: &str, plain: bool) -> bool {
+        let bytes = text.as_bytes();
+        self.may_name_in(text, plain)
+            || (has_encoded_bracket(bytes)
+                && (self.starts.may_hold_folded(bytes, Fold::Alnum)
+                    || self.may_hold_decoded(text, true, has_letter_escape(bytes))))
     }
 
     /// The terms that end in the last letter or digit of `name`.
@@ -542,8 +585,8 @@ impl CredentialMatcher {
                 self.terms.iter().find(|t| {
                     t.len() >= SUFFIX_MIN
                         && t.len() > prefix.len()
-                        && !self.whole.contains(t)
                         && t.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
+                        && !self.whole.contains(t)
                 })
             })
             .flatten()
@@ -2096,7 +2139,6 @@ fn flag_verdict(matcher: &CredentialMatcher, name: &str, spellings: &mut Spellin
 /// or `,` before the flag's string, and a `,` or `]` after the value's, with
 /// JSON white space between. `None` anywhere else, as in an object.
 fn listed_value(bytes: &[u8], name_start: usize, name_end: usize) -> Option<(usize, usize)> {
-    let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n');
     let open = name_start
         - bytes[..name_start]
             .iter()
@@ -2106,20 +2148,18 @@ fn listed_value(bytes: &[u8], name_start: usize, name_end: usize) -> Option<(usi
     let before = bytes[..open.checked_sub(1)?]
         .iter()
         .rev()
-        .find(|b| !space(b));
+        .find(|&&b| !json_space(b));
     if bytes.get(open.checked_sub(1)?) != Some(&b'"')
         || !matches!(before, Some(b'[' | b','))
         || bytes.get(name_end) != Some(&b'"')
     {
         return None;
     }
-    let mut at = name_end + 1;
-    at += bytes.get(at..)?.iter().take_while(|b| space(b)).count();
+    let mut at = skip_space(bytes, name_end + 1);
     if bytes.get(at) != Some(&b',') {
         return None;
     }
-    at += 1;
-    at += bytes.get(at..)?.iter().take_while(|b| space(b)).count();
+    at = skip_space(bytes, at + 1);
     if bytes.get(at) != Some(&b'"') {
         return None;
     }
@@ -2133,7 +2173,7 @@ fn listed_value(bytes: &[u8], name_start: usize, name_end: usize) -> Option<(usi
             _ => end += 1,
         }
     }
-    let after = bytes[end + 1..].iter().find(|b| !space(b));
+    let after = bytes.get(skip_space(bytes, end + 1));
     (end > start && matches!(after, Some(b',' | b']'))).then_some((start, end))
 }
 
@@ -2297,8 +2337,7 @@ pub(crate) fn stray_quote_end(text: &[u8], line: usize, start: usize, end: usize
         .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
         .count();
     let after = from + word;
-    let ends_word =
-        |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r') || (b == b'"' && held_in == Some(b'"'));
+    let ends_word = |b: u8| json_space(b) || (b == b'"' && held_in == Some(b'"'));
     if text.get(after).is_some_and(|&b| !ends_word(b)) {
         return end;
     }
@@ -2873,6 +2912,170 @@ fn ends_with_ignoring_case(text: &str, suffix: &str) -> bool {
         && text.as_bytes()[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
 }
 
+/// Which of a name's encodings a reading of it decodes.
+#[derive(Debug, Clone, Copy)]
+enum Decoding {
+    /// Each `%5B` and `%5D`, as the brackets they encode.
+    Brackets,
+    /// Each `\b`, `\f`, `\n`, `\r` and `\t`, as the control characters they stand for.
+    Escapes,
+    /// Both.
+    Both,
+}
+
+impl Decoding {
+    /// Where the next byte an encoding this reading decodes starts with is in `bytes`.
+    fn next_lead(self, bytes: &[u8]) -> Option<usize> {
+        match self {
+            Self::Escapes => memchr::memchr(b'\\', bytes),
+            Self::Brackets => memchr::memchr(b'%', bytes),
+            Self::Both => memchr::memchr2(b'\\', b'%', bytes),
+        }
+    }
+
+    /// The length of the encoding this reading decodes that `bytes` starts with, or 0.
+    const fn encoded_len(self, bytes: &[u8]) -> usize {
+        match bytes {
+            [b'\\', b'b' | b'f' | b'n' | b'r' | b't', ..]
+                if matches!(self, Self::Escapes | Self::Both) =>
+            {
+                2
+            }
+            [b'%', b'5', b'b' | b'B' | b'd' | b'D', ..]
+                if matches!(self, Self::Brackets | Self::Both) =>
+            {
+                3
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// How many bytes either side of an encoding [`near_encodings`] reads for the letters around it.
+const NEAR: usize = 48;
+
+/// Whether the letters and digits beside an encoding `reading` decodes in ASCII `bytes` may start a
+/// term of `starts`, read decoded as a term's first three bytes.
+///
+/// A text with no term start in its letters as written can hold one only across an encoding, which
+/// joins the two letters before it to the two after. Where [`NEAR`] bytes hold too few to say, the
+/// answer is `true`.
+fn near_encodings(starts: &Prefixes, bytes: &[u8], reading: Decoding) -> bool {
+    let mut at = 0;
+    while let Some(found) = reading.next_lead(&bytes[at..]) {
+        let site = at + found;
+        let len = reading.encoded_len(&bytes[site..]);
+        at = site + len.max(1);
+        if len == 0 {
+            continue;
+        }
+        let (Some((before, n_before)), Some((after, n_after))) = (
+            letters_before(bytes, site, reading),
+            letters_after(bytes, site + len, reading),
+        ) else {
+            return true;
+        };
+        let mut near = [0_u8; 4];
+        let letters = before[..n_before].iter().rev().chain(&after[..n_after]);
+        for (slot, &b) in near.iter_mut().zip(letters) {
+            *slot = b;
+        }
+        if starts.may_hold(near[..n_before + n_after].iter().copied()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Up to two lower-cased letters or digits before `at` with each encoding `reading` decodes left
+/// out, nearest first, and how many. `None` where [`NEAR`] bytes hold fewer and the text goes on.
+fn letters_before(bytes: &[u8], at: usize, reading: Decoding) -> Option<([u8; 2], usize)> {
+    let floor = at.saturating_sub(NEAR);
+    let (mut found, mut n, mut j) = ([0_u8; 2], 0, at);
+    while n < 2 && j > floor {
+        let b = bytes[j - 1];
+        if b.is_ascii_alphanumeric() {
+            // Every encoding ends in a letter or digit and starts with its own lead byte.
+            let encoded = [(3, b'%'), (2, b'\\')]
+                .into_iter()
+                .find(|&(l, lead)| {
+                    j >= l && bytes[j - l] == lead && reading.encoded_len(&bytes[j - l..j]) == l
+                })
+                .map(|(l, _)| l);
+            if let Some(l) = encoded {
+                j -= l;
+                continue;
+            }
+            found[n] = b.to_ascii_lowercase();
+            n += 1;
+        }
+        j -= 1;
+    }
+    (n == 2 || j == 0).then_some((found, n))
+}
+
+/// Up to two lower-cased letters or digits from `from` on with each encoding `reading` decodes
+/// left out, in order, and how many. `None` where [`NEAR`] bytes hold fewer and the text goes on.
+fn letters_after(bytes: &[u8], from: usize, reading: Decoding) -> Option<([u8; 2], usize)> {
+    let ceil = bytes.len().min(from + NEAR);
+    let (mut found, mut n, mut k) = ([0_u8; 2], 0, from);
+    while n < 2 && k < ceil {
+        let b = bytes[k];
+        if b.is_ascii_alphanumeric() {
+            found[n] = b.to_ascii_lowercase();
+            n += 1;
+        } else if matches!(b, b'\\' | b'%') {
+            let len = reading.encoded_len(&bytes[k..]);
+            if len > 0 {
+                k += len;
+                continue;
+            }
+        }
+        k += 1;
+    }
+    (n == 2 || k >= bytes.len()).then_some((found, n))
+}
+
+/// `text` with each encoding `reading` decodes left out.
+fn without_encodings(text: &str, reading: Decoding) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        let encoded = reading.encoded_len(&text.as_bytes()[at..]);
+        if encoded == 0 {
+            out.push(c);
+        }
+        at += encoded.max(c.len_utf8());
+    }
+    out
+}
+
+/// The skeleton of `text`'s letters and digits of any script, lower-cased.
+fn folded_letters(text: &str) -> String {
+    skeleton(text)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Whether `bytes` holds a `\` before a letter the JSON decoder turns into a control character:
+/// `\b`, `\f`, `\n`, `\r` or `\t`. That letter shows in a folded read and not in the decoded name.
+fn has_letter_escape(bytes: &[u8]) -> bool {
+    memchr::memchr_iter(b'\\', bytes)
+        .any(|at| matches!(bytes.get(at + 1), Some(b'b' | b'f' | b'n' | b'r' | b't')))
+}
+
+/// Whether `bytes` holds a `%5B` or `%5D`, which [`percent_brackets`] reads as a bracket.
+fn has_encoded_bracket(bytes: &[u8]) -> bool {
+    memchr::memchr_iter(b'%', bytes).any(|at| {
+        matches!(
+            bytes.get(at + 1..at + 3),
+            Some([b'5', b'b' | b'B' | b'd' | b'D'])
+        )
+    })
+}
+
 /// `key` with each `%5B` and `%5D` read as the bracket it encodes, so its words
 /// split as `user[password][confirm]`'s do.
 fn percent_brackets(key: &str) -> Cow<'_, str> {
@@ -3300,7 +3503,7 @@ fn escaped_in_string(text: &str, at: usize, enclosed: Enclosed) -> bool {
 }
 
 /// How many backslashes end `bytes`.
-fn backslash_run(bytes: &[u8]) -> usize {
+pub(super) fn backslash_run(bytes: &[u8]) -> usize {
     bytes.iter().rev().take_while(|&&b| b == b'\\').count()
 }
 
@@ -5304,7 +5507,7 @@ fn mask_pairs<'a>(
     let bytes = text.as_bytes();
     let separated = memchr::memchr3(b':', b'=', b'%', bytes).is_some()
         || (!spellings.plain() && memchr::memchr(0xEF, bytes).is_some());
-    if !separated || !matcher.may_name_in(text, spellings.plain()) {
+    if !separated || !matcher.may_name_in_text(text, spellings.plain()) {
         return Cow::Borrowed(text);
     }
     let (spans, runs) = pair_spans(text, Separator::Colon, matcher, mask, spellings);

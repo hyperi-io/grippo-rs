@@ -122,13 +122,14 @@ pub(super) fn nesting(lexed: &Lexed<'_>) -> Nesting {
 
 /// `text` parsed as the fallback runs it: cel's standard macros, and
 /// backtick-quoted field names, as the lowering reads them.
+#[cfg(test)]
 pub fn parse(text: &str) -> Result<IdedExpr, cel::ParseErrors> {
     if super::parse::too_long(text) {
         return Err(cel::ParseErrors {
             errors: vec![cel::ParseError {
                 source: None,
                 pos: (0, 0),
-                msg: "text longer than 100,000 code points".to_owned(),
+                msg: super::parse::TOO_LONG.to_owned(),
                 expr_id: 0,
                 source_info: None,
             }],
@@ -372,7 +373,9 @@ impl CelProgram {
     /// [`CelProgram::compile`] of text no deeper than cel parses.
     fn parsed(lexed: &Lexed<'_>, options: &Options) -> Result<Self, RefusalError> {
         let text = lexed.text;
-        let (source, written) = rewrite(lexed, options.root_presence);
+        let Some((source, written)) = rewrite(lexed, options.root_presence) else {
+            return Err(too_many_names(text));
+        };
         let relexed = (!written.is_empty()).then(|| lex::lex(&source));
         let read = relexed.as_ref().unwrap_or(lexed);
         let (mut expr, info) =
@@ -616,6 +619,8 @@ fn char_at(text: &str, at: usize) -> Range<usize> {
 pub(super) enum Unread {
     /// It nests past [`MAX_BRACKETS`], so the parser wasn't run.
     TooDeep,
+    /// It holds more names to write as variables than [`rewrite`] has.
+    TooMany,
     /// The parser's errors, and the text it read: the text with [`rewrite`]'s
     /// variables written in.
     Errors {
@@ -636,11 +641,15 @@ impl Unread {
     /// Each error of `text`, in cel's order.
     pub(super) fn faults(self, text: &str) -> Vec<Fault> {
         match self {
-            Self::TooDeep => {
-                let deep = too_deep(text);
+            Self::TooDeep | Self::TooMany => {
+                let limit = if matches!(self, Self::TooDeep) {
+                    too_deep(text)
+                } else {
+                    too_many_names(text)
+                };
                 vec![Fault {
-                    span: Some(deep.at),
-                    msg: deep.reason.into_owned(),
+                    span: Some(limit.at),
+                    msg: limit.reason.into_owned(),
                 }]
             }
             Self::Errors { source, errors } => errors
@@ -687,7 +696,9 @@ fn read_via<R>(
     if nested.brackets > MAX_BRACKETS {
         return Err(Unread::TooDeep);
     }
-    let (source, written) = rewrite(&lexed, root_presence);
+    let Some((source, written)) = rewrite(&lexed, root_presence) else {
+        return Err(Unread::TooMany);
+    };
     let relexed = (!written.is_empty()).then(|| lex::lex(&source));
     let read = relexed.as_ref().unwrap_or(&lexed);
     on_stack(nested.levels, || match parse(read, &source) {
@@ -751,6 +762,7 @@ pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<RefusalErro
     match with_tree(text, root_presence, |_| ()) {
         Ok(()) => None,
         Err(Unread::TooDeep) => Some(too_deep(text)),
+        Err(Unread::TooMany) => Some(too_many_names(text)),
         Err(Unread::Errors { source, errors }) => Some(parse_refusal(text, &source, &errors)),
     }
 }
@@ -761,6 +773,16 @@ const fn too_deep(text: &str) -> RefusalError {
     RefusalError::new(
         0..text.len(),
         Cow::Borrowed("nesting deeper than cel compiles"),
+        ErrorClass::Limit,
+    )
+}
+
+/// The refusal of `text` with more `has()` tests of a root and backtick-quoted
+/// root names than [`rewrite`]'s 1,296 variables.
+const fn too_many_names(text: &str) -> RefusalError {
+    RefusalError::new(
+        0..text.len(),
+        Cow::Borrowed("more than 1,296 has() tests of a root and backtick-quoted root names"),
         ErrorClass::Limit,
     )
 }
@@ -810,7 +832,8 @@ enum Kind {
 /// `text` with each `has(name)` on a bare name, under `root_presence`, and
 /// each backtick-quoted root name written as a variable of the same length.
 /// Line breaks are kept, so cel's error positions still point into `text`.
-fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> (Cow<'a, str>, Vec<Written>) {
+/// `None` when it holds more of them than the 1,296 variables of three bytes.
+fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> Option<(Cow<'a, str>, Vec<Written>)> {
     let (text, tokens) = (lexed.text, &lexed.tokens);
     let taken: Vec<&str> = tokens
         .iter()
@@ -858,9 +881,7 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> (Cow<'a, str>, Vec<Wri
             i += 1;
             continue;
         };
-        let Some(var) = vars.next() else {
-            break;
-        };
+        let var = vars.next()?;
         let span = tokens[i].span.start..tokens[i + len - 1].span.end;
         out.push_str(&text[done..span.start]);
         out.push_str(&var);
@@ -881,10 +902,10 @@ fn rewrite<'a>(lexed: &Lexed<'a>, root_presence: bool) -> (Cow<'a, str>, Vec<Wri
         i += len;
     }
     if written.is_empty() {
-        return (Cow::Borrowed(text), written);
+        return Some((Cow::Borrowed(text), written));
     }
     out.push_str(&text[done..]);
-    (Cow::Owned(out), written)
+    Some((Cow::Owned(out), written))
 }
 
 /// What a variable holds: a field path's value, or a `has()` of one.
@@ -1426,7 +1447,7 @@ pub(super) fn reads(text: &str, root_presence: bool) -> Option<Reads> {
 
 /// [`reads`] of text no deeper than cel parses.
 fn parsed_reads(lexed: &Lexed<'_>, root_presence: bool) -> Option<Reads> {
-    let (source, written) = rewrite(lexed, root_presence);
+    let (source, written) = rewrite(lexed, root_presence)?;
     let relexed = (!written.is_empty()).then(|| lex::lex(&source));
     let read = relexed.as_ref().unwrap_or(lexed);
     let (mut expr, info) = routed(read, &source, true).ok()?;
@@ -1647,8 +1668,10 @@ mod pratt_route_tests {
             if nested.brackets > MAX_BRACKETS {
                 return;
             }
+            let Some((source, written)) = rewrite(&lexed, true) else {
+                return;
+            };
             lines += 1;
-            let (source, written) = rewrite(&lexed, true);
             let relexed = (!written.is_empty()).then(|| lex::lex(&source));
             let read = relexed.as_ref().unwrap_or(&lexed);
             on_stack(nested.levels, || {

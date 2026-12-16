@@ -211,10 +211,4 @@ impl Deferred {
                 .and_then(|dense| dense.get())
                 .map_or(0, meta::Regex::memory_usage)
     }
-
-    /// The dense upgrade, where there is one.
-    #[cfg(test)]
-    pub(crate) fn upgrade(&self) -> Option<&Upgrade<meta::Regex>> {
-        self.dense.as_deref()
-    }
 }

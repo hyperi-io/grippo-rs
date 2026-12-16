@@ -9,7 +9,7 @@
 //! Written by `scripts/windows_zones.py` from the territory 001 rows of CLDR's
 //! common/supplemental/windowsZones.xml at <https://github.com/unicode-org/cldr> c4bb2c199c5385088f52011c4d4c813f2c36db1e.
 //! CLDR is copyright Unicode, Inc. and used under the Unicode License v3
-//! (LICENSES/CLDR-Unicode-3.0.txt). Names are upper case and sorted.
+//! (crates/grippo/LICENSES/CLDR-Unicode-3.0.txt). Names are upper case and sorted.
 
 /// Each Windows zone name in upper case and the tz database id CLDR gives it.
 pub(super) static WINDOWS_ZONES: [(&str, &str); 142] = [

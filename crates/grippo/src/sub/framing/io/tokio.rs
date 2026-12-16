@@ -89,8 +89,14 @@ impl StreamCodec {
                 let decoded = &mut self.decoded;
                 text.push(src, eof, |bytes| decoded.extend_from_slice(bytes));
                 src.clear();
+                let utf8 = text.is_utf8();
                 let mut decoded = std::mem::take(&mut self.decoded);
                 self.batch(&mut decoded, eof);
+                if utf8 {
+                    // The bytes not yet framed go back to the read buffer, which later reads extend.
+                    std::mem::swap(src, &mut decoded);
+                    self.text = None;
+                }
                 self.decoded = decoded;
             } else {
                 self.batch(src, eof);

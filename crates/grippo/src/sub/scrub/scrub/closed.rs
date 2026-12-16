@@ -16,8 +16,8 @@
 //! whole record is the mask. A record in a format with no scan of its own is
 //! the mask whole.
 
-/// The UTF-8 byte order mark, which a scrub leaves at the head of a record.
-const BOM: &[u8] = b"\xEF\xBB\xBF";
+use crate::sub::core::UTF8_BOM as BOM;
+use crate::sub::core::space::json_space;
 
 /// The scan a record that doesn't read is masked with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ pub(super) fn mask_unparsed(json: &[u8], mask: &[u8], out: &mut Vec<u8>) -> usiz
                 masked += 1;
                 at = end;
             }
-            b'{' | b'}' | b'[' | b']' | b',' | b':' | b' ' | b'\t' | b'\n' | b'\r' => {
+            b if kept(b) => {
                 out.push(b);
                 at += 1;
             }
@@ -113,12 +113,14 @@ fn string_end(json: &[u8], at: usize) -> Option<usize> {
     }
 }
 
+/// Whether `b` is a delimiter or white space, which the mask keeps.
+const fn kept(b: u8) -> bool {
+    matches!(b, b'{' | b'}' | b'[' | b']' | b',' | b':') || json_space(b)
+}
+
 /// Whether `b` ends a bare word.
 const fn ends_word(b: u8) -> bool {
-    matches!(
-        b,
-        b'"' | b'{' | b'}' | b'[' | b']' | b',' | b':' | b' ' | b'\t' | b'\n' | b'\r'
-    )
+    b == b'"' || kept(b)
 }
 
 /// `mask` as a JSON string.

@@ -5,11 +5,10 @@ This product includes the rule config and test strings of gitleaks
 (https://github.com/gitleaks/gitleaks), Copyright (c) 2019 Zachary Rice,
 licensed under the MIT License. See LICENSES/gitleaks-MIT.txt.
 
-This product includes log lines adapted from "Security log samples" by
-LogTriage (https://github.com/logtriage-cyber/security-log-samples), licensed
+This product includes log lines copied unchanged from "Security log samples"
+by LogTriage (https://github.com/logtriage-cyber/security-log-samples), licensed
 under the Creative Commons Attribution 4.0 International License
-(https://creativecommons.org/licenses/by/4.0/). Product, vendor and host
-names in the lines were replaced.
+(https://creativecommons.org/licenses/by/4.0/legalcode).
 
 Java dialect test fixtures
 

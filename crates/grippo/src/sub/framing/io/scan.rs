@@ -17,9 +17,8 @@ use std::ops::Range;
 use memchr::memchr;
 
 use super::{StreamFrame, frame_of, split};
-use crate::sub::framing::frame::{
-    CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit, space,
-};
+use crate::sub::core::space::json_space;
+use crate::sub::framing::frame::{CarriageReturns, JsonStep, RS, Scan, StreamConfig, StreamSplit};
 #[cfg(feature = "format-msgpack")]
 use crate::sub::framing::frame::{Pack, PackStep};
 
@@ -1352,14 +1351,17 @@ fn give<'b>(step: ScanStep, buf: &'b [u8], f: &mut impl FnMut(StreamFrame<&'b [u
 
 /// Whether a number or literal that ended at `end` has whitespace after it.
 fn ends_well(buf: &[u8], end: usize) -> bool {
-    buf.get(end).is_some_and(|&b| space(b))
+    buf.get(end).copied().is_some_and(json_space)
 }
 
 /// The first byte at or after `at` that isn't between two values: JSON
 /// whitespace, and in a sequence, RS.
 fn between(buf: &[u8], at: usize, seq: bool) -> usize {
     buf.get(at..)
-        .and_then(|rest| rest.iter().position(|&b| !(space(b) || (seq && b == RS))))
+        .and_then(|rest| {
+            rest.iter()
+                .position(|&b| !(json_space(b) || (seq && b == RS)))
+        })
         .map_or(buf.len(), |i| at + i)
 }
 

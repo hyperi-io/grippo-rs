@@ -68,6 +68,27 @@ def arms(exe: Path, wanted: str) -> list[str]:
     return chosen
 
 
+def perf_counts(stderr: str) -> dict[str, float]:
+    """The CPU seconds and user instructions `perf stat -x,` printed on stderr.
+
+    A hybrid CPU reports one line a core type, and the type the run wasn't on is
+    `<not counted>`, so the lines add. A count perf scaled from part of the run is
+    refused, as bench_optimised refuses it.
+    """
+    out: dict[str, float] = {}
+    for line in stderr.splitlines():
+        cells = line.split(",")
+        if len(cells) < 3 or not cells[0].replace(".", "", 1).isdigit():
+            continue
+        if len(cells) > 4 and float(cells[4] or 100) < 100:
+            sys.exit(f"perf scaled a count, so pin the run with --pin:\n{line}")
+        if "task-clock" in cells[2]:
+            out["cpu"] = out.get("cpu", 0.0) + float(cells[0]) / 1e3
+        elif "instructions" in cells[2]:
+            out["instr"] = out.get("instr", 0.0) + float(cells[0])
+    return out
+
+
 def run_once(exe: Path, arm: str, n: int, args: argparse.Namespace) -> dict[str, float]:
     """One run of `exe ARM N`: elapsed seconds, CPU seconds and user instructions."""
     cmd = [str(exe), arm, str(n)]
@@ -97,15 +118,7 @@ def run_once(exe: Path, arm: str, n: int, args: argparse.Namespace) -> dict[str,
             sys.exit(f"jemalloc printed no totals for {arm}:\n{done.stderr}")
         out["allocs"] = float(totals[0][2])
         return out
-    # A hybrid CPU reports one line a core type, and the type the run wasn't on is
-    # `<not counted>`, so the lines add.
-    for line in done.stderr.splitlines():
-        cells = line.split(",")
-        if len(cells) > 2 and cells[0].replace(".", "", 1).isdigit():
-            if "task-clock" in cells[2]:
-                out["cpu"] = out.get("cpu", 0.0) + float(cells[0]) / 1e3
-            elif "instructions" in cells[2]:
-                out["instr"] = out.get("instr", 0.0) + float(cells[0])
+    out.update(perf_counts(done.stderr))
     return out
 
 

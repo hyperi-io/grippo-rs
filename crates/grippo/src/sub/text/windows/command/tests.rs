@@ -1,7 +1,15 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/windows/command/tests.rs
+// Purpose:   Tests for finding net use and net user in Windows command text
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use proptest::prelude::*;
 
 use super::super::tests::corpus_command_lines;
-use super::{Flags, JsonString, Plain, StringWalk, Word, command_at, escape, words};
+use super::{Flags, JsonString, LineCursor, Plain, StringWalk, Word, command_at, escape, words};
 
 const NONE: Flags = Flags(0);
 
@@ -60,6 +68,28 @@ fn a_command_starts_after_a_break_in_the_word() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_line_cursor_resumes_on_its_line_and_restarts_on_another() {
+    let text = b"ab\ncde\nf";
+    for (cursor, at, want) in [
+        (LineCursor::default(), 1, (0, true)),
+        (LineCursor::default(), 4, (3, true)),
+        (LineCursor::at(0), 2, (0, false)),
+        (LineCursor::at(3), 5, (3, false)),
+        (LineCursor::at(4), 4, (4, false)),
+        // A line break between the cursor and `at`, or `at` before the cursor.
+        (LineCursor::at(0), 3, (3, true)),
+        (LineCursor::at(1), 4, (3, true)),
+        (LineCursor::at(5), 4, (3, true)),
+    ] {
+        assert_eq!(cursor.start(text, at), want, "{cursor:?} {at}");
+    }
+    let mut cursor = LineCursor::default();
+    assert_eq!(cursor.upto(), None);
+    cursor.set(7);
+    assert_eq!(cursor.upto(), Some(7));
 }
 
 #[test]

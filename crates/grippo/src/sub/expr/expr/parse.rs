@@ -287,18 +287,24 @@ pub(super) fn is_name(tok: &Tok<'_>) -> bool {
 /// allocates thousands of bytes a byte of deep text.
 pub(super) const MAX_CODE_POINTS: usize = 100_000;
 
+/// Why a text over [`MAX_CODE_POINTS`] is refused.
+pub(super) const TOO_LONG: &str = "text longer than 100,000 code points";
+
 /// Whether `text` holds more than [`MAX_CODE_POINTS`].
 pub(super) fn too_long(text: &str) -> bool {
     text.len() > MAX_CODE_POINTS && text.chars().count() > MAX_CODE_POINTS
 }
 
+/// The [`ErrorClass::Limit`] refusal of `text` when it holds more than
+/// [`MAX_CODE_POINTS`], checked before either parser reads it.
+pub(super) fn length_refusal(text: &str) -> Option<RefusalError> {
+    too_long(text).then(|| limit(0..text.len(), TOO_LONG))
+}
+
 /// A parser over `lexed`'s tokens, or cel's lex error.
 fn parser<'t, 'a>(lexed: &'t Lexed<'a>) -> Result<Parser<'t, 'a>, RefusalError> {
-    if too_long(lexed.text) {
-        return Err(limit(
-            0..lexed.text.len(),
-            "text longer than 100,000 code points",
-        ));
+    if let Some(refusal) = length_refusal(lexed.text) {
+        return Err(refusal);
     }
     let tokens = lexed
         .strict()

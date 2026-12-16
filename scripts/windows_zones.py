@@ -49,7 +49,7 @@ def render() -> str:
         "//! Written by `scripts/windows_zones.py` from the territory 001 rows of CLDR's",
         f"//! common/supplemental/windowsZones.xml at <{source['url']}> {source['ref']}.",
         "//! CLDR is copyright Unicode, Inc. and used under the Unicode License v3",
-        "//! (LICENSES/CLDR-Unicode-3.0.txt). Names are upper case and sorted.",
+        "//! (crates/grippo/LICENSES/CLDR-Unicode-3.0.txt). Names are upper case and sorted.",
         "",
         "/// Each Windows zone name in upper case and the tz database id CLDR gives it.",
         f"pub(super) static WINDOWS_ZONES: [(&str, &str); {len(rows)}] = [",

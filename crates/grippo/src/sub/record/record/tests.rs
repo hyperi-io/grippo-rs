@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/tests.rs
+// Purpose:   Tests for reading records by field path
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -95,6 +103,9 @@ fn json_reads_each_type_and_names_each_miss() {
         let got = Json::new(bytes).find(&[key]).map(|_| ());
         assert_eq!(got, *want, "{key} in {}", String::from_utf8_lossy(bytes));
     }
+    // Form feed isn't JSON whitespace, so a record that opens with one is no object.
+    let form_feed = Json::new(b"\x0c{\"b\":1}").find(&["b"]).map(|_| ());
+    assert_eq!(form_feed, Err(Miss::MissingRoot));
     let m = json.find(&["m"]).expect("m is there");
     let x = json.find_below(m, &["k", "x"]).expect("below m");
     assert_eq!(json.value(x), Ok(string("v")));

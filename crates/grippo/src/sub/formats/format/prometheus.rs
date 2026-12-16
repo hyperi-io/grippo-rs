@@ -659,7 +659,7 @@ impl<'a> Cursor<'a> {
         let time = self.word();
         let hint = if is_int(time) {
             Hint::Int
-        } else if is_float(time) {
+        } else if is_finite_float(time) {
             Hint::Float
         } else {
             return Err(malformed(at, "a timestamp that isn't a number"));
@@ -691,6 +691,11 @@ fn is_int(text: &[u8]) -> bool {
 /// `text` reads as a float: a decimal, `NaN` or an infinity.
 fn is_float(text: &[u8]) -> bool {
     std::str::from_utf8(text).is_ok_and(|t| t.parse::<f64>().is_ok())
+}
+
+/// `text` reads as a float that is neither `NaN` nor an infinity, as a timestamp must be.
+fn is_finite_float(text: &[u8]) -> bool {
+    std::str::from_utf8(text).is_ok_and(|t| t.parse::<f64>().is_ok_and(f64::is_finite))
 }
 
 #[cfg(test)]

@@ -43,19 +43,12 @@ struct Span {
     end: usize,
 }
 
-impl Span {
-    const fn len(self) -> usize {
-        self.end - self.start
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Node {
     /// The name as the namespace mode writes it.
     name: Span,
     /// The local name, for `single` paths.
     local: Span,
-    parent: u32,
     /// The node's attributes in the tape's list.
     attrs: (u32, u32),
     /// The first and last piece of its text.
@@ -146,11 +139,6 @@ impl Tape {
         self.bytes = 0;
     }
 
-    /// Whether nothing has opened since the last clear.
-    pub const fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
-    }
-
     fn push(&mut self, bytes: &[u8]) -> Span {
         let start = self.arena.len();
         self.arena.extend_from_slice(bytes);
@@ -187,7 +175,6 @@ impl Tape {
         self.nodes.push(Node {
             name: name_span,
             local: local_span,
-            parent,
             attrs: (attrs, attrs),
             text: NONE,
             text_last: NONE,

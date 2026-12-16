@@ -531,6 +531,12 @@ def function_costs(costs: Counter[str], scale: float) -> defaultdict[str, float]
     return merged
 
 
+def missing_arms(runs: dict[str, dict[str, tuple[dict, Path]]]) -> list[str]:
+    """The arms the newest build runs that an older build lacks, such as one the head adds."""
+    tags = list(runs)
+    return [key for key in runs[tags[-1]] if any(key not in runs[t] for t in tags)]
+
+
 def report_callgrind(
     args: argparse.Namespace,
     runs: dict[str, dict[str, tuple[dict, Path]]],
@@ -545,7 +551,11 @@ def report_callgrind(
         "another branch than under perf. These counts attribute cost, and never enter "
         "a table beside perf counts."
     )
+    missing = set(missing_arms(runs))
     for key, (head_summary, _) in runs[last].items():
+        if key in missing:
+            print(f"\n### {key}: not in every build, so it has no comparison")
+            continue
         row = rows.get(key)
         scale = divisor(row)
         parsed = {tag: parse_callgrind(runs[tag][key][1]) for tag in tags}

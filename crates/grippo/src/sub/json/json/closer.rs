@@ -10,7 +10,7 @@
 //! classes and resumable from where an earlier scan stopped, for a value cut
 //! across inputs.
 
-use super::{BLOCK, Classes, ODD_BITS, eq_mask, prefix_xor};
+use super::{BLOCK, Classes, eq_mask, escapes, prefix_xor};
 
 /// The most containers a scan counts open. A framer counts in a `u32` that
 /// saturates, and this scan stops at the same bound.
@@ -100,7 +100,7 @@ impl Closer {
                 backslashes,
                 ..
             } = Classes::of(block);
-            let (escaped, next_escaped) = escapes(backslashes, self.escaped);
+            let (escaped, next_escaped) = escapes(backslashes, u64::from(self.escaped));
             let shut = quotes & !escaped;
             let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
             if shut | cut_at != 0 {
@@ -126,7 +126,7 @@ impl Closer {
             opens,
             closes,
         } = Classes::of(block);
-        let (escaped, next_escaped) = escapes(backslashes, self.escaped);
+        let (escaped, next_escaped) = escapes(backslashes, u64::from(self.escaped));
         let before = 0_u64.wrapping_sub(u64::from(self.in_string));
         let strings = prefix_xor(quotes & !escaped) ^ before;
         let mut depth = self.depth;
@@ -150,20 +150,6 @@ impl Closer {
         }
         Ok(stop)
     }
-}
-
-/// The bytes of a block a backslash escapes, given its backslashes and
-/// whether the block opens escaped, and whether the next block opens escaped.
-/// A byte is escaped when an odd run of backslashes precedes it.
-#[inline]
-fn escapes(backslashes: u64, carried: bool) -> (u64, u64) {
-    let carried = u64::from(carried);
-    if backslashes == 0 {
-        return (carried, 0);
-    }
-    let potential = backslashes & !carried;
-    let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
-    (codes ^ (backslashes | carried), (codes & backslashes) >> 63)
 }
 
 /// Why a block can't be read on the masks.

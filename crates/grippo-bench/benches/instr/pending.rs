@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 /// Row ids of the W arms with no committed digest, as the inventory keys them. Delete this list once every arm has one.
-pub const PENDING_DIGEST: [&str; 70] = [
+pub const PENDING_DIGEST: [&str; 62] = [
     "W1/flat15_count",
     "W1/flat15_fields",
     "W1/flat15_typed",
@@ -46,15 +46,7 @@ pub const PENDING_DIGEST: [&str; 70] = [
     "W6/msgpack_fields",
     "W6/otlp_typed",
     "W6/otlp_fields",
-    "W7/firstset_json",
     "W7/firstset_xml",
-    "W7/firstset_fields",
-    "W7/firstcall_json",
-    "W7/firstcall_xml",
-    "W7/firstcall_fields",
-    "W7/firstloop_json",
-    "W7/firstloop_xml",
-    "W7/firstloop_fields",
     "W7/numeric12_json",
     "W7/numeric12_xml",
     "W7/numeric12_fields",

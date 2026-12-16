@@ -31,6 +31,7 @@
 //! pass can't settle is read again with the event first.
 
 use super::ndjson::Ndjson;
+use crate::sub::core::space::json_space;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -98,11 +99,7 @@ impl Parser for Hec {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let trail = input
-            .iter()
-            .rev()
-            .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-            .count();
+        let trail = input.iter().rev().take_while(|&&b| json_space(b)).count();
         self.reader.read_dialect(&input[..input.len() - trail], out)
     }
 }

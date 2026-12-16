@@ -551,7 +551,7 @@ impl<'p> Py<'p> {
             return Err("a flag turned on and off in one group, which Python rejects");
         }
         if closes
-            && (!self.out.is_empty()
+            && (!only_flag_groups(&self.out)
                 || !self.open.is_empty()
                 || !off.is_empty()
                 || rest.as_bytes()[..end].contains(&b'-'))
@@ -822,6 +822,23 @@ const NOTHING_TO_REPEAT: &str = "a quantifier with nothing before it to repeat, 
 
 /// Why a lookbehind of no fixed width is refused.
 const FIXED_WIDTH: &str = "a lookbehind whose body isn't one width, which Python rejects";
+
+/// Whether `out` is nothing but `(?...)` flag groups, the only text a global flag group may follow.
+fn only_flag_groups(mut out: &str) -> bool {
+    while let Some(rest) = out.strip_prefix("(?") {
+        let Some(end) = rest.find(')') else {
+            return false;
+        };
+        if !rest[..end]
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b == b'-')
+        {
+            return false;
+        }
+        out = &rest[end + 1..];
+    }
+    out.is_empty()
+}
 
 /// `text`, the proxy of what the reader wrote, with each class, `\x{..}` escape,
 /// dot and non-ASCII character as one `a`, so a regex length in bytes counts

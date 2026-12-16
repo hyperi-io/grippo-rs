@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/fields/json_tests.rs
+// Purpose:   Tests for Fields::write_json
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! `Fields::write_json` over names and values it writes, names and values it
 //! can't, and every record a stock chain parses out of the corpus.
 
@@ -401,7 +409,7 @@ fn names() -> Vec<Case> {
 }
 
 fn values() -> Vec<Case> {
-    use Hint::{Bool, Float, Int, Ip, Json, Text, Timestamp};
+    use Hint::{Bool, Float, Int, Ip, Json, Timestamp};
     vec![
         case(
             "a Json field is its JSON",

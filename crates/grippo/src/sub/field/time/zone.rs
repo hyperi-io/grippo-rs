@@ -297,6 +297,23 @@ impl ZoneNames {
         self.database_zone(name).ok_or(ZoneError::Unknown)
     }
 
+    /// No alias and the bundled database, so [`ZoneNames::abbreviation`] reads as
+    /// [`ZoneNames::new`]'s does.
+    pub(super) fn is_bundled(&self) -> bool {
+        self.aliases.is_empty() && self.database.is_none()
+    }
+
+    pub(super) fn has_aliases(&self) -> bool {
+        !self.aliases.is_empty()
+    }
+
+    /// The zone an alias gives `text`, in any ASCII case.
+    pub(super) fn alias_of(&self, text: &[u8]) -> Option<TimeZone> {
+        let mut buf = [0; MAX_ZONE_TEXT];
+        let (_, upper) = prepare(text, &mut buf).ok()?;
+        self.aliased(upper)
+    }
+
     fn aliased(&self, upper: &[u8]) -> Option<TimeZone> {
         self.aliases
             .binary_search_by(|(known, _)| known.as_bytes().cmp(upper))
@@ -418,10 +435,15 @@ pub(super) const fn may_end_in_zone_name(s: &[u8]) -> bool {
 
 /// The zone name that closes the RFC 2822 stamp `s`, where jiff reads it as UTC
 /// whatever it says: three or more letters other than `GMT`.
+pub(super) fn rfc2822_zone_name(s: &str) -> Option<&str> {
+    rfc2822_zone_word(s).filter(|word| word.len() >= 3 && !word.eq_ignore_ascii_case("GMT"))
+}
+
+/// The zone that closes the RFC 2822 stamp `s` where it is letters, as an alias may name it.
 ///
 /// `s` has read, so its zone is the last word, or the word after the clock where a
 /// trailing comment follows it.
-pub(super) fn rfc2822_zone_name(s: &str) -> Option<&str> {
+pub(super) fn rfc2822_zone_word(s: &str) -> Option<&str> {
     let text = s.trim_end_matches(|c: char| c.is_ascii_whitespace());
     let word = if text.ends_with(')') {
         let clock = text.find(':')?;
@@ -432,8 +454,5 @@ pub(super) fn rfc2822_zone_name(s: &str) -> Option<&str> {
     } else {
         text.rsplit(|c: char| c.is_ascii_whitespace()).next()?
     };
-    (word.len() >= 3
-        && word.bytes().all(|b| b.is_ascii_alphabetic())
-        && !word.eq_ignore_ascii_case("GMT"))
-    .then_some(word)
+    (!word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic())).then_some(word)
 }

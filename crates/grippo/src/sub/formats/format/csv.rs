@@ -1568,11 +1568,7 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(
-                Csv::from_config(&config.clone()).is_ok(),
-                one_record,
-                "{config:?}"
-            );
+            assert_eq!(Csv::from_config(&config).is_ok(), one_record, "{config:?}");
             let reader = CsvReader::from_config(&config);
             assert_eq!(reader.is_ok(), stream_ok, "{config:?}");
         }
@@ -1592,7 +1588,7 @@ mod tests {
     /// the same answer as `Done`, `NoMatch` or `Malformed`.
     fn check_records(cases: &[One<'_>]) {
         for (name, config, first, input, want) in cases {
-            let p = Csv::from_config(&(*config).clone()).unwrap();
+            let p = Csv::from_config(config).unwrap();
             let want: Result<Vec<Vec<u8>>, CsvError> =
                 want.map(|v| v.iter().map(|s| s.as_bytes().to_vec()).collect());
             assert_eq!(
@@ -1965,10 +1961,7 @@ mod tests {
         };
         let mut first: Option<Got> = None;
         for chunks in splits(&file) {
-            let got = stream(
-                &mut CsvReader::from_config(&streamed.clone()).unwrap(),
-                &chunks,
-            );
+            let got = stream(&mut CsvReader::from_config(&streamed).unwrap(), &chunks);
             match &first {
                 Some(want) => assert_eq!(&got, want, "cut at {}", chunks[0].len()),
                 None => first = Some(got),
@@ -2174,7 +2167,7 @@ mod tests {
     fn check(cases: &[Case]) {
         for (name, config, chunks, rows, failed) in cases {
             let chunks: Vec<&[u8]> = chunks.iter().map(|c| c.as_bytes()).collect();
-            let mut reader = CsvReader::from_config(&config.clone()).unwrap();
+            let mut reader = CsvReader::from_config(config).unwrap();
             let got = stream(&mut reader, &chunks);
             let want: Vec<Result<Vec<(String, String)>, &str>> =
                 rows.iter().map(|r| r.map(owned)).collect();

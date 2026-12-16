@@ -267,7 +267,7 @@ fn fields() -> Vec<Case> {
                 run: Box::new(move |h| match scan(h, 0) {
                     Scan::Match(end) => end,
                     Scan::NoMatch => 0,
-                    Scan::Defer => usize::MAX,
+                    _ => usize::MAX,
                 }),
                 hit: Box::new(hit),
                 miss: Box::new(|n| grown(" ", "lorem ipsum ", "", n)),

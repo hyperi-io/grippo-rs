@@ -192,9 +192,10 @@ struct Call {
 /// rejects, which neither engine compiles, raises `Refusal`, its span in
 /// `str` indices.
 #[pyfunction]
-fn names(text: &str) -> PyResult<Names> {
+fn names(py: Python<'_>, text: &str) -> PyResult<Names> {
     guarded(|| {
-        let found = rust_names(text).map_err(|refusal| refusal_error(text, &refusal, None))?;
+        let found = detached(py, || rust_names(text))
+            .map_err(|refusal| refusal_error(text, &refusal, None))?;
         Ok(Names {
             fields: found.fields.iter().map(ToString::to_string).collect(),
             calls: found

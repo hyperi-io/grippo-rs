@@ -15,13 +15,35 @@ byte is its read size. cargo-fuzz keeps those directories out of git."""
 
 import gzip
 import hashlib
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Stock parsers in a full build: Formats::stock().candidates() holds this many.
-PARSERS = 16
+
+
+def stock_parsers() -> int:
+    """Return how many parsers Formats::stock().candidates() holds in the fuzz build."""
+    manifest = str(ROOT / "fuzz" / "Cargo.toml")
+    command = [
+        "cargo",
+        "run",
+        "--quiet",
+        "--manifest-path",
+        manifest,
+        "--bin",
+        "stock_parsers",
+    ]
+    out = subprocess.run(
+        command,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return int(out.stdout.strip())
 
 
 def stored(source: Path, row: dict) -> Path:
@@ -37,6 +59,7 @@ def main() -> int:
     dirs = {t: ROOT / "fuzz" / "corpus" / t for t in ("parsers", "factory", "framers")}
     for d in dirs.values():
         d.mkdir(parents=True, exist_ok=True)
+    parsers = stock_parsers()
     written = taken = 0
     for source in manifest["source"]:
         if source["mode"] != "committed":
@@ -49,7 +72,7 @@ def main() -> int:
             for record in records:
                 if not record or len(record) > 4096:
                     continue
-                seeds = [("parsers", bytes([pick]) + record) for pick in range(PARSERS)]
+                seeds = [("parsers", bytes([pick]) + record) for pick in range(parsers)]
                 turn = taken % 256
                 seeds.append(("factory", bytes([turn]) + record))
                 seeds.append(("framers", bytes([turn, 1 + taken % 64]) + record))

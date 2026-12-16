@@ -10,7 +10,7 @@ use jiff::tz::Offset;
 
 use super::kernel::{self, Refusal, Wall, Zone, instant};
 use super::{
-    Stamp, TimeDefaults, TimeError, ZoneRead, check_fields, civil, date_fits, date_range,
+    Stamp, TextZone, TimeDefaults, TimeError, check_fields, civil, date_fits, date_range,
     digits_at, nanos, num, offset, place, run, time_range,
 };
 
@@ -390,5 +390,5 @@ fn general(
     d: &TimeDefaults,
 ) -> Result<Stamp, TimeError> {
     let dt = civil(year, month, day, (hour, minute, second, nanos))?;
-    place(dt, zone.map(ZoneRead::Fixed), d)
+    place(dt, zone.map(TextZone::Fixed), d)
 }

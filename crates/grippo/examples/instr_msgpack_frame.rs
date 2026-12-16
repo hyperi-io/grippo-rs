@@ -12,6 +12,8 @@
 //! - `split`: one record a call as `StreamSplit::Msgpack` frames it, a new
 //!   `FrameState` each call.
 //! - `split-reuse`: the same with one `FrameState` for the run.
+//! - `split-each-reuse`, `split-each-chunk`: `split-reuse` and `split-chunk`
+//!   through `frame_each`, each record summed in place as `marker` sums it.
 //! - `rmp-serde`: one record a call read by rmp-serde into `IgnoredAny`.
 //! - `marker`: one record a call walked marker by marker with rmp's
 //!   `read_marker`, skipping each body by its length.
@@ -186,6 +188,25 @@ fn split(name: &'static str, inputs: fn() -> Vec<&'static [u8]>, fresh: bool) ->
     })
 }
 
+/// [`split`] through `frame_each`, summing each record in place as the
+/// marker walk does.
+fn split_each(name: &'static str, inputs: fn() -> Vec<&'static [u8]>) -> Arm {
+    Arm::new(name, move || -> Iteration {
+        let inputs = inputs();
+        let plan = plan();
+        let now = Instant::now();
+        let mut state = FrameState::default();
+        Box::new(move |i: usize| {
+            let mut sum = 0;
+            plan.frame_each(black_box(inputs[i % inputs.len()]), &mut state, now, |f| {
+                sum += f.bytes.len() as u64;
+            })
+            .unwrap();
+            sum
+        })
+    })
+}
+
 fn each_record() -> Vec<&'static [u8]> {
     records().iter().map(Vec::as_slice).collect()
 }
@@ -261,9 +282,11 @@ fn main() -> ExitCode {
         &[
             split("split", each_record, true),
             split("split-reuse", each_record, false),
+            split_each("split-each-reuse", each_record),
             rmp_serde("rmp-serde", each_record),
             marker("marker", each_record),
             split("split-chunk", each_chunk, false),
+            split_each("split-each-chunk", each_chunk),
             rmp_serde("rmp-serde-chunk", each_chunk),
             marker("marker-chunk", each_chunk),
             split("split-cut", || reads().to_vec(), false),

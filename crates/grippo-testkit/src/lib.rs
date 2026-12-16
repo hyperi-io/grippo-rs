@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 #[allow(unsafe_code, reason = "a global allocator implements an unsafe trait")]
 pub mod alloc;
+pub mod cel_int;
 pub mod corpus;
 pub mod fp;
 pub mod instructions;

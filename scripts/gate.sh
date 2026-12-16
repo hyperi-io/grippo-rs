@@ -14,6 +14,8 @@ set -uo pipefail
 
 # A build host's sccache server may drop its connection. Cargo goes on without it.
 export SCCACHE_IGNORE_SERVER_IO_ERROR=1
+# The build hosts have a PMU, so a growth check that can't count fails here.
+export GRIPPO_REQUIRE_PMU=1
 
 GATE_DIR="${GATE_DIR:-target/gate}"
 mkdir -p "${GATE_DIR}"
@@ -44,8 +46,23 @@ clippy_on() {
     fi
 }
 
+# bench_feature_steps: cargo check of grippo-bench for none and for each feature set gate_features.py lists.
+bench_feature_steps() {
+    local features feature rc=0
+    features="$(python3 scripts/gate_features.py grippo-bench)" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        echo "GATE gate_features rc=${rc}, bench-features steps not run"
+        failed=$((failed + 1))
+        return
+    fi
+    for feature in "" $(tr ',' ' ' <<<"${features}"); do
+        step "bench-features-${feature:-none}" cargo check --tests --manifest-path crates/grippo-bench/Cargo.toml \
+            --no-default-features ${feature:+--features "${feature}"}
+    done
+}
+
 main() {
-    local lock dir label target feature no_c
+    local lock dir label target no_c
     host="$(rustc -vV | sed -n 's/^host: //p')"
     git log -1 --format='%h %s'
 
@@ -76,10 +93,7 @@ main() {
     for target in aarch64-unknown-linux-gnu aarch64-apple-darwin; do
         step "clippy-bench-${target}" clippy_on "${target}" -p grippo-bench --all-targets
     done
-    for feature in "" $(python3 scripts/gate_features.py grippo-bench | tr ',' ' '); do
-        step "bench-features-${feature:-none}" cargo check --tests --manifest-path crates/grippo-bench/Cargo.toml \
-            --no-default-features ${feature:+--features "${feature}"}
-    done
+    bench_feature_steps
 
     if [[ "${1:-}" != "--no-check" ]]; then
         step hyperi-ci-check hyperi-ci check
@@ -91,4 +105,6 @@ main() {
     [[ "${failed}" -eq 0 ]]
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

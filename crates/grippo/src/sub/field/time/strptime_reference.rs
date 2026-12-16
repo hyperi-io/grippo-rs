@@ -19,10 +19,11 @@ use jiff::tz::{Offset, TimeZone};
 use super::answers::kind;
 use super::kernel::probe;
 use super::{
-    FormatError, Stamp, StrptimeDialect, TimeDefaults, TimeError, TimeFormat, YearRule, ZoneError,
-    ZoneRead, parse as parse_with, year_for,
+    FormatError, Stamp, StrptimeDialect, TextZone, TimeDefaults, TimeError, TimeFormat, YearRule,
+    ZoneError, parse as parse_with, resolve_named, year_for,
 };
 use crate::sub::field::steps;
+use crate::sub::tzdb::Spelling;
 
 /// Each directive of `format`, `%` through its letter, cut as the build cut it.
 pub(super) fn specs(format: &str) -> Result<Vec<&str>, FormatError> {
@@ -92,10 +93,15 @@ pub(super) fn parse(fmt: &str, input: &[u8], defaults: &TimeDefaults) -> Result<
     if tm.year().is_none() && tm.month().is_some() {
         let month = tm.month().unwrap_or(1);
         let day = tm.day().unwrap_or(1);
-        let zone = tm
-            .offset()
-            .map(ZoneRead::Fixed)
-            .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
+        let named;
+        let zone = match (tm.offset(), tm.iana_time_zone()) {
+            (Some(off), _) => Some(TextZone::Fixed(off)),
+            (None, Some(name)) => {
+                named = resolve_named(name, Spelling::AnyCase)?;
+                Some(TextZone::Named(&named))
+            }
+            (None, None) => None,
+        };
         let year = year_for(defaults, zone, month, day)?;
         tm.set_year(Some(year)).map_err(TimeError::read)?;
     }
@@ -117,7 +123,7 @@ pub(super) fn parse(fmt: &str, input: &[u8], defaults: &TimeDefaults) -> Result<
             let tz = TimeZone::get(name).map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
             return super::in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
         }
-        let zone = tm.offset().map(super::ZoneRead::Fixed);
+        let zone = tm.offset().map(TextZone::Fixed);
         super::place(tm.to_datetime().map_err(TimeError::read)?, zone, defaults)
     }
 }

@@ -36,6 +36,7 @@ from grippo import (
     _detached_calls,
     mask_text,
     mask_url_userinfo,
+    names,
     url_passwords,
     url_userinfos,
 )
@@ -88,6 +89,7 @@ def released(call: Callable[[], object]) -> int:
 BOUNDED = {
     "StrMatcher.is_match": lambda t: MATCHER.is_match(t),
     "Field.scan": lambda t: IPV4.scan(t),
+    "Field.fullmatch": lambda t: IPV4.fullmatch(t),
     "Field.find_all": lambda t: IPV4.find_all(t),
     "LiteralSet.find_all": lambda t: LITERALS.find_all(t),
     "mask_text": lambda t: mask_text(t, "***"),
@@ -180,6 +182,11 @@ SURROGATE_CALLS = {
         lambda t: IPV4.scan(t, t.index("10.1.2.3")),
         lambda at: at + 9,
     ),
+    # The text holds more than the address, so the whole-text match is False either way.
+    "Field.fullmatch on the address": (
+        lambda t: IPV4.fullmatch(t),
+        lambda at: False,
+    ),
 }
 ENCODED_LENGTHS = [64, CUTOFF - 1, CUTOFF, 4 * CUTOFF]
 
@@ -263,13 +270,6 @@ def test_a_str_subclass_cannot_hide_text_from_scrub_text_or_none(
     assert "bob@example.com" not in out
 
 
-@pytest.mark.parametrize("length", LENGTHS)
-def test_a_call_that_stops_at_the_first_character_never_releases_the_gil(
-    length: int,
-) -> None:
-    assert released(lambda: IPV4.fullmatch(text(length))) == 0
-
-
 CEL_CALLS = {
     "Program.eval": lambda record: CEL.eval(record),
     "Program.matches": lambda record: CEL.matches(record),
@@ -305,18 +305,37 @@ def test_a_lowered_call_keeps_the_gil_below_the_cutoff(name: str, length: int) -
     assert released(lambda: LOWERED_CALLS[name](record(length))) == int(length >= CUTOFF)
 
 
+RULES = ScrubRules(layers=["field"])
 COMPILES = {
     "Program.compile": lambda: Program.compile('a == "y"'),
     "ValueProgram.compile": lambda: ValueProgram.compile("a"),
     "ProgramSet.compile": lambda: ProgramSet.compile(['a == "y"']),
-    "Scrubber": lambda: Scrubber(layers=["field"]),
+    "StrMatcher": lambda: StrMatcher("a"),
+    "LiteralSet": lambda: LiteralSet(["abc", "def"], boundary=True),
     "ScrubRules": lambda: ScrubRules(layers=["field"]),
+    "ScrubRules.policy": lambda: RULES.policy(layers=["field"]),
 }
 
 
 @pytest.mark.parametrize("name", COMPILES)
 def test_a_compile_releases_the_gil_once(name: str) -> None:
     assert released(COMPILES[name]) == 1
+
+
+def test_a_scrubber_releases_the_gil_for_its_rules_and_for_its_policy() -> None:
+    """A `Scrubber` compiles its rules and builds its policy, one release each."""
+    assert released(lambda: Scrubber(layers=["field"])) == 2
+
+
+def cel_text(length: int) -> str:
+    """A CEL expression of `length` bytes that `names` reads: `a` joined by `&&`, then blanks."""
+    body = "a" + " && a" * max(0, (length - 1) // 5)
+    return body + " " * (length - len(body))
+
+
+@pytest.mark.parametrize("length", [8, 64, CUTOFF - 1, CUTOFF, 4 * CUTOFF])
+def test_names_releases_the_gil_at_every_length(length: int) -> None:
+    assert released(lambda: names(cel_text(length))) == 1
 
 
 def test_one_scrubber_in_four_threads_gives_one_answer() -> None:

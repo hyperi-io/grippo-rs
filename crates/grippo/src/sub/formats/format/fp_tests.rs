@@ -738,6 +738,7 @@ fn a_configured_parser_has_no_estimate() {
         Box::new(Ndjson::new().arrays(Arrays::Json)),
         Box::new(Ndjson::new().nulls(Nulls::Keep)),
         Box::new(Syslog::new().levels(Levels::Names)),
+        Box::new(Syslog::new().cisco(true)),
         Box::new(Syslog::pri_optional().levels(Levels::Names)),
         Box::new(Xml::from_config("xml", &keyed).expect("xml")),
     ];

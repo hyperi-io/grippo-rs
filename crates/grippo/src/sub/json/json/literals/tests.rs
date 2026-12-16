@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/json/json/literals/tests.rs
+// Purpose:   Tests for the JSON literal row set
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Rows answered over records, against a table and a model on `serde_json`.
 
 use std::borrow::Cow;

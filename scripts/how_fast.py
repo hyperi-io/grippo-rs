@@ -180,21 +180,71 @@ def versus(
     return tuple(Pair(job, alternative, g, a, equal) for g, a in arms)
 
 
+MEMBERS = ("grippo", "grippo-bench")
+# A Cargo.lock package: name, version and source without its #commit fragment,
+# which the dependency edges leave out ("" for a workspace member).
+PackageKey = tuple[str, str, str]
+
+
+def edge_targets(edge: str, by_name: dict[str, list[PackageKey]]) -> list[PackageKey]:
+    """The packages an edge names: `name`, then an optional version and (source)."""
+    name, _, rest = edge.partition(" ")
+    version, _, source = rest.partition(" ")
+    if version.startswith("("):
+        version, source = "", version
+    source = source.strip("()")
+    return [
+        key
+        for key in by_name.get(name, [])
+        if version in ("", key[1]) and source in ("", key[2])
+    ]
+
+
 @functools.cache
-def lock_versions() -> dict[str, set[str]]:
-    """Every crate Cargo.lock holds, with its versions less build metadata."""
-    found: dict[str, set[str]] = {}
-    for package in tomllib.loads(LOCK.read_text(encoding="utf-8"))["package"]:
-        found.setdefault(package["name"], set()).add(package["version"].split("+")[0])
-    return found
+def lock_graph() -> dict[PackageKey, tuple[PackageKey, ...]]:
+    """Each Cargo.lock package with the packages its dependency edges name."""
+    packages = tomllib.loads(LOCK.read_text(encoding="utf-8"))["package"]
+    keys = [
+        (p["name"], p["version"], p.get("source", "").split("#")[0]) for p in packages
+    ]
+    by_name: dict[str, list[PackageKey]] = {}
+    for key in keys:
+        by_name.setdefault(key[0], []).append(key)
+    return {
+        key: tuple(
+            target
+            for edge in package.get("dependencies", ())
+            for target in edge_targets(edge, by_name)
+        )
+        for key, package in zip(keys, packages, strict=True)
+    }
+
+
+def linked_versions(crate: str) -> list[str]:
+    """The versions of `crate` that the MEMBERS packages reach through Cargo.lock."""
+    graph = lock_graph()
+    todo = [key for key in graph if key[0] in MEMBERS]
+    seen: set[PackageKey] = set()
+    while todo:
+        key = todo.pop()
+        if key not in seen:
+            seen.add(key)
+            todo.extend(graph[key])
+    return sorted({key[1].split("+")[0] for key in seen if key[0] == crate})
 
 
 def locked(crate: str) -> str:
-    """`crate` and the one version Cargo.lock holds, such as `csv 1.4.0`."""
-    versions = sorted(lock_versions().get(crate, ()))
-    if len(versions) != 1:
-        raise SystemExit(f"Cargo.lock holds {crate} at {versions}, not one version")
-    return f"{crate} {versions[0]}"
+    """`crate` and the versions grippo or grippo-bench link, such as `csv 1.4.0`.
+
+    A crate the lock holds at two versions names the ones these packages reach,
+    so the label says which version the bench measures.
+    """
+    versions = linked_versions(crate)
+    if not versions:
+        raise SystemExit(
+            f"Cargo.lock holds no {crate} that grippo or grippo-bench links"
+        )
+    return f"{crate} {', '.join(versions)}"
 
 
 # ---- The pairs, one group an example.
@@ -378,17 +428,25 @@ DIGITS = Group(
     ),
 )
 
-HAND_LOOP = "a hand-written memchr or digit-parse loop"
+HAND_MEMCHR = "a hand-written memchr loop"
+HAND_COUNTED = "a hand-written count loop with the receiver's checks"
+HAND_SEQ = "a hand-written RS split, each value parsed by sonic-rs"
 HAND_COUNT = "a hand-written bracket count"
 SERDE_JSON = locked("serde_json")
 SPLIT = "Split a stream into records"
 
 
-def frames(kind: str, hand: str) -> list[tuple[str, str]]:
-    """The arms of a split kind fed a record a call and 320 a call, beside `hand`."""
+def frames(kind: str, hand: str, *, each: bool = False) -> list[tuple[str, str]]:
+    """The arms of a split kind beside `hand`, a record a call and 320 a call.
+
+    The grippo arms are the split's `frame` arms, or its `frame_each` arms when
+    `each` is set. `frame` pushes each record into a Vec and `frame_each` sums
+    it in place, as the hand loops do.
+    """
+    own = f"{kind}-each" if each else kind
     return [
-        (f"{kind}-reuse", f"{kind}-{hand}"),
-        (f"{kind}-chunk", f"{kind}-{hand}-chunk"),
+        (f"{own}-reuse", f"{kind}-{hand}"),
+        (f"{own}-chunk", f"{kind}-{hand}-chunk"),
     ]
 
 
@@ -400,14 +458,24 @@ JSON_FRAME = Group(
     (
         *versus(
             SPLIT,
-            HAND_LOOP,
+            HAND_MEMCHR,
             Equal.SUMS,
             [
-                *frames("lf", "memchr"),
-                *frames("nul", "memchr"),
-                *frames("counted", "hand"),
-                *frames("seq", "hand"),
+                *frames("lf", "memchr", each=True),
+                *frames("nul", "memchr", each=True),
             ],
+        ),
+        *versus(
+            SPLIT,
+            HAND_COUNTED,
+            Equal.SUMS,
+            frames("counted", "hand-checked", each=True),
+        ),
+        *versus(
+            SPLIT,
+            HAND_SEQ,
+            Equal.SUMS,
+            frames("seq", "split-sonic", each=True),
         ),
         *versus(SPLIT, HAND_COUNT, Equal.SUMS, frames("concat", "hand")),
         *versus(
@@ -438,7 +506,7 @@ MSGPACK_FRAME = Group(
             SPLIT,
             f"a hand-written marker walk on {locked('rmp')}",
             Equal.SUMS,
-            [("split-reuse", "marker"), ("split-chunk", "marker-chunk")],
+            [("split-each-reuse", "marker"), ("split-each-chunk", "marker-chunk")],
         ),
     ),
 )
@@ -849,6 +917,17 @@ def namespace(
     )
 
 
+def side_namespace(group: Group, opts: argparse.Namespace) -> argparse.Namespace:
+    """The cycles pass's arguments, with an example's N sized to --side-seconds.
+
+    A fixed N leaves a cycles run shorter than the baseline's noise on a quiet arm,
+    and the baseline subtraction then gives a count at or below zero. A bench keeps
+    its N, since bench_vs_crates sizes its own runs from its records.
+    """
+    n = 0 if group.kind == "example" else group.n
+    return namespace(n, opts.side_repeats, opts.pin, opts.side_seconds)
+
+
 def cycles(exe: Path, arm: str, args: argparse.Namespace) -> float | None:
     """Median cycles:u an iteration, or None when perf can't give it."""
     try:
@@ -882,7 +961,7 @@ def measure(exe: Path, group: Group, arm: str, opts: argparse.Namespace) -> Figu
             runs = per_arm[0]
     except (SystemExit, KeyError) as err:
         raise RuntimeError(str(err)) from err
-    side = namespace(group.n, opts.side_repeats, opts.pin, opts.side_seconds)
+    side = side_namespace(group, opts)
     return Figures(
         statistics.median(runs), bench_optimised.spread(runs), cycles(exe, arm, side)
     )
@@ -1201,16 +1280,26 @@ def readme_table(rows: list[Row]) -> list[str]:
     return lines
 
 
-def cycle_agreement(rows: list[Row]) -> tuple[int, list[str]]:
-    """How many averages have cycles, and those where cycles name the other winner."""
+def cycle_agreement(rows: list[Row]) -> tuple[int, list[str], int]:
+    """Averages with cycles, those where cycles name the other winner, and pairs skipped.
+
+    A pair whose cycle count is not positive is skipped, since a count with the
+    baseline taken off can go below zero on a noisy host.
+    """
     read = 0
+    skipped = 0
     split = []
     for (job, alternative), found in grouped(rows).items():
-        by_cycles = [
-            r.alt.cycles / r.grippo.cycles
-            for r in found
-            if r.grippo and r.alt and r.grippo.cycles and r.alt.cycles
-        ]
+        by_cycles = []
+        for r in found:
+            if not (r.grippo and r.alt):
+                continue
+            if r.grippo.cycles is None or r.alt.cycles is None:
+                continue
+            if r.grippo.cycles <= 0 or r.alt.cycles <= 0:
+                skipped += 1
+                continue
+            by_cycles.append(r.alt.cycles / r.grippo.cycles)
         if not by_cycles:
             continue
         read += 1
@@ -1221,7 +1310,7 @@ def cycle_agreement(rows: list[Row]) -> tuple[int, list[str]]:
                 f"{job} / {alternative}: {instructions:.2f} in instructions, "
                 f"{cycles:.2f} in cycles"
             )
-    return read, split
+    return read, split, skipped
 
 
 def losses(rows: list[Row]) -> list[str]:
@@ -1240,15 +1329,27 @@ def report(rows: list[Row]) -> None:
     print(f"\nPairs counted: {len(rows) - len(uncounted)} of {len(rows)}")
     for r in uncounted:
         print(f"not counted: {r.pair.job} / {r.pair.name}: {r.equality} {r.note}")
-    read, split = cycle_agreement(rows)
+    read, split, skipped = cycle_agreement(rows)
+    noun = "pair" if skipped == 1 else "pairs"
     print(
         f"Cycles name the same winner as instructions on {read - len(split)} "
-        f"of {read} averages"
+        f"of {read} averages; {skipped} {noun} skipped for a cycle count that "
+        "is not positive"
     )
     for line in split:
         print(f"cycles differ: {line}")
     for line in losses(rows):
         print(f"grippo loses: {line}")
+
+
+def finish(rows: list[Row], rev: str, out: Path | None) -> None:
+    """Write the TSV, then print the report, so a report that fails keeps the counts."""
+    if out:
+        header = "\t".join(COLUMNS)
+        body = "\n".join(tsv_line(r, rev) for r in rows)
+        out.write_text(f"{header}\n{body}\n", encoding="utf-8", newline="\n")
+        print(f"\nTSV: {out}")
+    report(rows)
 
 
 def main() -> None:
@@ -1325,11 +1426,7 @@ def main() -> None:
     print(f"Build: {BUILD_CLASS}\n")
     for line in failed:
         print(f"not built: {line}")
-    report(rows)
-    if opts.out and not opts.dry:
-        body = "\n".join(tsv_line(r, rev) for r in rows)
-        opts.out.write_text(f"{header}\n{body}\n", encoding="utf-8", newline="\n")
-        print(f"\nTSV: {opts.out}")
+    finish(rows, rev, None if opts.dry else opts.out)
 
 
 if __name__ == "__main__":

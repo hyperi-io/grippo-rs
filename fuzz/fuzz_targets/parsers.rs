@@ -27,6 +27,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let parser = &PARSERS[usize::from(pick) % PARSERS.len()];
+    // Repeated-key checks take untrusted records, so they must not panic on any bytes.
+    let _ = grippo::json::repeated_key(input);
     let mut out = Fields::new();
     let took = !matches!(parser.parse(input, &mut out), Ok(Parsed::NoMatch) | Err(_));
     assert!(

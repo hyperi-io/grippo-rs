@@ -9,6 +9,7 @@
 """Run with `python3 -m pytest scripts/test_success_table.py`."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -386,3 +387,117 @@ def test_summarise_lists_slower_losing_and_moved_rows(tmp_path: Path) -> None:
     assert "rows 2, both sides 2, no before 0, no after 0, neither 0" in text
     assert "slower than before by more than 2.0%: 1\n  W1/slow 5.00%" in text
     assert "W1/lazy before 101.0 -> 100.0" in text
+
+
+def test_summarise_skips_a_row_whose_before_is_zero() -> None:
+    before = side(
+        "before",
+        {
+            "W1/zero": st.Reading(warm=0.0, from_zero=0.0),
+            "W1/slow": st.Reading(warm=100.0, from_zero=100.0),
+        },
+    )
+    after = side(
+        "after",
+        {
+            "W1/zero": st.Reading(warm=5.0, from_zero=5.0),
+            "W1/slow": st.Reading(warm=105.0, from_zero=105.0),
+        },
+    )
+    rows = st.table([before, after], {})
+
+    text = st.summarise(rows, 2.0)
+
+    zero = next(r for r in rows if r["row"] == "W1/zero")
+    assert zero["delta_pct"] == ""
+    assert "slower than before by more than 2.0%: 1\n  W1/slow 5.00%" in text
+
+
+def test_lease_command_takes_and_drops_the_same_named_lease() -> None:
+    assert st.lease_command("bench-test", take=True) == [
+        "hyperi-ai",
+        "coord",
+        "lease",
+        "take",
+        "bench-test",
+        "--mode",
+        "exclusive",
+    ]
+    assert st.lease_command("bench-test", take=False) == [
+        "hyperi-ai",
+        "coord",
+        "lease",
+        "drop",
+        "bench-test",
+    ]
+
+
+def test_elapsed_needs_the_bench_host_it_runs_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HYPERI_AI_BENCH_CPU", raising=False)
+    with pytest.raises(SystemExit):
+        st.parse(["--elapsed", "--reuse", str(tmp_path)])
+    args = st.parse(
+        ["--elapsed", "--reuse", str(tmp_path), "--bench-host", "bench-test"]
+    )
+    assert args.bench_host == "bench-test"
+
+
+def test_summarise_lists_a_row_with_no_before_that_loses(tmp_path: Path) -> None:
+    before = side("before", {})
+    after = side(
+        "after",
+        {
+            "instr_strmatch/find-set-32": st.Reading(warm=4.0, from_zero=4.0, n=10),
+            "instr_strmatch/find-set-32-ac-lf": st.Reading(
+                warm=2.0, from_zero=2.0, n=10
+            ),
+        },
+    )
+    rows = st.table([before, after], {})
+
+    text = st.summarise(rows, 2.0)
+
+    assert "losing to the best alternative on the after side: 1" in text
+    assert "  instr_strmatch/find-set-32 100.00% over find-set-32-ac-lf" in text
+
+
+def test_alternatives_counts_aho_corasick_and_fancy_arms_as_alternatives() -> None:
+    rows = {
+        "instr_strmatch/find-set-32": st.Reading(warm=4.0),
+        "instr_strmatch/find-set-32-regex": st.Reading(warm=9.0),
+        "instr_strmatch/find-set-32-ac": st.Reading(warm=6.0),
+        "instr_strmatch/find-set-32-ac-lf": st.Reading(warm=2.0),
+        "instr_strmatch/find-set-32-fancy": st.Reading(warm=11.0),
+    }
+
+    assert st.alternatives(rows) == {
+        "instr_strmatch/find-set-32": ("find-set-32-ac-lf", 2.0)
+    }
+    assert st.ours_key("instr_strmatch", "find-set-32-ac") is None
+
+
+def test_cpu_set_reads_a_pin_list() -> None:
+    assert st.cpu_set("3") == {3}
+    assert st.cpu_set("0-2,5") == {0, 1, 2, 5}
+
+
+def test_warm_core_spins_on_the_pinned_cpu_and_restores_its_mask(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[set[int]] = []
+    real = os.sched_setaffinity
+
+    def record(pid: int, mask: set[int]) -> None:
+        calls.append(set(mask))
+        real(pid, mask)
+
+    monkeypatch.setattr(os, "sched_setaffinity", record)
+    before = os.sched_getaffinity(0)
+    cpu = min(before)
+
+    st.warm_core(0, str(cpu))
+
+    assert calls == [{cpu}, before]
+    assert os.sched_getaffinity(0) == before

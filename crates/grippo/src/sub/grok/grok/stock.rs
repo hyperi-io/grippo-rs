@@ -326,7 +326,19 @@ fn steps_alb_access_log(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[25usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -345,7 +357,19 @@ fn steps_alb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -1853,7 +1877,19 @@ fn steps_alb_access_log(
                 None => break,
             }
         }
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -1888,7 +1924,19 @@ fn steps_alb_access_log(
             };
         }
         i += 2usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -1923,7 +1971,19 @@ fn steps_alb_access_log(
             };
         }
         i += 5usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -1979,7 +2039,19 @@ fn steps_alb_access_log(
                 None => break,
             }
         }
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -2542,6 +2614,13 @@ fn steps_bacula_logline(
                     break 'held1 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -2667,7 +2746,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -2827,6 +2918,13 @@ fn steps_bacula_logline(
                     break 'held3 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -2924,6 +3022,13 @@ fn steps_bacula_logline(
                     break 'held4 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -3210,7 +3315,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -3295,7 +3412,19 @@ fn steps_bacula_logline(
             };
         }
         i += 13usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -3483,7 +3612,19 @@ fn steps_bacula_logline(
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -3670,7 +3811,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4122,7 +4275,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4160,7 +4325,19 @@ fn steps_bacula_logline(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[11usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4279,7 +4456,19 @@ fn steps_bacula_logline(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[12usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4398,7 +4587,19 @@ fn steps_bacula_logline(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[13usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4564,7 +4765,19 @@ fn steps_bacula_logline(
             };
         }
         i += 21usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4649,7 +4862,19 @@ fn steps_bacula_logline(
             };
         }
         i += 22usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4765,6 +4990,13 @@ fn steps_bacula_logline(
                     break 'held18 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -4802,7 +5034,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -4837,7 +5081,19 @@ fn steps_bacula_logline(
             };
         }
         i += 20usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5012,7 +5268,19 @@ fn steps_bacula_logline(
             };
         }
         i += 14usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5187,7 +5455,19 @@ fn steps_bacula_logline(
             };
         }
         i += 14usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5222,7 +5502,19 @@ fn steps_bacula_logline(
             };
         }
         i += 15usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5344,7 +5636,19 @@ fn steps_bacula_logline(
             };
         }
         caps[18usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5413,7 +5717,19 @@ fn steps_bacula_logline(
             };
         }
         caps[19usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5498,7 +5814,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5656,7 +5984,19 @@ fn steps_bacula_logline(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5781,7 +6121,19 @@ fn steps_bacula_logline(
             };
         }
         i += 13usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5883,7 +6235,19 @@ fn steps_bacula_logline(
             };
         }
         i += 23usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -5918,7 +6282,19 @@ fn steps_bacula_logline(
             };
         }
         i += 24usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6003,7 +6379,19 @@ fn steps_bacula_logline(
             };
         }
         i += 44usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6119,7 +6507,19 @@ fn steps_bacula_logline(
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6207,7 +6607,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6345,7 +6757,19 @@ fn steps_bacula_logline(
             };
         }
         i += 23usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6380,7 +6804,19 @@ fn steps_bacula_logline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6487,7 +6923,19 @@ fn steps_bacula_logline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6522,7 +6970,19 @@ fn steps_bacula_logline(
             };
         }
         i += 6usize;
-        return rest38(h, i, caps, forced, w);
+        match rest38(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6541,7 +7001,19 @@ fn steps_bacula_logline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest38(h, i, caps, forced, w);
+        match rest38(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6631,7 +7103,19 @@ fn steps_bacula_logline(
             };
         }
         i += 9usize;
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6650,7 +7134,19 @@ fn steps_bacula_logline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6728,7 +7224,19 @@ fn steps_bacula_logline(
             };
         }
         i += 64usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6817,7 +7325,19 @@ fn steps_bacula_logline(
             };
         }
         i += 44usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6852,7 +7372,19 @@ fn steps_bacula_logline(
             };
         }
         i += 44usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -6996,7 +7528,19 @@ fn steps_bacula_logline(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[28usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7065,7 +7609,19 @@ fn steps_bacula_logline(
             };
         }
         caps[27usize] = (s, i);
-        return rest48(h, i, caps, forced, w);
+        match rest48(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7100,7 +7656,19 @@ fn steps_bacula_logline(
             };
         }
         i += 14usize;
-        return rest48(h, i, caps, forced, w);
+        match rest48(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7354,7 +7922,19 @@ fn steps_bacula_logline(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[30usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7423,7 +8003,19 @@ fn steps_bacula_logline(
             };
         }
         caps[29usize] = (s, i);
-        return rest52(h, i, caps, forced, w);
+        match rest52(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7458,7 +8050,19 @@ fn steps_bacula_logline(
             };
         }
         i += 14usize;
-        return rest52(h, i, caps, forced, w);
+        match rest52(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7603,7 +8207,19 @@ fn steps_bacula_logline(
             };
         }
         i += 18usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7710,7 +8326,19 @@ fn steps_bacula_logline(
             };
         }
         i += 69usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7892,7 +8520,19 @@ fn steps_bacula_logline(
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7927,7 +8567,19 @@ fn steps_bacula_logline(
             };
         }
         i += 7usize;
-        return rest59(h, i, caps, forced, w);
+        match rest59(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -7946,7 +8598,19 @@ fn steps_bacula_logline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest59(h, i, caps, forced, w);
+        match rest59(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -8020,7 +8684,19 @@ fn steps_bacula_logline(
             };
         }
         i += 38usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -9415,7 +10091,19 @@ fn steps_bacula_logline(
             }
         }
         caps[2usize] = (s, i);
-        return rest64(h, i, caps, forced, w);
+        match rest64(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -9434,7 +10122,19 @@ fn steps_bacula_logline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest64(h, i, caps, forced, w);
+        match rest64(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -10017,6 +10717,13 @@ fn steps_bacula_log_begin_prune_jobs(
                     break 'held0 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -10832,6 +11539,13 @@ fn steps_bacula_log_end_volume(
                     break 'held0 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -10929,6 +11643,13 @@ fn steps_bacula_log_end_volume(
                     break 'held1 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -11488,7 +12209,19 @@ fn steps_bacula_log_fatal_conn(
             };
         }
         caps[0usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -11523,7 +12256,19 @@ fn steps_bacula_log_fatal_conn(
             };
         }
         i += 14usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -11882,7 +12627,19 @@ fn steps_bacula_log_job(
             };
         }
         i += 7usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -11901,7 +12658,19 @@ fn steps_bacula_log_job(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -12448,6 +13217,13 @@ fn steps_bacula_log_max_capacity(
                     break 'held0 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -14372,7 +15148,19 @@ fn steps_bacula_log_no_connect(
             };
         }
         caps[0usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -14407,7 +15195,19 @@ fn steps_bacula_log_no_connect(
             };
         }
         i += 14usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -16548,7 +17348,19 @@ fn steps_bind9(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pri
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -16685,7 +17497,19 @@ fn steps_bind9(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pri
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -16996,7 +17820,19 @@ fn steps_bind9(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pri
                 Steps::Unsure
             };
         }
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -17015,7 +17851,19 @@ fn steps_bind9(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pri
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -17977,7 +18825,19 @@ fn steps_bro_conn(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -18034,7 +18894,19 @@ fn steps_bro_conn(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             }
         }
         caps[10usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -18146,7 +19018,19 @@ fn steps_bro_conn(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -18203,7 +19087,19 @@ fn steps_bro_conn(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             }
         }
         caps[9usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -18317,7 +19213,19 @@ fn steps_bro_conn(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         i += 1usize;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -18374,7 +19282,19 @@ fn steps_bro_conn(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             }
         }
         caps[8usize] = (s, i);
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -21242,7 +22162,19 @@ fn steps_bro_http(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -21299,7 +22231,19 @@ fn steps_bro_http(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             }
         }
         caps[13usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -21419,7 +22363,19 @@ fn steps_bro_http(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -21476,7 +22432,19 @@ fn steps_bro_http(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             }
         }
         caps[12usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -22504,7 +23472,19 @@ fn steps_catalinalog(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -22559,7 +23539,19 @@ fn steps_catalinalog(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -23096,7 +24088,19 @@ fn steps_catalina_datestamp(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -23151,7 +24155,19 @@ fn steps_catalina_datestamp(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -25036,7 +26052,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 5usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25071,7 +26099,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 8usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25106,7 +26146,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 4usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25141,7 +26193,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 13usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25176,7 +26240,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 6usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25211,7 +26287,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 6usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25246,7 +26334,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 9usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25281,7 +26381,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 9usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25316,7 +26428,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 9usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25351,7 +26475,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 11usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25386,7 +26522,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 8usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25421,7 +26569,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 7usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25456,7 +26616,19 @@ fn steps_ciscofw106001(
             };
         }
         i += 7usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -25796,7 +26968,19 @@ fn steps_ciscofw106006_106007_106010(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -25978,6 +27162,13 @@ fn steps_ciscofw106006_106007_106010(
                     break 'held3 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -25985,7 +27176,19 @@ fn steps_ciscofw106006_106007_106010(
             }
         }
         caps[10usize].1 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26081,7 +27284,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 1usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26162,7 +27377,19 @@ fn steps_ciscofw106006_106007_106010(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26388,7 +27615,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 1usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26469,7 +27708,19 @@ fn steps_ciscofw106006_106007_106010(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26797,7 +28048,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 5usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26832,7 +28095,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 8usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26867,7 +28142,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 4usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26902,7 +28189,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 13usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26937,7 +28236,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 6usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -26972,7 +28283,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 6usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27007,7 +28330,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 9usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27042,7 +28377,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 9usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27077,7 +28424,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 9usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27112,7 +28471,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 11usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27147,7 +28518,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 8usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27182,7 +28565,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 7usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27217,7 +28612,19 @@ fn steps_ciscofw106006_106007_106010(
             };
         }
         i += 7usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -27654,7 +29061,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27735,7 +29154,19 @@ fn steps_ciscofw106014(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -27938,7 +29369,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 1usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28019,7 +29462,19 @@ fn steps_ciscofw106014(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28327,7 +29782,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 5usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28362,7 +29829,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 8usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28397,7 +29876,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 4usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28432,7 +29923,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 13usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28467,7 +29970,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 6usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28502,7 +30017,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 6usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28537,7 +30064,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 9usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28572,7 +30111,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 9usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28607,7 +30158,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 9usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28642,7 +30205,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 11usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28677,7 +30252,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 8usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28712,7 +30299,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 7usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -28747,7 +30346,19 @@ fn steps_ciscofw106014(
             };
         }
         i += 7usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -29483,7 +31094,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 5usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29518,7 +31141,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 8usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29553,7 +31188,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 4usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29588,7 +31235,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 13usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29623,7 +31282,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 6usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29658,7 +31329,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 6usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29693,7 +31376,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29728,7 +31423,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29763,7 +31470,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29798,7 +31517,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 11usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29833,7 +31564,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 8usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29868,7 +31611,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 7usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -29903,7 +31658,19 @@ fn steps_ciscofw106015(
             };
         }
         i += 7usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -30372,7 +32139,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 5usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30407,7 +32186,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 8usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30442,7 +32233,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 4usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30477,7 +32280,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 13usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30512,7 +32327,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 6usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30547,7 +32374,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 6usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30582,7 +32421,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30617,7 +32468,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30652,7 +32515,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30687,7 +32562,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 11usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30722,7 +32609,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 8usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30757,7 +32656,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 7usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -30792,7 +32703,19 @@ fn steps_ciscofw106021(
             };
         }
         i += 7usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -31469,7 +33392,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 1usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -31488,7 +33423,19 @@ fn steps_ciscofw106023(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -31574,7 +33521,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 1usize;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -31655,7 +33614,19 @@ fn steps_ciscofw106023(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -31781,7 +33752,19 @@ fn steps_ciscofw106023(
             }
         }
         caps[8usize] = (s, i);
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -31800,7 +33783,19 @@ fn steps_ciscofw106023(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32041,7 +34036,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 1usize;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32122,7 +34129,19 @@ fn steps_ciscofw106023(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32256,7 +34275,19 @@ fn steps_ciscofw106023(
             }
         }
         caps[4usize] = (s, i);
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32275,7 +34306,19 @@ fn steps_ciscofw106023(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32586,7 +34629,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 9usize;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32605,7 +34660,19 @@ fn steps_ciscofw106023(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32710,7 +34777,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 5usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32745,7 +34824,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 8usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32780,7 +34871,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 4usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32815,7 +34918,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 13usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32850,7 +34965,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 6usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32885,7 +35012,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 6usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32920,7 +35059,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 9usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32955,7 +35106,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 9usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -32990,7 +35153,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 9usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33025,7 +35200,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 11usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33060,7 +35247,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 8usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33095,7 +35294,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 7usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33130,7 +35341,19 @@ fn steps_ciscofw106023(
             };
         }
         i += 7usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -33638,7 +35861,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33714,7 +35949,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 16usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33865,7 +36112,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 1usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -33946,7 +36205,19 @@ fn steps_ciscofw106100(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34226,7 +36497,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 1usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34307,7 +36590,19 @@ fn steps_ciscofw106100(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34654,7 +36949,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 5usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34689,7 +36996,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 8usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34724,7 +37043,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 4usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34759,7 +37090,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 13usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34794,7 +37137,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 6usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34829,7 +37184,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 6usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34864,7 +37231,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 9usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34899,7 +37278,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 9usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34934,7 +37325,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 9usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -34969,7 +37372,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 11usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -35004,7 +37419,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 8usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -35039,7 +37466,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 7usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -35074,7 +37513,19 @@ fn steps_ciscofw106100(
             };
         }
         i += 7usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -35635,7 +38086,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -35711,7 +38174,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 16usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36347,7 +38822,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 5usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36382,7 +38869,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 8usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36417,7 +38916,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 4usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36452,7 +38963,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 13usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36487,7 +39010,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 6usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36522,7 +39057,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 6usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36557,7 +39104,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 9usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36592,7 +39151,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 9usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36627,7 +39198,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 9usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36662,7 +39245,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 11usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36697,7 +39292,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 8usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36732,7 +39339,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 7usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -36767,7 +39386,19 @@ fn steps_ciscofw106100_2_3(
             };
         }
         i += 7usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -37538,6 +40169,13 @@ fn steps_ciscofw110002(
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[1usize] = crate::sub::grok::__private::UNSET;
                     caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -37608,7 +40246,19 @@ fn steps_ciscofw110002(
                 Steps::Unsure
             };
         }
-        return loop2(h, i, caps, forced, w, 0);
+        match loop2(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     let mut w = crate::sub::grok::__private::Walk {
         far: 0,
@@ -37862,7 +40512,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -37943,7 +40605,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38006,7 +40680,19 @@ fn steps_ciscofw302013_302014_302015_302016(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[18usize].1 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38075,6 +40761,13 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                 }
                 other => return other,
@@ -38164,7 +40857,19 @@ fn steps_ciscofw302013_302014_302015_302016(
                 Steps::Unsure
             };
         }
-        return loop6(h, i, caps, forced, w, 0);
+        match loop6(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38183,7 +40888,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38355,7 +41072,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             }
         }
         caps[17usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38374,7 +41103,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38458,7 +41199,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 1usize;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38539,7 +41292,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38733,7 +41498,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 1usize;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -38752,7 +41529,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39022,7 +41811,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 1usize;
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39103,7 +41904,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39309,7 +42122,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 1usize;
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39328,7 +42153,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39749,7 +42586,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         caps[1usize] = (s, i);
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39768,7 +42617,19 @@ fn steps_ciscofw302013_302014_302015_302016(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39883,7 +42744,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 5usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39918,7 +42791,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 8usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39953,7 +42838,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 4usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -39988,7 +42885,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 13usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40023,7 +42932,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 6usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40058,7 +42979,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 6usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40093,7 +43026,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 9usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40128,7 +43073,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 9usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40163,7 +43120,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 9usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40198,7 +43167,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 11usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40233,7 +43214,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 8usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40268,7 +43261,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 7usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40303,7 +43308,19 @@ fn steps_ciscofw302013_302014_302015_302016(
             };
         }
         i += 7usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -40733,7 +43750,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -40814,7 +43843,19 @@ fn steps_ciscofw302020_302021(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41108,7 +44149,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 1usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41189,7 +44242,19 @@ fn steps_ciscofw302020_302021(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41464,7 +44529,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         caps[1usize] = (s, i);
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41483,7 +44560,19 @@ fn steps_ciscofw302020_302021(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41580,7 +44669,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 5usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41615,7 +44716,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 8usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41650,7 +44763,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 4usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41685,7 +44810,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 13usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41720,7 +44857,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 6usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41755,7 +44904,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 6usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41790,7 +44951,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 9usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41825,7 +44998,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 9usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41860,7 +45045,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 9usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41895,7 +45092,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 11usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41930,7 +45139,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 8usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -41965,7 +45186,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 7usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -42000,7 +45233,19 @@ fn steps_ciscofw302020_302021(
             };
         }
         i += 7usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -42390,7 +45635,19 @@ fn steps_ciscofw304001(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -42471,7 +45728,19 @@ fn steps_ciscofw304001(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -42833,7 +46102,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 1usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -42914,7 +46195,19 @@ fn steps_ciscofw305011(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43036,7 +46329,19 @@ fn steps_ciscofw305011(
             }
         }
         caps[5usize] = (s, i);
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43055,7 +46360,19 @@ fn steps_ciscofw305011(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43356,7 +46673,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 5usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43391,7 +46720,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 8usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43426,7 +46767,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 4usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43461,7 +46814,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 13usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43496,7 +46861,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 6usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43531,7 +46908,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 6usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43566,7 +46955,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 9usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43601,7 +47002,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 9usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43636,7 +47049,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 9usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43671,7 +47096,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 11usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43706,7 +47143,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 8usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43741,7 +47190,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 7usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -43776,7 +47237,19 @@ fn steps_ciscofw305011(
             };
         }
         i += 7usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -44108,7 +47581,19 @@ fn steps_ciscofw313001_313004_313008(
             return Steps::Unsure;
         }
         caps[6usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44127,7 +47612,19 @@ fn steps_ciscofw313001_313004_313008(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44496,7 +47993,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 5usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44531,7 +48040,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 8usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44566,7 +48087,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 4usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44601,7 +48134,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 13usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44636,7 +48181,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 6usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44671,7 +48228,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 6usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44706,7 +48275,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 9usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44741,7 +48322,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 9usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44776,7 +48369,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 9usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44811,7 +48416,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 11usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44846,7 +48463,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 8usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44881,7 +48510,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 7usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -44916,7 +48557,19 @@ fn steps_ciscofw313001_313004_313008(
             };
         }
         i += 7usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -45177,7 +48830,19 @@ fn steps_ciscofw313005(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -45258,7 +48923,19 @@ fn steps_ciscofw313005(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -45444,7 +49121,19 @@ fn steps_ciscofw313005(
             };
         }
         i += 1usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -45525,7 +49214,19 @@ fn steps_ciscofw313005(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -45998,7 +49699,19 @@ fn steps_ciscofw313005(
             };
         }
         i += 1usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -46079,7 +49792,19 @@ fn steps_ciscofw313005(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -46306,7 +50031,19 @@ fn steps_ciscofw313005(
             };
         }
         i += 1usize;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -46387,7 +50124,19 @@ fn steps_ciscofw313005(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -46774,6 +50523,13 @@ fn steps_ciscofw313005(
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[1usize] = crate::sub::grok::__private::UNSET;
                     caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -46856,7 +50612,19 @@ fn steps_ciscofw313005(
                 Steps::Unsure
             };
         }
-        return loop20(h, i, caps, forced, w, 0);
+        match loop20(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     let mut w = crate::sub::grok::__private::Walk {
         far: 0,
@@ -48265,7 +52033,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 5usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48300,7 +52080,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 8usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48335,7 +52127,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 4usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48370,7 +52174,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 13usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48405,7 +52221,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 6usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48440,7 +52268,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 6usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48475,7 +52315,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48510,7 +52362,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48545,7 +52409,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 9usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48580,7 +52456,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 11usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48615,7 +52503,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 8usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48650,7 +52550,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 7usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -48685,7 +52597,19 @@ fn steps_ciscofw419001(
             };
         }
         i += 7usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -49372,6 +53296,13 @@ fn steps_ciscofw419002(
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[1usize] = crate::sub::grok::__private::UNSET;
                     caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -49442,7 +53373,19 @@ fn steps_ciscofw419002(
                 Steps::Unsure
             };
         }
-        return loop3(h, i, caps, forced, w, 0);
+        match loop3(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     let mut w = crate::sub::grok::__private::Walk {
         far: 0,
@@ -49836,6 +53779,13 @@ fn steps_ciscofw500004(
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[1usize] = crate::sub::grok::__private::UNSET;
                     caps[2usize] = crate::sub::grok::__private::UNSET;
@@ -49905,7 +53855,19 @@ fn steps_ciscofw500004(
                 Steps::Unsure
             };
         }
-        return loop1(h, i, caps, forced, w, 0);
+        match loop1(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     let mut w = crate::sub::grok::__private::Walk {
         far: 0,
@@ -50001,7 +53963,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 5usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50036,7 +54010,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 8usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50071,7 +54057,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 4usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50106,7 +54104,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 13usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50141,7 +54151,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 6usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50176,7 +54198,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 6usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50211,7 +54245,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50246,7 +54292,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50281,7 +54339,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50316,7 +54386,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 11usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50351,7 +54433,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 8usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50386,7 +54480,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 7usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -50421,7 +54527,19 @@ fn steps_ciscofw602303_602304(
             };
         }
         i += 7usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51295,7 +55413,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 5usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51330,7 +55460,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 8usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51365,7 +55507,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 4usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51400,7 +55554,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 13usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51435,7 +55601,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 6usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51470,7 +55648,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 6usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51505,7 +55695,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 9usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51540,7 +55742,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 9usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51575,7 +55789,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 9usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51610,7 +55836,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 11usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51645,7 +55883,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 8usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51680,7 +55930,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 7usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -51715,7 +55977,19 @@ fn steps_ciscofw710001_710002_710003_710005_710006(
             };
         }
         i += 7usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -53448,7 +57722,19 @@ fn steps_ciscotimestamp(
                 return Steps::Unsure;
             }
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -53467,7 +57753,19 @@ fn steps_ciscotimestamp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -53698,7 +57996,19 @@ fn steps_cisco_interval(
             };
         }
         i += 9usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -53774,7 +58084,19 @@ fn steps_cisco_interval(
             };
         }
         i += 16usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -54383,7 +58705,19 @@ fn steps_cloudfront_access_log(
             };
         }
         caps[31usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -54402,7 +58736,19 @@ fn steps_cloudfront_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -55494,7 +59840,19 @@ fn steps_cloudfront_access_log(
             }
         }
         caps[2usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -55529,7 +59887,19 @@ fn steps_cloudfront_access_log(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -56186,7 +60556,19 @@ fn steps_combinedapachelog(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56243,7 +60625,19 @@ fn steps_combinedapachelog(
             }
         }
         caps[9usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56341,7 +60735,19 @@ fn steps_combinedapachelog(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56398,7 +60804,19 @@ fn steps_combinedapachelog(
             }
         }
         caps[8usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56482,7 +60900,19 @@ fn steps_combinedapachelog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56555,7 +60985,19 @@ fn steps_combinedapachelog(
             }
         }
         caps[6usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56574,7 +61016,19 @@ fn steps_combinedapachelog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -56813,7 +61267,19 @@ fn steps_combinedapachelog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57043,7 +61509,19 @@ fn steps_combinedapachelog(
                 return Steps::Unsure;
             }
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57095,7 +61573,19 @@ fn steps_combinedapachelog(
                 Steps::Unsure
             };
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57228,7 +61718,19 @@ fn steps_combinedapachelog(
                 return Steps::Unsure;
             }
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57280,7 +61782,19 @@ fn steps_combinedapachelog(
                 Steps::Unsure
             };
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -57482,7 +61996,19 @@ fn steps_commonapachelog(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57533,7 +62059,19 @@ fn steps_commonapachelog(
             return Steps::Unsure;
         }
         caps[9usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57627,7 +62165,19 @@ fn steps_commonapachelog(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57684,7 +62234,19 @@ fn steps_commonapachelog(
             }
         }
         caps[8usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57764,7 +62326,19 @@ fn steps_commonapachelog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57837,7 +62411,19 @@ fn steps_commonapachelog(
             }
         }
         caps[6usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -57856,7 +62442,19 @@ fn steps_commonapachelog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -58095,7 +62693,19 @@ fn steps_commonapachelog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -58321,7 +62931,19 @@ fn steps_commonapachelog(
                 return Steps::Unsure;
             }
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -58373,7 +62995,19 @@ fn steps_commonapachelog(
                 Steps::Unsure
             };
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -58502,7 +63136,19 @@ fn steps_commonapachelog(
                 return Steps::Unsure;
             }
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -58554,7 +63200,19 @@ fn steps_commonapachelog(
                 Steps::Unsure
             };
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -58886,6 +63544,13 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[8usize] = crate::sub::grok::__private::UNSET;
                 }
@@ -59042,7 +63707,19 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 Steps::Unsure
             };
         }
-        return loop2(h, i, caps, forced, w, 0);
+        match loop2(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -59131,7 +63808,19 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -59150,7 +63839,19 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -59520,7 +64221,19 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -59539,7 +64252,19 @@ fn steps_cronlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -59860,7 +64585,19 @@ fn steps_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -59936,7 +64673,19 @@ fn steps_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 Steps::Unsure
             };
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60007,7 +64756,19 @@ fn steps_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 Steps::Unsure
             };
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60132,7 +64893,19 @@ fn steps_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60208,7 +64981,19 @@ fn steps_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 Steps::Unsure
             };
         }
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60279,7 +65064,19 @@ fn steps_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 Steps::Unsure
             };
         }
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60708,7 +65505,19 @@ fn steps_datestamp(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 return Steps::Unsure;
             }
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60784,7 +65593,19 @@ fn steps_datestamp(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60855,7 +65676,19 @@ fn steps_datestamp(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -60986,7 +65819,19 @@ fn steps_datestamp(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 return Steps::Unsure;
             }
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61062,7 +65907,19 @@ fn steps_datestamp(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61133,7 +65990,19 @@ fn steps_datestamp(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61416,7 +66285,19 @@ fn steps_datestamp_other(
             };
         }
         i += 3usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61451,7 +66332,19 @@ fn steps_datestamp_other(
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61486,7 +66379,19 @@ fn steps_datestamp_other(
             };
         }
         i += 3usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61593,7 +66498,19 @@ fn steps_datestamp_other(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61850,7 +66767,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61885,7 +66814,19 @@ fn steps_datestamp_other(
             };
         }
         i += 3usize;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61904,7 +66845,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -61978,7 +66931,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62013,7 +66978,19 @@ fn steps_datestamp_other(
             };
         }
         i += 4usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62032,7 +67009,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62106,7 +67095,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62141,7 +67142,19 @@ fn steps_datestamp_other(
             };
         }
         i += 6usize;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62160,7 +67173,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62234,7 +67259,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62269,7 +67306,19 @@ fn steps_datestamp_other(
             };
         }
         i += 5usize;
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62288,7 +67337,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62362,7 +67423,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62397,7 +67470,19 @@ fn steps_datestamp_other(
             };
         }
         i += 3usize;
-        return rest22(h, i, caps, forced, w);
+        match rest22(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62416,7 +67501,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest22(h, i, caps, forced, w);
+        match rest22(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62490,7 +67587,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62525,7 +67634,19 @@ fn steps_datestamp_other(
             };
         }
         i += 5usize;
-        return rest26(h, i, caps, forced, w);
+        match rest26(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62544,7 +67665,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest26(h, i, caps, forced, w);
+        match rest26(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62618,7 +67751,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62653,7 +67798,19 @@ fn steps_datestamp_other(
             };
         }
         i += 3usize;
-        return rest30(h, i, caps, forced, w);
+        match rest30(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62672,7 +67829,19 @@ fn steps_datestamp_other(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest30(h, i, caps, forced, w);
+        match rest30(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -62985,7 +68154,19 @@ fn steps_datestamp_rfc2822(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63004,7 +68185,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63039,7 +68232,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 3usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63074,7 +68279,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 2usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63109,7 +68326,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 3usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63216,7 +68445,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 1usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63298,7 +68539,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63587,7 +68840,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 2usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63606,7 +68871,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63641,7 +68918,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 3usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63660,7 +68949,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63734,7 +69035,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63769,7 +69082,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 4usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63788,7 +69113,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63862,7 +69199,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63897,7 +69246,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 6usize;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63916,7 +69277,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -63990,7 +69363,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64025,7 +69410,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 5usize;
-        return rest23(h, i, caps, forced, w);
+        match rest23(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64044,7 +69441,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest23(h, i, caps, forced, w);
+        match rest23(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64118,7 +69527,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64153,7 +69574,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 3usize;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64172,7 +69605,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64246,7 +69691,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64281,7 +69738,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 5usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64300,7 +69769,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64374,7 +69855,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64409,7 +69902,19 @@ fn steps_datestamp_rfc2822(
             };
         }
         i += 3usize;
-        return rest35(h, i, caps, forced, w);
+        match rest35(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64428,7 +69933,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest35(h, i, caps, forced, w);
+        match rest35(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64561,7 +70078,19 @@ fn steps_datestamp_rfc2822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -64670,7 +70199,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64705,7 +70246,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64740,7 +70293,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 2usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64775,7 +70340,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -64882,7 +70459,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 1usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65175,7 +70764,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65210,7 +70811,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65229,7 +70842,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65303,7 +70928,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65338,7 +70975,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 4usize;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65357,7 +71006,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65431,7 +71092,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65466,7 +71139,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 6usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65485,7 +71170,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65559,7 +71256,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65594,7 +71303,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 5usize;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65613,7 +71334,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65687,7 +71420,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65722,7 +71467,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest23(h, i, caps, forced, w);
+        match rest23(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65741,7 +71498,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest23(h, i, caps, forced, w);
+        match rest23(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65815,7 +71584,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65850,7 +71631,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 5usize;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65869,7 +71662,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65943,7 +71748,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65978,7 +71795,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -65997,7 +71826,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66130,7 +71971,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66221,7 +72074,19 @@ fn steps_datestamp_rfc822(
                 Steps::Unsure
             };
         }
-        return rest36(h, i, caps, forced, w);
+        match rest36(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66240,7 +72105,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest36(h, i, caps, forced, w);
+        match rest36(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66275,7 +72152,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest38(h, i, caps, forced, w);
+        match rest38(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66310,7 +72199,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 2usize;
-        return rest38(h, i, caps, forced, w);
+        match rest38(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66345,7 +72246,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest38(h, i, caps, forced, w);
+        match rest38(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66452,7 +72365,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 1usize;
-        return rest38(h, i, caps, forced, w);
+        match rest38(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66784,7 +72709,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 2usize;
-        return rest44(h, i, caps, forced, w);
+        match rest44(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66803,7 +72740,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66838,7 +72787,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest46(h, i, caps, forced, w);
+        match rest46(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66857,7 +72818,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest46(h, i, caps, forced, w);
+        match rest46(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66931,7 +72904,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66966,7 +72951,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 4usize;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -66985,7 +72982,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67059,7 +73068,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67094,7 +73115,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 6usize;
-        return rest54(h, i, caps, forced, w);
+        match rest54(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67113,7 +73146,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest54(h, i, caps, forced, w);
+        match rest54(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67187,7 +73232,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67222,7 +73279,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 5usize;
-        return rest58(h, i, caps, forced, w);
+        match rest58(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67241,7 +73310,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest58(h, i, caps, forced, w);
+        match rest58(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67315,7 +73396,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67350,7 +73443,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest62(h, i, caps, forced, w);
+        match rest62(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67369,7 +73474,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest62(h, i, caps, forced, w);
+        match rest62(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67443,7 +73560,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67478,7 +73607,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 5usize;
-        return rest66(h, i, caps, forced, w);
+        match rest66(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67497,7 +73638,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest66(h, i, caps, forced, w);
+        match rest66(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67571,7 +73724,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest45(h, i, caps, forced, w);
+        match rest45(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67606,7 +73771,19 @@ fn steps_datestamp_rfc822(
             };
         }
         i += 3usize;
-        return rest70(h, i, caps, forced, w);
+        match rest70(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67625,7 +73802,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest70(h, i, caps, forced, w);
+        match rest70(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -67758,7 +73947,19 @@ fn steps_datestamp_rfc822(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest44(h, i, caps, forced, w);
+        match rest44(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -68027,7 +74228,19 @@ fn steps_date_eu(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -68098,7 +74311,19 @@ fn steps_date_eu(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -68472,7 +74697,19 @@ fn steps_date_us(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -68543,7 +74780,19 @@ fn steps_date_us(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -68752,7 +75001,19 @@ fn steps_elb_access_log(
             };
         }
         caps[24usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -68836,7 +75097,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -68918,7 +75191,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -68991,7 +75276,19 @@ fn steps_elb_access_log(
             }
         }
         caps[20usize] = (s, i);
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69010,7 +75307,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69073,7 +75382,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69130,7 +75451,19 @@ fn steps_elb_access_log(
             }
         }
         caps[19usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69149,7 +75482,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69249,7 +75594,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69316,7 +75673,19 @@ fn steps_elb_access_log(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[16usize].1 = i;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69385,7 +75754,19 @@ fn steps_elb_access_log(
             };
         }
         caps[17usize] = (s, i);
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69404,7 +75785,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69535,7 +75928,19 @@ fn steps_elb_access_log(
             };
         }
         i += 1usize;
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69595,7 +76000,19 @@ fn steps_elb_access_log(
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69658,7 +76075,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69744,7 +76173,19 @@ fn steps_elb_access_log(
             };
         }
         i += 1usize;
-        return rest23(h, i, caps, forced, w);
+        match rest23(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69797,7 +76238,19 @@ fn steps_elb_access_log(
                 None => break,
             }
         }
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69816,7 +76269,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -69907,7 +76372,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest23(h, i, caps, forced, w);
+        match rest23(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -70086,7 +76563,19 @@ fn steps_elb_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -70356,7 +76845,19 @@ fn steps_elb_access_log(
             };
         }
         i += 1usize;
-        return rest32(h, i, caps, forced, w);
+        match rest32(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -70413,7 +76914,19 @@ fn steps_elb_access_log(
             }
         }
         caps[10usize] = (s, i);
-        return rest32(h, i, caps, forced, w);
+        match rest32(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -70831,7 +77344,19 @@ fn steps_elb_access_log(
             }
         }
         caps[5usize] = (s, i);
-        return rest35(h, i, caps, forced, w);
+        match rest35(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -70866,7 +77391,19 @@ fn steps_elb_access_log(
             };
         }
         i += 1usize;
-        return rest35(h, i, caps, forced, w);
+        match rest35(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -71239,7 +77776,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71306,7 +77855,19 @@ fn steps_elb_request_line(
             return Steps::Unsure;
         }
         caps[7usize] = (s, i);
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71325,7 +77886,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71388,7 +77961,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71445,7 +78030,19 @@ fn steps_elb_request_line(
             }
         }
         caps[6usize] = (s, i);
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71464,7 +78061,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71564,7 +78173,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71631,7 +78252,19 @@ fn steps_elb_request_line(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[3usize].1 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71700,7 +78333,19 @@ fn steps_elb_request_line(
             };
         }
         caps[4usize] = (s, i);
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71719,7 +78364,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest11(h, i, caps, forced, w);
+        match rest11(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71850,7 +78507,19 @@ fn steps_elb_request_line(
             };
         }
         i += 1usize;
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71910,7 +78579,19 @@ fn steps_elb_request_line(
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -71973,7 +78654,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72059,7 +78752,19 @@ fn steps_elb_request_line(
             };
         }
         i += 1usize;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72112,7 +78817,19 @@ fn steps_elb_request_line(
                 None => break,
             }
         }
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72131,7 +78848,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72222,7 +78951,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72401,7 +79142,19 @@ fn steps_elb_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72583,7 +79336,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72634,7 +79399,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             return Steps::Unsure;
         }
         caps[4usize] = (s, i);
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72653,7 +79430,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72753,7 +79542,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72818,7 +79619,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[1usize].1 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72887,7 +79700,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         caps[2usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -72906,7 +79731,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73037,7 +79874,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73097,7 +79946,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73160,7 +80021,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73244,7 +80117,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73297,7 +80182,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
                 None => break,
             }
         }
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73316,7 +80213,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73407,7 +80316,19 @@ fn steps_elb_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -73612,7 +80533,19 @@ fn steps_elb_uripathparam(
             return Steps::Unsure;
         }
         caps[1usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -73631,7 +80564,19 @@ fn steps_elb_uripathparam(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -73938,7 +80883,19 @@ fn steps_exim_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -74009,7 +80966,19 @@ fn steps_exim_date(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -74799,7 +81768,19 @@ fn steps_exim_remote_host(
             return Steps::Unsure;
         }
         caps[3usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -74818,7 +81799,19 @@ fn steps_exim_remote_host(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -74966,7 +81959,19 @@ fn steps_exim_remote_host(
             };
         }
         i += 2usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -75104,7 +82109,19 @@ fn steps_exim_remote_host(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -75220,7 +82237,19 @@ fn steps_exim_remote_host(
             };
         }
         i += 1usize;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -75239,7 +82268,19 @@ fn steps_exim_remote_host(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -76175,7 +83216,19 @@ fn steps_haproxydate(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76210,7 +83263,19 @@ fn steps_haproxydate(
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -76615,7 +83680,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76650,7 +83727,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 8usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76669,7 +83758,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76742,7 +83843,19 @@ fn steps_haproxyhttp(
             }
         }
         caps[44usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76761,7 +83874,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76824,7 +83949,19 @@ fn steps_haproxyhttp(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[43usize].1 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76880,7 +84017,19 @@ fn steps_haproxyhttp(
                 return Steps::Unsure;
             }
         }
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76899,7 +84048,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -76995,7 +84156,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77060,7 +84233,19 @@ fn steps_haproxyhttp(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[41usize].1 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77129,7 +84314,19 @@ fn steps_haproxyhttp(
             };
         }
         caps[42usize] = (s, i);
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77148,7 +84345,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77279,7 +84488,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 1usize;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77339,7 +84560,19 @@ fn steps_haproxyhttp(
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77402,7 +84635,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77486,7 +84731,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 1usize;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77539,7 +84796,19 @@ fn steps_haproxyhttp(
                 None => break,
             }
         }
-        return rest22(h, i, caps, forced, w);
+        match rest22(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77558,7 +84827,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest22(h, i, caps, forced, w);
+        match rest22(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77650,7 +84931,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77774,7 +85067,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 3usize;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77793,7 +85098,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -77974,7 +85291,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -78136,7 +85465,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 1usize;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -78155,7 +85496,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -78383,7 +85736,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 1usize;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -78402,7 +85767,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -79766,7 +87143,19 @@ fn steps_haproxyhttp(
                 Steps::Unsure
             };
         }
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -79801,7 +87190,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 2usize;
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -80391,7 +87792,19 @@ fn steps_haproxyhttp(
             };
         }
         i += 1usize;
-        return rest44(h, i, caps, forced, w);
+        match rest44(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -80410,7 +87823,19 @@ fn steps_haproxyhttp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest44(h, i, caps, forced, w);
+        match rest44(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -80809,7 +88234,19 @@ fn steps_haproxyhttp(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest48(h, i, caps, forced, w);
+        match rest48(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -80870,7 +88307,19 @@ fn steps_haproxyhttp(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest48(h, i, caps, forced, w);
+        match rest48(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -81092,7 +88541,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81127,7 +88588,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 8usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81146,7 +88619,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81219,7 +88704,19 @@ fn steps_haproxyhttpbase(
             }
         }
         caps[39usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81238,7 +88735,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81301,7 +88810,19 @@ fn steps_haproxyhttpbase(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[38usize].1 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81357,7 +88878,19 @@ fn steps_haproxyhttpbase(
                 return Steps::Unsure;
             }
         }
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81376,7 +88909,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81472,7 +89017,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81537,7 +89094,19 @@ fn steps_haproxyhttpbase(
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[36usize].1 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81606,7 +89175,19 @@ fn steps_haproxyhttpbase(
             };
         }
         caps[37usize] = (s, i);
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81625,7 +89206,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81756,7 +89349,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 1usize;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81816,7 +89421,19 @@ fn steps_haproxyhttpbase(
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81879,7 +89496,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -81963,7 +89592,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 1usize;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82016,7 +89657,19 @@ fn steps_haproxyhttpbase(
                 None => break,
             }
         }
-        return rest22(h, i, caps, forced, w);
+        match rest22(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82035,7 +89688,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest22(h, i, caps, forced, w);
+        match rest22(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82127,7 +89792,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82251,7 +89928,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 3usize;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82270,7 +89959,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82451,7 +90152,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82613,7 +90326,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 1usize;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82632,7 +90357,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82860,7 +90597,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 1usize;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -82879,7 +90628,19 @@ fn steps_haproxyhttpbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -84243,7 +92004,19 @@ fn steps_haproxyhttpbase(
                 Steps::Unsure
             };
         }
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -84278,7 +92051,19 @@ fn steps_haproxyhttpbase(
             };
         }
         i += 2usize;
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -85821,7 +93606,19 @@ fn steps_haproxytcp(
                 Steps::Unsure
             };
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -85856,7 +93653,19 @@ fn steps_haproxytcp(
             };
         }
         i += 2usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -86418,7 +94227,19 @@ fn steps_haproxytcp(
             };
         }
         i += 1usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -86437,7 +94258,19 @@ fn steps_haproxytcp(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -86794,7 +94627,19 @@ fn steps_haproxytcp(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -86855,7 +94700,19 @@ fn steps_haproxytcp(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -87101,7 +94958,19 @@ fn steps_haproxytime(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -87136,7 +95005,19 @@ fn steps_haproxytime(
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -87565,7 +95446,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 2usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -87584,7 +95477,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -87930,7 +95835,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -87965,7 +95882,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 3usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -87984,7 +95913,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88058,7 +95999,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88093,7 +96046,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 4usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88112,7 +96077,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88186,7 +96163,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88221,7 +96210,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 6usize;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88240,7 +96241,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88314,7 +96327,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88349,7 +96374,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 5usize;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88368,7 +96405,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88442,7 +96491,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88477,7 +96538,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 3usize;
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88496,7 +96569,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest20(h, i, caps, forced, w);
+        match rest20(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88570,7 +96655,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88605,7 +96702,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 5usize;
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88624,7 +96733,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88698,7 +96819,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88733,7 +96866,19 @@ fn steps_httpd20_errorlog(
             };
         }
         i += 3usize;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -88752,7 +96897,19 @@ fn steps_httpd20_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89086,7 +97243,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89105,7 +97274,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89297,7 +97478,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89316,7 +97509,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89400,7 +97605,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 1usize;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89531,7 +97748,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89673,7 +97902,19 @@ fn steps_httpd24_errorlog(
             }
         }
         caps[4usize] = (s, i);
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89692,7 +97933,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89912,7 +98165,19 @@ fn steps_httpd24_errorlog(
             }
         }
         caps[1usize] = (s, i);
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -89931,7 +98196,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90239,7 +98516,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90274,7 +98563,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 3usize;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90293,7 +98594,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90367,7 +98680,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90402,7 +98727,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 4usize;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90421,7 +98758,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90495,7 +98844,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90530,7 +98891,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 6usize;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90549,7 +98922,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90623,7 +99008,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90658,7 +99055,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 5usize;
-        return rest29(h, i, caps, forced, w);
+        match rest29(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90677,7 +99086,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest29(h, i, caps, forced, w);
+        match rest29(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90751,7 +99172,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90786,7 +99219,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 3usize;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90805,7 +99250,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90879,7 +99336,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90914,7 +99383,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 5usize;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -90933,7 +99414,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91007,7 +99500,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91042,7 +99547,19 @@ fn steps_httpd24_errorlog(
             };
         }
         i += 3usize;
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91061,7 +99578,19 @@ fn steps_httpd24_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest41(h, i, caps, forced, w);
+        match rest41(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91544,7 +100073,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91579,7 +100120,19 @@ fn steps_httpderror_date(
             };
         }
         i += 3usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91598,7 +100151,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91672,7 +100237,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91707,7 +100284,19 @@ fn steps_httpderror_date(
             };
         }
         i += 4usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91726,7 +100315,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91800,7 +100401,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91835,7 +100448,19 @@ fn steps_httpderror_date(
             };
         }
         i += 6usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91854,7 +100479,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91928,7 +100565,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91963,7 +100612,19 @@ fn steps_httpderror_date(
             };
         }
         i += 5usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -91982,7 +100643,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92056,7 +100729,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92091,7 +100776,19 @@ fn steps_httpderror_date(
             };
         }
         i += 3usize;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92110,7 +100807,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92184,7 +100893,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92219,7 +100940,19 @@ fn steps_httpderror_date(
             };
         }
         i += 5usize;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92238,7 +100971,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92312,7 +101057,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92347,7 +101104,19 @@ fn steps_httpderror_date(
             };
         }
         i += 3usize;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92366,7 +101135,19 @@ fn steps_httpderror_date(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92578,7 +101359,19 @@ fn steps_httpduser(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92630,7 +101423,19 @@ fn steps_httpduser(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -92861,7 +101666,19 @@ fn steps_httpd_combinedlog(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -92918,7 +101735,19 @@ fn steps_httpd_combinedlog(
             }
         }
         caps[9usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93016,7 +101845,19 @@ fn steps_httpd_combinedlog(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93073,7 +101914,19 @@ fn steps_httpd_combinedlog(
             }
         }
         caps[8usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93157,7 +102010,19 @@ fn steps_httpd_combinedlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93230,7 +102095,19 @@ fn steps_httpd_combinedlog(
             }
         }
         caps[6usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93249,7 +102126,19 @@ fn steps_httpd_combinedlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93488,7 +102377,19 @@ fn steps_httpd_combinedlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93718,7 +102619,19 @@ fn steps_httpd_combinedlog(
                 return Steps::Unsure;
             }
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93770,7 +102683,19 @@ fn steps_httpd_combinedlog(
                 Steps::Unsure
             };
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93903,7 +102828,19 @@ fn steps_httpd_combinedlog(
                 return Steps::Unsure;
             }
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -93955,7 +102892,19 @@ fn steps_httpd_combinedlog(
                 Steps::Unsure
             };
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -94157,7 +103106,19 @@ fn steps_httpd_commonlog(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94208,7 +103169,19 @@ fn steps_httpd_commonlog(
             return Steps::Unsure;
         }
         caps[9usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94302,7 +103275,19 @@ fn steps_httpd_commonlog(
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94359,7 +103344,19 @@ fn steps_httpd_commonlog(
             }
         }
         caps[8usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94439,7 +103436,19 @@ fn steps_httpd_commonlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94512,7 +103521,19 @@ fn steps_httpd_commonlog(
             }
         }
         caps[6usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94531,7 +103552,19 @@ fn steps_httpd_commonlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94770,7 +103803,19 @@ fn steps_httpd_commonlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -94996,7 +104041,19 @@ fn steps_httpd_commonlog(
                 return Steps::Unsure;
             }
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95048,7 +104105,19 @@ fn steps_httpd_commonlog(
                 Steps::Unsure
             };
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95177,7 +104246,19 @@ fn steps_httpd_commonlog(
                 return Steps::Unsure;
             }
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95229,7 +104310,19 @@ fn steps_httpd_commonlog(
                 Steps::Unsure
             };
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -95414,7 +104507,19 @@ fn steps_httpd_errorlog(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[3usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95503,7 +104608,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 2usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95522,7 +104639,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95868,7 +104997,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95903,7 +105044,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 3usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95922,7 +105075,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -95996,7 +105161,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96031,7 +105208,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 4usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96050,7 +105239,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96124,7 +105325,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96159,7 +105372,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 6usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96178,7 +105403,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96252,7 +105489,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96287,7 +105536,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 5usize;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96306,7 +105567,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96380,7 +105653,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96415,7 +105700,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 3usize;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96434,7 +105731,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96508,7 +105817,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96543,7 +105864,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 5usize;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96562,7 +105895,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest25(h, i, caps, forced, w);
+        match rest25(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96636,7 +105981,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96671,7 +106028,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 3usize;
-        return rest29(h, i, caps, forced, w);
+        match rest29(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96690,7 +106059,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest29(h, i, caps, forced, w);
+        match rest29(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96887,7 +106268,19 @@ fn steps_httpd_errorlog(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[14usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -96992,7 +106385,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 1usize;
-        return rest34(h, i, caps, forced, w);
+        match rest34(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97011,7 +106416,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest34(h, i, caps, forced, w);
+        match rest34(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97203,7 +106620,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 1usize;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97222,7 +106651,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97306,7 +106747,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 1usize;
-        return rest40(h, i, caps, forced, w);
+        match rest40(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97437,7 +106890,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest40(h, i, caps, forced, w);
+        match rest40(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97579,7 +107044,19 @@ fn steps_httpd_errorlog(
             }
         }
         caps[8usize] = (s, i);
-        return rest44(h, i, caps, forced, w);
+        match rest44(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97598,7 +107075,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest44(h, i, caps, forced, w);
+        match rest44(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97818,7 +107307,19 @@ fn steps_httpd_errorlog(
             }
         }
         caps[5usize] = (s, i);
-        return rest47(h, i, caps, forced, w);
+        match rest47(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -97837,7 +107338,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest47(h, i, caps, forced, w);
+        match rest47(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98145,7 +107658,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98180,7 +107705,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 3usize;
-        return rest51(h, i, caps, forced, w);
+        match rest51(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98199,7 +107736,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest51(h, i, caps, forced, w);
+        match rest51(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98273,7 +107822,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98308,7 +107869,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 4usize;
-        return rest55(h, i, caps, forced, w);
+        match rest55(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98327,7 +107900,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest55(h, i, caps, forced, w);
+        match rest55(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98401,7 +107986,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98436,7 +108033,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 6usize;
-        return rest59(h, i, caps, forced, w);
+        match rest59(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98455,7 +108064,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest59(h, i, caps, forced, w);
+        match rest59(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98529,7 +108150,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98564,7 +108197,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 5usize;
-        return rest63(h, i, caps, forced, w);
+        match rest63(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98583,7 +108228,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest63(h, i, caps, forced, w);
+        match rest63(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98657,7 +108314,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98692,7 +108361,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 3usize;
-        return rest67(h, i, caps, forced, w);
+        match rest67(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98711,7 +108392,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest67(h, i, caps, forced, w);
+        match rest67(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98785,7 +108478,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98820,7 +108525,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 5usize;
-        return rest71(h, i, caps, forced, w);
+        match rest71(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98839,7 +108556,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest71(h, i, caps, forced, w);
+        match rest71(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98913,7 +108642,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest50(h, i, caps, forced, w);
+        match rest50(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98948,7 +108689,19 @@ fn steps_httpd_errorlog(
             };
         }
         i += 3usize;
-        return rest75(h, i, caps, forced, w);
+        match rest75(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -98967,7 +108720,19 @@ fn steps_httpd_errorlog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest75(h, i, caps, forced, w);
+        match rest75(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -99369,6 +109134,13 @@ fn steps_ingress_nginx(
                     break 'held0 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -99467,6 +109239,13 @@ fn steps_ingress_nginx(
                     break 'held1 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -99565,6 +109344,13 @@ fn steps_ingress_nginx(
                     break 'held2 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -99663,6 +109449,13 @@ fn steps_ingress_nginx(
                     break 'held3 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -100595,7 +110388,19 @@ fn steps_javastacktracepart(
             }
         }
         caps[3usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -100614,7 +110419,19 @@ fn steps_javastacktracepart(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -100743,7 +110560,19 @@ fn steps_javastacktracepart(
             };
         }
         i += 5usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -100778,7 +110607,19 @@ fn steps_javastacktracepart(
             };
         }
         i += 2usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -100797,7 +110638,19 @@ fn steps_javastacktracepart(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -100925,7 +110778,19 @@ fn steps_javastacktracepart(
                 None => break,
             }
         }
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -101096,6 +110961,13 @@ fn steps_javastacktracepart(
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[0usize] = crate::sub::grok::__private::UNSET;
                     caps[1usize] = crate::sub::grok::__private::UNSET;
@@ -101164,7 +111036,19 @@ fn steps_javastacktracepart(
             };
         }
         i += 3usize;
-        return loop10(h, i, caps, forced, w, 0);
+        match loop10(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     let mut w = crate::sub::grok::__private::Walk {
         far: 0,
@@ -102055,7 +111939,19 @@ fn steps_mongo3_component(
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -102090,7 +111986,19 @@ fn steps_mongo3_component(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -102234,7 +112142,19 @@ fn steps_mongo3_log(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -102315,7 +112235,19 @@ fn steps_mongo3_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -102507,7 +112439,19 @@ fn steps_mongo3_log(
                 return Steps::Unsure;
             }
         }
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -102542,7 +112486,19 @@ fn steps_mongo3_log(
             };
         }
         i += 1usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -111019,7 +120975,19 @@ fn steps_nginx_error(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -111038,7 +121006,19 @@ fn steps_nginx_error(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -111652,7 +121632,19 @@ fn steps_path(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -111702,7 +121694,19 @@ fn steps_path(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -111882,7 +121886,19 @@ fn steps_postgresql(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -111937,7 +121953,19 @@ fn steps_postgresql(
                 Steps::Unsure
             };
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -111956,7 +121984,19 @@ fn steps_postgresql(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112032,7 +122072,19 @@ fn steps_postgresql(
                 Steps::Unsure
             };
         }
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112051,7 +122103,19 @@ fn steps_postgresql(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112331,7 +122395,19 @@ fn steps_postgresql(
             return Steps::Unsure;
         }
         caps[6usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112491,7 +122567,19 @@ fn steps_postgresql(
             };
         }
         i += 3usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112526,7 +122614,19 @@ fn steps_postgresql(
             };
         }
         i += 2usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112561,7 +122661,19 @@ fn steps_postgresql(
             };
         }
         i += 3usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112668,7 +122780,19 @@ fn steps_postgresql(
             };
         }
         i += 1usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -112985,7 +123109,19 @@ fn steps_postgresql(
                 return Steps::Unsure;
             }
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113061,7 +123197,19 @@ fn steps_postgresql(
                 Steps::Unsure
             };
         }
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113132,7 +123280,19 @@ fn steps_postgresql(
                 Steps::Unsure
             };
         }
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113263,7 +123423,19 @@ fn steps_postgresql(
                 return Steps::Unsure;
             }
         }
-        return rest14(h, i, caps, forced, w);
+        match rest14(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113339,7 +123511,19 @@ fn steps_postgresql(
                 Steps::Unsure
             };
         }
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113410,7 +123594,19 @@ fn steps_postgresql(
                 Steps::Unsure
             };
         }
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113775,7 +123971,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113794,7 +124002,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113883,7 +124103,19 @@ fn steps_rails3foot(
             };
         }
         i += 2usize;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113902,7 +124134,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest2(h, i, caps, forced, w);
+        match rest2(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113964,7 +124208,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -113999,7 +124255,19 @@ fn steps_rails3foot(
             };
         }
         i += 3usize;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -114018,7 +124286,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -114146,7 +124426,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -114226,7 +124518,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -114306,7 +124610,19 @@ fn steps_rails3foot(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -114914,7 +125230,19 @@ fn steps_rails3head(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -114985,7 +125313,19 @@ fn steps_rails3head(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115205,7 +125545,19 @@ fn steps_rails3head(
                 return Steps::Unsure;
             }
         }
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115224,7 +125576,19 @@ fn steps_rails3head(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -115447,7 +125811,19 @@ fn steps_rails3profile(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115536,7 +125912,19 @@ fn steps_rails3profile(
             };
         }
         i += 2usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115555,7 +125943,19 @@ fn steps_rails3profile(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115617,7 +126017,19 @@ fn steps_rails3profile(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115652,7 +126064,19 @@ fn steps_rails3profile(
             };
         }
         i += 3usize;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115671,7 +126095,19 @@ fn steps_rails3profile(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest5(h, i, caps, forced, w);
+        match rest5(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115799,7 +126235,19 @@ fn steps_rails3profile(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -115879,7 +126327,19 @@ fn steps_rails3profile(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -116310,7 +126770,19 @@ fn steps_redislog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -116420,7 +126892,19 @@ fn steps_redislog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__
             };
         }
         caps[2usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -117184,7 +127668,19 @@ fn steps_rprocessing(
                 None => break,
             }
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -117283,7 +127779,19 @@ fn steps_rprocessing(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -120917,7 +131425,19 @@ fn steps_s3_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121036,7 +131556,19 @@ fn steps_s3_access_log(
             };
         }
         caps[28usize] = (s, i);
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121055,7 +131587,19 @@ fn steps_s3_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121419,7 +131963,19 @@ fn steps_s3_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121511,7 +132067,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121564,7 +132132,19 @@ fn steps_s3_access_log(
             };
         }
         caps[20usize] = (s, i);
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121700,7 +132280,19 @@ fn steps_s3_access_log(
             None => return Steps::Unsure,
         }
         caps[19usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121735,7 +132327,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121873,7 +132477,19 @@ fn steps_s3_access_log(
             None => return Steps::Unsure,
         }
         caps[18usize] = (s, i);
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -121908,7 +132524,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122044,7 +132672,19 @@ fn steps_s3_access_log(
             }
         }
         caps[17usize] = (s, i);
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122079,7 +132719,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122217,7 +132869,19 @@ fn steps_s3_access_log(
             }
         }
         caps[16usize] = (s, i);
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122252,7 +132916,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122392,7 +133068,19 @@ fn steps_s3_access_log(
             }
         }
         caps[15usize] = (s, i);
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122427,7 +133115,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122569,7 +133269,19 @@ fn steps_s3_access_log(
             }
         }
         caps[14usize] = (s, i);
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122604,7 +133316,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122726,7 +133450,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122779,7 +133515,19 @@ fn steps_s3_access_log(
             };
         }
         caps[13usize] = (s, i);
-        return rest27(h, i, caps, forced, w);
+        match rest27(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122925,7 +133673,19 @@ fn steps_s3_access_log(
             }
         }
         caps[12usize] = (s, i);
-        return rest30(h, i, caps, forced, w);
+        match rest30(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -122960,7 +133720,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest30(h, i, caps, forced, w);
+        match rest30(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -123086,7 +133858,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -123105,7 +133889,19 @@ fn steps_s3_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest34(h, i, caps, forced, w);
+        match rest34(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -123178,7 +133974,19 @@ fn steps_s3_access_log(
             }
         }
         caps[10usize] = (s, i);
-        return rest35(h, i, caps, forced, w);
+        match rest35(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -123197,7 +134005,19 @@ fn steps_s3_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest35(h, i, caps, forced, w);
+        match rest35(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -123418,7 +134238,19 @@ fn steps_s3_access_log(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest34(h, i, caps, forced, w);
+        match rest34(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -123564,7 +134396,19 @@ fn steps_s3_access_log(
             };
         }
         i += 1usize;
-        return rest33(h, i, caps, forced, w);
+        match rest33(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -124125,7 +134969,19 @@ fn steps_s3_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -124192,7 +135048,19 @@ fn steps_s3_request_line(
             return Steps::Unsure;
         }
         caps[2usize] = (s, i);
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -124211,7 +135079,19 @@ fn steps_s3_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -124361,7 +135241,19 @@ fn steps_s3_request_line(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -124593,7 +135485,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
             None => return Steps::Unsure,
         }
         caps[12usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -124817,7 +135721,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125193,7 +136109,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125316,7 +136244,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 Steps::Unsure
             };
         }
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125335,7 +136275,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125489,6 +136441,13 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                 }
                 other => return other,
@@ -125582,7 +136541,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         }
         i += 1usize;
         caps[7usize].0 = i;
-        return loop12(h, i, caps, forced, w, 0);
+        match loop12(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125660,6 +136631,13 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[7usize] = crate::sub::grok::__private::UNSET;
                 }
@@ -125701,7 +136679,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[6usize].0 = i;
-        return loop14(h, i, caps, forced, w, 0);
+        match loop14(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125720,7 +136710,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125828,7 +136830,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -125968,7 +136982,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -126281,7 +137307,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
                 None => break,
             }
         }
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -126300,7 +137338,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest21(h, i, caps, forced, w);
+        match rest21(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -126594,7 +137644,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -126655,7 +137717,19 @@ fn steps_sfw2(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priv
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest24(h, i, caps, forced, w);
+        match rest24(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -126903,7 +137977,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             None => return Steps::Unsure,
         }
         caps[17usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -126922,7 +138008,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127093,7 +138191,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127112,7 +138222,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127194,7 +138316,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
         }
         i += 3usize;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127213,7 +138347,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127295,7 +138441,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
         }
         i += 3usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127314,7 +138472,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127396,7 +138566,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
         }
         i += 3usize;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127415,7 +138597,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127859,7 +139053,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -127878,7 +139084,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128001,7 +139219,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128020,7 +139250,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest17(h, i, caps, forced, w);
+        match rest17(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128174,6 +139416,13 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                 }
                 other => return other,
@@ -128267,7 +139516,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
         }
         i += 1usize;
         caps[7usize].0 = i;
-        return loop21(h, i, caps, forced, w, 0);
+        match loop21(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128345,6 +139606,13 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
             match tried {
                 Steps::NoMatch => {
+                    {
+                        let n: usize = i.saturating_sub(save);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = save;
                     caps[7usize] = crate::sub::grok::__private::UNSET;
                 }
@@ -128386,7 +139654,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
         use crate::sub::grok::__private::Steps;
         let i0 = i;
         caps[6usize].0 = i;
-        return loop23(h, i, caps, forced, w, 0);
+        match loop23(h, i, caps, forced, w, 0) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128405,7 +139685,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128485,7 +139777,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128603,7 +139907,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
         }
         caps[5usize] = (s, i);
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128622,7 +139938,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest28(h, i, caps, forced, w);
+        match rest28(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128758,7 +140086,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             };
         }
         caps[4usize] = (s, i);
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128777,7 +140117,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest31(h, i, caps, forced, w);
+        match rest31(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128956,7 +140308,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             }
         }
         caps[3usize] = (s, i);
-        return rest34(h, i, caps, forced, w);
+        match rest34(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -128975,7 +140339,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest34(h, i, caps, forced, w);
+        match rest34(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -129119,7 +140495,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
             }
         }
         caps[2usize] = (s, i);
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -129138,7 +140526,19 @@ fn steps_shorewall(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest37(h, i, caps, forced, w);
+        match rest37(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -129602,7 +141002,19 @@ fn steps_squid3(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pr
             }
         }
         caps[10usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -129637,7 +141049,19 @@ fn steps_squid3(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pr
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -129825,7 +141249,19 @@ fn steps_squid3(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pr
             };
         }
         caps[8usize] = (s, i);
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -129860,7 +141296,19 @@ fn steps_squid3(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__pr
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -130667,6 +142115,13 @@ fn steps_syslog5424base(
                                                     }
                                                     break 'switch4;
                                                 }
+                                                {
+                                                    let n: usize = i.saturating_sub(at);
+                                                    if w.fuel < n {
+                                                        return Steps::Spent;
+                                                    }
+                                                    w.fuel -= n;
+                                                }
                                                 i = at;
                                                 'branch6: {
                                                     if !h[i..].starts_with(b"\\") {
@@ -130707,6 +142162,13 @@ fn steps_syslog5424base(
                                                     }
                                                     break 'switch4;
                                                 }
+                                                {
+                                                    let n: usize = i.saturating_sub(at);
+                                                    if w.fuel < n {
+                                                        return Steps::Spent;
+                                                    }
+                                                    w.fuel -= n;
+                                                }
                                                 i = at;
                                                 {
                                                     w.far = w.far.max(i);
@@ -130716,6 +142178,13 @@ fn steps_syslog5424base(
                                             break 'held3 true;
                                         };
                                         if !passed || i == start {
+                                            {
+                                                let n: usize = i.saturating_sub(start);
+                                                if w.fuel < n {
+                                                    return Steps::Spent;
+                                                }
+                                                w.fuel -= n;
+                                            }
                                             i = start;
                                             break;
                                         }
@@ -130732,6 +142201,13 @@ fn steps_syslog5424base(
                                 break 'held2 true;
                             };
                             if !passed || i == start {
+                                {
+                                    let n: usize = i.saturating_sub(start);
+                                    if w.fuel < n {
+                                        return Steps::Spent;
+                                    }
+                                    w.fuel -= n;
+                                }
                                 i = start;
                                 break;
                             }
@@ -130748,6 +142224,13 @@ fn steps_syslog5424base(
                     break 'held1 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -130770,7 +142253,19 @@ fn steps_syslog5424base(
             }
         }
         caps[7usize].1 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -130805,7 +142300,19 @@ fn steps_syslog5424base(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -130916,7 +142423,19 @@ fn steps_syslog5424base(
             };
         }
         i += 1usize;
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -130972,7 +142491,19 @@ fn steps_syslog5424base(
             };
         }
         caps[6usize] = (s, i);
-        return rest9(h, i, caps, forced, w);
+        match rest9(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -131085,7 +142616,19 @@ fn steps_syslog5424base(
             };
         }
         i += 1usize;
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -131141,7 +142684,19 @@ fn steps_syslog5424base(
             };
         }
         caps[5usize] = (s, i);
-        return rest12(h, i, caps, forced, w);
+        match rest12(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -131256,7 +142811,19 @@ fn steps_syslog5424base(
             };
         }
         i += 1usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -131312,7 +142879,19 @@ fn steps_syslog5424base(
             };
         }
         caps[4usize] = (s, i);
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -131525,7 +143104,19 @@ fn steps_syslog5424base(
             None => return Steps::Unsure,
         }
         caps[2usize] = (s, i);
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -131560,7 +143151,19 @@ fn steps_syslog5424base(
             };
         }
         i += 1usize;
-        return rest18(h, i, caps, forced, w);
+        match rest18(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -132077,6 +143680,13 @@ fn steps_syslog5424line(
                                                     }
                                                     break 'switch5;
                                                 }
+                                                {
+                                                    let n: usize = i.saturating_sub(at);
+                                                    if w.fuel < n {
+                                                        return Steps::Spent;
+                                                    }
+                                                    w.fuel -= n;
+                                                }
                                                 i = at;
                                                 'branch7: {
                                                     if !h[i..].starts_with(b"\\") {
@@ -132117,6 +143727,13 @@ fn steps_syslog5424line(
                                                     }
                                                     break 'switch5;
                                                 }
+                                                {
+                                                    let n: usize = i.saturating_sub(at);
+                                                    if w.fuel < n {
+                                                        return Steps::Spent;
+                                                    }
+                                                    w.fuel -= n;
+                                                }
                                                 i = at;
                                                 {
                                                     w.far = w.far.max(i);
@@ -132126,6 +143743,13 @@ fn steps_syslog5424line(
                                             break 'held4 true;
                                         };
                                         if !passed || i == start {
+                                            {
+                                                let n: usize = i.saturating_sub(start);
+                                                if w.fuel < n {
+                                                    return Steps::Spent;
+                                                }
+                                                w.fuel -= n;
+                                            }
                                             i = start;
                                             break;
                                         }
@@ -132142,6 +143766,13 @@ fn steps_syslog5424line(
                                 break 'held3 true;
                             };
                             if !passed || i == start {
+                                {
+                                    let n: usize = i.saturating_sub(start);
+                                    if w.fuel < n {
+                                        return Steps::Spent;
+                                    }
+                                    w.fuel -= n;
+                                }
                                 i = start;
                                 break;
                             }
@@ -132158,6 +143789,13 @@ fn steps_syslog5424line(
                     break 'held2 true;
                 };
                 if !passed || i == start {
+                    {
+                        let n: usize = i.saturating_sub(start);
+                        if w.fuel < n {
+                            return Steps::Spent;
+                        }
+                        w.fuel -= n;
+                    }
                     i = start;
                     break;
                 }
@@ -132180,7 +143818,19 @@ fn steps_syslog5424line(
             }
         }
         caps[7usize].1 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132215,7 +143865,19 @@ fn steps_syslog5424line(
             };
         }
         i += 1usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132328,7 +143990,19 @@ fn steps_syslog5424line(
             };
         }
         i += 1usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132384,7 +144058,19 @@ fn steps_syslog5424line(
             };
         }
         caps[6usize] = (s, i);
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132499,7 +144185,19 @@ fn steps_syslog5424line(
             };
         }
         i += 1usize;
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132555,7 +144253,19 @@ fn steps_syslog5424line(
             };
         }
         caps[5usize] = (s, i);
-        return rest13(h, i, caps, forced, w);
+        match rest13(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132672,7 +144382,19 @@ fn steps_syslog5424line(
             };
         }
         i += 1usize;
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132728,7 +144450,19 @@ fn steps_syslog5424line(
             };
         }
         caps[4usize] = (s, i);
-        return rest16(h, i, caps, forced, w);
+        match rest16(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132943,7 +144677,19 @@ fn steps_syslog5424line(
             None => return Steps::Unsure,
         }
         caps[2usize] = (s, i);
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -132978,7 +144724,19 @@ fn steps_syslog5424line(
             };
         }
         i += 1usize;
-        return rest19(h, i, caps, forced, w);
+        match rest19(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -133472,7 +145230,19 @@ fn steps_syslogbase(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -133491,7 +145261,19 @@ fn steps_syslogbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -133852,7 +145634,19 @@ fn steps_syslogbase(
             };
         }
         i += 1usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -133871,7 +145665,19 @@ fn steps_syslogbase(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -134066,7 +145872,19 @@ fn steps_syslogbase2(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134155,7 +145973,19 @@ fn steps_syslogbase2(
             };
         }
         i += 1usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134174,7 +146004,19 @@ fn steps_syslogbase2(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134357,7 +146199,19 @@ fn steps_syslogbase2(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134599,7 +146453,19 @@ fn steps_syslogbase2(
             };
         }
         i += 1usize;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134618,7 +146484,19 @@ fn steps_syslogbase2(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134746,7 +146624,19 @@ fn steps_syslogbase2(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -134807,7 +146697,19 @@ fn steps_syslogbase2(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -135224,7 +147126,19 @@ fn steps_syslogline(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135313,7 +147227,19 @@ fn steps_syslogline(
             };
         }
         i += 1usize;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135332,7 +147258,19 @@ fn steps_syslogline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135515,7 +147453,19 @@ fn steps_syslogline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135759,7 +147709,19 @@ fn steps_syslogline(
             };
         }
         i += 1usize;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135778,7 +147740,19 @@ fn steps_syslogline(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135908,7 +147882,19 @@ fn steps_syslogline(
             None => return Steps::Unsure,
         }
         caps[0usize] = (s, i);
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -135969,7 +147955,19 @@ fn steps_syslogline(
             None => return Steps::Unsure,
         }
         caps[1usize] = (s, i);
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -136116,7 +148114,19 @@ fn steps_syslogpamsession(
         let s = i;
         i += crate::sub::grok::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
         caps[11usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -136135,7 +148145,19 @@ fn steps_syslogpamsession(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -136508,7 +148530,19 @@ fn steps_syslogpamsession(
             };
         }
         i += 1usize;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -136527,7 +148561,19 @@ fn steps_syslogpamsession(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest4(h, i, caps, forced, w);
+        match rest4(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -136906,7 +148952,19 @@ fn steps_syslogpamsession(
             };
         }
         i += 1usize;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -136925,7 +148983,19 @@ fn steps_syslogpamsession(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest8(h, i, caps, forced, w);
+        match rest8(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -137186,7 +149256,19 @@ fn steps_syslogprog(
             };
         }
         i += 1usize;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -137205,7 +149287,19 @@ fn steps_syslogprog(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -137793,7 +149887,19 @@ fn steps_tomcatlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -137864,7 +149970,19 @@ fn steps_tomcatlog(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::_
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -138344,7 +150462,19 @@ fn steps_tomcat_datestamp(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138415,7 +150545,19 @@ fn steps_tomcat_datestamp(
                 Steps::Unsure
             };
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -138573,7 +150715,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138623,7 +150777,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138642,7 +150808,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest1(h, i, caps, forced, w);
+        match rest1(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138737,7 +150915,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138795,7 +150985,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138864,7 +151066,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
             };
         }
         caps[0usize] = (s, i);
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -138883,7 +151097,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest7(h, i, caps, forced, w);
+        match rest7(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139014,7 +151240,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
             };
         }
         i += 1usize;
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139074,7 +151312,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest10(h, i, caps, forced, w);
+        match rest10(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139136,7 +151386,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest6(h, i, caps, forced, w);
+        match rest6(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139232,7 +151494,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
             };
         }
         i += 1usize;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139251,7 +151525,19 @@ fn steps_uri(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__priva
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest15(h, i, caps, forced, w);
+        match rest15(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -139464,7 +151750,19 @@ fn steps_urihost(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         caps[0usize] = (s, i);
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139483,7 +151781,19 @@ fn steps_urihost(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139614,7 +151924,19 @@ fn steps_urihost(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             };
         }
         i += 1usize;
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139674,7 +151996,19 @@ fn steps_urihost(h: &[u8], caps: &mut [(usize, usize)]) -> crate::sub::grok::__p
             None if w.fuel == 0 => return Steps::Spent,
             None => return Steps::Unsure,
         }
-        return rest3(h, i, caps, forced, w);
+        match rest3(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],
@@ -139818,7 +152152,19 @@ fn steps_uripathparam(
         if i != h.len() {
             return Steps::Unsure;
         }
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     #[allow(
         unused_mut,
@@ -139837,7 +152183,19 @@ fn steps_uripathparam(
     ) -> crate::sub::grok::__private::Steps {
         use crate::sub::grok::__private::Steps;
         let i0 = i;
-        return rest0(h, i, caps, forced, w);
+        match rest0(h, i, caps, forced, w) {
+            Steps::NoMatch => {
+                {
+                    let n: usize = i.saturating_sub(i0);
+                    if w.fuel < n {
+                        return Steps::Spent;
+                    }
+                    w.fuel -= n;
+                }
+                return Steps::NoMatch;
+            }
+            other => return other,
+        }
     }
     fn whole(
         h: &[u8],

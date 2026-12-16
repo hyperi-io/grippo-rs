@@ -40,12 +40,14 @@ path on both sides, because a build in another directory counts differently.
     scripts/success_table.py --side after --before-from ~/st/v040 --after HEAD \\
         --out ~/st/ga --src ~/st/src
 
-Elapsed time for the W rows is a second pass on the bench host, under the
-bench-desktop-ubuntu lease, from the Gungraun binaries the first pass saved in
-`OUT/bin`. The pass fills the elapsed columns of `table.tsv`. The first pass
-leaves them empty, because a shared build host's task-clock isn't a figure.
+Elapsed time for the W rows is a second pass on the bench host named by
+`--bench-host`, under the lease `bench-<host>`, from the Gungraun binaries the
+first pass saved in `OUT/bin`. The pass fills the elapsed columns of `table.tsv`.
+The first pass leaves them empty, because a shared build host's task-clock isn't
+a figure.
 
-    scripts/success_table.py --reuse success-table --elapsed --pin 0 --warmup 45
+    scripts/success_table.py --reuse success-table --elapsed --pin 0 --warmup 45 \\
+        --bench-host HOST
 """
 
 import argparse
@@ -95,6 +97,9 @@ GUNGRAUN = (
 )
 # Arms beside `grippo` that aren't a reader a developer would use instead.
 NOT_ALTERNATIVES = {"instr_protobuf": ("decode",), "instr_cel_parse": ("refuse",)}
+# The suffixes an instr_strmatch arm adds for another engine: the regex crate, aho-corasick
+# under each match kind, and fancy-regex.
+STRMATCH_ALTERNATIVES = ("-regex", "-ac-lf", "-ac", "-fancy")
 # Rows (or whole sources) bench/v040-ports can't run on v0.4.0, and why.
 NOT_PORTED = {
     "instr_digits": "the example counts a kernel file v0.4.0 does not have",
@@ -113,7 +118,6 @@ GUNGRAUN_ARGS = ("--default-tool=perf", "--output-format=json")
 INSTRUCTIONS = re.compile(r"(?:\w+/)?instructions(?::u|/u)")
 # Nanoseconds in each unit Gungraun gives a perf time metric.
 TO_NS = {"ns": 1.0, "us": 1e3, "ms": 1e6, "s": 1e9}
-BENCH_LEASE = "bench-desktop-ubuntu"
 COLUMNS = (
     "row",
     "group",
@@ -554,10 +558,15 @@ def split_miss(segment: str) -> tuple[str, str]:
     return (segment[:-5], "-miss") if segment.endswith("-miss") else (segment, "")
 
 
+def strmatch_suffix(arm: str) -> str | None:
+    """Return the suffix an instr_strmatch arm adds for another engine, or None."""
+    return next((s for s in STRMATCH_ALTERNATIVES if arm.endswith(s)), None)
+
+
 def ours_key(source: str, arm: str) -> str | None:
     """Return the key a grippo arm shares with its alternatives, or None for another arm."""
     if source == "instr_strmatch":
-        return None if arm.endswith("-regex") else arm
+        return None if strmatch_suffix(arm) else arm
     segments = [split_miss(s) for s in arm.split("/")]
     for at, (name, _) in enumerate(segments):
         if name.startswith("grippo") or name == "lowered":
@@ -569,7 +578,8 @@ def ours_key(source: str, arm: str) -> str | None:
 def theirs_keys(source: str, arm: str) -> list[str]:
     """Return the keys an arm that isn't grippo's might share with a grippo arm."""
     if source == "instr_strmatch":
-        return [arm[: -len("-regex")]] if arm.endswith("-regex") else []
+        suffix = strmatch_suffix(arm)
+        return [arm[: -len(suffix)]] if suffix else []
     segments = [split_miss(s) for s in arm.split("/")]
     miss = "".join(s[1] for s in segments)
     return [
@@ -661,13 +671,16 @@ def summarise(rows: Sequence[dict[str, str]], gate: float) -> str:
         f"no after {no_after}, neither {neither}"
     )
     lines = [counts]
+    # A before of zero has no percentage, so its delta is empty.
+    measured = [r for r in both if r["delta_pct"]]
     slower = sorted(
-        (r for r in both if float(r["delta_pct"]) > gate),
+        (r for r in measured if float(r["delta_pct"]) > gate),
         key=lambda r: -float(r["delta_pct"]),
     )
     lines.append(f"slower than before by more than {gate}%: {len(slower)}")
     lines += [f"  {r['row']} {r['delta_pct']}%" for r in slower]
-    losing = [r for r in both if r["vs_alt_pct"] and float(r["vs_alt_pct"]) > 0]
+    # An after-only row has no before, but its after figure still loses or wins to the alternative.
+    losing = [r for r in rows if r["vs_alt_pct"] and float(r["vs_alt_pct"]) > 0]
     lines.append(f"losing to the best alternative on the after side: {len(losing)}")
     lines += [f"  {r['row']} {r['vs_alt_pct']}% over {r['alt']}" for r in losing]
     moved = []
@@ -681,18 +694,21 @@ def summarise(rows: Sequence[dict[str, str]], gate: float) -> str:
     return "\n".join(lines)
 
 
+def lease_command(name: str, take: bool) -> list[str]:
+    """The hyperi-ai command that takes the named lease exclusively, or drops it."""
+    if take:
+        return ["hyperi-ai", "coord", "lease", "take", name, "--mode", "exclusive"]
+    return ["hyperi-ai", "coord", "lease", "drop", name]
+
+
 def lease(args: argparse.Namespace, take: bool) -> None:
     """Take or drop the bench lease, or stop: a pass that can't take it didn't run."""
     if args.lease_held:
         return
+    name = f"bench-{args.bench_host}"
     if shutil.which("hyperi-ai") is None:
-        sys.exit(
-            f"hyperi-ai is not on PATH: take {BENCH_LEASE}, then pass --lease-held"
-        )
-    cmd = ["hyperi-ai", "coord", "lease", "take" if take else "drop"]
-    if take:
-        cmd += [BENCH_LEASE, "--mode", "exclusive"]
-    bo.run(cmd, check=take)
+        sys.exit(f"hyperi-ai is not on PATH: take {name}, then pass --lease-held")
+    bo.run(lease_command(name, take), check=take)
 
 
 def hybrid_pin(cpus: Path = CORE_CPUS) -> str:
@@ -706,11 +722,30 @@ def hybrid_pin(cpus: Path = CORE_CPUS) -> str:
     return re.split(r"[-,]", cpus.read_text(encoding="utf-8").strip())[0]
 
 
-def warm_core(seconds: int) -> None:
-    """Keep this process busy so the pinned core reaches its steady clock."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        pass
+def cpu_set(pin: str) -> set[int]:
+    """Return the CPUs a `--pin` list names, such as `0`, `2,4` or `0-3`."""
+    cpus: set[int] = set()
+    for part in pin.split(","):
+        first, _, last = part.partition("-")
+        cpus.update(range(int(first), int(last or first) + 1))
+    return cpus
+
+
+def warm_core(seconds: int, pin: str) -> None:
+    """Keep the pinned CPUs busy, so they reach their steady clock before the timed arms.
+
+    This process moves onto `pin` for the spin and back afterwards. With no `pin` it
+    spins on whichever CPU it is on.
+    """
+    before = os.sched_getaffinity(0)
+    if pin:
+        os.sched_setaffinity(0, cpu_set(pin))
+    try:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            pass
+    finally:
+        os.sched_setaffinity(0, before)
 
 
 def elapsed_pass(reuse: Path, args: argparse.Namespace) -> dict[str, dict[str, float]]:
@@ -720,7 +755,7 @@ def elapsed_pass(reuse: Path, args: argparse.Namespace) -> dict[str, dict[str, f
     n_of = json.loads((reuse / "n.json").read_text(encoding="utf-8"))
     lease(args, take=True)
     try:
-        warm_core(args.warmup)
+        warm_core(args.warmup, args.pin)
         found: dict[str, dict[str, float]] = {}
         for side in ("before", "after"):
             home = reuse / "gungraun-home" / side
@@ -875,7 +910,11 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
         "--elapsed", action="store_true", help="the W rows' second pass"
     )
     parser.add_argument("--reuse", type=Path, help="an earlier --out, for --elapsed")
-    parser.add_argument("--bench-host", default="desktop-ubuntu")
+    parser.add_argument(
+        "--bench-host",
+        default="",
+        help="the bench host's name, with --elapsed: its lease is bench-<host>",
+    )
     parser.add_argument("--any-host", action="store_true", help="skip the host check")
     parser.add_argument(
         "--lease-held", action="store_true", help="skip taking the lease"
@@ -895,6 +934,8 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
         args.pin = hybrid_pin()
     if args.elapsed and not args.reuse:
         parser.error("--elapsed reads saved binaries: pass --reuse OUT")
+    if args.elapsed and not args.bench_host:
+        parser.error("--elapsed runs on the bench host: pass --bench-host HOST")
     if (args.side == "after") != (args.before_from is not None):
         parser.error("--before-from goes with --side after, and only there")
     if args.before_from:

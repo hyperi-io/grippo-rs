@@ -42,6 +42,7 @@ import copy
 import json
 import os
 import platform
+import re
 import shutil
 import statistics
 import subprocess
@@ -288,6 +289,38 @@ def instructions(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
     ]
 
 
+def callgrind(exe: Path, mode: str, n: int, pin: str, tcache: int) -> int:
+    """The instructions `exe MODE N` executes under Callgrind, for `--callgrind`.
+
+    Callgrind counts on a simulated CPU, so the count is the same on a busy build
+    host and with no hardware counter, at about 50 times the run's time.
+    """
+    cmd = [
+        "valgrind",
+        "--tool=callgrind",
+        "--callgrind-out-file=/dev/null",
+        str(exe),
+        mode,
+        str(n),
+    ]
+    if pin:
+        cmd = ["taskset", "-c", pin, *cmd]
+    done = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env=measured_env(tcache),
+    )
+    if done.returncode:
+        sys.exit(f"{' '.join(cmd)} failed:\n{done.stderr}")
+    found = re.search(r"Collected : (\d+)", done.stderr)
+    if not found:
+        sys.exit(f"callgrind gave no count:\n{done.stderr}")
+    return int(found.group(1))
+
+
 def side_events(
     exe: Path, mode: str, args: argparse.Namespace
 ) -> dict[str, tuple[float, float]]:
@@ -350,7 +383,7 @@ def iterations(exe: Path, mode: str, args: argparse.Namespace) -> int:
         # A probe has to dwarf the start of a process, or it sizes N from noise.
         if took - setup >= 0.25 or probe >= cap:
             break
-        probe *= 8
+        probe = min(probe * 8, cap)
     each = max((took - setup) / probe, 1e-9)
     return max(MIN_N, min(int(args.seconds / each), cap))
 
@@ -365,7 +398,7 @@ def per_iteration(
     inside a repeat, in the opposite order each repeat, so a host that drifts
     moves them alike. Returns `N` and the estimates for each binary.
     """
-    measure = elapsed if args.elapsed else instructions
+    measure = elapsed if args.elapsed else callgrind if args.callgrind else instructions
     centre = statistics.median if args.elapsed else statistics.mean
     n = iterations(exes[0], mode, args)
     setups: list[list[float]] = [[] for _ in exes]
@@ -591,6 +624,11 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=3, help="runs for each count")
     parser.add_argument("--control", action="store_true", help="build twice, compare")
     parser.add_argument("--elapsed", action="store_true", help="time, not instructions")
+    parser.add_argument(
+        "--callgrind",
+        action="store_true",
+        help="with --instructions, count under Callgrind in place of perf stat",
+    )
     parser.add_argument("--pin", default="", help="a CPU to pin the runs to")
     parser.add_argument("--warmup", type=int, default=0, help="seconds, with --elapsed")
     parser.add_argument(
@@ -627,6 +665,12 @@ def main() -> None:
     args = parser.parse_args()
     if args.base and (args.exe or args.against or args.control):
         parser.error("--base builds both sides: drop --exe, --against and --control")
+    if args.callgrind and args.elapsed:
+        parser.error("--callgrind counts instructions: drop --elapsed")
+    if args.callgrind and not args.instructions:
+        parser.error("--callgrind counts an example's instructions: add --instructions")
+    if args.callgrind and args.side:
+        parser.error("--side counts with perf stat: drop it with --callgrind")
     # A shared bench slot hands the job its CPU, and other jobs run on the rest.
     if shared_cpu := os.environ.get("HYPERI_AI_BENCH_CPU"):
         if args.elapsed:

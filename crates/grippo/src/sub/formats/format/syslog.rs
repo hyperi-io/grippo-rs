@@ -19,9 +19,9 @@
 //! starts the same way.
 //!
 //! The header becomes fields, the message is written as `message` and handed
-//! back as the body from its first non-space byte, hinted `cef`, `leef` or
-//! `ndjson` when it starts that way,
-//! so a nested format parses without a copy.
+//! back as the body from its first non-space byte, with the format `cef`,
+//! `leef` or `ndjson` when it starts that way, so a nested format parses
+//! without a copy.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -344,7 +344,7 @@ fn file_header(h: &[u8]) -> Option<(usize, usize)> {
     if h[stamp] != b' ' || host == stamp + 1 || h.get(host) != Some(&b' ') {
         return None;
     }
-    (hint(&h[host + 1..]).is_some() || file_tag(&h[host + 1..])).then_some((stamp, host))
+    (body_format(&h[host + 1..]).is_some() || file_tag(&h[host + 1..])).then_some((stamp, host))
 }
 
 /// Where the token at `from` ends when it is an IPv6 address, which the
@@ -433,7 +433,7 @@ fn token(h: &[u8], i: usize) -> Option<(&[u8], usize)> {
 }
 
 /// The format a message starts with, when it names one.
-fn hint(message: &[u8]) -> Option<&'static str> {
+fn body_format(message: &[u8]) -> Option<&'static str> {
     if message.starts_with(b"CEF:") {
         Some("cef")
     } else if message.starts_with(b"LEEF:") {
@@ -1426,9 +1426,9 @@ impl Parser for Syslog {
         }
     }
 
-    /// The stock settings: levels written as their codes.
+    /// The stock settings: levels written as their codes, and no Cisco header forms.
     fn is_stock(&self) -> bool {
-        self.levels == Levels::Numbers
+        self.levels == Levels::Numbers && !self.cisco
     }
 
     fn tier(&self) -> Tier {
@@ -1528,7 +1528,7 @@ impl Parser for Syslog {
         out.body_field("message", text(message));
         Ok(Parsed::Body {
             span: body.min(end)..end,
-            format: hint(message),
+            format: body_format(message),
         })
     }
 }
@@ -1722,11 +1722,11 @@ mod tests {
     fn rfc5424_with_structured_data() {
         let line = r#"<165>1 2026-11-26T11:22:33.003Z mymachine.example.com evntslog - ID47 [exampleSDID@32473 iut="3" eventSource="App\"lication"][x@1 a="b"] An application event"#;
         let (p, f) = parse(line);
-        let Ok(Parsed::Body { span, format: hint }) = p else {
+        let Ok(Parsed::Body { span, format }) = p else {
             panic!("{p:?}")
         };
         assert_eq!(&line[span], "An application event");
-        assert_eq!(hint, None);
+        assert_eq!(format, None);
         assert_eq!(get(&f, "facility"), Some("20"));
         assert_eq!(get(&f, "severity"), Some("5"));
         assert_eq!(get(&f, "hostname"), Some("mymachine.example.com"));
@@ -1830,11 +1830,11 @@ mod tests {
     fn bsd_syslog_without_a_hostname_carries_a_cef_body() {
         let line = "<13>Nov  6 08:01:02 CEF:0|v|p|1|id|n|5|src=1.2.3.4";
         let (p, f) = parse(line);
-        let Ok(Parsed::Body { span, format: hint }) = p else {
+        let Ok(Parsed::Body { span, format }) = p else {
             panic!("{p:?}")
         };
         assert_eq!(&line[span], "CEF:0|v|p|1|id|n|5|src=1.2.3.4");
-        assert_eq!(hint, Some("cef"));
+        assert_eq!(format, Some("cef"));
         assert_eq!(get(&f, "hostname"), None);
         assert_eq!(get(&f, "appname"), None);
     }
@@ -2854,7 +2854,7 @@ mod tests {
         }
     }
 
-    /// (line, timestamp, hostname, appname, procid, message, hint).
+    /// (line, timestamp, hostname, appname, procid, message, format).
     type NoPriRow = (
         &'static str,
         &'static str,
@@ -2866,10 +2866,10 @@ mod tests {
     );
 
     fn reads(parser: &Syslog, rows: &[NoPriRow]) {
-        for &(line, timestamp, hostname, appname, procid, message, hinted) in rows {
+        for &(line, timestamp, hostname, appname, procid, message, want) in rows {
             let mut out = Fields::new();
             let p = parser.parse(line.as_bytes(), &mut out);
-            let Ok(Parsed::Body { span, format: hint }) = p else {
+            let Ok(Parsed::Body { span, format }) = p else {
                 panic!("{line}: {p:?}")
             };
             let field = |name: &str| {
@@ -2877,7 +2877,7 @@ mod tests {
                 i.and_then(|i| out.bytes_at(i))
             };
             assert_eq!(&line[span], message, "{line}");
-            assert_eq!(hint, hinted, "{line}");
+            assert_eq!(format, want, "{line}");
             assert_eq!(field("timestamp"), Some(timestamp.as_bytes()), "{line}");
             assert_eq!(field("hostname"), hostname.map(str::as_bytes), "{line}");
             assert_eq!(field("appname"), appname.map(str::as_bytes), "{line}");
@@ -3336,11 +3336,11 @@ mod tests {
         ];
         for (line, message, want) in cases {
             let (p, f) = parse(line);
-            let Ok(Parsed::Body { span, format: hint }) = p else {
+            let Ok(Parsed::Body { span, format }) = p else {
                 panic!("{line:?}: {p:?}")
             };
             assert_eq!(&line[span], message, "{line:?}");
-            assert_eq!(hint, want, "{line:?}");
+            assert_eq!(format, want, "{line:?}");
             assert_eq!(get(&f, "message"), Some(message), "{line:?}");
         }
         let (_, f) = parse(r#"<174>May 24 13:09:53 gw01 uvm[0]:  {"login":"admin"}"#);

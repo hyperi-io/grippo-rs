@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/oracle_tests.rs
+// Purpose:   Tests that hold lowered programs to cel's interpreter
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! The lowered program against cel's interpreter, with the context one
 //! variable per root field present, its JSON value converted by grippo's
 //! number rule: int first, then uint, then double.
@@ -1178,7 +1186,7 @@ const fn want_cel(outcome: Outcome) -> Option<bool> {
 #[cfg(feature = "expr-cel")]
 #[test]
 fn deep_text_compiles_on_a_small_stack() {
-    use crate::sub::core::{Classify, ErrorClass};
+    use crate::sub::core::ErrorClass;
 
     use super::Fallback;
     use super::fallback::MAX_BRACKETS;
@@ -1247,7 +1255,7 @@ fn deep_text_compiles_on_a_small_stack() {
 #[cfg(feature = "expr-cel")]
 #[test]
 fn long_chains_compile_on_a_small_stack() {
-    use crate::sub::core::{Classify, ErrorClass};
+    use crate::sub::core::ErrorClass;
 
     use super::Fallback;
 
@@ -1742,14 +1750,14 @@ fn nesting_against_cel() {
     );
 }
 
-/// Nesting far past any cel limit is refused, not a stack overflow, and
-/// `names` reads it.
+/// Nesting far past any cel limit, under 100,000 code points, is refused,
+/// not a stack overflow, and `names` reads it.
 #[test]
 fn deep_nesting_is_refused() {
     for text in [
         format!("{}a{}", "(".repeat(30_000), ")".repeat(30_000)),
-        format!("{}0", "a == 1 ? 1 : ".repeat(30_000)),
-        format!("{}1{}", "a == 1 ? (".repeat(30_000), "): 0".repeat(30_000)),
+        format!("{}0", "a == 1 ? 1 : ".repeat(7_000)),
+        format!("{}1{}", "a == 1 ? (".repeat(7_000), "): 0".repeat(7_000)),
         format!("{}a == 1{}", "!(".repeat(30_000), ")".repeat(30_000)),
     ] {
         assert!(ValueProgram::compile(&text).is_err());
@@ -5113,4 +5121,77 @@ fn conformance_reads_against_the_corpus() {
         assert!(again.reads().eq(program.reads()), "{text}: order changed");
     });
     assert!(compiled > 0, "the conformance corpus compiled nothing");
+}
+
+/// `check` and `names` refuse text over 100,000 code points before either
+/// parser reads it, counting code points, not bytes. A `!` or `-` run far past
+/// cel's depth reads on a 1 MiB thread, since cel's parser folds it.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn check_and_names_refuse_long_text_and_read_deep_runs() {
+    use crate::sub::core::ErrorClass;
+
+    use super::parse::TOO_LONG;
+
+    // `a == '...'` holds 7 code points besides the literal.
+    let literal = |n: usize| format!("a == '{}'", "\u{e9}".repeat(n - 7));
+    let rows = [
+        (literal(100_001), true),
+        (literal(100_000), false),
+        (format!("{}a", "!".repeat(90_000)), false),
+        (format!("{}a == 1", "-".repeat(90_000)), false),
+    ];
+    for (text, long) in rows {
+        let (diags, listed) = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn({
+                let text = text.clone();
+                move || {
+                    let diags = super::check(&text, &Options::default())
+                        .err()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|d| d.msg)
+                        .collect::<Vec<String>>();
+                    (
+                        diags,
+                        super::names(&text).map(|_| ()).map_err(|e| e.class()),
+                    )
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let head = &text[..12];
+        assert_eq!(diags == [TOO_LONG], long, "{head}: {diags:?}");
+        let want = if long { Err(ErrorClass::Limit) } else { Ok(()) };
+        assert_eq!(listed, want, "{head}");
+    }
+}
+
+/// Past the variables `has()` of a root is written as, the fallback refuses
+/// the text as a `Limit` that says why, where it read the rest as written.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn too_many_root_has_tests_are_a_limit() {
+    use crate::sub::core::ErrorClass;
+
+    use super::Fallback;
+
+    let options = Options::default()
+        .with_root_presence(true)
+        .with_fallback(Fallback::Cel);
+    let tests = |n: usize| {
+        (0..n)
+            .map(|i| format!("has(f{i})"))
+            .collect::<Vec<String>>()
+            .join(" || ")
+    };
+    let over = tests(1_297);
+    let diags = super::check(&over, &options).unwrap_err();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].msg.contains("1,296"), "{diags:?}");
+    let refused = Program::compile_with(&format!("({over}) && 1 + a == 2"), &options).unwrap_err();
+    assert_eq!(refused.class(), ErrorClass::Limit);
+    assert!(super::check(&tests(1_200), &options).is_ok());
 }

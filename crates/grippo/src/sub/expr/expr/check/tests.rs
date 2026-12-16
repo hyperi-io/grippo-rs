@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/check/tests.rs
+// Purpose:   Tests for check against the CEL conformance lines and cel's own count
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! `check` against the CEL conformance lines, cel 0.16.1's own count, and the
 //! pinned answers for the texts scalo-rs reports.
 

@@ -14,7 +14,7 @@ use std::ops::Range;
 use crate::sub::core::ErrorClass;
 
 use super::lex::{self, Tok, Token};
-use super::parse::{RefusalError, is_name};
+use super::parse::{RefusalError, is_name, length_refusal};
 use crate::sub::expr::path::Path;
 
 /// The method calls cel's parser expands as macros, by name, argument count
@@ -101,8 +101,12 @@ pub struct Call<'a> {
 /// A [`RefusalError`] classed [`ErrorClass::Malformed`] for text cel's lexer
 /// rejects, which neither engine compiles: a character `CEL.g4` has no
 /// token for, a vertical tab or a no-break space among them, an unclosed or
-/// broken literal, or a lone backtick.
+/// broken literal, or a lone backtick. One classed [`ErrorClass::Limit`] for
+/// text over 100,000 code points, which neither engine compiles.
 pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
+    if let Some(refusal) = length_refusal(text) {
+        return Err(refusal);
+    }
     let tokens = lex::tokens(text)
         .map_err(|e| RefusalError::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut out = scan(text, &tokens);
@@ -250,6 +254,10 @@ fn member(tokens: &[Token<'_>], text: &str, i: usize) -> bool {
 /// The variables the method call `name` at `i` binds, when cel's parser
 /// expands it as a macro: each a name followed by a comma.
 fn binders<'a>(tokens: &[Token<'a>], text: &str, i: usize, name: &str) -> Vec<&'a str> {
+    // A call that names no macro skips the argument count, a scan to its `)`.
+    if !MACROS.iter().any(|&(m, _, _)| m == name) {
+        return Vec::new();
+    }
     let args = arguments(tokens, text, i + 1);
     let Some(&(_, _, vars)) = MACROS.iter().find(|&&(m, n, _)| m == name && n == args) else {
         return Vec::new();

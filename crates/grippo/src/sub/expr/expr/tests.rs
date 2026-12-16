@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/tests.rs
+// Purpose:   Tests for compiling and evaluating CEL filter expressions
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 
 use crate::sub::core::ErrorClass;
@@ -1156,4 +1164,28 @@ fn matches_refuses_a_pattern_cels_regex_finds_too_large() {
         }
     }
     assert!(too_large > 0, "no pattern passed the regex size limit");
+}
+
+/// Past 64 probes of root keys holding a dot, cel's reads still give each
+/// root key its own value: a slot's guards hold one bit a probe.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn fallback_past_64_dotted_probes() {
+    use super::{Engine, Fallback, Options, Outcome, Program};
+    let text = (0..65)
+        .map(|i| format!("a{i}.b == 1"))
+        .collect::<Vec<_>>()
+        .join(" || ");
+    let options = Options::default()
+        .with_fallback(Fallback::Cel)
+        .with_dotted_root_keys(true);
+    let program = Program::compile_with(&text, &options).expect("cel compiles it");
+    assert_eq!(program.engine(), Engine::Cel);
+    for record in [
+        br#"{"a64.b":1,"a0":{"b":5}}"#.as_slice(),
+        br#"{"a63.b":1,"a0":{"b":5}}"#,
+        br#"{"a0":{"b":1}}"#,
+    ] {
+        assert_eq!(program.eval(record), Outcome::True, "{record:?}");
+    }
 }

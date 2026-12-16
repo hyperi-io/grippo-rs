@@ -30,7 +30,7 @@ pub const fn low(word: u64) -> u64 {
 
 /// A set top bit for the first byte of `word` equal to `byte`, with the
 /// same caveat as [`low`] for the bytes after it.
-#[inline]
+#[cfg(test)]
 #[must_use]
 pub fn equal(word: u64, byte: u8) -> u64 {
     let diff = word ^ (u64::from(byte) * ONES);

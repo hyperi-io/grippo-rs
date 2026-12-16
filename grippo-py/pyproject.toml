@@ -13,7 +13,7 @@ build-backend = "maturin"
 [project]
 name = "grippo"
 dynamic = ["version"]
-description = "Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 8 times faster than the stock Rust regex."
+description = "Bring the fastest Rust Grok, regex, CEL and scrubbing to Python."
 license = "Apache-2.0"
 requires-python = ">=3.11"
 readme = "README.md"
@@ -31,9 +31,23 @@ classifiers = [
 Repository = "https://github.com/hyperi-io/grippo-rs"
 
 [dependency-groups]
-test = ["hypothesis==6.170.34", "mypy==2.4.1"]
+test = ["hypothesis==6.177.0", "mypy==2.4.1"]
 
 [tool.maturin]
 module-name = "grippo._grippo"
 python-source = "python"
 features = ["pyo3/extension-module"]
+
+[tool.uv]
+# Without these keys a Rust-only edit kept the previous build, so each Rust input is listed.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "src/**/*" },
+    { file = "../Cargo.toml" },
+    { file = "../crates/grippo/Cargo.toml" },
+    { file = "../crates/grippo/src/**/*" },
+    { file = "../crates/grippo-macros/Cargo.toml" },
+    { file = "../crates/grippo-macros/src/**/*" },
+]

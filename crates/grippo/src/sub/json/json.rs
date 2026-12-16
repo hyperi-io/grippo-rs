@@ -76,6 +76,20 @@ pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
 /// Every odd bit position, which tells an odd run of backslashes from an even one.
 const ODD_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
 
+/// The bytes of a block a backslash escapes, given its backslashes and
+/// whether the block opens escaped, 1 or 0, and whether the next block opens
+/// escaped. A byte is escaped when an odd run of backslashes precedes it
+/// (simdjson's escape scanner).
+#[inline]
+const fn escapes(backslashes: u64, carried: u64) -> (u64, u64) {
+    if backslashes == 0 {
+        return (carried, 0);
+    }
+    let potential = backslashes & !carried;
+    let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
+    (codes ^ (backslashes | carried), (codes & backslashes) >> 63)
+}
+
 /// `true` if the JSON payload nests no deeper than `max`.
 ///
 /// Counts `{` and `[` outside strings, honouring `\` escapes inside strings. A
@@ -234,17 +248,7 @@ impl Scan {
             opens,
             closes,
         } = classes;
-        // A byte is escaped when an odd run of backslashes precedes it (simdjson's escape scanner).
-        let (escaped, next_escaped) = if backslashes == 0 {
-            (self.escaped, 0)
-        } else {
-            let potential = backslashes & !self.escaped;
-            let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
-            (
-                codes ^ (backslashes | self.escaped),
-                (codes & backslashes) >> 63,
-            )
-        };
+        let (escaped, next_escaped) = escapes(backslashes, self.escaped);
         // Set from each opening quote up to, not including, its closing quote.
         let strings = prefix_xor(quotes & !escaped) ^ self.in_string;
         if backslashes & !strings != 0 {

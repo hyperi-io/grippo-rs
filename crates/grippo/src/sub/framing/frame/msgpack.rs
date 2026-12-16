@@ -199,22 +199,35 @@ impl Pack {
     /// front. `at` is 0 for a new value, or the offset a [`PackStep::More`]
     /// gave for the same front.
     #[inline]
-    pub fn run(&mut self, buf: &[u8], mut at: usize) -> PackStep {
-        loop {
-            if self.body > 0 {
-                let left = buf.len().saturating_sub(at);
-                match usize::try_from(self.body) {
-                    Ok(body) if body <= left => at += body,
-                    _ => {
-                        self.body -= wide(left);
-                        return PackStep::More(buf.len());
-                    }
-                }
-                self.body = 0;
-                if self.close() {
-                    return PackStep::End(at);
+    pub fn run(&mut self, buf: &[u8], at: usize) -> PackStep {
+        // The depth is a local so the walk keeps it in a register, and goes back to `self` on exit.
+        let mut depth = self.depth;
+        let step = self.walk(buf, at, &mut depth);
+        self.depth = depth;
+        step
+    }
+
+    #[allow(
+        clippy::inline_always,
+        reason = "`depth` stays in a register only where the walk inlines into `run`"
+    )]
+    #[inline(always)]
+    fn walk(&mut self, buf: &[u8], mut at: usize, depth: &mut usize) -> PackStep {
+        if self.body > 0 {
+            let left = buf.len().saturating_sub(at);
+            match usize::try_from(self.body) {
+                Ok(body) if body <= left => at += body,
+                _ => {
+                    self.body -= wide(left);
+                    return PackStep::More(buf.len());
                 }
             }
+            self.body = 0;
+            if close(&mut self.open, depth) {
+                return PackStep::End(at);
+            }
+        }
+        loop {
             let Some(&first) = buf.get(at) else {
                 return PackStep::More(buf.len());
             };
@@ -222,19 +235,35 @@ impl Pack {
             let Some(bytes) = buf.get(at..at + usize::from(head.len)) else {
                 return PackStep::More(at);
             };
+            let next = at + bytes.len();
             let done = match head.kind {
-                Kind::Whole => self.close(),
+                Kind::Whole => {
+                    at = next;
+                    close(&mut self.open, depth)
+                }
                 Kind::Body => {
-                    self.body = head.length(bytes);
-                    self.body == 0 && self.close()
+                    let len = head.length(bytes);
+                    let left = buf.len() - next;
+                    match usize::try_from(len) {
+                        // A body the buffer holds is skipped here, never stored.
+                        Ok(len) if len <= left => {
+                            at = next + len;
+                            close(&mut self.open, depth)
+                        }
+                        _ => {
+                            self.body = len - wide(left);
+                            return PackStep::More(buf.len());
+                        }
+                    }
                 }
                 Kind::Items | Kind::Pairs => {
-                    if self.depth >= MAX_DEPTH {
+                    if *depth >= MAX_DEPTH {
                         return PackStep::Bad {
                             at,
                             reason: TOO_DEEP,
                         };
                     }
+                    at = next;
                     let len = head.length(bytes);
                     let count = if head.kind == Kind::Pairs {
                         2 * len
@@ -242,10 +271,10 @@ impl Pack {
                         len
                     };
                     if count == 0 {
-                        self.close()
+                        close(&mut self.open, depth)
                     } else {
-                        self.open[self.depth] = count;
-                        self.depth += 1;
+                        self.open[*depth] = count;
+                        *depth += 1;
                         false
                     }
                 }
@@ -256,26 +285,10 @@ impl Pack {
                     };
                 }
             };
-            at += bytes.len();
             if done {
                 return PackStep::End(at);
             }
         }
-    }
-
-    /// Count one item complete in the innermost open container, and each
-    /// container that completes in turn as an item of the one around it.
-    /// Whether that completes the value.
-    #[inline]
-    fn close(&mut self) -> bool {
-        while let Some(left) = self.depth.checked_sub(1).and_then(|i| self.open.get_mut(i)) {
-            *left = left.saturating_sub(1);
-            if *left > 0 {
-                return false;
-            }
-            self.depth -= 1;
-        }
-        true
     }
 
     /// The items still to read in each open container, the innermost last.
@@ -283,6 +296,26 @@ impl Pack {
     fn open(&self) -> &[u64] {
         &self.open[..self.depth]
     }
+}
+
+/// Count one item complete in the innermost of the `depth` open containers,
+/// and each container that completes in turn as an item of the one around it.
+/// Whether that completes the value.
+#[allow(
+    clippy::inline_always,
+    reason = "a call would take `depth` out of its register for every value"
+)]
+#[inline(always)]
+fn close(open: &mut [u64; MAX_DEPTH], depth: &mut usize) -> bool {
+    while let Some(left) = depth.checked_sub(1).and_then(|i| open.get_mut(i)) {
+        // An open container's count is at least 1: one of zero items closes as it opens.
+        *left -= 1;
+        if *left > 0 {
+            return false;
+        }
+        *depth -= 1;
+    }
+    true
 }
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,4 @@
-# uri_parts in dfe-transform-elastic (crates/dfe-runtime/src/codegen_api.rs:2908): java.net.URI, then java.net.URL, as Elasticsearch's uri_parts processor reads it.
+# uri_parts in dfe-transform-elastic: java.net.URI, then java.net.URL, as Elasticsearch's uri_parts processor reads it.
 # Output: the url.* fields it writes, url.original left out. !error where it writes nothing.
 # Columns: input, the consumer's output, source of the input, status (same: grippo agrees, gap: it doesn't).
 # Cells escape tab, newline, carriage return and backslash. Outputs come from running the consumer's code over the input. A source of edge is a hand-written case.

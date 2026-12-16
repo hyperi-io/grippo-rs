@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/domain/tests.rs
+// Purpose:   Tests for splitting a host name at its public suffix
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use super::{Case, DomainSplit, SuffixKind, split};
 
 /// Suffix, registrable, subdomain and kind.

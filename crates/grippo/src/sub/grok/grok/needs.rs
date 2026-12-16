@@ -25,7 +25,7 @@ use regex_syntax::hir::{Hir, HirKind, Look};
 use super::ondemand::OnDemand;
 use super::parser::{SCORE_HIT, SCORE_MAX};
 use super::tables::Tables;
-use crate::sub::core::rare::rarest;
+use crate::sub::core::rare::{Case, rarest};
 
 /// While the chain is off, one line in this many runs it, so it comes back on
 /// once it rejects again.
@@ -154,6 +154,8 @@ pub(super) struct Needs {
     suffix: Option<Box<[u8]>>,
     /// Every required literal, in the pattern's order.
     chain: Box<[Lit]>,
+    /// Whether each chain literal holds a rare byte.
+    has_rare: Box<[bool]>,
     /// The place in the chain of the literal with the rarest byte, tried
     /// first: `None` when the chain has one literal or every byte is common.
     rare: Option<u32>,
@@ -184,20 +186,26 @@ impl Needs {
     /// literal of two bytes or more.
     #[cfg(test)]
     pub(super) fn new(regex: &str) -> Option<Self> {
-        Self::of(&[regex], None)
+        let hir = regex_syntax::parse(regex).ok();
+        Self::of(&[regex], &[hir.as_ref()], None)
     }
 
-    /// The needs of the pattern list `regexes`. A lone pattern has literals
-    /// and a suffix. Given the parser's `source` text of the same list,
-    /// patterns that all start `^` or end `$` have tables, built when first
-    /// asked for. `None` when there's nothing.
-    pub(super) fn of(regexes: &[&str], source: Option<&Arc<[String]>>) -> Option<Self> {
+    /// The needs of the pattern list `regexes`, `hirs` each one parsed, `None`
+    /// where it doesn't parse. A lone pattern has literals and a suffix. Given
+    /// the parser's `source` text of the same list, patterns that all start `^`
+    /// or end `$` have tables, built when first asked for. `None` when there's
+    /// nothing.
+    pub(super) fn of(
+        regexes: &[&str],
+        hirs: &[Option<&Hir>],
+        source: Option<&Arc<[String]>>,
+    ) -> Option<Self> {
         let (mut suffix, mut chain): (Option<Box<[u8]>>, Box<[Lit]>) = (None, Box::default());
-        if let [regex] = regexes {
-            let hir = regex_syntax::parse(regex).ok()?;
+        if let [hir] = hirs {
+            let hir = (*hir)?;
             let mut literals = Vec::new();
-            required(&hir, &mut literals);
-            suffix = self::suffix(&hir);
+            required(hir, &mut literals);
+            suffix = self::suffix(hir);
             if literals.iter().any(|l| l.len() >= 2) {
                 chain = literals.iter().map(|l| Lit::new(l)).collect();
             }
@@ -211,20 +219,24 @@ impl Needs {
         if suffix.is_none() && chain.is_empty() && anchored.is_none() {
             return None;
         }
+        // A chain literal is found byte for byte, so its letters rank as written.
+        let ranks: Vec<Option<u8>> = chain
+            .iter()
+            .map(|lit| rarest(lit.bytes(), Case::Exact).map(|(_, rank)| rank))
+            .collect();
         // The lowest rank wins, then the longer literal, then the earlier.
         let rare = chain
             .iter()
+            .zip(&ranks)
             .enumerate()
-            .filter_map(|(place, lit)| {
-                let (_, rank) = rarest(lit.bytes())?;
-                Some((rank, Reverse(lit.bytes().len()), place))
-            })
+            .filter_map(|(place, (lit, rank))| Some(((*rank)?, Reverse(lit.bytes().len()), place)))
             .min()
             .filter(|_| chain.len() > 1)
             .and_then(|(.., place)| u32::try_from(place).ok());
         Some(Self {
             suffix,
             chain,
+            has_rare: ranks.iter().map(Option::is_some).collect(),
             rare,
             rare_score: Score::new(),
             chain_score: Score::new(),
@@ -381,11 +393,7 @@ impl Needs {
     fn settle(&self, failed: usize, place: usize, hint: u32) {
         let flag = if failed == place {
             hint & ALONE
-        } else if self
-            .chain
-            .get(failed)
-            .is_some_and(|lit| rarest(lit.bytes()).is_some())
-        {
+        } else if self.has_rare.get(failed).copied().unwrap_or(false) {
             ALONE
         } else {
             0

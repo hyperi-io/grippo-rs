@@ -244,6 +244,58 @@ fn a_record_zone_that_names_none_fails_only_a_stamp_that_needs_it() {
     ));
 }
 
+/// An alias wins over the offset jiff gives an obsolete US name or `GMT` in an RFC 2822 stamp,
+/// and the bundled names read as `parse` does.
+#[cfg(feature = "time-tz")]
+#[test]
+fn v4_rfc2822_alias_wins_over_an_obsolete_us_name() {
+    // the alias, its zone, the stamp, its instant and the offset it reads at
+    let rows: &[(&str, &str, &[u8], &str, i32)] = &[
+        (
+            "EST",
+            "Australia/Sydney",
+            b"Thu, 01 Jan 2026 00:00:00 EST",
+            "2025-12-31T13:00:00Z",
+            11 * 3600,
+        ),
+        (
+            "GMT",
+            "Europe/London",
+            b"Wed, 01 Jul 2026 00:00:00 GMT",
+            "2026-06-30T23:00:00Z",
+            3600,
+        ),
+        (
+            "ut",
+            "Asia/Tokyo",
+            b"Wed, 01 Jul 2026 00:00:00 UT",
+            "2026-06-30T15:00:00Z",
+            9 * 3600,
+        ),
+    ];
+    let bundled = make([TimeFormat::Rfc2822], ReadOptions::default());
+    for &(name, id, input, instant, offset) in rows {
+        let names = ZoneNames::new().alias(name, zone(id));
+        let reader = make(
+            [TimeFormat::Rfc2822],
+            ReadOptions::default().with_names(names),
+        );
+        let got = reader.read(input, &NONE).unwrap();
+        assert_eq!(
+            (got.timestamp, got.effective.seconds()),
+            (utc(instant), offset),
+            "{got:?}"
+        );
+        let want = parse(&TimeFormat::Rfc2822, input, &TimeDefaults::default()).unwrap();
+        let got = bundled.read(input, &NONE).unwrap();
+        assert_eq!(
+            (got.timestamp, got.offset),
+            (want.timestamp, want.offset),
+            "{name}"
+        );
+    }
+}
+
 /// A year comes from the record, else the batch, else `now` in the zone that places the stamp.
 #[cfg(feature = "time-tz")]
 #[test]
@@ -533,12 +585,16 @@ fn assert_typed_reads_as_value(
     record: &RecordContext<'_>,
     case: &str,
 ) {
-    let (alone, batched) = match *value {
-        Value::Int(n) => (reader.read_int(n, record), in_batch.read_int(n, record)),
-        Value::UInt(n) => (reader.read_uint(n, record), in_batch.read_uint(n, record)),
-        Value::Float(f) => (reader.read_float(f, record), in_batch.read_float(f, record)),
+    let n = match *value {
+        Value::Int(n) => CoreNumber::Int(n),
+        Value::UInt(n) => CoreNumber::UInt(n),
+        Value::Float(f) => CoreNumber::Float(f),
         _ => return,
     };
+    let (alone, batched) = (
+        reader.read_number(n, record),
+        in_batch.read_number(n, record),
+    );
     let want = reader.read_value(value, record);
     assert_eq!(format!("{alone:?}"), format!("{want:?}"), "{case}");
     let want = in_batch.read_value(value, record);

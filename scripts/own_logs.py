@@ -115,8 +115,17 @@ DOCKER = ["docker"]
 
 
 def docker(
-    *args: str, check: bool = True, stdin: str | None = None, timeout: float = 900
+    *args: str,
+    check: bool = True,
+    stdin: str | None = None,
+    timeout: float = 900,
+    with_stderr: bool = False,
 ) -> str:
+    """The stdout of `docker ARGS`, and its stderr too when `with_stderr` is set.
+
+    Parsed output takes stdout alone, since a warning on stderr would read as data.
+    `docker logs` and `nginx -v` write their text to stderr, so they set `with_stderr`.
+    """
     done = subprocess.run(
         [*DOCKER, *args],
         input=stdin,
@@ -131,7 +140,7 @@ def docker(
         raise SystemExit(
             f"docker {' '.join(args[:4])}: {done.stderr.strip() or done.stdout.strip()}"
         )
-    return done.stdout + done.stderr
+    return done.stdout + done.stderr if with_stderr else done.stdout
 
 
 def container(
@@ -350,12 +359,12 @@ def run_all(work: Path) -> None:
     query = ("dpkg-query", "-W", "-f", "${Package} ${Version}\\n", *packages)
     versions = docker("exec", "own-server", *query)
     versions += docker("exec", "own-httpd", "httpd", "-v").splitlines()[0] + "\n"
-    versions += docker("exec", "own-nginx", "nginx", "-v")
+    versions += docker("exec", "own-nginx", "nginx", "-v", with_stderr=True)
     log.info("software:\n%s", versions.strip())
     (work / "versions.txt").write_text(versions, encoding="utf-8")
     (work / "zookeeper").mkdir()
     for i in ZK_HOSTS:
-        text = docker("logs", f"own-zk{i}", check=False)
+        text = docker("logs", f"own-zk{i}", check=False, with_stderr=True)
         (work / "zookeeper" / f"zk{i}.log").write_text(text, encoding="utf-8")
 
 

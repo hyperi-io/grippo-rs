@@ -1,4 +1,4 @@
-gitleaks v8.30.1: src/scrub/gitleaks.toml (rule config) and
+gitleaks v8.30.1: crates/grippo/src/sub/scrub/scrub/gitleaks.toml (rule config) and
 tests/fixtures/scrub/gitleaks_vectors.json (test strings)
 https://github.com/gitleaks/gitleaks
 

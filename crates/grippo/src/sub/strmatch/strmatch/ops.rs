@@ -117,7 +117,7 @@ pub enum ReplaceSyntax {
 }
 
 /// Why [`StrMatcher::try_replacement`] refused a replacement, where its
-/// syntax's engine throws. `at` is the byte offset of the `$` or `\`.
+/// syntax's engine throws. `offset` is the byte offset of the `$` or `\`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReplaceError {

@@ -1,3 +1,11 @@
+# Project:   grippo
+# File:      crates/grippo-bench/Cargo.toml
+# Purpose:   grippo's bench cases under Gungraun, never published
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
 [package]
 name = "grippo-bench"
 description = "grippo's bench cases, run under Gungraun"

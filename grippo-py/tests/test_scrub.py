@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import tomllib
+import tracemalloc
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -1353,6 +1354,32 @@ def test_an_error_that_is_no_exception_ends_scrub_value(raised: type[BaseExcepti
         grippo.Scrubber().scrub_value({"o": Shown(), "s": "x"}, default=default)
 
 
+class Interrupts:
+    """Raises `KeyboardInterrupt` when rendered."""
+
+    def __str__(self) -> str:
+        raise KeyboardInterrupt
+
+
+class InterruptsAsInt(int):
+    """An int that raises `KeyboardInterrupt` when rendered."""
+
+    def __str__(self) -> str:
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{Interrupts(): "x"}, {"login": ("password", InterruptsAsInt(5))}],
+    ids=["name", "number"],
+)
+def test_a_keyboard_interrupt_while_reading_a_name_or_number_ends_scrub_value(
+    record: object,
+) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        grippo.Scrubber().scrub_value(record)
+
+
 @pytest.fixture
 def deep_compare() -> Iterator[None]:
     """Python 3.11 counts each level of `==` on nested dicts against the recursion limit."""
@@ -1446,6 +1473,7 @@ def test_the_limits_are_options(
         ({1: "x", "1": "y", "password": "hunter2"}, "<duplicate keys>"),
         ({"password": "hunter2", 1: "x", "1": "y"}, "<duplicate keys>"),
         ({"a": {1: "x", "1": "y", "password": "hunter2"}}, {"a": "<duplicate keys>"}),
+        ({1: ("password", "0123456789abcdef"), "1": "x"}, "<duplicate keys>"),
     ],
 )
 def test_a_dict_dropped_for_duplicate_keys_counts_nothing_read_inside_it(
@@ -1466,6 +1494,38 @@ def test_a_value_that_shares_its_parts_is_read_within_the_node_budget() -> None:
     flat = json.dumps(out)
     assert "<elided" in flat
     assert flat.count("[") <= 1001
+
+
+def test_a_dict_past_the_node_budget_is_read_without_copying_it_whole() -> None:
+    # A million entries under one key, against a budget of ten nodes: a copy of the dict
+    # alone takes tens of megabytes, while the budget reads ten entries.
+    wide = dict.fromkeys(range(1_000_000), 0)
+    tracemalloc.start()
+    try:
+        out, _ = grippo.Scrubber(layers=["field"]).scrub_value({"a": wide}, max_nodes=10)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert "<elided>" in out["a"]
+    assert len(out["a"]) <= 11
+    assert peak < 8 * 1024 * 1024, peak
+
+
+# Record members are not charged to the node budget, so each case nests its dict.
+@pytest.mark.parametrize(
+    ("record", "nodes", "want"),
+    [
+        ({"a": {}}, 0, {"a": {}}),
+        ({"a": {"k": 1}}, 0, {"a": {"<elided>": "1 more entries"}}),
+        ({"a": {"a": 1, "b": 2}}, 2, {"a": {"a": 1, "b": 2}}),
+        ({"a": {"a": 1, "b": 2, "c": 3}}, 2, {"a": {"<elided>": "3 more entries"}}),
+    ],
+)
+def test_a_dict_is_kept_when_the_node_budget_covers_its_entries(
+    record: dict[str, object], nodes: int, want: dict[str, object]
+) -> None:
+    out, _ = grippo.Scrubber(layers=["field"]).scrub_value(record, max_nodes=nodes)
+    assert out == want
 
 
 def test_bad_limits_say_why() -> None:
@@ -1508,6 +1568,99 @@ def test_a_pair_hashes_as_the_field_it_names() -> None:
     token = f"[CREDENTIAL_FIELD_{digest}]"
     assert pair == {"login": ["password", token]}
     assert field == {"login": {"password": token}}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="0.5.x: a bare pair's text is counted twice under observe",
+)
+def test_observe_counts_a_pair_as_it_counts_a_dict_entry() -> None:
+    observe = grippo.Scrubber(redaction="observe")
+    _, pair = observe.scrub_value({"login": ("password", "bob@example.com")})
+    _, entry = observe.scrub_value({"login": {"password": "bob@example.com"}})
+    assert entry.counts() != []
+    assert pair.counts() == entry.counts()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"redaction": "observe"},
+        {"redaction": "hash", "hash_key": b"fleet-key-sixteen"},
+    ],
+    ids=["mask", "observe", "hash"],
+)
+@pytest.mark.xfail(
+    strict=True,
+    reason="0.5.x: an except_fields name masks a bare pair too much, or counts it twice",
+)
+def test_an_excepted_bare_pair_keeps_its_value_as_its_dict_entry_does(
+    options: dict[str, Any],
+) -> None:
+    scrubber = grippo.Scrubber(except_fields=["login.password"], **options)
+    pair, pair_report = scrubber.scrub_value({"login": ("password", "bob@example.com")})
+    entry, entry_report = scrubber.scrub_value(
+        {"login": {"password": "bob@example.com"}}
+    )
+    assert entry == {"login": {"password": "bob@example.com"}}
+    assert pair == {"login": ["password", "bob@example.com"]}
+    assert pair_report.counts() == entry_report.counts()
+
+
+@pytest.mark.parametrize(
+    ("options", "want"),
+    [
+        ({}, {"kind": "Secret", "data": {"creds": "[CREDENTIAL_FIELD_REDACTED]"}}),
+        (
+            {"redaction": "observe"},
+            {"kind": "Secret", "data": {"creds": [["password", "hunter2"]]}},
+        ),
+    ],
+    ids=["mask", "observe"],
+)
+def test_a_pair_in_a_container_a_rule_replaces_whole_takes_the_mode_on_the_container(
+    options: dict[str, Any], want: dict[str, Any]
+) -> None:
+    record = {"kind": "Secret", "data": {"creds": [("password", "hunter2")]}}
+    out, _ = grippo.Scrubber(**options).scrub_value(record)
+    assert out == want
+
+
+def test_a_hash_of_a_pair_in_a_container_replaced_whole_is_deterministic() -> None:
+    # The container is hashed with the pair's settled token in it, so the hash
+    # is fixed by the key and the token, and the secret itself never appears.
+    record = {"kind": "Secret", "data": {"creds": [("password", "hunter2")]}}
+
+    def scrub() -> dict[str, Any]:
+        scrubber = grippo.Scrubber(redaction="hash", hash_key=b"fleet-key-sixteen")
+        out, _ = scrubber.scrub_value(record)
+        return out
+
+    first = scrub()
+    assert first == {
+        "kind": "Secret",
+        "data": {"creds": "[CREDENTIAL_FIELD_9e4429620eb85c3ffd67671ce17fbea0]"},
+    }
+    assert scrub() == first
+
+
+def test_a_redaction_after_a_replaced_container_is_not_overwritten() -> None:
+    # The allowed pair sits in the Secret member a sibling's email makes
+    # `creds` replace whole, then 300 redactions follow it.
+    record = {
+        "kind": "Secret",
+        "data": {"creds": [("password", "allowed-value"), ["x", "bob@example.com"]]},
+        "tail": ["bob@example.com"] * 300,
+    }
+    scrubber = grippo.Scrubber(allow=[{"regexes": ["^allowed-value$"]}])
+    out, _ = scrubber.scrub_value(record, max_strings=None)
+    assert out == {
+        "kind": "Secret",
+        "data": {"creds": "[CREDENTIAL_FIELD_REDACTED]"},
+        "tail": ["[EMAIL_REDACTED]"] * 300,
+    }
+    assert "allowed-value" not in repr(out)
 
 
 def test_a_hash_token_has_a_fixed_known_answer() -> None:

@@ -20,7 +20,7 @@ use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMethods, PyString, PyStringMethods,
     PyTuple,
 };
-use pyo3::{Bound, PyAny, PyResult, pyclass, pymethods};
+use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 use regex_automata::meta::Regex;
 use regex_automata::{Anchored, Input};
 
@@ -85,8 +85,12 @@ impl Field {
     /// `True` when the field, read from the start of `text`, takes all of it.
     fn fullmatch(&self, text: &Bound<'_, PyString>) -> PyResult<bool> {
         guarded(|| {
-            let hay = readable(text)?;
-            Ok(self.end(&hay, 0)? == Some(hay.len()))
+            let raw = hand_over(text)?;
+            let (valid, bytes) = (raw.valid(), raw.bytes());
+            detached_over(text.py(), bytes.len(), || {
+                let hay = resolve(valid, bytes)?;
+                Ok(self.end(&hay, 0)? == Some(hay.len()))
+            })
         })
     }
 
@@ -132,12 +136,24 @@ impl Field {
                 let mut spans = Vec::new();
                 let mut at = 0;
                 while at < hay.len() {
-                    match self.end(&hay, at)? {
+                    match self.raw_end(&hay, at)? {
                         Some(end) if end > at => {
-                            spans.push((at, end));
+                            // A span the check rejects consumes its text too, so no
+                            // start inside a rejected number finds a shorter one.
+                            if self.accepts(&hay, at, end) {
+                                spans.push((at, end));
+                            }
                             at = end;
                         }
-                        _ => at += hay[at..].chars().next().map_or(1, char::len_utf8),
+                        _ => {
+                            let step = hay[at..].chars().next().map_or(1, char::len_utf8);
+                            // The next start the regex can match at, found in one linear
+                            // pass, rather than a scan at every byte of a run no match starts in.
+                            match self.next_start(&hay, at + step) {
+                                Some(next) => at = next,
+                                None => break,
+                            }
+                        }
                     }
                 }
                 let mut index = Indices::new(&hay);
@@ -155,25 +171,53 @@ impl Field {
 }
 
 impl Field {
-    /// The scan from byte `at`, asking the regex where the scan can't say.
-    fn end(&self, hay: &str, at: usize) -> PyResult<Option<usize>> {
-        let end = match (self.grok.scan)(hay.as_bytes(), at) {
-            Scan::Match(end) => Some(end),
-            Scan::NoMatch => None,
-            Scan::Defer => {
-                let regex = self
-                    .regex
-                    .get_or_init(|| Regex::new(self.grok.regex).map_err(|e| e.to_string()))
-                    .as_ref()
-                    .map_err(|e| PyValueError::new_err(e.clone()))?;
+    /// The regex the field reads exactly as, built the first time it is needed,
+    /// or the error that stopped it compiling. The error is borrowed, so a scan
+    /// that asks at every position builds no exception for it.
+    fn compiled(&self) -> Result<&Regex, &str> {
+        self.regex
+            .get_or_init(|| Regex::new(self.grok.regex).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    /// Where the field's own scan ends from byte `at`, before the stricter check.
+    fn raw_end(&self, hay: &str, at: usize) -> PyResult<Option<usize>> {
+        match (self.grok.scan)(hay.as_bytes(), at) {
+            Scan::Match(end) => Ok(Some(end)),
+            Scan::NoMatch => Ok(None),
+            // Defer, or an answer a later grippo adds: the regex says.
+            _ => {
                 let input = Input::new(hay).range(at..).anchored(Anchored::Yes);
-                regex.find(input).map(|m| m.end())
+                let regex = self
+                    .compiled()
+                    .map_err(|e| PyValueError::new_err(e.to_owned()))?;
+                Ok(regex.find(input).map(|m| m.end()))
             }
-        };
-        Ok(end.filter(|&end| {
-            self.check
-                .is_none_or(|check| check(&hay.as_bytes()[at..end]))
-        }))
+        }
+    }
+
+    /// Whether the span from `at` to `end` passes the stricter check.
+    fn accepts(&self, hay: &str, at: usize, end: usize) -> bool {
+        self.check
+            .is_none_or(|check| check(&hay.as_bytes()[at..end]))
+    }
+
+    /// The scan from byte `at`, or `None` where it doesn't match or the check rejects it.
+    fn end(&self, hay: &str, at: usize) -> PyResult<Option<usize>> {
+        Ok(self
+            .raw_end(hay, at)?
+            .filter(|&end| self.accepts(hay, at, end)))
+    }
+
+    /// The first start at or after `from` where the field's regex matches, or `None`.
+    /// A regex that does not compile keeps every position a candidate, as the hand
+    /// scan needs.
+    fn next_start(&self, hay: &str, from: usize) -> Option<usize> {
+        match self.compiled() {
+            Ok(regex) => regex.find(Input::new(hay).range(from..)).map(|m| m.start()),
+            Err(_) => Some(from),
+        }
     }
 }
 
@@ -197,6 +241,7 @@ impl LiteralSet {
     #[new]
     #[pyo3(signature = (literals, *, boundary=false, ascii_case_insensitive=false))]
     fn new(
+        py: Python<'_>,
         literals: &Bound<'_, PyAny>,
         boundary: bool,
         ascii_case_insensitive: bool,
@@ -224,11 +269,13 @@ impl LiteralSet {
             } else {
                 MatchKind::LeftmostLongest
             };
-            let search = AhoCorasick::builder()
-                .match_kind(kind)
-                .ascii_case_insensitive(ascii_case_insensitive)
-                .build(&all)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let search = detached(py, || {
+                AhoCorasick::builder()
+                    .match_kind(kind)
+                    .ascii_case_insensitive(ascii_case_insensitive)
+                    .build(&all)
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
                 search,
                 count: all.len(),

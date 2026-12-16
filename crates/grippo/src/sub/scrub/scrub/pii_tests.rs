@@ -188,6 +188,11 @@ fn an_id_followed_by_more_is_found_at_its_own_end() {
                 "[PHONE_REDACTED] 2024-01-01T10:00",
             ),
             ("call +61 412 345 678 at 10", "call [PHONE_REDACTED] at 10"),
+            (
+                "call \u{ff0b}61 412 345 678 at 10",
+                "call [PHONE_REDACTED] at 10",
+            ),
+            ("call 61 412 345 678 at 10", "call 61 412 345 678 at 10"),
         ] {
             assert_eq!(scrub_one(phone, text), want, "{text}");
         }
@@ -779,7 +784,7 @@ fn a_pattern_says_the_least_its_matches_hold() {
         let want = match id {
             "credit-card" => (13, 13),
             "iban" => (2, 15),
-            "phone" => (2, 8),
+            "phone" => (2, 9),
             "au-abn" => (11, 11),
             "au-acn" => (9, 9),
             "au-medicare" => (10, 10),

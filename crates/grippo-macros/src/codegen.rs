@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! The code `grok!` writes, shared with the generator of grippo's compiled
-//! stock library (`examples/stock.rs`).
+//! stock library (`examples/grok_stock.rs`).
 
 use grippo::__private::{Class, Gate, MAX_PASSES, Op, STEP};
 use proc_macro2::TokenStream as Tokens;
@@ -78,11 +78,35 @@ fn size(ops: &[Op]) -> usize {
 /// fails: [`STEP`] for the try and a unit for each byte it moved over from
 /// where it began. The budget is the steps' own units.
 fn pay() -> Tokens {
+    charge(&quote! { i.saturating_sub(i0) + #STEP })
+}
+
+/// The bytes from `from` to `i`, paid when the work since `from` missed: a
+/// pass or branch the code steps back from, or a function whose rest missed.
+fn moved(from: &Tokens) -> Tokens {
+    charge(&quote! { i.saturating_sub(#from) })
+}
+
+/// Take `n` units off the line's work budget, or give the line to the regex
+/// when the budget is short.
+fn charge(n: &Tokens) -> Tokens {
     quote! {
         {
-            let n: usize = i.saturating_sub(i0) + #STEP;
+            let n: usize = #n;
             if w.fuel < n { return Steps::Spent; }
             w.fuel -= n;
+        }
+    }
+}
+
+/// A call whose `NoMatch` ends this function: the bytes this function moved
+/// over are paid first, as its caller may try it again from elsewhere.
+fn tail_call(call: &Tokens) -> Tokens {
+    let moved = moved(&quote! { i0 });
+    quote! {
+        match #call {
+            Steps::NoMatch => { #moved return Steps::NoMatch; }
+            other => return other,
         }
     }
 }
@@ -176,7 +200,7 @@ fn seq_code(ops: &[Op], tail: &Tokens) -> Tokens {
             } => {
                 let next = cont(rest, tail);
                 let name = loop_helper(body, *min, *max, *lazy, rest, &next);
-                out.push(quote! { return #name(h, i, caps, forced, w, 0); });
+                out.push(tail_call(&quote! { #name(h, i, caps, forced, w, 0) }));
                 return quote! { #(#out)* };
             }
             Op::Until {
@@ -237,6 +261,7 @@ fn loop_helper(
     let pass: Vec<Tokens> = body.iter().map(|o| op_code(o, &miss)).collect();
     let unset_all = unset(&[body, rest]);
     let fail = fail();
+    let missed = moved(&quote! { save });
     let max_passes = MAX_PASSES;
     let more = max.map_or_else(|| quote! { true }, |m| quote! { count < #m });
     let enough = if min == 0 {
@@ -268,7 +293,7 @@ fn loop_helper(
             if #more {
                 #again
                 match tried {
-                    Steps::NoMatch => { i = save; #unset_all }
+                    Steps::NoMatch => { #missed i = save; #unset_all }
                     other => return other,
                 }
             }
@@ -278,7 +303,7 @@ fn loop_helper(
             if #more {
                 #again
                 match tried {
-                    Steps::NoMatch => { i = save; #unset_all }
+                    Steps::NoMatch => { #missed i = save; #unset_all }
                     other => return other,
                 }
             }
@@ -524,7 +549,7 @@ fn op_code(op: &Op, fail: &Tokens) -> Tokens {
                         }
                         #fail;
                     }
-                    ::grippo::__private::Scan::Defer => return Steps::Unsure,
+                    _ => return Steps::Unsure,
                 }
                 #check
                 #write
@@ -602,6 +627,7 @@ fn repeat_code(body: &[Op], min: usize, max: Option<usize>, fail: &Tokens) -> To
     } else {
         quote! { if count < #min { #fail; } }
     };
+    let missed = moved(&quote! { start });
     quote! {
         {
             let mut count: usize = 0;
@@ -613,6 +639,7 @@ fn repeat_code(body: &[Op], min: usize, max: Option<usize>, fail: &Tokens) -> To
                     break #pass true;
                 };
                 if !passed || i == start {
+                    #missed
                     i = start;
                     break;
                 }
@@ -627,6 +654,7 @@ fn repeat_code(body: &[Op], min: usize, max: Option<usize>, fail: &Tokens) -> To
 /// place: the first that matches is the only one that could.
 fn switch_code(branches: &[Vec<Op>], fail: &Tokens) -> Tokens {
     let done = label("switch");
+    let missed = moved(&quote! { at });
     let tries: Vec<Tokens> = branches
         .iter()
         .map(|ops| {
@@ -638,6 +666,7 @@ fn switch_code(branches: &[Vec<Op>], fail: &Tokens) -> Tokens {
                     #(#code)*
                     break #done;
                 }
+                #missed
                 i = at;
             }
         })
@@ -722,7 +751,7 @@ fn until_code(c: Option<usize>, class: Class, min: usize, literal: &[u8], fail: 
             let last = i + ::grippo::__private::memchr(b'\n', &h[i..]).unwrap_or(h.len() - i);
             let mut p = i;
             #first
-            let Some(p) = ::grippo::__private::find(h, p, last, #bytes) else { #fail; };
+            let Some(p) = ::grippo::__private::find(h, p, last, #bytes) else { i = last; #fail; };
             #set
             i = p;
             forced = false;
@@ -737,14 +766,15 @@ fn until_code(c: Option<usize>, class: Class, min: usize, literal: &[u8], fail: 
         while !h[p..].starts_with(#bytes) {
             match h.get(p) {
                 Some(&b) if b < 0x80 => {
-                    if !(#has) { #fail; }
+                    if !(#has) { i = p; #fail; }
                     p += 1;
                 }
                 Some(_) => {
                     if #other { return Steps::Unsure; }
+                    i = p;
                     #fail;
                 }
-                None => { #fail; }
+                None => { i = p; #fail; }
             }
         }
         #set
@@ -858,7 +888,7 @@ fn choice_code(branches: &[Vec<Op>], rest: &[Op], next: &Tokens, fail: &Tokens) 
     let mut groups: Vec<&[Op]> = branches.iter().map(Vec::as_slice).collect();
     groups.push(rest);
     let unset_all = unset(&groups);
-    let tail = quote! { return #next; };
+    let tail = tail_call(next);
     let tries: Vec<Tokens> = branches
         .iter()
         .map(|ops| {

@@ -21,6 +21,7 @@ The reference for `StrMatcher`, `Program`, `ValueProgram` and `names` in the Pyt
 - `has()` takes a member, `has(a.b)`, as cel does. `has(a)` on a bare name is rejected unless `root_presence=True`, which reads it as "the record has this root field".
 - `missing_parent_false=True` reads `has(a.b)` as `False`, not `missing_root`, when `a` is absent.
 - `dotted_root_keys=True` reads `a.b` as the root key `a.b` when the record has one, before the field `b` of `a`, as cel does. It costs up to 65% more a record on a filter that reads several paths, so it's off by default.
+- `Program.reads()` and `ValueProgram.reads()` give each field path the expression reads, as a list of its keys, once each, in the order the text first reads them. `has(a.b)` reads `["a", "b"]`, and a computed index ends the path before it, so `a[x]` reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
 - `names(text)` gives a `Names` with `fields`, each path read once in the order first read as a string like `a.b` or `tags.k`, and `calls`, each a `Call` with `name`, `function` (what it resolves to, `optional.of` for `optional.of(1)`), `span` and `method`, in text order.
 - Text cel parses is read from the fallback's tree, other text from its tokens, so a form `Program` refuses reads too. A variable a comprehension binds is no field: `names('tags.exists(t, t == "hot")').fields` is `["tags"]`.
 - Text cel's lexer rejects, such as a vertical tab, a character outside a literal that isn't ASCII, or an unclosed string, raises `Refusal`, since neither engine compiles it.

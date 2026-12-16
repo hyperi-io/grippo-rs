@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/fields/tests.rs
+// Purpose:   Tests for reading Fields as a record
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! The fields walk and the text of its objects, against names it looks at.
 
 use std::borrow::Cow;

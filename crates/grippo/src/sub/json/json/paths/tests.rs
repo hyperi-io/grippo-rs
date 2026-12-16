@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/json/json/paths/tests.rs
+// Purpose:   Tests for reading many JSON paths in one pass
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Field paths read from raw JSON, against `serde_json` reading the same
 //! record into a value tree, and against the whole-key-first reading done on
 //! that tree.

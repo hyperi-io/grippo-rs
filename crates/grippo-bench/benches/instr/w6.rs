@@ -18,24 +18,25 @@
 //!
 //! - `typed`: a typed row as dfe-loader holds one, from a schema read off the
 //!   records.
-//! - `fields`: a reused `Fields`, then one numeric filter over it, `int(column) >`
+//! - `fields`: a fresh `Fields` a record, then one numeric filter over it, `int(column) >`
 //!   the column's median, on the first integer column that reads as a CEL path.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use base64::Engine;
-use grippo::convert;
 use grippo::expr::{Outcome, Program};
 use grippo::format::msgpack::Msgpack;
 use grippo::format::protobuf::Protobuf;
 use grippo::framing::otlp_pool;
 use grippo::framing::{FrameState, FramingConfig, FramingPlan};
 use grippo::parse::{Fields, Parser};
+use grippo_testkit::cel_int::int_text;
 use grippo_testkit::{corpus, json_fields};
 use prost::Message;
 use prost_reflect::DynamicMessage;
 
-use crate::sinks::{Kind, RowSink, Schema};
+use crate::sinks::{RowSink, Schema};
 use crate::sizes;
 use bench_harness::{Arm, Iteration, select, select_all, warm_throwaway};
 
@@ -138,21 +139,29 @@ fn is_path(name: &str) -> bool {
         })
 }
 
-/// The numeric filter: `int(column) >` the column's median, on the first
-/// integer column of the schema that reads as a path.
-fn numeric_filter(parsed: &[Fields<'_>], schema: &Schema) -> Program {
-    let mut names: Vec<&str> = parsed
+/// The numeric filter: `int(column) >` the column's median, on the first column
+/// of the records that reads as a path and holds an integer in every value.
+/// Values are read by [`int_text`], not by the crate's `convert`.
+fn numeric_filter(parsed: &[Fields<'_>]) -> Program {
+    let mut integer: BTreeMap<&str, bool> = BTreeMap::new();
+    for fields in parsed {
+        for (name, value) in fields.iter() {
+            let reads = std::str::from_utf8(&value.bytes)
+                .ok()
+                .and_then(int_text)
+                .is_some();
+            *integer.entry(name).or_insert(true) &= reads;
+        }
+    }
+    let column = integer
         .iter()
-        .flat_map(|f| f.iter().map(|(n, _)| n))
-        .filter(|n| is_path(n) && schema.kind(n) == Kind::Int)
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    let column = names.first().expect("the records have an integer column");
+        .find(|&(name, &all)| all && is_path(name))
+        .map(|(name, _)| *name)
+        .expect("the records have an integer column");
     let mut values: Vec<i64> = parsed
         .iter()
         .filter_map(|f| f.get(column))
-        .filter_map(|v| convert::parse_int(std::str::from_utf8(&v.bytes).ok()?).ok())
+        .filter_map(|v| int_text(std::str::from_utf8(&v.bytes).ok()?))
         .collect();
     values.sort_unstable();
     let median = values[values.len() / 2];
@@ -195,7 +204,7 @@ fn arm(name: &'static str, sink: &'static str) -> Arm {
             })
             .collect();
         let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
-        let filter = numeric_filter(&parsed, schema);
+        let filter = numeric_filter(&parsed);
         drop(parsed);
         let n = records.len();
         let iteration: Iteration = if sink == "typed" {

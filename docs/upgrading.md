@@ -5,6 +5,7 @@
 - `RefusalError`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.
 - `ParseOutcome`'s `layers`, `rest`, `status` and `error` are methods: `layers()` returns a `usize`, `rest()` an `Option<Range<usize>>`, `status()` a `ParseStatus` and `error()` an `Option<&ParseError>`. `instance(&plan)` is `None` for a plan that didn't parse the record, where it gave the name at the same index in another plan.
 - `Scrubber::gitleaks()` and `ScrubRules::gitleaks()` are now `bundled()`, which adds grippo's own rules to gitleaks' defaults. Python's default config is the bundled rules too. `GITLEAKS` still holds gitleaks' rules alone, so code building from it doesn't get grippo's. Build from `BUNDLED` or `RuleConfig::bundled()` instead.
+- The `au-abn`, `au-acn`, `au-medicare` and `au-tfn` checks are back, off by default: `ScrubRules::builder().regions(["au"])`, or `regions=["au"]` in Python ([scrub.md](scrub.md)).
 - `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
 - `Fields::write_json` writes a repeated XML element as a list of objects. Code that handled `FieldsJsonError::Clash` for one can drop that path.
 - A dissect pattern with a `\r` or `\n` that misses on the trimmed input is retried on the input as given, so `...\r\n\r\n` matches an HTTP request that ends in its blank line. A line that matches today reads the same. `DissectConfig::trim_line_end` set false skips the trim, so the last key keeps a line end.
@@ -12,33 +13,39 @@
 - `TimeFormat::strptime`, `RenderFormat::strftime` and `FormatCache` return a `FormatError`. It holds the `Directive` and `Pattern` variants that `TimeError` had.
 - `TimeError` is `Copy`. `Range` holds a `RangeError` and `Syntax` a `&'static str`, so a refused time read no longer has jiff's message text or `source()`.
 - `ZoneError` is `Copy`.
-- `TimeReader` and `BatchReader` have `read_int`, `read_uint` and `read_float`. Each reads a number as `read_value` reads it, so code that builds a `Value::Int`, `Value::UInt` or `Value::Float` only to call `read_value` can pass the number.
-- A repeated JSON key reads as its first copy on every read route. `json::repeated_key(bytes)` names the first repeated key at any depth, so a pipeline that filters then stores can reject the record ([record.md](record.md#raw-json)).
+- `TimeReader` and `BatchReader` have `read_number(n, &record)`, which reads a `number::Number` as `read_value` reads it, so code that builds a `Value::Int`, `Value::UInt` or `Value::Float` only to call `read_value` can pass the number. It replaces the `read_int`, `read_uint` and `read_float` each had in the 0.5 prereleases. The `time` feature exports `grippo::number`.
+- A repeated JSON key reads as its first copy on every read route. `json::repeated_key(bytes)` gives the first repeated key at any depth as a `RepeatedKey { name, offset }`. A pipeline that filters then stores rejects a record unless it gives `Ok(None)`, because an `Err` stops the walk before a later repeat ([record.md](record.md#raw-json)).
 - `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
 - `strip_html` decodes character references in text with no tag too, as Lucene's `HTMLStripCharFilter` does: `a &lt; b` gives `a < b`, where 0.4 returned it as written.
 - `logfmt` undoes the escapes Go's `strconv.Quote` writes, so `msg="a\tb"` gives a tab where 0.4 kept `\t`. `KvConfig::escapes` picks the set, `basic` for 0.4's reading and `go` for logfmt's.
+- `KvConfig::escapes` other than `basic` under the pairs reading fails `Kv::from_config` with `KvConfigError::EscapesReading`, because the pairs reading takes the byte after a backslash as written whatever the set.
+- `KvConfig::whitespace` `strict` under the pairs reading fails `Kv::from_config` with `KvConfigError::WhitespaceReading`, because the pairs reading splits on the separator with the text around it.
 - Python: the wheel is abi3 for Python 3.11 and later, where it needed 3.14.
 - Python: `known_rules()` returns `RuleId(rule, layer)` rows. They compare equal to the `(rule, layer)` tuples it returned and unpack the same.
 - Python: `MISSING`, `NULL` and `COMPOSITE` come back from `pickle` and `copy` as themselves, so `is MISSING` holds on a copied result.
-- These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`.
+- These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `parse::Scope`, `field::Scan`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`. Code `grok!` writes reads a `Scan` a later grippo adds as `Defer`, so the regex decides.
 - Build `Capture`, `FieldValue`, `LayeredBytes` and the three ua rules with `new`, `TimeDefaults` with `default()` and its `with_zone`, `with_year`, `with_now` and `with_year_rule`, and `Rules` from `default()` with its lists pushed to.
 - `StrMatcher::reason()` on the byte and literal tiers starts with the tier, `byte:` or `literal:`, in place of `shape:`. `shape:contains-byte` is `byte:contains`, `shape:byte-set` is `byte:set`, `shape:contains-literal` is `literal:contains`, `shape:exact-match` is `literal:exact`, and `starts-with`, `ends-with` and `exact` take `byte:` for one byte. Update any code or dashboard that matches on the old strings.
 - `StrMatcher::cost()` gives the row of the engine the plan runs: `literal`, a compare at a fixed place, for an anchored literal or start classes, where it gave `memchr` or `memmem`. A class run that ends the haystack has no row and gives `None`.
-- `Chain`'s field is private. Make one with `Chain::from(hops)` or by parsing text, read it as a slice (`chain.iter()`, `chain[0]`) and take the hops back with `Vec::from(chain)`. A hop can be edited in place, and none can be added.
+- `Chain`'s field is private. Make one with `Chain::from(hops)` or by parsing text, read it as a slice (`chain.iter()`, `chain[0]`) and take the hops back with `Vec::from(chain)` or `for hop in chain`. A hop can be edited in place, as `for hop in &mut chain` does, and none can be added.
 - `max_invocations` over 65,536 fails `ParsePlan::compile` with `PlanError::OverLimit`, as `max_depth` over 64 does.
 - `Parsed::Body { span, hint }` is `Parsed::Body { span, format }`, and `Decoded::with_hint` and `hint()` are `with_format` and `format()`. A process that registers more than 64 distinct formats gets `other` from `ParseOutcome::format()` for each past the 64th.
 - A parser builds from its config with `from_config`: `Csv::new(config)`, `CsvReader::new(config)`, `Kv::new(&config)` and `Dissect::new(&config)` are `from_config(&config)`. `Csv` and `CsvReader` take the config by reference, as the others do.
 - `expr::Options`' setters are `with_allow_regex`, `with_root_presence`, `with_missing_parent_false`, `with_dotted_root_keys`, `with_fallback` and `with_whole_record`. The fields keep their names.
 - `SetMatch::pattern_idx` is `index`, as `SignatureMatch` and `SetError` name theirs.
-- An error's byte position is `offset`, and its words are `reason`: `at` is `offset` in `json::KeyError::Malformed`, `PathError::Syntax`, `xml::XmlPathError::Syntax`, `strmatch::BuildError::GlobSyntax`, every `ReplaceError` variant and `uri::percent::PercentError::BadEscape`, and `why` is `reason` in the two `Syntax` variants.
+- An error's byte position is `offset`, and its words are `reason`: `at` is `offset` in `json::KeyError::Malformed`, `PathError::Syntax`, `xml::XmlPathError::Syntax`, `strmatch::BuildError::GlobSyntax`, every `ReplaceError` variant, `uri::percent::PercentError::BadEscape` and `framing::PointerError::Tilde`, and `why` is `reason` in the two `Syntax` variants.
 - `json::Slot` reads as `xml::Slot` and `record::Miss` do: `MissingKey` and `MissingParent(i)` are `MissingRoot`, for the path's first key, and `MissingField(i)`, for the key or index at step `i` after it. `xml::Slot` is `#[non_exhaustive]`, so a `match` on it needs a `_` arm.
 - `json::LiteralIndex` and `record::LiteralRows` are both `LiteralRowSet`, as the other matcher sets end in `Set`. On `record::LiteralRowSet`, `first` and `matching` are `first_record` and `matching_record`, as `ProgramSet` names them, and `index()` is `json()`.
 - `framing::WriteRefused` is `WriteError`, `strmatch::BacktrackLimit` is `BacktrackLimitError`, `expr::Refusal` is `RefusalError` and `parse::both_paths::Disagreement` is `DisagreementError`. Python's `grippo.Refusal` keeps its name.
-- Cargo features: `full` is `all-formats` and now turns on `format-kv-patterns` too, `both-paths` is `parse-both-paths`, `compare-number` is `json-compare-number` and `meter` is `grok-meter`.
+- Cargo features: `formats` is `formats-native`, `stock` is `formats-common`, `both-paths` is `parse-both-paths`, `compare-number` is `json-compare-number` and `meter` is `grok-meter`. `full` keeps its name and now turns on `format-kv-patterns` too.
 - `scrub::LogFp::ALL` is a `&'static [LogFp]`. `log_fp` and `skip_log_fp` take any iterator of `LogFp` or `&LogFp`, so `log_fp(LogFp::ALL)` still reads.
 - `grippo::parse` exports `EditSink`, `FieldEdits` and `Scope`.
+- A `grok!` pattern the regex can't build fails your crate's build, where it failed on the first line.
+- Under `literal_leading_dot`, a glob that nests `*{...}` more than 4 deep fails to build, where it built with the leading-dot rule broken.
+- `Parser::parse_counted` is `#[doc(hidden)]`, outside the API a release keeps stable. A custom parser implements `parse` and keeps the default.
 - Every public error type implements `Classify`: `IpNetworkError`, `IpSetError`, `RangeError`, `ZoneError`, `AccessError`, `FieldsJsonError` and `UnknownLogFp` gain it.
+- `XmlConfig::check` and serde refuse an empty `attr_prefix` (`EnvelopeError::EmptyAttrPrefix`) and an element `carry` entry at or inside an earlier entry's element (`EnvelopeError::CarryOverlap`), which wrote one key twice or dropped the entry.
 
 ## Behaviour in 0.5
 
@@ -50,10 +57,32 @@
 - `chain: auto` with the default `fallback: raw` detects the body of the last parser. A CEF or JSON message inside syslog is parsed where it stayed a plain `message` field. It needs `detect_bodies` on and room under `max_depth`, and `auto*` and `detect_bodies: false` read as before.
 - `Formats::register` and `register_factory` return `ResolveError::Undetectable` when `auto` detects neither the replacement nor any configured variant. A plan with an explicit `candidates` list gets the same check ([parse.md](parse.md#formats)).
 - A JSON reader rejects a raw byte under 0x20 inside a string, and a string with no closing quote. It took the last byte of an unclosed string for the quote.
-- Octet-counted framing reads the count once and stops at the first digit past the frame cap, so a long digit run costs time in proportion to its length.
 - A raw snappy block whose header length is over 22 times its size is rejected before a buffer is allocated.
 - YAML alias expansion stops where the nodes the aliases expand to pass 100 times the events read. The 64 MiB document cap alone let a 459-byte record grow to 27 MB.
 - MessagePack nests 64 containers, the root counted, then returns `ParseError::Limit`. It stopped near 31, because rmpv counts each container twice.
+
+**Format readers:**
+
+- Protobuf nested past the 100 levels prost decodes is `ParseError::Limit`, as past 64 already was, where it was `Malformed`.
+- A Prometheus sample timestamp of `NaN` or an infinity is `ParseError::Malformed`.
+- A dotenv value with no quotes ends at the first `#` after a space or a tab, so `KEY=foo\t# note` gives `foo`.
+- A `.properties` `\u` escape needs four hex digits. `\u00zz` fails the record.
+- `apache_pattern` refuses `%%{`, and a `%{...}i` header name holding `+`, `?`, `*`, `&` or `/`, with `AccessError::Directive`. Dissect can't write either.
+- `Syslog::cisco(true).fp_estimate()` is `None`, because the false-positive count is for the stock reading.
+
+**Time:**
+
+- A `TimeReader` whose `ZoneNames` has an alias reads an RFC 2822 zone word through the alias first, `EST`, `GMT` and `UT` included.
+- Java `yyyy` and `uuuu` need four year digits, so `23-01-01 00:00:00.0023`, `-23` and `-023` are refused under `yyyy-MM-dd HH:mm:ss.SSSS`.
+- A Java `H` or `k` hour on the other side of noon from its `a` is `RangeError::Impossible`, as `14:30 AM` is.
+- An unknown Java region id is `TimeError::Zone` in a stamp with no year too, and outranks a bad date.
+- .NET ticks and TAI64N out of range are `RangeError::Instant`.
+
+**Framing:**
+
+- Octet-counted framing reads the count once and stops at the first digit past the frame cap, so a long digit run costs time in proportion to its length.
+- A stream framing's `FrameError::Malformed` offset counts from the stream's start, where 0.4 counted from the start of the input that call was given.
+- A JSON pointer framing that misses still reads the rest of the document, so `{"a": 1 garbage}` at `/a/b` is `FrameError::Malformed` where 0.4 framed nothing.
 
 **Scrub, expressions and records:**
 
@@ -61,6 +90,10 @@
 - `expr::check` and `compile_with` reject `0X1F` (CEL hex is a lowercase `0x` only) and `1e999` (a double that overflows). The lowering accepted both.
 - Both CEL parsers reject text over 100,000 code points.
 - `Record::value_exact` keeps the text of a number inside a list or a map. A long integer in a `Float` field is no longer rounded, `5` keeps its text, and a number past `f64` is written as a string of its text where it made a JSON list `Malformed`.
+- A JSON path of more than `json::MAX_DEPTH` (64) keys is read to that depth: the miss its first 64 keys give, `WrongParentType` past a list or a scalar there, or `Malformed` past an object nested deeper.
+- `LayerPlan::over` reads a JSON record that opens with a byte order mark as `Malformed`, as `open` does.
+- `record::Xml::splice_text` refuses two edits of one empty element or one attribute as `Malformed`, where both landed or one was dropped. A keyed rule's quoted step, `Event["a.b"]`, now applies to `record::Xml`.
+- `json::KeyIndex::read_tail_first` with no names reads the record forward, so text that isn't an object is an error and `{}` reads whole.
 
 **Patterns:**
 

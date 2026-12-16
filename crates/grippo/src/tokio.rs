@@ -50,8 +50,8 @@ pub enum Work {
     Xml,
     /// A JSON record parsed or read by path.
     Json,
-    /// A compressed or encoded input decoded, sized by its input bytes at 10
-    /// times compression.
+    /// A compressed or encoded input decoded, sized by its expected output
+    /// over 10: its input bytes at 10 times compression.
     Decode,
 }
 

@@ -20,6 +20,7 @@ use memchr::{memchr2, memchr3};
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
+use crate::sub::core::space::skip_space;
 use crate::sub::json::json::{Closed, Closer};
 use crate::sub::parser::parse::FrameError;
 
@@ -58,10 +59,10 @@ pub enum PointerError {
     #[error("a JSON pointer is empty or starts with `/`: {0:?}")]
     NoSlash(String),
     /// A `~` not followed by `0` or `1`.
-    #[error("a `~` at byte {at} of a JSON pointer is followed by neither `0` nor `1`")]
+    #[error("a `~` at byte {offset} of a JSON pointer is followed by neither `0` nor `1`")]
     Tilde {
         /// Its byte offset in the pointer.
-        at: usize,
+        offset: usize,
     },
 }
 
@@ -111,8 +112,9 @@ fn unescape(segment: &str, offset: usize) -> Result<String, PointerError> {
             Some(b'0') => token.push('~'),
             Some(b'1') => token.push('/'),
             _ => {
-                let at = offset + segment.len() - rest.len() + i;
-                return Err(PointerError::Tilde { at });
+                return Err(PointerError::Tilde {
+                    offset: offset + segment.len() - rest.len() + i,
+                });
             }
         }
         rest = &rest[i + 2..];
@@ -321,18 +323,6 @@ const fn scalar_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
 }
 
-/// JSON whitespace.
-pub const fn space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r')
-}
-
-/// The offset of the first byte at or after `at` that isn't JSON whitespace.
-pub(super) fn skip_space(buf: &[u8], at: usize) -> usize {
-    buf.get(at..)
-        .and_then(|rest| rest.iter().position(|&b| !space(b)))
-        .map_or(buf.len(), |i| at + i)
-}
-
 /// The offset past the value that starts at `at`, in a buffer that holds it
 /// whole: the end of the buffer ends a number or a literal.
 pub(super) fn value_end(buf: &[u8], at: usize) -> Option<usize> {
@@ -516,11 +506,16 @@ fn walk<'a>(
     let root = skip_space(input, 0);
     let mut parents = Vec::with_capacity(pointer.tokens.len());
     let mut at = root;
+    // Where the value the pointer missed in ends, once it has.
+    let mut missed = None;
     for token in &pointer.tokens {
         let mut entries = match input.get(at) {
             Some(b'{') => members(input, at),
             Some(b'[') => elements(input, at),
-            _ => return whole(input, root),
+            _ => {
+                missed = Some(value_end(input, at).ok_or_else(|| broken(at))?);
+                break;
+            }
         };
         let want = index(token);
         let mut n = 0;
@@ -542,12 +537,15 @@ fn walk<'a>(
             n += 1;
         };
         let Some(value) = found else {
-            return whole(input, root);
+            missed = Some(entries.close_end().map_err(|()| broken(at))?);
+            break;
         };
         parents.push((at, entries));
         at = value;
     }
-    let mut end = if input.get(at) == Some(&b'[') {
+    let mut end = if let Some(end) = missed {
+        end
+    } else if input.get(at) == Some(&b'[') {
         let mut entries = elements(input, at);
         for entry in entries.by_ref() {
             let (_, value) = entry.map_err(|()| broken(at))?;
@@ -568,15 +566,6 @@ fn walk<'a>(
         entries.after(end).map_err(|()| broken(open))?;
         end = entries.close_end().map_err(|()| broken(open))?;
     }
-    trailing(input, end)
-}
-
-/// Check the document at `root` is whole, for a pointer that reached nothing.
-fn whole(input: &[u8], root: usize) -> Result<(), FrameError> {
-    let end = value_end(input, root).ok_or(FrameError::Malformed {
-        offset: root,
-        reason: "no whole JSON document",
-    })?;
     trailing(input, end)
 }
 
@@ -669,6 +658,16 @@ mod tests {
             if want == Step::More {
                 prop_assert_eq!(fast, slow);
             }
+        }
+    }
+
+    #[test]
+    fn a_pointer_that_misses_refuses_a_malformed_parent() {
+        let pointer: JsonPointer = "/a/b".parse().unwrap();
+        for doc in [&br#"{"a": {"b": 1} garbage}"#[..], br#"{"a": 1 garbage}"#] {
+            let mut out = Vec::new();
+            let got = at_pointer(&pointer, doc, 10, &mut out);
+            assert!(got.is_err(), "{}: {got:?}", String::from_utf8_lossy(doc));
         }
     }
 }

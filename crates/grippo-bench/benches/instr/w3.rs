@@ -110,7 +110,7 @@ fn arm(level: usize) -> Arm {
         let rules = (level >= 3).then(|| {
             let mut options = Options::default();
             options.root_presence = true;
-            ProgramSet::compile(
+            let rules = ProgramSet::compile(
                 &[
                     "has(appname)",
                     "has(procid)",
@@ -120,7 +120,9 @@ fn arm(level: usize) -> Arm {
                 ],
                 &options,
             )
-            .unwrap()
+            .unwrap();
+            assert!(rules.refused().is_empty(), "{:?}", rules.refused());
+            rules
         });
         let scrubber = (level >= 4).then(|| Scrubber::bundled().unwrap());
         let mut kept = scrubber.as_ref().map(|s| (s.scratch(), s.report()));
@@ -139,7 +141,9 @@ fn arm(level: usize) -> Arm {
             let mut sum = frames.len() as u64;
             for frame in &frames {
                 let Cow::Borrowed(bytes) = &frame.bytes else {
-                    continue;
+                    panic!(
+                        "an owned frame: each line arrives whole, so the stream holds none back"
+                    );
                 };
                 if level == 0 {
                     continue;

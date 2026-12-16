@@ -1192,14 +1192,44 @@ fn an_element_named_as_the_metadata_key_is_written_apart_from_it() {
     assert!(
         records("<doc><r><_xml>x</_xml></r><r/></doc>", &meta_less)[0].contains(r#""_xml":["x"]"#)
     );
+}
+
+/// An empty attribute prefix, and an element carry entry at or inside another
+/// entry's element, are refused by serde and by `check`.
+#[test]
+fn a_config_that_writes_a_key_twice_or_drops_a_carry_is_refused() {
     let prefixless = XmlConfig {
         attr_prefix: String::new(),
         ..XmlConfig::default()
     };
-    let out = records(r#"<doc><r _xml="1"><a/></r><r/></doc>"#, &prefixless);
-    let first: serde_json::Value = serde_json::from_str(&out[0]).unwrap();
-    assert_eq!(first["__xml"], "1");
-    assert_eq!(first["_xml"]["path"], "/doc/r");
+    assert_eq!(prefixless.check(), Err(EnvelopeError::EmptyAttrPrefix));
+    assert!(serde_json::from_str::<XmlConfig>(r#"{"attr_prefix":""}"#).is_err());
+    for carry in [
+        r#"{"a":"/doc/head","b":"/doc/head"}"#,
+        r#"{"a":"/doc/head","b":"/doc/head/title"}"#,
+        r#"{"a":"/doc/head/title","b":"doc.head"}"#,
+    ] {
+        let text = format!(r#"{{"carry":{carry}}}"#);
+        assert!(serde_json::from_str::<XmlConfig>(&text).is_err(), "{carry}");
+    }
+    let apart: XmlConfig =
+        serde_json::from_str(r#"{"carry":{"a":"/doc/head","b":"/doc/head/@id","c":"/doc/tail"}}"#)
+            .unwrap();
+    assert!(apart.check().is_ok());
+    let nested = XmlConfig {
+        carry: vec![
+            ("a".to_owned(), "/doc/head".to_owned()),
+            ("b".to_owned(), "/doc/head/title".to_owned()),
+        ],
+        ..XmlConfig::default()
+    };
+    assert_eq!(
+        nested.check(),
+        Err(EnvelopeError::CarryOverlap {
+            key: "b".to_owned(),
+            path: "/doc/head/title".to_owned(),
+        })
+    );
 }
 
 /// A renamed key takes a name no other key of the record uses, so a document

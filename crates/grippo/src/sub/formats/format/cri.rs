@@ -35,6 +35,8 @@ const MARKER_BY: usize = 64;
 #[derive(Debug, Clone)]
 pub struct Cri {
     signature: Signature,
+    /// `TIMESTAMP_ISO8601`'s scan, looked up once rather than by name a line.
+    timestamp: fn(&[u8], usize) -> Scan,
 }
 
 impl Default for Cri {
@@ -48,7 +50,7 @@ impl Cri {
     ///
     /// # Panics
     ///
-    /// Never: the signature's literals are fixed and non-empty.
+    /// Never: the signature's literals are fixed and non-empty, and the timestamp field is built in.
     #[must_use]
     pub fn new() -> Self {
         let signature = Signature::builder()
@@ -57,7 +59,14 @@ impl Cri {
             .within(MARKER_BY)
             .build()
             .unwrap_or_else(|_| unreachable!("invariant: the CRI literals are non-empty"));
-        Self { signature }
+        let timestamp = field("TIMESTAMP_ISO8601").map_or_else(
+            || unreachable!("invariant: TIMESTAMP_ISO8601 is a built-in field"),
+            |f| f.scan,
+        );
+        Self {
+            signature,
+            timestamp,
+        }
     }
 }
 
@@ -106,7 +115,7 @@ impl Parser for Cri {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let Some(Scan::Match(t)) = field("TIMESTAMP_ISO8601").map(|f| (f.scan)(input, 0)) else {
+        let Scan::Match(t) = (self.timestamp)(input, 0) else {
             return Ok(Parsed::NoMatch);
         };
         let rest = &input[t..];

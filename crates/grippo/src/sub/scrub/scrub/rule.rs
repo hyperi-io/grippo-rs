@@ -17,7 +17,6 @@ use crate::sub::strmatch::strmatch::dense::{self, Deferred};
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 use aho_corasick::MatchKind;
 use regex_automata::meta::Regex;
-use regex_automata::nfa::thompson;
 use regex_automata::util::captures::Captures;
 use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, PatternID};

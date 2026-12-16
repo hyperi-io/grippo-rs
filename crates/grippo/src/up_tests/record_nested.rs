@@ -324,6 +324,21 @@ fn a_torn_first_layer_reads_nothing_through_open_or_over() {
     );
 }
 
+#[cfg(feature = "format-ndjson")]
+#[test]
+fn a_bom_first_record_reads_alike_through_open_and_over() {
+    use crate::record::{Json, LayerCache, Record};
+    let layers = LayerPlan::from_chain(r#"ndjson > field("doc"):ndjson"#, &stock()).unwrap();
+    let record = b"\xEF\xBB\xBF{\"a\":1}";
+    let cache = LayerCache::new();
+    let opened = layers
+        .open(record, &cache)
+        .and_then(|l| l.find(&["a"]).map(|_| ()));
+    let held = LayerCache::new();
+    let over = layers.over(Json::new(record), &held);
+    assert_eq!(over.find(&["a"]).map(|_| ()), opened);
+}
+
 #[cfg(all(
     feature = "expr",
     feature = "xml",
@@ -653,8 +668,10 @@ mod by_hand {
                 .unwrap_or(Duration::ZERO)
         };
         let (fast, slow) = (best(&record(64)), best(&record(64 * 32)));
+        // The short record takes about 400 us, so the floor only absorbs clock noise and a
+        // write-back that grew with the square of the edits, 1024 times the short, still fails.
         assert!(
-            slow < fast.max(Duration::from_millis(5)) * 256,
+            slow < fast.max(Duration::from_micros(100)) * 256,
             "32x the edits took {slow:?} against {fast:?}"
         );
     }

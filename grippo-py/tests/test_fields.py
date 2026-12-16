@@ -11,6 +11,7 @@
 import ipaddress
 import random
 import re
+import time
 
 import pytest
 from grippo import FIELD_NAMES, Field, LiteralSet
@@ -363,3 +364,32 @@ def test_a_literal_set_refuses_what_would_match_everywhere() -> None:
         LiteralSet(["a", 1])
     with pytest.raises(TypeError):
         LiteralSet(["a"], True)
+
+
+def test_a_rejected_port_consumes_its_digits() -> None:
+    port = Field("PORT", validate=True)
+    assert port.find_all("70000") == []
+    assert port.find_all("123456") == []
+    assert port.find_all("port 8080") == [(5, 9)]
+
+
+def _best_of(field: Field, text: str, runs: int = 3) -> float:
+    timings = []
+    for _ in range(runs):
+        start = time.perf_counter()
+        field.find_all(text)
+        timings.append(time.perf_counter() - start)
+    return min(timings)
+
+
+def test_find_all_scans_a_long_miss_in_linear_time() -> None:
+    field = Field("WINPATH")
+    field.find_all("a" * 1000)  # the first call builds the regex
+    ratio = _best_of(field, "a" * 32_000) / _best_of(field, "a" * 8_000)
+    assert ratio < 8, ratio
+
+
+def test_a_lookaround_field_finds_one_match_past_a_long_run_of_misses() -> None:
+    # IPV4's regex does not compile, so every position is read by its scan.
+    text = "x" * 200_000 + " 10.1.2.3 " + "y" * 200_000
+    assert Field("IPV4").find_all(text) == [(200_001, 200_009)]

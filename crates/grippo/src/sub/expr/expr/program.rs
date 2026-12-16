@@ -351,6 +351,9 @@ fn one_pass<'a, R: Record<'a>>(record: R) -> bool {
 /// Frame room for a program's slots and then its root probes.
 pub(super) const FRAME: usize = 2 * MAX_FIELDS;
 
+/// The most root probes a program takes: a slot's guards hold a bit each.
+const MAX_PROBES: usize = u64::BITS as usize;
+
 /// The string literals an `in` list has before they are hashed.
 const HASH_IN_FROM: usize = 16;
 
@@ -578,9 +581,10 @@ pub(super) struct Slot {
     joined: Option<Joined>,
 }
 
-/// The string literals of an `in` list, hashed.
+/// The string literals of an `in` list, hashed with a seed of its own, as a
+/// record's strings are looked up in it.
 #[derive(Debug)]
-pub(super) struct StringSet(HashSet<Box<str>>);
+pub(super) struct StringSet(HashSet<Box<str>, ahash::RandomState>);
 
 /// A root key holding a dot, such as `a.b` for the path `a.b`.
 #[derive(Debug)]
@@ -1688,11 +1692,12 @@ impl Lower {
     }
 
     /// The frame place for a `has()` of the root key `key`, `None` once
-    /// `max_fields` probes are taken, when the key is listed in `unprobed`.
+    /// `max_fields` probes, or [`MAX_PROBES`], are taken, when the key is
+    /// listed in `unprobed`.
     fn probe(&mut self, key: &str) -> Option<usize> {
         let j = match self.probes.iter().position(|p| p[0] == key) {
             Some(j) => j,
-            None if self.probes.len() < self.max_fields => {
+            None if self.probes.len() < self.max_fields.min(MAX_PROBES) => {
                 self.probes.push(vec![key.to_owned()]);
                 self.probes.len() - 1
             }

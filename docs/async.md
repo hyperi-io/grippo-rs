@@ -14,7 +14,8 @@ Build an engine once and share it: an `Arc`, a `static`, or a borrow into scoped
 
 The scratch is the other half. A `ScanScratch`, a `ScrubScratch` and a `Report` each belong to one task or thread and are reused from record to record. A `FrameState` belongs to one connection or stream. All four are `Send`, so a task that holds one across an `.await` still spawns on a multi-thread runtime. The plain scrub calls (`scrub_text`, `scrub_json`, `scrub_value`) and a plain `parse` take theirs from a pool the engine holds and give it back before they return.
 
-```rust
+<!-- doctest: ignored, a fragment: `parsers` and `lines` are the caller's, and it needs a tokio runtime -->
+```rust,ignore
 let plan = Arc::new(ParsePlan::from_chain("syslog > auto", &parsers)?);
 
 tokio::spawn({
@@ -94,7 +95,8 @@ On a multi-thread runtime's worker, the only worker of a 1-worker runtime includ
 
 A record, any size. The closure borrows the record, the scratch and the report, so nothing is copied. A big one takes a permit first:
 
-```rust
+<!-- doctest: ignored, a fragment: `record`, `scrubber` and `big_calls` are the caller's, and it needs a tokio runtime -->
+```rust,ignore
 use grippo::tokio::{Work, sized};
 
 let permit = if record.len() > Work::Scrub.inline_bytes() {
@@ -110,13 +112,15 @@ drop(permit);
 
 An engine, once at start:
 
-```rust
+<!-- doctest: ignored, a fragment: it runs inside an async function -->
+```rust,ignore
 let scrubber = Arc::new(grippo::tokio::build(Scrubber::bundled).await??);
 ```
 
 A socket. tokio makes a task yield after 128 socket reads, and one 8 KiB read of 200-byte lines holds about 40 frames, so a loop can run 5,000 records between yields. One line a record gives the runtime its turn, at 9.3 ns:
 
-```rust
+<!-- doctest: ignored, a fragment: `socket` and `config` are the caller's, and it runs inside an async function -->
+```rust,ignore
 let mut frames = grippo::framing::tokio::frames(socket, &config);
 while let Some(frame) = frames.next().await {
     tokio::task::coop::consume_budget().await;
@@ -136,7 +140,8 @@ tokio can't tell which runtime owns a thread, so two cases go wrong. A current-t
 
 The plan never reads a clock. `frame` and `flush` take `now` from you, so one read serves a batch, and a test or a paused runtime clock sets the time:
 
-```rust
+<!-- doctest: ignored, a fragment: `plan`, `line`, `state` and `frames` are the caller's -->
+```rust,ignore
 let now = tokio::time::Instant::now().into_std();
 plan.frame(&line, &mut state, now, &mut frames)?;
 ```

@@ -68,7 +68,9 @@ pub mod yaml;
 
 use std::sync::Arc;
 
-use crate::sub::parser::parse::{Parser, Parsers, ResolveError};
+use crate::sub::parser::parse::Parser;
+#[cfg(test)]
+use crate::sub::parser::parse::{Parsers, ResolveError};
 use crate::sub::signature::signature::Signature;
 
 /// The signature of a parser `auto` never detects: it has no literal, so any
@@ -185,6 +187,7 @@ pub fn stock() -> Vec<Arc<dyn Parser>> {
 ///
 /// [`ResolveError::BadName`] only if a stock parser's name broke the name
 /// rule, which a test rules out.
+#[cfg(test)]
 pub fn register_stock(parsers: &mut Parsers) -> Result<(), ResolveError> {
     stock().into_iter().try_for_each(|p| {
         if OPT_IN.contains(&p.name()) {

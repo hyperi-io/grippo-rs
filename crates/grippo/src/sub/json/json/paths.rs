@@ -41,10 +41,11 @@ use std::cell::Cell;
 use std::ops::Range;
 
 use crate::sub::core::lease::{Lease, Scratch};
+use crate::sub::core::space::skip_space;
 use crate::sub::kernel::kernel::quoted::{self, Escapes};
 use memchr::memchr;
 
-use super::{BLOCK, Classes, ODD_BITS, prefix_xor};
+use super::{BLOCK, Classes, escapes, prefix_xor};
 pub use crate::sub::core::Kind;
 pub(super) use crate::sub::json::path::{Malformed, string_end, unescape};
 use crate::sub::json::path::{Path, Step, escapes_ok, same_bytes};
@@ -778,12 +779,7 @@ fn scan_string(json: &[u8], at: usize) -> Option<(usize, u32)> {
 /// than `depth` deep. Gives the offset of the first token that fails.
 pub(super) fn valid(json: &[u8], from: usize, to: usize, depth: usize) -> Result<(), usize> {
     let json = &json[..to];
-    let space = |mut at: usize| {
-        while matches!(json.get(at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            at += 1;
-        }
-        at
-    };
+    let space = |at: usize| skip_space(json, at);
     // One bit per open container, set for an object, innermost lowest.
     let mut open: u128 = 0;
     let mut n = 0;
@@ -1280,9 +1276,7 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         if self.json.get(self.at).is_some_and(|&b| b > b' ') {
             return;
         }
-        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.json.get(self.at) {
-            self.at += 1;
-        }
+        self.at = skip_space(self.json, self.at);
     }
 
     #[inline]
@@ -1426,16 +1420,7 @@ impl Skip {
             closes,
         } = classes;
         // The escape and string masks are depth_within's.
-        let (escaped, next_escaped) = if backslashes == 0 {
-            (self.escaped, 0)
-        } else {
-            let potential = backslashes & !self.escaped;
-            let codes = ((potential << 1) | ODD_BITS).wrapping_sub(potential) ^ ODD_BITS;
-            (
-                codes ^ (backslashes | self.escaped),
-                (codes & backslashes) >> 63,
-            )
-        };
+        let (escaped, next_escaped) = escapes(backslashes, self.escaped);
         let strings = prefix_xor(quotes & !escaped) ^ self.in_string;
         let shut = self.walk(opens & !strings, closes & !strings);
         let read = shut.map_or(u64::MAX, |bit| u64::MAX >> (63 - bit));

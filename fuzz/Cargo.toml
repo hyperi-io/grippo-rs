@@ -10,13 +10,14 @@ name = "grippo-fuzz"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.100"
+license = "Apache-2.0"
 publish = false
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
-grippo = { path = "../crates/grippo", features = ["all-formats", "scrub", "xml", "framing"] }
+grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml", "framing", "expr", "json", "record", "charset"] }
 base64 = ">=0.23.1, <0.24"
 fancy-regex = { version = ">=0.21.0, <0.22", default-features = false, features = ["std", "unicode", "perf"] }
 libfuzzer-sys = ">=0.4.13, <0.5"
@@ -53,6 +54,42 @@ bench = false
 [[bin]]
 name = "scrub"
 path = "fuzz_targets/scrub.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expr"
+path = "fuzz_targets/expr.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reads"
+path = "fuzz_targets/reads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcoder"
+path = "fuzz_targets/transcoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml_paths"
+path = "fuzz_targets/xml_paths.rs"
+test = false
+doc = false
+bench = false
+
+# Prints how many stock parsers there are, for seed_from_corpus.py.
+[[bin]]
+name = "stock_parsers"
+path = "stock_parsers.rs"
 test = false
 doc = false
 bench = false

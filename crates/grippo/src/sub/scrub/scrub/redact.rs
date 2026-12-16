@@ -16,6 +16,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha384;
 use zeroize::Zeroizing;
 
+use crate::sub::core::hex;
+
 /// The name [`Redaction::Hash`] goes by in parity manifests, the same in
 /// every implementation that writes these tokens.
 pub const HASH_ALGORITHM: &str = "hmac-sha384-keyed-truncated-to-32-hex";
@@ -98,7 +100,32 @@ impl From<&Redaction> for Redactor {
     }
 }
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
+/// Whether `inner`, the bytes between a token's brackets, is `<STEM>_REDACTED`
+/// or `<STEM>_<32 lowercase hex>` with a rule id upper-cased as its stem.
+fn is_token_inner(inner: &[u8]) -> bool {
+    let Some(cut) = memchr::memrchr(b'_', inner) else {
+        return false;
+    };
+    let (stem, suffix) = (&inner[..cut], &inner[cut + 1..]);
+    let hex = suffix.len() == 32
+        && suffix
+            .iter()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    !stem.is_empty()
+        && stem
+            .iter()
+            .all(|&b| b > b' ' && !b.is_ascii_lowercase() && !matches!(b, b'[' | b']'))
+        && (hex || suffix == b"REDACTED")
+}
+
+/// Whether `value` is a token a scrub wrote, `[<STEM>_REDACTED]` or
+/// `[<STEM>_<32 hex>]`.
+pub(super) fn is_token(value: &[u8]) -> bool {
+    value
+        .strip_prefix(b"[")
+        .and_then(|v| v.strip_suffix(b"]"))
+        .is_some_and(is_token_inner)
+}
 
 impl Redactor {
     pub const fn observes(&self) -> bool {
@@ -114,14 +141,14 @@ impl Redactor {
     fn suffix(&self, secret: &[u8]) -> [u8; 32] {
         match self {
             Self::Hash(mac) => {
-                let mut mac = mac.clone();
+                let mut mac = (**mac).clone();
                 mac.update(secret);
-                let mut hex = [0; 32];
-                for (i, b) in mac.finalize().into_bytes()[..16].iter().enumerate() {
-                    hex[2 * i] = HEX[usize::from(b >> 4)];
-                    hex[2 * i + 1] = HEX[usize::from(b & 0x0f)];
+                let mut digits = [0; 32];
+                let (pairs, _) = digits.as_chunks_mut::<2>();
+                for (pair, &b) in pairs.iter_mut().zip(&mac.finalize().into_bytes()[..16]) {
+                    *pair = hex::lower(b);
                 }
-                hex
+                digits
             }
             Self::Mask | Self::Observe => {
                 let mut mask = [0; 32];

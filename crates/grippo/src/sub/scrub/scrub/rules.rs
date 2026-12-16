@@ -63,6 +63,13 @@ pub(super) struct Compiled {
     /// ASCII.
     pub name_words: Option<Walker>,
     pub unkeyed: Vec<usize>,
+    /// A rule with no keyword can run from a name into its value, so no name
+    /// is ruled out by its keywords.
+    pub unkeyed_crosses: bool,
+    /// A keyword holds `_` in its first three bytes, so it can start in one
+    /// key of a path and end in the next, as `co_api_key` does in `co` then
+    /// `api_key`.
+    pub keyword_joins: bool,
     /// The fewest bytes any rule's match takes, `usize::MAX` with no rules.
     pub shortest: usize,
     /// Per rule, whether it anchors at the start or end of a text.
@@ -459,6 +466,10 @@ impl ScrubRulesBuilder {
             let head = &w.as_bytes()[..w.len().saturating_sub(1).min(2)];
             !head.iter().copied().any(super::opens_digest)
         });
+        let unkeyed_crosses = unkeyed.iter().any(|&i| crosses[i]);
+        let keyword_joins = words_all
+            .iter()
+            .any(|w| w.bytes().take(3).any(|b| b == b'_'));
         Ok(ScrubRules(Arc::new(Compiled {
             keywords: SignatureSet::new(&sigs)?,
             keyword_starts: Prefixes::new(words_all.iter().map(String::as_bytes)),
@@ -469,6 +480,8 @@ impl ScrubRulesBuilder {
             meta: meta.into(),
             keyed,
             unkeyed,
+            unkeyed_crosses,
+            keyword_joins,
             shortest,
             anchored,
             global,

@@ -606,8 +606,19 @@ pub struct ScrubScratch {
     stack: Vec<usize>,
     /// A record walk's key path, empty between calls.
     path: Vec<&'static str>,
+    /// A record walk's PII context words, empty between calls.
+    context: Vec<walk::InForce<'static>>,
+    /// A record walk's credential lists and objects opened for an exception,
+    /// empty between calls.
+    opened: Vec<walk::Opened<'static>>,
     /// A raw JSON record's values, empty between calls.
     events: Vec<walk::Event<'static, &'static str>>,
+    /// A `serde_json::Value`'s values, empty between calls.
+    #[cfg(feature = "scrub-json")]
+    value_events: Vec<walk::Event<'static, (usize, &'static serde_json::Value)>>,
+    /// The values of a `serde_json::Value` still to read, empty between calls.
+    #[cfg(feature = "scrub-json")]
+    value_todo: Vec<json::Todo<'static>>,
     /// A parser record's values, empty between calls.
     #[cfg(feature = "parse")]
     fields_events: Vec<walk::Event<'static, FieldsAt<'static>>>,
@@ -669,7 +680,13 @@ impl ScrubScratch {
             keys: KeyMemo::default(),
             stack: Vec::new(),
             path: Vec::new(),
+            context: Vec::new(),
+            opened: Vec::new(),
             events: Vec::new(),
+            #[cfg(feature = "scrub-json")]
+            value_events: Vec::new(),
+            #[cfg(feature = "scrub-json")]
+            value_todo: Vec::new(),
             #[cfg(feature = "parse")]
             fields_events: Vec::new(),
             left: Vec::new(),
@@ -686,13 +703,22 @@ impl ScrubScratch {
     fn trim(&mut self) {
         lease::trim(&mut self.lower);
         lease::trim(&mut self.spaced);
+        self.hits.trim(HITS_KEPT);
+        lease::trim(&mut self.joined);
+        lease::trim(&mut self.keyword_hits);
         lease::trim(&mut self.gate_hits);
         lease::trim(&mut self.spliced);
         lease::trim(&mut self.found);
         lease::trim(&mut self.named);
         lease::trim(&mut self.stack);
         lease::trim(&mut self.path);
+        lease::trim(&mut self.context);
+        lease::trim(&mut self.opened);
         lease::trim(&mut self.events);
+        #[cfg(feature = "scrub-json")]
+        lease::trim(&mut self.value_events);
+        #[cfg(feature = "scrub-json")]
+        lease::trim(&mut self.value_todo);
         #[cfg(feature = "parse")]
         lease::trim(&mut self.fields_events);
         lease::trim(&mut self.left);
@@ -702,9 +728,15 @@ impl ScrubScratch {
         lease::trim(&mut self.unit_names);
         lease::trim(&mut self.number);
         lease::trim(&mut self.pending);
+        lease::trim(&mut self.keys.words);
+        lease::trim(&mut self.keys.joined);
+        lease::trim(&mut self.keys.levels);
         self.spellings.trim();
     }
 }
+
+/// The keyword-gate hits a pooled scratch keeps room for, 48 KiB of them.
+const HITS_KEPT: usize = 2048;
 
 /// A pair on loan from the rules' pool. Its scratch is trimmed as it goes
 /// back, when the call unwinds as well.
@@ -1323,6 +1355,10 @@ impl Scrubber {
             report.add(field, FindKind::Observed);
             return FieldLayer::Observed;
         }
+        // A token an earlier hashing scrub wrote is kept, not hashed again.
+        if self.redactor.hashes() && redact::is_token(value) {
+            return FieldLayer::Kept;
+        }
         let mut out = Vec::with_capacity(FIELD_RULE.len() + 20);
         let secret = if self.redactor.hashes() {
             field::scheme_secret_bytes(value)
@@ -1577,11 +1613,13 @@ impl Scrubber {
             }) != 0
         };
         let name = match path {
-            [one] if ruled_out(one, &mut scratch.keys) => return none,
+            [one] if !c.unkeyed_crosses && ruled_out(one, &mut scratch.keys) => return none,
             [one] => Cow::Borrowed(*one),
-            _ if path
-                .iter()
-                .all(|k| k.is_ascii() && !keywords_may_hold(c, k.as_bytes())) =>
+            _ if !c.unkeyed_crosses
+                && !c.keyword_joins
+                && path
+                    .iter()
+                    .all(|k| k.is_ascii() && !keywords_may_hold(c, k.as_bytes())) =>
             {
                 return none;
             }
@@ -1591,7 +1629,7 @@ impl Scrubber {
                 Cow::Owned(joined)
             }
         };
-        if path.len() > 1 && ruled_out(&name, &mut scratch.keys) {
+        if path.len() > 1 && !c.unkeyed_crosses && ruled_out(&name, &mut scratch.keys) {
             scratch.give_back(name);
             return none;
         }
@@ -1651,7 +1689,7 @@ impl Scrubber {
                     named.push(rule);
                 }
             });
-        if !named.is_empty() {
+        if !named.is_empty() || c.unkeyed_crosses {
             named.extend(c.unkeyed.iter().filter(|&&i| c.crosses[i]));
             named.sort_unstable();
             named.dedup();
@@ -1734,7 +1772,6 @@ impl Scrubber {
     ) -> Option<Vec<u8>> {
         match self.credential_field(path, value, report) {
             ControlFlow::Break(out) => out,
-            ControlFlow::Continue(_) if self.scope_of(path) != Scope::In => None,
             ControlFlow::Continue(excepted) => {
                 self.past_field((path, keys), value, excepted, unit, scratch, report)
             }
@@ -3219,18 +3256,46 @@ const USER_FLAGS: [&str; 4] = ["-u", "--user", "-U", "--proxy-user"];
 /// The flags curl takes `user:password` glued to, as in `--user=bob:pw`.
 const USER_PAIRS: [&[u8]; 2] = [b"--user=", b"--proxy-user="];
 
-/// The parameters PowerShell's `curl` alias, `Invoke-WebRequest`, takes
-/// that start with a `u`, lower-cased, as `-Uri:https://...` writes one.
-const WEB_PARAMETERS: [&[u8]; 5] = [
-    b"uri",
-    b"usebasicparsing",
-    b"usedefaultcredentials",
-    b"useragent",
-    b"unixsocket",
+/// What the value of a PowerShell web parameter looks like.
+#[derive(Clone, Copy)]
+enum WebValue {
+    /// A `scheme://` start.
+    Uri,
+    /// `$true` or `$false`.
+    Switch,
+}
+
+impl WebValue {
+    /// Whether `value` looks like this kind of value.
+    fn fits(self, value: &[u8]) -> bool {
+        match self {
+            Self::Uri => {
+                let scheme = value
+                    .iter()
+                    .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+                    .count();
+                value.first().is_some_and(u8::is_ascii_alphabetic)
+                    && value[scheme..].starts_with(b"://")
+            }
+            Self::Switch => {
+                value.eq_ignore_ascii_case(b"$true") || value.eq_ignore_ascii_case(b"$false")
+            }
+        }
+    }
+}
+
+/// The PowerShell web parameters curl's `-u` also spells, lower-cased, each
+/// with the one value form that is not a password. A parameter that takes a
+/// free-text value (`-UserAgent:`, `-UnixSocket:`) is not here: its value
+/// can be a password, so it masks.
+const WEB_PARAMETERS: [(&[u8], WebValue); 2] = [
+    (b"uri", WebValue::Uri),
+    (b"usebasicparsing", WebValue::Switch),
 ];
 
 /// Whether `arg`, an item after curl, is one of [`USER_PAIRS`] or `-u` or
-/// `-U` with a value glued on, and not one of [`WEB_PARAMETERS`] with its own.
+/// `-U` with a value glued on. A [`WEB_PARAMETERS`] name is `-u` and a
+/// password in curl, so it stays only with a value in that parameter's form.
 fn holds_userinfo(arg: &[u8]) -> bool {
     if USER_PAIRS.iter().any(|pair| arg.starts_with(pair)) {
         return true;
@@ -3238,8 +3303,15 @@ fn holds_userinfo(arg: &[u8]) -> bool {
     let [b'-', b'u' | b'U', _, ..] = arg else {
         return false;
     };
-    let name = arg[1..].split(|&b| b == b':').next().unwrap_or_default();
-    !WEB_PARAMETERS.iter().any(|p| name.eq_ignore_ascii_case(p))
+    let mut parts = arg[1..].splitn(2, |&b| b == b':');
+    let name = parts.next().unwrap_or_default();
+    let Some((_, form)) = WEB_PARAMETERS
+        .iter()
+        .find(|(p, _)| name.eq_ignore_ascii_case(p))
+    else {
+        return true;
+    };
+    parts.next().is_some_and(|value| !form.fits(value))
 }
 
 /// `user:password`, or a flag [`holds_userinfo`] and that pair, with `mask`
@@ -3348,16 +3420,21 @@ fn pass_suffix(word: &str) -> Option<&str> {
     (!named).then_some(suffix)
 }
 
-/// Whether `item` is a credential switch holding its own value, as
-/// `/password:x` is: a record's list holding one reads as a command line,
-/// though [`flag_name`] gives it no name.
-pub(super) fn holds_credential(credentials: &CredentialMatcher, item: &str) -> bool {
+/// Whether `item` is a switch holding its own value, as `--token=abc` and
+/// `/password:x` are: a record's list holding one reads as a command line,
+/// though [`flag_name`] gives it no name. A `/` switch holds one only under a
+/// credential name, so `/user:bob` stays an item of its own.
+pub(super) fn holds_value(credentials: &CredentialMatcher, item: &str) -> bool {
     let bare = item.trim_start_matches(FLAG_DASHES);
+    let Some((key, value)) = bare.split_once(['=', ':']) else {
+        return false;
+    };
+    let slash = item.starts_with(['/', '\u{ff0f}']);
     bare.len() < item.len()
-        && bare
-            .split_once(['=', ':'])
-            .is_some_and(|(_, value)| !value.is_empty())
-        && credentials.matches(bare, "")
+        && !value.is_empty()
+        && key.chars().next().is_some_and(char::is_alphabetic)
+        && key.chars().all(pii::is_name_char)
+        && (!slash || credentials.matches(key, ""))
 }
 
 /// The name a command-line switch gives the argument after it: `flag` less

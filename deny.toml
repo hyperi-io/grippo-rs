@@ -1,3 +1,11 @@
+# Project:   grippo
+# File:      deny.toml
+# Purpose:   cargo-deny policy: licences, advisories, bans and sources
+# Language:  TOML
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
 [graph]
 targets = []
 all-features = true

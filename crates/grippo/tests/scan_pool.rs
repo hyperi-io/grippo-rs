@@ -120,3 +120,46 @@ fn a_sink_that_parses_again_gets_buffers_of_its_own() {
     assert!(sink.reads > 0);
     assert_eq!(rows(&sink.inner), written(&plan, LINES[0]));
 }
+
+#[global_allocator]
+static COUNTING: grippo_testkit::alloc::Counting = grippo_testkit::alloc::Counting;
+
+/// A parse with the plan's pool allocates what a parse with a kept scratch does, and a parse with a
+/// fresh scratch allocates more, so a parse that built its buffers each call would fail.
+#[test]
+fn a_parse_allocates_as_a_kept_scratch_does() {
+    use grippo_testkit::alloc::calls_by;
+    let plan = plan();
+    let mut scratch = plan.scratch();
+    let pooled = |plan: &ParsePlan| {
+        for line in LINES {
+            plan.parse(line.as_bytes(), &mut Fields::new());
+        }
+    };
+    let mut kept = |plan: &ParsePlan| {
+        for line in LINES {
+            plan.parse_with(line.as_bytes(), &mut scratch, &mut Fields::new());
+        }
+    };
+    let fresh = |plan: &ParsePlan| {
+        for line in LINES {
+            plan.parse_with(line.as_bytes(), &mut plan.scratch(), &mut Fields::new());
+        }
+    };
+    for _ in 0..3 {
+        pooled(&plan);
+        kept(&plan);
+        fresh(&plan);
+    }
+    let ((), by_pool) = calls_by(|| (0..100).for_each(|_| pooled(&plan)));
+    let ((), by_kept) = calls_by(|| (0..100).for_each(|_| kept(&plan)));
+    let ((), by_fresh) = calls_by(|| (0..100).for_each(|_| fresh(&plan)));
+    assert_eq!(
+        by_pool, by_kept,
+        "the pool allocates {by_pool}, a kept scratch {by_kept}"
+    );
+    assert!(
+        by_fresh > by_kept,
+        "a fresh scratch allocates {by_fresh}, a kept one {by_kept}"
+    );
+}

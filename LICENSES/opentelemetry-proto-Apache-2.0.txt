@@ -1,5 +1,5 @@
 opentelemetry-proto v1.11.1: proto/opentelemetry-proto/ (the common, resource and logs
-.proto files) and src/format/otlp_logs.binpb (the descriptor set compiled from them)
+.proto files) and crates/grippo/src/sub/framing/frame/otlp_logs.binpb (the descriptor set compiled from them)
 https://github.com/open-telemetry/opentelemetry-proto/tree/v1.11.1
 
                                  Apache License

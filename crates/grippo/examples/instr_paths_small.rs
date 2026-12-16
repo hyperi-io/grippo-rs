@@ -8,7 +8,8 @@
 
 //! Named fields read from the corpus's JSON records, in three sets by field count: `json-small`
 //! (3 to 11 fields, about 270 bytes), `json-mid` and `json-wide`, counting the fields the NDJSON
-//! reader writes by default.
+//! reader writes by default. A fourth, `json-escaped`, is records of any size from every JSON
+//! corpus that hold a `\u` escape.
 //!
 //! A pick says which fields: `get4` the last four a record holds that are a string or a number,
 //! `first4` and `last4` the first and last four members whatever they hold, `get1f` and `get1l`
@@ -16,6 +17,7 @@
 //!
 //! - `paths`: [`Paths::read_with`] then a get a field. `walk` is the read alone.
 //! - `keys`: [`KeyIndex`]. `find` and `find-each`: [`Reads`] through a `Stage`.
+//! - `{set}-repeated`: [`repeated_key`] over each record.
 //! - `sonic`: `sonic_rs::get` a field, checked. `sonic-u` is `get_unchecked`.
 //! - `many`: `sonic_rs::get_many`, checked. `many-u` is `get_many_unchecked`.
 //! - `value`: `sonic_rs::Value` of the record, then a get a field.
@@ -53,7 +55,7 @@ use std::ops::RangeInclusive;
 use std::process::ExitCode;
 
 use grippo::format::ndjson::Ndjson;
-use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots, Values, Wanted};
+use grippo::json::{KeyIndex, Kind, Path, Paths, Slot, Slots, Values, Wanted, repeated_key};
 use grippo::parse::{FieldBuffers, Parser};
 use grippo::record::{Found, Json, Reads, Slot as ReadSlot};
 use instr::{Arm, Iteration};
@@ -67,21 +69,31 @@ use sonic_rs::{JsonValueTrait, PointerNode, PointerTree};
 struct Set {
     name: &'static str,
     range: RangeInclusive<usize>,
+    /// Only records that hold a `\u` escape, from every JSON-bearing corpus tag.
+    escaped: bool,
 }
 
-const fn sets() -> [Set; 3] {
+const fn sets() -> [Set; 4] {
     [
         Set {
             name: "json-small",
             range: 3..=11,
+            escaped: false,
         },
         Set {
             name: "json-mid",
             range: 12..=18,
+            escaped: false,
         },
         Set {
             name: "json-wide",
             range: 100..=usize::MAX,
+            escaped: false,
+        },
+        Set {
+            name: "json-escaped",
+            range: 1..=usize::MAX,
+            escaped: true,
         },
     ]
 }
@@ -89,11 +101,18 @@ const fn sets() -> [Set; 3] {
 /// Up to 64 records that are valid JSON as they stand and hold a field count in range.
 fn inputs(set: &Set) -> Vec<&'static [u8]> {
     let mut all: Vec<&'static [u8]> = Vec::new();
-    corpus::for_each_record_of(&["json", "ndjson"], |r| {
+    let tags: &[&str] = if set.escaped {
+        DEEP_TAGS
+    } else {
+        &["json", "ndjson"]
+    };
+    corpus::for_each_record_of(tags, |r| {
         if all.len() >= 64 {
             return;
         }
-        if field_count(r.bytes).is_some_and(|n| set.range.contains(&n)) {
+        if field_count(r.bytes).is_some_and(|n| set.range.contains(&n))
+            && (!set.escaped || r.bytes.windows(2).any(|w| w == b"\\u"))
+        {
             all.push(Box::leak(r.bytes.to_vec().into_boxed_slice()));
         }
     });
@@ -531,6 +550,7 @@ const fn deep_set() -> Set {
     Set {
         name: "json-deep",
         range: 0..=usize::MAX,
+        escaped: false,
     }
 }
 
@@ -808,6 +828,12 @@ fn main() -> ExitCode {
                 index
                     .read(inputs[i % inputs.len()])
                     .map_or(0, |m| m.len() as u64)
+            })
+        }));
+        arms.push(arm("repeated", |set| {
+            let inputs = inputs(set);
+            Box::new(move |i: usize| {
+                repeated_key(inputs[i % inputs.len()]).map_or(0, |r| u64::from(r.is_some()))
             })
         }));
         arms.push(arm("get4-parse", |set| {

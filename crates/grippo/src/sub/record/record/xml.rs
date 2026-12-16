@@ -264,7 +264,12 @@ impl<'a> Xml<'a> {
             .collect::<Result<Vec<(Range<usize>, Write, usize)>, Malformed>>()?;
         plans.sort_unstable_by_key(|(span, _, _)| (span.start, std::cmp::Reverse(span.end)));
         let mut copied = 0;
+        let mut last: Option<Range<usize>> = None;
         for (span, write, i) in plans {
+            // Two edits of one value overlap, an empty one included.
+            if last.as_ref() == Some(&span) {
+                return Err(Malformed);
+            }
             // A comment or instruction inside text went with that text, and an
             // attribute inside an element written as its text alone went with
             // that element.
@@ -278,6 +283,7 @@ impl<'a> Xml<'a> {
             if span.start < copied {
                 return Err(Malformed);
             }
+            last = Some(span.clone());
             out.extend_from_slice(&doc[copied..span.start]);
             let value = edits[i].1.as_ref();
             match write {
@@ -592,11 +598,12 @@ impl<'a> Xml<'a> {
         let doc = self.bytes;
         // Each open element: its name, and whether it holds a child and text.
         let mut open: Vec<(Range<usize>, bool, bool)> = Vec::new();
+        let mut locals = TagNames::default();
         let mut at = lt;
         loop {
             let qname = at + 1..name_end(doc, at + 1)?;
             let mut part = qname.end;
-            let mut locals: Vec<&[u8]> = Vec::new();
+            locals.clear();
             let (content, closed) = loop {
                 match tag_part(doc, &mut part)? {
                     TagPart::Attribute(a) => {
@@ -604,10 +611,9 @@ impl<'a> Xml<'a> {
                         if declaration(name) {
                             continue;
                         }
-                        if locals.contains(&local_name(name)) {
+                        if locals.repeats(local_name(name)) {
                             return Ok(false);
                         }
-                        locals.push(local_name(name));
                     }
                     TagPart::End { after, closed } => break (after, closed),
                 }

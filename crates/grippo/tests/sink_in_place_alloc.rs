@@ -157,9 +157,15 @@ fn a_second_rewritten_value_costs_no_more_calls() {
         }
     }
     let compact = Ndjson::new().objects(Objects::JsonCompact);
-    eprintln!(
-        "ndjson compact object: {} allocation calls",
-        calls(&compact, r#"{"o":{ "z":1, "b":[ ] }}"#)
+    let one = calls(&compact, r#"{"o":{ "z":1, "b":[ ] }}"#);
+    let two = calls(
+        &compact,
+        r#"{"o":{ "z":1, "b":[ ] },"p":{ "y":2, "c":[ ] }}"#,
     );
+    eprintln!("ndjson compact: {one} allocation calls for one object, {two} for two");
+    // Each compacted object is built outside the sink, so two may cost twice one and no more.
+    if two > 2 * one {
+        worse.push(format!("ndjson compact: {two} against {one}"));
+    }
     assert!(worse.is_empty(), "built outside the sink: {worse:?}");
 }

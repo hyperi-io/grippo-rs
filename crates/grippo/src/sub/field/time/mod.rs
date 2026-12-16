@@ -22,6 +22,7 @@
 use std::cell::Cell;
 
 use crate::sub::core::Value;
+use crate::sub::core::hex;
 use crate::sub::core::number::{Number as CoreNumber, NumberText};
 use crate::sub::tzdb::{self, Spelling};
 use jiff::Timestamp;
@@ -803,7 +804,8 @@ fn rfc2822(input: &[u8]) -> Result<Stamp, TimeError> {
     rfc2822_with(input, None)
 }
 
-/// [`rfc2822`], where `names` reads the zone names: the bundled database's where none.
+/// [`rfc2822`], where `names` reads the zone names: the bundled database's where none. An alias
+/// wins over the offset jiff gives a name, `EST` and `GMT` included.
 #[inline]
 fn rfc2822_with(input: &[u8], names: Option<&ZoneNames>) -> Result<Stamp, TimeError> {
     static PARSER: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
@@ -812,6 +814,11 @@ fn rfc2822_with(input: &[u8], names: Option<&ZoneNames>) -> Result<Stamp, TimeEr
         return Err(TimeError::Shape("an RFC 2822 timestamp"));
     }
     let zoned = parsed.map_err(TimeError::read)?;
+    if let Some(names) = names.filter(|names| names.has_aliases())
+        && let Some(zone) = rfc2822_alias(input, names)
+    {
+        return in_zone(zoned.datetime(), &zone);
+    }
     if zoned.offset() == Offset::UTC && zone::may_end_in_zone_name(input) {
         return rfc2822_named(
             &zoned,
@@ -820,6 +827,13 @@ fn rfc2822_with(input: &[u8], names: Option<&ZoneNames>) -> Result<Stamp, TimeEr
         );
     }
     Ok(Stamp::zoned(zoned.timestamp(), zoned.offset()))
+}
+
+/// The zone an alias in `names` gives the word that closes the RFC 2822 stamp `input`.
+#[inline(never)]
+fn rfc2822_alias(input: &[u8], names: &ZoneNames) -> Option<TimeZone> {
+    let word = zone::rfc2822_zone_word(std::str::from_utf8(input).ok()?)?;
+    names.alias_of(word.as_bytes())
 }
 
 /// `zoned`, which jiff read as UTC from the text `input`, in the zone `input` names, if it names one.
@@ -1015,6 +1029,19 @@ enum ZoneRead<'i> {
     Named(&'i str),
 }
 
+/// The zone a stamp's text placed it in, a name looked up once by its dialect.
+#[derive(Debug, Clone, Copy)]
+enum TextZone<'z> {
+    Fixed(Offset),
+    Named(&'z TimeZone),
+}
+
+/// The zone `name` spells as `spelling` allows, where an unknown one stops a list of formats.
+#[inline]
+fn resolve_named(name: &str, spelling: Spelling) -> Result<TimeZone, TimeError> {
+    tzdb::named_zone(name, spelling).map_err(|_| TimeError::Zone(ZoneError::Unknown))
+}
+
 /// How a local time in a daylight saving gap or fold picks its instant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -1087,7 +1114,7 @@ impl Drop for ScopeGuard {
     reason = "with #[inline] alone an ISO read took 12 more instructions"
 )]
 #[inline(always)]
-fn place(dt: DateTime, zone: Option<ZoneRead<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
+fn place(dt: DateTime, zone: Option<TextZone<'_>>, d: &TimeDefaults) -> Result<Stamp, TimeError> {
     place_with(dt, zone, d, None)
 }
 
@@ -1100,15 +1127,15 @@ fn place(dt: DateTime, zone: Option<ZoneRead<'_>>, d: &TimeDefaults) -> Result<S
 #[inline(always)]
 fn place_with(
     dt: DateTime,
-    zone: Option<ZoneRead<'_>>,
+    zone: Option<TextZone<'_>>,
     d: &TimeDefaults,
     rule: Option<DstRule>,
 ) -> Result<Stamp, TimeError> {
     Ok(match zone {
-        Some(ZoneRead::Fixed(off)) => {
+        Some(TextZone::Fixed(off)) => {
             Stamp::zoned(off.to_timestamp(dt).map_err(TimeError::instant)?, off)
         }
-        Some(ZoneRead::Named(name)) => in_named(dt, name, rule)?,
+        Some(TextZone::Named(tz)) => in_named(dt, tz, rule)?,
         None => match d.zone.to_ambiguous_timestamp(dt).offset() {
             AmbiguousOffset::Unambiguous { offset } => {
                 Stamp::zone_less(offset.to_timestamp(dt).map_err(TimeError::instant)?, offset)
@@ -1118,13 +1145,10 @@ fn place_with(
     })
 }
 
-/// `dt` in the zone `name` names, spelled as the database spells it. Kept apart so [`place`]
-/// stays small enough to inline.
+/// `dt` in the zone the text named. Kept apart so [`place`] stays small enough to inline.
 #[inline(never)]
-fn in_named(dt: DateTime, name: &str, rule: Option<DstRule>) -> Result<Stamp, TimeError> {
-    let tz =
-        tzdb::named_zone(name, Spelling::Exact).map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
-    in_zone_with(dt, &tz, rule.unwrap_or_else(DstRule::scoped))
+fn in_named(dt: DateTime, tz: &TimeZone, rule: Option<DstRule>) -> Result<Stamp, TimeError> {
+    in_zone_with(dt, tz, rule.unwrap_or_else(DstRule::scoped))
 }
 
 /// `dt` in `d`'s zone, where it falls in a gap or fold of the zone's clock.
@@ -1236,7 +1260,7 @@ fn httpdate(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
     with_sign[0] = if h.get(z) == Some(&b'-') { b'-' } else { b'+' };
     with_sign[1..].copy_from_slice(&h[digits_at..digits_at + 4]);
     let off = offset(&with_sign, 0, Some(3))?;
-    place(dt, Some(ZoneRead::Fixed(off)), d)
+    place(dt, Some(TextZone::Fixed(off)), d)
 }
 
 fn syslog(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
@@ -1260,7 +1284,7 @@ fn syslog(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
 #[inline]
 fn year_for(
     d: &TimeDefaults,
-    zone: Option<ZoneRead<'_>>,
+    zone: Option<TextZone<'_>>,
     month: i8,
     day: i8,
 ) -> Result<i16, TimeError> {
@@ -1272,11 +1296,11 @@ fn year_for(
 #[inline(never)]
 fn year_from_now(
     d: &TimeDefaults,
-    zone: Option<ZoneRead<'_>>,
+    zone: Option<TextZone<'_>>,
     month: i8,
     day: i8,
 ) -> Result<i16, TimeError> {
-    let now = today(d, zone, d.now.ok_or(TimeError::NoYear)?)?;
+    let now = today(d, zone, d.now.ok_or(TimeError::NoYear)?);
     match d.year_rule {
         YearRule::Nearest => Ok(nearest_year(now, month, day)),
         YearRule::ThisYear => Ok(now.year()),
@@ -1285,19 +1309,12 @@ fn year_from_now(
 
 /// The date `now` is in the zone that places the timestamp: the one its text names, else
 /// `d`'s.
-fn today(
-    d: &TimeDefaults,
-    zone: Option<ZoneRead<'_>>,
-    now: Timestamp,
-) -> Result<jiff::civil::Date, TimeError> {
-    Ok(match zone {
+fn today(d: &TimeDefaults, zone: Option<TextZone<'_>>, now: Timestamp) -> jiff::civil::Date {
+    match zone {
         None => d.zone.to_datetime(now).date(),
-        Some(ZoneRead::Fixed(offset)) => offset.to_datetime(now).date(),
-        Some(ZoneRead::Named(name)) => tzdb::named_zone(name, Spelling::AnyCase)
-            .map_err(TimeError::read)?
-            .to_datetime(now)
-            .date(),
-    })
+        Some(TextZone::Fixed(offset)) => offset.to_datetime(now).date(),
+        Some(TextZone::Named(tz)) => tz.to_datetime(now).date(),
+    }
 }
 
 /// The year that puts month and day nearest `now`, the earlier of two
@@ -1525,7 +1542,7 @@ fn dotnet_ticks(h: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
 
 fn dotnet_at(ticks: i128, d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let as_utc = Timestamp::from_nanosecond((ticks - DOTNET_TICKS_TO_UNIX) * 100)
-        .map_err(TimeError::read)?;
+        .map_err(TimeError::instant)?;
     place(TimeZone::UTC.to_datetime(as_utc), None, d)
 }
 
@@ -1568,13 +1585,9 @@ fn num_wide(digits: &[u8]) -> i128 {
 const TAI64_UNIX: i128 = (1 << 62) + 10;
 
 fn tai64n(h: &[u8]) -> Result<Timestamp, TimeError> {
-    let hex = h.trim_prefix(b"@");
-    let value = |digits: &[u8]| {
-        digits.iter().try_fold(0_i128, |n, &b| {
-            Some(n * 16 + i128::from(char::from(b).to_digit(16)?))
-        })
-    };
-    let (secs, nanos) = match (hex.len(), hex.split_at_checked(16)) {
+    let stamp = h.trim_prefix(b"@");
+    let value = |digits: &[u8]| hex::value(digits).map(i128::from);
+    let (secs, nanos) = match (stamp.len(), stamp.split_at_checked(16)) {
         (24, Some((secs, nanos))) => (value(secs), value(nanos)),
         _ => (None, None),
     };
@@ -1582,7 +1595,7 @@ fn tai64n(h: &[u8]) -> Result<Timestamp, TimeError> {
         (Some(secs), Some(nanos)) if nanos < 1_000_000_000 => Ok(Timestamp::from_nanosecond(
             (secs - TAI64_UNIX) * 1_000_000_000 + nanos,
         )
-        .map_err(TimeError::read)?),
+        .map_err(TimeError::instant)?),
         _ => Err(TimeError::Shape("a TAI64N timestamp")),
     }
 }

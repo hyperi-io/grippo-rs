@@ -130,6 +130,10 @@ fuzz_target!(|data: &[u8]| {
     let (mut scratch, mut report) = (s.scratch(), s.report());
     let _ = s.scrub_json_with(rest, &mut scratch, &mut report);
     let _ = s.scrub_xml_with(rest, &mut scratch, &mut report);
+    // A bare secret outside its credential field is no finding, so it may survive.
+    if holds(rest, secret) {
+        return;
+    }
     match pick % 3 {
         0 => {
             let at = rest

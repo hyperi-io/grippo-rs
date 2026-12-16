@@ -27,7 +27,7 @@ const WHOLE: i64 = 9_007_199_254_740_992;
 /// `x` as the nearest integer, ties to even, by the instruction C's `llrint` compiles to on x86-64
 /// (`cvtsd2si`). A NaN and an `x` past `i64` give `i64::MIN`, which every caller's size test
 /// refuses.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[allow(
     unsafe_code,
     clippy::inline_always,
@@ -37,15 +37,15 @@ const WHOLE: i64 = 9_007_199_254_740_992;
 #[must_use]
 pub fn nearest(x: f64) -> i64 {
     use core::arch::x86_64::{_mm_cvtsd_si64, _mm_set_sd};
-    // SAFETY: SSE2 is part of the x86-64 baseline, so every processor that runs this has it.
+    // SAFETY: the cfg compiles this only for a target with SSE2, which the instruction needs.
     unsafe { _mm_cvtsd_si64(_mm_set_sd(x)) }
 }
 
 /// `x` as the nearest integer, ties to even, where an `x` of 2^63 or more in size gives `i64::MIN`,
 /// as the x86-64 instruction gives it. The comparison is false for a NaN, which takes the same
 /// branch, so every target refuses a NaN and an out-of-range `x` the same way. Every target but
-/// x86-64 reads it, and the tests hold it to the instruction on x86-64.
-#[cfg(any(test, not(target_arch = "x86_64")))]
+/// x86-64 with SSE2 reads it, and the tests hold it to the instruction there.
+#[cfg(any(test, not(all(target_arch = "x86_64", target_feature = "sse2"))))]
 #[allow(
     clippy::cast_possible_truncation,
     clippy::inline_always,
@@ -63,7 +63,7 @@ pub fn nearest_portable(x: f64) -> i64 {
 }
 
 /// [`nearest_portable`], on the targets that have no instruction for it.
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
 #[allow(
     clippy::inline_always,
     reason = "a call that stays costs more than the helper it wraps"

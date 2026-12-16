@@ -264,6 +264,7 @@ impl CachedRegex {
     }
 
     /// [`meta::Regex::find`].
+    #[cfg(test)]
     #[inline]
     #[must_use]
     pub fn find<'h>(&self, input: impl Into<Input<'h>>) -> Option<Match> {

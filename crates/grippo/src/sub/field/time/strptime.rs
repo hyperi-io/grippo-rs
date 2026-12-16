@@ -17,13 +17,13 @@ use jiff::fmt::strtime::{BrokenDownTime, Meridiem};
 use jiff::tz::Offset;
 
 use super::{
-    RangeError, Stamp, StrptimeFormat, TimeDefaults, TimeError, ZoneError, ZoneRead, in_zone,
-    nanos, place, scope, year_for,
+    RangeError, Stamp, StrptimeFormat, TextZone, TimeDefaults, TimeError, in_zone, nanos, place,
+    resolve_named, scope, year_for,
 };
 use crate::sub::field::steps::{
     Field, Hand, HandKind, Names, Number, NumberError, Step, read_number, word,
 };
-use crate::sub::tzdb::{self, Spelling};
+use crate::sub::tzdb::Spelling;
 
 const fn syntax(why: &'static str) -> TimeError {
     TimeError::Syntax(why)
@@ -65,13 +65,18 @@ pub(super) fn general(
         Some(steps) => read(steps, input)?,
         None => jiff::fmt::strtime::parse(fmt.as_bytes(), input).map_err(TimeError::read)?,
     };
+    // A zone name is looked up once, for the year and for the instant.
+    let mut named = None;
     if tm.year().is_none() && tm.month().is_some() {
         let month = tm.month().unwrap_or(1);
         let day = tm.day().unwrap_or(1);
-        let zone = tm
-            .offset()
-            .map(ZoneRead::Fixed)
-            .or_else(|| tm.iana_time_zone().map(ZoneRead::Named));
+        let zone = match (tm.offset(), tm.iana_time_zone()) {
+            (Some(off), _) => Some(TextZone::Fixed(off)),
+            (None, Some(name)) => Some(TextZone::Named(
+                named.insert(resolve_named(name, Spelling::AnyCase)?),
+            )),
+            (None, None) => None,
+        };
         let year = year_for(defaults, zone, month, day)?;
         tm.set_year(Some(year)).map_err(TimeError::read)?;
     } else if tm.hour().is_some()
@@ -103,11 +108,13 @@ pub(super) fn general(
     } else {
         // An unknown zone name outranks a bad date, as jiff ranks them.
         if let (None, Some(name)) = (tm.offset(), tm.iana_time_zone()) {
-            let tz = tzdb::named_zone(name, Spelling::AnyCase)
-                .map_err(|_| TimeError::Zone(ZoneError::Unknown))?;
+            let tz = match named {
+                Some(tz) => tz,
+                None => resolve_named(name, Spelling::AnyCase)?,
+            };
             return in_zone(tm.to_datetime().map_err(TimeError::read)?, &tz);
         }
-        let zone = tm.offset().map(ZoneRead::Fixed);
+        let zone = tm.offset().map(TextZone::Fixed);
         place(tm.to_datetime().map_err(TimeError::read)?, zone, defaults)
     }
 }

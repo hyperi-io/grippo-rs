@@ -89,6 +89,10 @@ fn a_document_writes_the_fields_its_table_says() {
             &[("a.@k", "v"), ("a.b", "1")],
         ),
         (
+            r#"<a u="http://x/y" t='12:00'/>"#,
+            &[("a.@u", "http://x/y"), ("a.@t", "12:00"), ("a", "")],
+        ),
+        (
             "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- c -->\n<a>1</a>\n<?pi x?>\n",
             &[("a", "1")],
         ),
@@ -901,5 +905,20 @@ fn a_control_character_in_an_event_is_read() {
             ),
             "{refused}"
         );
+    }
+}
+
+/// A colon in a quoted value says nothing about the names, and one outside the values is a prefix.
+#[test]
+fn only_a_colon_outside_the_values_reads_the_names_again() {
+    for (raw, want) in [
+        (r#" u="http://x" t='12:00'"#, false),
+        (r#" k='x:"' n:k="2""#, true),
+        (r#" k="a'b:c" j='d"e:f'"#, false),
+        (r#" n:k="v""#, true),
+        (r#" k="open:"#, false),
+        ("", false),
+    ] {
+        assert_eq!(colon_outside_values(raw.as_bytes()), want, "{raw}");
     }
 }

@@ -88,6 +88,10 @@ pub enum AccessError {
     Dissect(#[from] DissectError),
 }
 
+/// The bytes that make a dissect key skip, append or pair, which a header name can't carry into
+/// one.
+const DISSECT_MODIFIERS: [char; 5] = ['+', '?', '*', '&', '/'];
+
 /// An Apache `LogFormat` string as a dissect pattern.
 ///
 /// A directive is `%`, then an optional `!` and status codes that decide
@@ -99,7 +103,8 @@ pub enum AccessError {
 /// # Errors
 ///
 /// [`AccessError::Directive`] for any other directive: one with an argument
-/// but not `i`, a letter this doesn't name, or a `%` with no letter after it.
+/// but not `i`, a header name holding a dissect modifier (`+`, `?`, `*`, `&` or `/`), a letter
+/// this doesn't name, a `%` with no letter after it, or `%%{`, which dissect can't write.
 pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
     let mut out = String::with_capacity(format.len() + 32);
     let b = format.as_bytes();
@@ -112,6 +117,10 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
             continue;
         }
         if b.get(i + 1) == Some(&b'%') {
+            // A dissect pattern has no way to write a literal `%{`.
+            if b.get(i + 2) == Some(&b'{') {
+                return Err(AccessError::Directive(format[i..i + 3].to_owned()));
+            }
             out.push('%');
             i += 2;
             continue;
@@ -139,7 +148,7 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
         let end = j + letter.map_or(0, char::len_utf8);
         let unknown = || AccessError::Directive(format[i..end].to_owned());
         match (argument, letter) {
-            (Some(arg), Some('i')) => {
+            (Some(arg), Some('i')) if !arg.contains(DISSECT_MODIFIERS) => {
                 out.push_str("%{");
                 out.push_str(&arg.to_ascii_lowercase().replace('-', "_"));
                 out.push('}');
@@ -265,7 +274,8 @@ mod tests {
         );
         assert_eq!(f("%t"), "[%{time}]");
         for bad in [
-            "%{c}a", "%{%F}t", "%{ms}T", "%{VAR}e", "%Z", "%", "%>", "%{x",
+            "%{c}a", "%{%F}t", "%{ms}T", "%{VAR}e", "%Z", "%", "%>", "%{x", "%%{x}", "%{?X}i",
+            "%{+X}i", "%{*X}i", "%{&X}i", "%{X/2}i",
         ] {
             assert!(
                 matches!(apache_pattern(bad), Err(AccessError::Directive(_))),

@@ -85,7 +85,8 @@ pub enum RangeError {
     /// Any other field, such as a week or a weekday, or a field the date doesn't have.
     #[error("a field out of range")]
     Field,
-    /// Fields that no date and time fit together, as chrono's `Parsed` finds them.
+    /// Fields that no date and time fit together, as chrono's `Parsed` finds them, or a Java
+    /// pattern's hour of the day and `a` on different sides of noon.
     #[error("no date and time fit every field")]
     Impossible,
     /// Fields that don't make a whole date and time, as chrono's `Parsed` finds them.

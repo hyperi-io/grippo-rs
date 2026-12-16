@@ -42,6 +42,12 @@ impl Text {
         })
     }
 
+    /// Whether the stream has settled on UTF-8, which every later read passes
+    /// through as it came.
+    pub fn is_utf8(&self) -> bool {
+        !self.start && self.encoding == Some(UTF_8)
+    }
+
     /// Decode `input`, the next bytes of the stream, `eof` when it is the
     /// last, giving the UTF-8 to `out`. A malformed sequence reads as U+FFFD.
     pub fn push(&mut self, input: &[u8], eof: bool, mut out: impl FnMut(&[u8])) {

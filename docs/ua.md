@@ -10,7 +10,8 @@ A user agent string read the uap-core way: the first rule whose regex matches na
 
 grippo ships no rules. You pass the table in, laid out as `regexes.yaml` is (`user_agent_parsers`, `os_parsers`, `device_parsers`, each rule with its `regex` and replacement fields), read with whatever YAML or JSON reader your app has. `Rules` derives serde's `Deserialize`, ignores keys it doesn't know and takes a missing list as empty. So you pick the uap-core release, and grippo carries none of its data.
 
-```rust
+<!-- doctest: ignored, it reads `regexes.yaml`, which uap-core ships and the crate doesn't -->
+```rust,ignore
 use grippo::ua::{Rules, UaParser};
 
 let rules: Rules = serde_saphyr::from_str(&std::fs::read_to_string("regexes.yaml")?)?;

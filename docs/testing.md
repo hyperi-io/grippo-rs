@@ -60,7 +60,8 @@ Add the row. Pin `ref` to a commit, never a branch. Tag each file with the forma
 
 ## A test over the corpus
 
-```rust
+<!-- doctest: ignored, a fragment of the crate's test helpers, which an outside crate can't reach -->
+```rust,ignore
 use crate::shared_tests::corpus::{Join, Tally, for_each_record_of};
 
 let mut tally = Tally::default();
@@ -83,7 +84,7 @@ What a test may assert on real data is what holds for any input:
 - no panic, and a cost that grows in proportion to the input
 - a typed answer: a match, a no-match or an error, never an abort
 - a field written back through the parser's own escape reads back the same
-- agreement with an oracle where we have one: the regex a grok pattern expands to, the regex crate for strmatch, cel for CEL, ua-parser for user agents, serde_json for JSON, jiff for ISO timestamps
+- agreement with a reference engine where we have one: the regex a grok pattern expands to, the regex crate for strmatch, cel for CEL, ua-parser for user agents, serde_json for JSON, jiff for ISO timestamps
 - the same answer alone and mid-stream, and the same records at any read size
 - the hit floor
 
@@ -99,7 +100,7 @@ Fix the parser, and add the line as a hand-written case beside the fix so the re
 
 ## Hostile input
 
-`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states. Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran.
+`crates/grippo/tests/hostile_input.rs` runs every format the build has, and an instance of each one that builds only from settings, over hostile rows on a worker's stack with its bytes counted. A corpus record over its bound on a chain that reaches grok is parsed again, and passes when that warm parse is in bound, because grok's lazy DFA cache grows on a thread up to 2 MiB as records reach new states. Its growth checks count user-space instructions. A host that gives no count (a VM with no PMU, or `perf_event_paranoid` above 2) skips each one with a `SKIPPED` line and a running total. With `GRIPPO_REQUIRE_PMU` set a skip is a failure, so the bench host can't pass a growth check it never ran. The local gate sets it, because the build hosts have a PMU. Hosted CI runners have none, so CI skips every growth check and the local gate is where they run.
 
 ## Gaps
 

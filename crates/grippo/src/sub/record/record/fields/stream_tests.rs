@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/fields/stream_tests.rs
+// Purpose:   Tests that hold the one-pass JSON writer to the tree writer
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! The one-pass writer held to the tree writer: the same bytes wherever it writes, and a reason
 //! wherever it gives up, over names built to reach each rule and every record the corpus parses.
 

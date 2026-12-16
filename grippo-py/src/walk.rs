@@ -376,6 +376,8 @@ impl<'py> Walk<'_, 'py> {
         }
         let read = closed_if(alike, out);
         if alike {
+            // The record fails closed, so the tokens and placeholders its members read go too.
+            self.tokens.clear();
             self.stand_ins.wrote.clear();
             self.note_marker(&read, StandIn::DuplicateKeys);
         }
@@ -425,9 +427,16 @@ impl<'py> Walk<'_, 'py> {
     }
 
     fn key(&mut self, key: &Bound<'py, PyAny>, value: &Bound<'py, PyAny>, parent: &str) -> Key {
-        let raw = key
-            .cast::<PyString>()
-            .map_or_else(|_| key.str().ok().map(|s| lossy(&s)), |s| Some(lossy(s)));
+        let raw = match key.cast::<PyString>() {
+            Ok(s) => Some(lossy(s)),
+            Err(_) => match key.str() {
+                Ok(s) => Some(lossy(&s)),
+                Err(err) => {
+                    self.stand_in(err);
+                    None
+                }
+            },
+        };
         let Some(raw) = raw else {
             let name = unprintable(key);
             self.stand_ins.note(&name, StandIn::Unprintable);
@@ -455,7 +464,13 @@ impl<'py> Walk<'_, 'py> {
         if self.held > 0 || !credentials.matches_with(name, parent, &mut self.spellings) {
             return false;
         }
-        let number = number_text(value);
+        let number = match number_text(value) {
+            Ok(number) => number,
+            Err(err) => {
+                self.stand_in(err);
+                String::new()
+            }
+        };
         credentials.matches_value(name, parent, number.as_bytes(), &mut self.spellings)
     }
 
@@ -613,12 +628,24 @@ impl<'py> Walk<'_, 'py> {
         depth: usize,
         parent: &str,
     ) -> PyResult<Value> {
-        let entries = dict.copy()?;
-        let len = entries.len();
+        // The node budget bounds the entries read, so only that many are copied, plus one
+        // so a budget that stops the loop shows as a cut. With no node budget the dict is
+        // copied, so the loop reads a snapshot that no Python code can change.
+        let entries: Box<dyn Iterator<Item = (Bound<'py, PyAny>, Bound<'py, PyAny>)>> =
+            match self.nodes {
+                Some(left) => Box::new(
+                    dict.iter()
+                        .take(left.saturating_add(1))
+                        .collect::<Vec<_>>()
+                        .into_iter(),
+                ),
+                None => Box::new(dict.copy()?.iter()),
+            };
+        let len = dict.len();
         let mark = self.mark();
         let mut out = Map::new();
         let mut alike = false;
-        for (key, item) in entries.iter() {
+        for (key, item) in entries {
             self.cut = self.exhausted();
             if self.cut.is_some() {
                 break;
@@ -898,18 +925,19 @@ fn finite(f: f64) -> Value {
 }
 
 /// The text the number rule reads: an int or float as `str()` writes it,
-/// a string as it is, nothing for anything else.
-fn number_text(value: &Bound<'_, PyAny>) -> String {
+/// a string as it is, nothing for anything else. A `str()` that raises
+/// passes its error on, so an interrupt is not read as a missing number.
+fn number_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if value.is_instance_of::<PyBool>() {
-        return String::new();
+        return Ok(String::new());
     }
     if let Ok(s) = value.cast::<PyString>() {
-        return lossy(s);
+        return Ok(lossy(s));
     }
     if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
-        return value.str().map(|s| lossy(&s)).unwrap_or_default();
+        return Ok(lossy(&value.str()?));
     }
-    String::new()
+    Ok(String::new())
 }
 
 fn is_container(value: &Bound<'_, PyAny>) -> bool {

@@ -220,6 +220,51 @@ fn deep_gelf(n: usize) -> Vec<u8> {
     out
 }
 
+/// Deep JSON read by path through `record::Json`, one path at a time and as a
+/// plan: a typed answer on a worker's stack, never an overflow.
+#[cfg(all(feature = "record", feature = "json"))]
+#[test]
+fn deep_json_reads_by_path_on_a_worker_stack() {
+    use grippo::json::Slots;
+    use grippo::record::{Json, ReadPlan, Record};
+
+    let deep = nested(r#"{"a":"#, 100_000, "1", "}");
+    let rows = [
+        Row::new("object 100,000 deep", deep.clone(), 16),
+        Row::new(
+            "array 100,000 deep",
+            [&br#"{"a":"#[..], &nested("[", 100_000, "1", "]"), b"}"].concat(),
+            16,
+        ),
+        Row::new(
+            "object 100,000 deep, never closed",
+            deep[..deep.len() - 50_000].to_vec(),
+            16,
+        ),
+    ];
+    let paths: Vec<Vec<String>> = [1, 2, 1_000, 100_001]
+        .map(|depth| vec!["a".to_owned(); depth])
+        .into_iter()
+        .chain([vec!["b".to_owned()]])
+        .collect();
+    for row in rows {
+        let paths = paths.clone();
+        row.run(move |input| {
+            let record = Json::new(input);
+            let alone: Vec<String> = paths
+                .iter()
+                .map(|path| format!("{:?}", record.find(path).map(|at| record.kind(at))))
+                .collect();
+            let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
+            let mut planned = vec![String::new(); paths.len()];
+            record.find_all_with(&ReadPlan::new(&keys), &mut Slots::new(), |i, read| {
+                planned[i] = format!("{:?}", read.map(str::len));
+            });
+            (alone, planned)
+        });
+    }
+}
+
 /// Deep JSON through GELF and through `auto` over the stock formats: a typed
 /// answer on a worker's stack, never an overflow.
 #[cfg(all(feature = "format-gelf", feature = "format-ndjson"))]
@@ -1615,4 +1660,63 @@ fn commands_on_one_long_line_are_linear() {
             4 << 10,
         );
     }
+}
+
+/// A line that misses after a run that gives characters back costs `grok!`'s
+/// code work in step with its length, whatever follows the run.
+#[cfg(feature = "grok")]
+#[test]
+fn grok_macro_misses_after_a_give_back_are_linear() {
+    use grippo::__private::Steps;
+    use grippo::grok::Compiled;
+
+    const SIZE: usize = 16 << 10;
+    let rows: [(&str, &Compiled, u8); 6] = [
+        (
+            "a held loop",
+            grippo_macros::grok!("^.*(?:[a-z]+X)*Y$"),
+            b'a',
+        ),
+        (
+            "a loop",
+            grippo_macros::grok!("^.*(?:[a-z]+X)*[a-z]$"),
+            b'a',
+        ),
+        (
+            "a switch",
+            grippo_macros::grok!("^.*(?:[a-z]+X|[0-9]+Z)*Y$"),
+            b'a',
+        ),
+        (
+            "a run, then a loop",
+            grippo_macros::grok!("^.*[0-9]*(?:[a-z]+X)*[a-z]$"),
+            b'1',
+        ),
+        ("a choice", grippo_macros::grok!("^.*(?:[0-9]+|Z)Y$"), b'1'),
+        (
+            "a loop round a lazy run",
+            grippo_macros::grok!("^.*(?:a.*?X)*Y$"),
+            b'a',
+        ),
+    ];
+    let mut broke = Vec::new();
+    for (name, parser, fill) in rows {
+        let mut line = vec![fill; 8 * SIZE];
+        line.push(b'#');
+        let last = |n: usize| &line[8 * SIZE - n..];
+        let got = parser.steps(last(SIZE));
+        assert!(
+            matches!(got, Steps::NoMatch | Steps::Spent),
+            "{name}: {got:?}"
+        );
+        let grew = linear(
+            &format!("grok! miss after a give-back, {name}"),
+            |n| {
+                std::hint::black_box(parser.steps(last(n)));
+            },
+            SIZE,
+        );
+        broke.extend(grew.err());
+    }
+    assert!(broke.is_empty(), "{broke:#?}");
 }

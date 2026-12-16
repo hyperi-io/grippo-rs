@@ -1,0 +1,61 @@
+# Project:   grippo
+# File:      .github/workflows/local-gates.yml
+# Purpose:   Run the .hyperi-ci.yaml local gates that hyperi-ci's CI stages don't
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+name: local-gates
+
+on:
+  push:
+    branches: [beta]
+  pull_request:
+    branches: [main, beta]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    # Same runner pick as wasm.yml.
+    runs-on: >-
+      ${{
+        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
+          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
+          ['linux-x64']
+          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+      }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+      # rlibphonenumber's build script compiles its metadata with protoc.
+      - name: Install protoc
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - name: expr-cel beside cel's chrono feature refuses the fallback
+        run: cargo test --manifest-path tests/cel-chrono/Cargo.toml
+      - name: Every crate packages
+        run: cargo package --workspace --no-verify --exclude grippo-testkit
+      - name: grippo-bench clippy
+        run: cargo clippy -p grippo-bench --all-targets --all-features -- -D warnings
+      - name: Every instr arm has its size table entry
+        run: cargo test -p grippo-bench --test arm_sizes
+      - name: Doc tests, all features
+        run: cargo test -p grippo --doc --all-features
+      - name: Doc tests, default features
+        run: cargo test -p grippo --doc

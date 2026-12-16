@@ -13,14 +13,44 @@
 /// draws its own line (`hir/literal.rs`).
 pub(crate) const RARE_RANK: u8 = 200;
 
-/// Where `needle`'s rarest byte sits and its rank, counting the commoner of
-/// its two ASCII cases. `None` when that byte ranks [`RARE_RANK`] or more.
-pub(crate) fn rarest(needle: &[u8]) -> Option<(usize, u8)> {
+/// How a scan matches a literal's ASCII letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Case {
+    /// Byte for byte, so a byte ranks as itself.
+    Exact,
+    /// In either case, so a letter ranks as the commoner of its two.
+    Either,
+}
+
+/// Where `needle`'s rarest byte sits and its rank, read as `case` says.
+/// `None` when that byte ranks [`RARE_RANK`] or more.
+pub(crate) fn rarest(needle: &[u8], case: Case) -> Option<(usize, u8)> {
     let rank = |b: u8| -> u8 {
         let rank = regex_syntax::hir::literal::rank;
-        rank(b.to_ascii_lowercase()).max(rank(b.to_ascii_uppercase()))
+        match case {
+            Case::Exact => rank(b),
+            Case::Either => rank(b.to_ascii_lowercase()).max(rank(b.to_ascii_uppercase())),
+        }
     };
     let at = (0..needle.len()).min_by_key(|&i| rank(needle[i]))?;
     let least = rank(needle[at]);
     (least < RARE_RANK).then_some((at, least))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rarest_ranks_letters_by_the_case_the_scan_reads() {
+        for (needle, case, want) in [
+            (&b"CEF:"[..], Case::Exact, Some((2, 162))),
+            (b"CEF:", Case::Either, None),
+            (b"cef:", Case::Exact, None),
+            (b"a{b", Case::Either, Some((1, 182))),
+            (b"", Case::Exact, None),
+        ] {
+            assert_eq!(rarest(needle, case), want, "{needle:?} {case:?}");
+        }
+    }
 }

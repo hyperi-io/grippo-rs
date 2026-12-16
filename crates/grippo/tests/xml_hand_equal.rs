@@ -76,14 +76,15 @@ fn the_hand_arm_writes_what_grippo_writes() {
         read += 1;
         let at = format!("{}:{}", r.file, r.line);
         let hand: Value = serde_json::from_str(&xml_hand::by_hand::<Value>(r.bytes)).unwrap();
-        let sonic = xml_hand::by_hand::<sonic_rs::Value>(r.bytes);
         let mut json = String::new();
         fields.write_json(Exact, &mut json).expect(&at);
         let json: Value = serde_json::from_str(&json).unwrap();
         differ(&format!("{at} json"), &hand, &json, &mut diffs);
+        // sonic-rs is a dev-dependency on these targets only.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         differ(
             &format!("{at} sonic"),
-            &serde_json::from_str(&sonic).unwrap(),
+            &serde_json::from_str(&xml_hand::by_hand::<sonic_rs::Value>(r.bytes)).unwrap(),
             &json,
             &mut diffs,
         );
