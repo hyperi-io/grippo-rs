@@ -74,6 +74,7 @@ impl Roots {
     /// The roots `json` rules out: every plain key whose quoted spelling is
     /// nowhere in it, none where it holds a `\u` escape. The first
     /// [`KEPT_HITS`] keep where their spelling first sits.
+    #[inline]
     pub(super) fn absent(&self, json: &[u8]) -> Absent {
         let mut absent = Absent::default();
         let mut escape = None;
@@ -81,7 +82,7 @@ impl Roots {
             if !key.plain {
                 continue;
             }
-            match key.quoted.find(json) {
+            match key.find(json) {
                 Some(at) => absent.keep_hit(r, at),
                 None if !has_unicode_escape(json, &mut escape) => absent.rule_out(r),
                 None => {}
