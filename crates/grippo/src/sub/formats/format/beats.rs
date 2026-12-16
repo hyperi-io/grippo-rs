@@ -116,7 +116,7 @@ mod tests {
     fn an_event_is_written_as_ndjson_writes_it() {
         let record = r#"{"@metadata":{"beat":"filebeat","version":"8.0.0"},"message":"<13>Nov  6 08:01:02 fw01 sshd: up","host":{"name":"web-01"}}"#;
         let (got, written) = read(record);
-        let Ok(Parsed::Body { span, hint: None }) = got else {
+        let Ok(Parsed::Body { span, format: None }) = got else {
             panic!("{got:?}");
         };
         assert_eq!(&record[span], "<13>Nov  6 08:01:02 fw01 sshd: up");

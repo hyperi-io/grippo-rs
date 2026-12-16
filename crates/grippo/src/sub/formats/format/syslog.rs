@@ -1528,7 +1528,7 @@ impl Parser for Syslog {
         out.body_field("message", text(message));
         Ok(Parsed::Body {
             span: body.min(end)..end,
-            hint: hint(message),
+            format: hint(message),
         })
     }
 }
@@ -1722,7 +1722,7 @@ mod tests {
     fn rfc5424_with_structured_data() {
         let line = r#"<165>1 2026-11-26T11:22:33.003Z mymachine.example.com evntslog - ID47 [exampleSDID@32473 iut="3" eventSource="App\"lication"][x@1 a="b"] An application event"#;
         let (p, f) = parse(line);
-        let Ok(Parsed::Body { span, hint }) = p else {
+        let Ok(Parsed::Body { span, format: hint }) = p else {
             panic!("{p:?}")
         };
         assert_eq!(&line[span], "An application event");
@@ -1830,7 +1830,7 @@ mod tests {
     fn bsd_syslog_without_a_hostname_carries_a_cef_body() {
         let line = "<13>Nov  6 08:01:02 CEF:0|v|p|1|id|n|5|src=1.2.3.4";
         let (p, f) = parse(line);
-        let Ok(Parsed::Body { span, hint }) = p else {
+        let Ok(Parsed::Body { span, format: hint }) = p else {
             panic!("{p:?}")
         };
         assert_eq!(&line[span], "CEF:0|v|p|1|id|n|5|src=1.2.3.4");
@@ -2869,7 +2869,7 @@ mod tests {
         for &(line, timestamp, hostname, appname, procid, message, hinted) in rows {
             let mut out = Fields::new();
             let p = parser.parse(line.as_bytes(), &mut out);
-            let Ok(Parsed::Body { span, hint }) = p else {
+            let Ok(Parsed::Body { span, format: hint }) = p else {
                 panic!("{line}: {p:?}")
             };
             let field = |name: &str| {
@@ -3336,7 +3336,7 @@ mod tests {
         ];
         for (line, message, want) in cases {
             let (p, f) = parse(line);
-            let Ok(Parsed::Body { span, hint }) = p else {
+            let Ok(Parsed::Body { span, format: hint }) = p else {
                 panic!("{line:?}: {p:?}")
             };
             assert_eq!(&line[span], message, "{line:?}");

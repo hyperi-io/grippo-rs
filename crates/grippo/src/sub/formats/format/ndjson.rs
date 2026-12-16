@@ -1443,9 +1443,9 @@ fn past_bom<'a>(
 ) -> Result<Parsed, ParseError> {
     let mark = if input.starts_with(BOM) { BOM.len() } else { 0 };
     match read(&input[mark..]) {
-        Ok(Parsed::Body { span, hint }) => Ok(Parsed::Body {
+        Ok(Parsed::Body { span, format }) => Ok(Parsed::Body {
             span: span.start + mark..span.end + mark,
-            hint,
+            format,
         }),
         Err(ParseError::Malformed { offset, reason }) => Err(ParseError::Malformed {
             offset: offset + mark,
@@ -1650,7 +1650,7 @@ impl Body {
     /// The result of a read that hands this body on.
     fn handed_on(self) -> Parsed {
         match self {
-            Self::Span(span) => Parsed::Body { span, hint: None },
+            Self::Span(span) => Parsed::Body { span, format: None },
             Self::Owned(bytes) => Parsed::Decoded(Decoded::new(bytes)),
         }
     }

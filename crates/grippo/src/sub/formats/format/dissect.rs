@@ -38,7 +38,7 @@ use crate::sub::signature::signature::Signature;
 #[non_exhaustive]
 pub struct DissectConfig {
     /// The pattern, such as `%{ts} %{+ts} %{host} %{msg}`. Empty by default,
-    /// which [`Dissect::new`] refuses.
+    /// which [`Dissect::from_config`] refuses.
     pub pattern: String,
     /// Between appended values. Default one space.
     pub append_separator: String,
@@ -126,7 +126,7 @@ impl Dissect {
     ///
     /// [`DissectError`] for an unclosed key, two keys with no delimiter
     /// between them, an unpaired reference, an ordered append, or no key.
-    pub fn new(config: &DissectConfig) -> Result<Self, DissectError> {
+    pub fn from_config(config: &DissectConfig) -> Result<Self, DissectError> {
         let p = config.pattern.as_bytes();
         let mut lead = Vec::new();
         let mut keys: Vec<Key> = Vec::new();
@@ -389,7 +389,7 @@ mod tests {
     }
 
     fn dissect_trimmed(pattern: &str, trim_line_end: bool) -> Dissect {
-        Dissect::new(&DissectConfig {
+        Dissect::from_config(&DissectConfig {
             pattern: pattern.to_owned(),
             trim_line_end,
             ..DissectConfig::default()
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn bad_patterns_are_refused() {
         let new = |p: &str| {
-            Dissect::new(&DissectConfig {
+            Dissect::from_config(&DissectConfig {
                 pattern: p.to_owned(),
                 ..DissectConfig::default()
             })

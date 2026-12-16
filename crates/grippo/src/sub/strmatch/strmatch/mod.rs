@@ -26,7 +26,7 @@
 //!   to search it, which the next thread takes once that one exits: 1,000 matchers each searched once by 64 threads at once
 //!   hold 397,568 KiB, against 410,132 KiB on the regex crate's own pool.
 //! - **Backtracking** (exponential) -- lookaround and backreferences on
-//!   fancy-regex, with the `strmatch-backtracking` feature and
+//!   fancy-regex, with the `backtracking` feature and
 //!   `StrMatcherBuilder::backtracking`.
 //!
 //! Captures, replace and split run on the same tier: see
@@ -126,7 +126,7 @@ pub use direct::{Direct, DirectPlan, GaveUp};
 #[cfg(feature = "glob")]
 pub use glob::{GlobBuilder, GlobMatcher};
 pub use ops::{Captures, ReplaceError, ReplaceSyntax, Replacement};
-pub use plan::BacktrackLimit;
+pub use plan::BacktrackLimitError;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -153,7 +153,7 @@ pub struct SetMatch {
     /// One past the last byte of the match.
     pub end: usize,
     /// Position of the matching pattern in the set's input order.
-    pub pattern_idx: usize,
+    pub index: usize,
 }
 
 /// Failure modes during construction.
@@ -241,12 +241,12 @@ pub enum BuildError {
     /// A glob read with glob 0.3's options doesn't parse, or asks for
     /// options that don't combine.
     #[cfg(feature = "glob")]
-    #[error("glob {pattern:?} does not parse at byte {at}: {hint}")]
+    #[error("glob {pattern:?} does not parse at byte {offset}: {hint}")]
     GlobSyntax {
         /// The glob as given.
         pattern: String,
         /// The byte offset where reading stopped.
-        at: usize,
+        offset: usize,
         /// What to change.
         hint: &'static str,
     },
@@ -376,8 +376,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimitError> {
         self.plan.try_is_match(hay)
     }
 
@@ -386,8 +386,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         self.plan.try_find(hay)
     }
 
@@ -397,8 +397,12 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find_from(&self, hay: &[u8], from: usize) -> Result<Option<Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find_from(
+        &self,
+        hay: &[u8],
+        from: usize,
+    ) -> Result<Option<Match>, BacktrackLimitError> {
         self.plan.find_from(hay, from)
     }
 
@@ -475,8 +479,11 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find_iter(&self, hay: &[u8]) -> Result<impl Iterator<Item = Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find_iter(
+        &self,
+        hay: &[u8],
+    ) -> Result<impl Iterator<Item = Match>, BacktrackLimitError> {
         self.matches(hay, None, usize::MAX)
     }
 
@@ -503,7 +510,7 @@ impl StrMatcher {
         hay: &'h [u8],
         text: Option<&str>,
         cap: usize,
-    ) -> Result<Matches<'_, 'h>, BacktrackLimit> {
+    ) -> Result<Matches<'_, 'h>, BacktrackLimitError> {
         if cap == 0 {
             return Ok(Matches::none());
         }
@@ -519,7 +526,7 @@ impl StrMatcher {
             return if complete {
                 Ok(Matches::of(found))
             } else {
-                Err(BacktrackLimit)
+                Err(BacktrackLimitError)
             };
         }
         Ok(if self.java_empty {
@@ -564,8 +571,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimitError> {
         Ok(self.try_is_match(hay.as_bytes())?
             && (self.boundary_safe || hay.is_ascii() || self.try_find_str(hay)?.is_some()))
     }
@@ -575,8 +582,8 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
-    pub fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimit> {
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    pub fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
         match self.plan.try_find(hay.as_bytes())? {
             Some(m) if !on_boundaries(hay, m) => {
                 let mut first = None;
@@ -586,7 +593,7 @@ impl StrMatcher {
                 }) {
                     Ok(first)
                 } else {
-                    Err(BacktrackLimit)
+                    Err(BacktrackLimitError)
                 }
             }
             found => Ok(found),
@@ -607,11 +614,11 @@ impl StrMatcher {
     ///
     /// # Errors
     ///
-    /// [`BacktrackLimit`] when the search didn't finish.
+    /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_find_iter_str(
         &self,
         hay: &str,
-    ) -> Result<impl Iterator<Item = Match>, BacktrackLimit> {
+    ) -> Result<impl Iterator<Item = Match>, BacktrackLimitError> {
         let all = self.matches(hay.as_bytes(), Some(hay), usize::MAX)?;
         Ok(all.filter(move |m| on_boundaries(hay, *m)))
     }
@@ -843,7 +850,7 @@ impl StrMatcherBuilder {
     /// and `Is` scripts, Java's group names, and a leading `(?i)` alone as
     /// ASCII case folding. Possessive quantifiers, atomic groups,
     /// lookaround and backreferences run on the backtracking tier when
-    /// `backtracking(true)` is set, with the strmatch-backtracking feature. Anything else, `(?U)`, `(?iu)` or a
+    /// `backtracking(true)` is set, with the backtracking feature. Anything else, `(?U)`, `(?iu)` or a
     /// `(?i)` after the start among them, fails with
     /// [`BuildError::Dialect`] naming the construct. A setter called after
     /// this one changes that setting alone, and the matcher then reads it
@@ -1066,7 +1073,7 @@ impl StrMatcher {
 ///
 /// The merged AC runs `MatchKind::LeftmostLongest` -- overlapping
 /// literals like `AKIA` vs `AKIA1234` resolve to the longer match.
-/// Pattern indices survive the merge: `SetMatch.pattern_idx`
+/// Pattern indices survive the merge: `SetMatch.index`
 /// always matches the caller's input order.
 pub struct StrMatcherSet {
     merged: Option<MergedAc>,
@@ -1138,14 +1145,14 @@ impl StrMatcherSet {
     ///   `AKIA1234` over `AKIA`).
     /// - Across the merge boundary (merged-AC hit vs an individual
     ///   anchored / regex matcher at the same `start`), the
-    ///   lower `pattern_idx` wins -- input-order preserved.
+    ///   lower `index` wins -- input-order preserved.
     #[must_use]
     pub fn find(&self, hay: &[u8]) -> Option<SetMatch> {
         let mut best: Option<SetMatch> = self.merged.as_ref().and_then(|m| {
             m.find(hay).map(|hit| SetMatch {
                 start: hit.start(),
                 end: hit.end(),
-                pattern_idx: m.pattern_indices[hit.pattern().as_usize()],
+                index: m.pattern_indices[hit.pattern().as_usize()],
             })
         });
         for (idx, matcher) in &self.individual {
@@ -1153,14 +1160,12 @@ impl StrMatcherSet {
                 let cand = SetMatch {
                     start: found.start,
                     end: found.end,
-                    pattern_idx: *idx,
+                    index: *idx,
                 };
                 best = match best {
                     None => Some(cand),
                     Some(b) if cand.start < b.start => Some(cand),
-                    Some(b) if cand.start == b.start && cand.pattern_idx < b.pattern_idx => {
-                        Some(cand)
-                    }
+                    Some(b) if cand.start == b.start && cand.index < b.index => Some(cand),
                     Some(b) => Some(b),
                 };
             }
@@ -1169,7 +1174,7 @@ impl StrMatcherSet {
     }
 
     /// Collect every non-overlapping match across all patterns,
-    /// sorted by `(start, pattern_idx)`.
+    /// sorted by `(start, index)`.
     ///
     /// The merged AC runs `MatchKind::LeftmostLongest` internally,
     /// so when two literals overlap within the merged set, the
@@ -1186,7 +1191,7 @@ impl StrMatcherSet {
                 all.push(SetMatch {
                     start: hit.start(),
                     end: hit.end(),
-                    pattern_idx: m.pattern_indices[hit.pattern().as_usize()],
+                    index: m.pattern_indices[hit.pattern().as_usize()],
                 });
             }
         }
@@ -1195,11 +1200,11 @@ impl StrMatcherSet {
                 all.push(SetMatch {
                     start: hit.start,
                     end: hit.end,
-                    pattern_idx: *idx,
+                    index: *idx,
                 });
             }
         }
-        all.sort_by_key(|m| (m.start, m.pattern_idx));
+        all.sort_by_key(|m| (m.start, m.index));
         all.into_iter()
     }
 

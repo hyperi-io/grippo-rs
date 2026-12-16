@@ -71,8 +71,8 @@ The path is `Some("")` where an authority has no path, and `None` where neither 
 | `a+b` | `a b` | `a+b` | `a+b` |
 | `a%20b` | `a b` | `a b` | `a b` |
 | `%C3%A9` | U+00E9 | U+00E9 | U+00E9 |
-| `100%` | `BadEscape { at: 3 }` | `BadEscape { at: 3 }` | `100%` |
-| `%+5` | `BadEscape { at: 0 }` | `BadEscape { at: 0 }` | `%+5` |
+| `100%` | `BadEscape { offset: 3 }` | `BadEscape { offset: 3 }` | `100%` |
+| `%+5` | `BadEscape { offset: 0 }` | `BadEscape { offset: 0 }` | `%+5` |
 | `%FF` | U+FFFD | U+FFFD | U+FFFD |
 | `abc` | borrowed | borrowed | borrowed |
 

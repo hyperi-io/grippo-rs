@@ -288,7 +288,7 @@ fn csv_chunks(c: &mut Criterion) {
     let body = csv_body(2000);
     let mut config = CsvConfig::default();
     config.header_row = true;
-    let mut reader = CsvReader::new(config).unwrap();
+    let mut reader = CsvReader::from_config(&config).unwrap();
     let mut g = c.benchmark_group("csv");
     g.throughput(Throughput::Bytes(body.len() as u64));
     for chunk in [4 << 10, 64 << 10] {

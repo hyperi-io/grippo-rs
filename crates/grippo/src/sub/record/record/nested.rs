@@ -123,7 +123,7 @@ impl LayerPlan {
     /// index, a predicate, a namespace prefix or a wildcard.
     pub fn from_chain(text: &str, resolve: &dyn Resolve) -> Result<Self, LayerError> {
         let chain: Chain = text.parse()?;
-        Self::compile(&chain.0, resolve)
+        Self::compile(&chain, resolve)
     }
 
     /// The layers a list of hops names, as [`LayerPlan::from_chain`].
@@ -463,9 +463,9 @@ fn open_bytes<'a>(
                 let mut fields = FieldBuffers::new().open(bytes);
                 let read = match parser.parse(bytes, &mut fields) {
                     Ok(Parsed::Done) => Some((None, None)),
-                    Ok(Parsed::Body { span, hint }) => bytes.get(span).map(|b| (Some(b), hint)),
+                    Ok(Parsed::Body { span, format }) => bytes.get(span).map(|b| (Some(b), format)),
                     Ok(Parsed::Decoded(decoded)) => {
-                        let hint = decoded.hint();
+                        let hint = decoded.format();
                         let body = slot.body.get_or_init(|| decoded.into_vec()).as_slice();
                         Some((Some(body), hint))
                     }

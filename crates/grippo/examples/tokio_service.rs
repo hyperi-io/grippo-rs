@@ -89,7 +89,7 @@ async fn receive(
         tally.records += 1;
         tally.biggest = tally.biggest.max(record.len());
         let mut fields = Fields::new();
-        if plan.parse_with(&record, &mut scan, &mut fields).status == ParseStatus::Parsed {
+        if plan.parse_with(&record, &mut scan, &mut fields).status() == ParseStatus::Parsed {
             tally.parsed += 1;
         }
         let mut text = TextBytes(record.to_vec());

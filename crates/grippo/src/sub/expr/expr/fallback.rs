@@ -1575,7 +1575,7 @@ mod pratt_route_tests {
         for text in texts {
             let head = text[..24].to_owned();
             assert!(pratt_depth(&lex::lex(&text)) > PRATT_LEVELS, "{head}");
-            let options = Options::default().fallback(Fallback::Cel);
+            let options = Options::default().with_fallback(Fallback::Cel);
             std::thread::Builder::new()
                 .stack_size(2 << 20)
                 .spawn(move || {

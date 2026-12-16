@@ -124,7 +124,7 @@ impl GlobBuilder {
                 .run()
                 .map_err(|(at, hint)| BuildError::GlobSyntax {
                     pattern: glob.to_owned(),
-                    at,
+                    offset: at,
                     hint,
                 })?
         } else {

@@ -784,7 +784,7 @@ const SYNTAX_HINT: &str = "check the regex syntax and ensure it parses under \
                            the regex-syntax crate's default flags";
 
 const BACKTRACK_HINT: &str = "lookaround and backreferences run only on the backtracking tier: \
-                              enable the strmatch-backtracking feature and \
+                              enable the backtracking feature and \
                               StrMatcherBuilder::backtracking(true), or rewrite the pattern \
                               without them";
 

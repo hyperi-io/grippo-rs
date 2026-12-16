@@ -38,7 +38,7 @@ fn rows(fields: &Fields<'_>) -> Vec<(String, String)> {
 fn written(plan: &ParsePlan, line: &str) -> Vec<(String, String)> {
     let mut out = Fields::new();
     assert_eq!(
-        plan.parse(line.as_bytes(), &mut out).status,
+        plan.parse(line.as_bytes(), &mut out).status(),
         ParseStatus::Parsed
     );
     rows(&out)
@@ -84,7 +84,7 @@ impl<'a> FieldSink<'a> for Reentrant<'_> {
     fn field(&mut self, name: &str, value: FieldValue<'a>) {
         let mut other = Fields::new();
         let outcome = self.plan.parse(LINES[1].as_bytes(), &mut other);
-        assert_eq!(outcome.status, ParseStatus::Parsed);
+        assert_eq!(outcome.status(), ParseStatus::Parsed);
         assert!(!other.is_empty());
         self.reads += 1;
         self.inner.field(name, value.into_owned());
@@ -116,7 +116,7 @@ fn a_sink_that_parses_again_gets_buffers_of_its_own() {
         reads: 0,
     };
     let outcome = plan.parse(LINES[0].as_bytes(), &mut sink);
-    assert_eq!(outcome.status, ParseStatus::Parsed);
+    assert_eq!(outcome.status(), ParseStatus::Parsed);
     assert!(sink.reads > 0);
     assert_eq!(rows(&sink.inner), written(&plan, LINES[0]));
 }

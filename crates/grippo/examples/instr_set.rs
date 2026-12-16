@@ -243,7 +243,7 @@ fn set_arms(arms: &mut Vec<Arm>) {
 }
 
 fn presence() -> Options {
-    Options::default().root_presence(true)
+    Options::default().with_root_presence(true)
 }
 
 fn five_arms(arms: &mut Vec<Arm>) {

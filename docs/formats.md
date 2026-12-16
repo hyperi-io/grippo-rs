@@ -218,7 +218,7 @@ use grippo::parse::Fields;
 let mut config = CsvConfig::default();
 config.header_row = true;
 config.columns = ColumnNames::Col0;
-let mut reader = CsvReader::new(config)?;
+let mut reader = CsvReader::from_config(&config)?;
 let mut records = Vec::new();
 for chunk in [&b"a,b\n\"x"[..], b"\ny\",2\n"] {
     reader.frame(chunk, &mut records)?;
@@ -233,7 +233,7 @@ reader.parse(&records[0].bytes, &mut row)?;
 - After `frame` returns an error the stream is over: each chunk after it is refused with `ParseError::Malformed` until `finish` ends it.
 - A record a chunk holds whole is borrowed from it. Only the record still open at a chunk's end is held, copied into one buffer that becomes the record.
 - `max_bytes` (1 MiB) bounds every record, held or not. Past it `frame` returns `ParseError::Limit`, so the reader never holds more. The same input gives the same records and errors however it's split.
-- With `header_row` the first record names the columns. It can't be set beside `header`, and `Csv::new` rejects it: one input can't say whether it's the first. A name is the header as RFC 4180 reads it, written as [Field names](parse.md#field-names) has it, so `say "hi"` is `["say \"hi\""]` and `grippo::path::keys` gives the header back.
+- With `header_row` the first record names the columns. It can't be set beside `header`, and `Csv::from_config` rejects it: one input can't say whether it's the first. A name is the header as RFC 4180 reads it, written as [Field names](parse.md#field-names) has it, so `say "hi"` is `["say \"hi\""]` and `grippo::path::keys` gives the header back.
 - A column past the header gets its `columns` name, counted from the row's start, and a short row writes fewer fields.
 - A broken record, text after a closing quote or a quote still open at the end of the stream, still comes out as a record, and `parse` returns the one-record parser's `ParseError::Malformed` for it. A broken header row is `frame`'s or `finish`'s error. Under `lenient` neither is broken: both read as csv-core reads them.
 - An error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.

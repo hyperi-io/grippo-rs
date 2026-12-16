@@ -16,14 +16,14 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "both-paths")]
+#[cfg(feature = "parse-both-paths")]
 pub use crate::sub::plan::plan::both_paths;
 
 pub use crate::sub::core::Tier;
 pub use crate::sub::parser::parse::{
     DECODE_MAX_BYTES, Decoded, EditSink, FieldBuffers, FieldEdits, FieldSink, FieldValue, Fields,
     Hint, ParseError, Parsed, Parser, ParserCounts, Parsers, PrefixStack, Resolve, ResolveError,
-    SinkMark, valid_parser_name,
+    Scope, SinkMark, valid_parser_name,
 };
 #[cfg(test)]
 #[allow(

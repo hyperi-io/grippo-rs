@@ -54,7 +54,7 @@ pub enum Outcome {
 /// ```
 /// use grippo::expr::{Fallback, Options};
 ///
-/// let options = Options::default().allow_regex(true).fallback(Fallback::Cel);
+/// let options = Options::default().with_allow_regex(true).with_fallback(Fallback::Cel);
 /// let mut same = Options::default();
 /// same.allow_regex = true;
 /// same.fallback = Fallback::Cel;
@@ -101,42 +101,42 @@ pub struct Options {
 impl Options {
     /// Sets `whole_record`.
     #[must_use]
-    pub const fn whole_record(mut self, on: bool) -> Self {
+    pub const fn with_whole_record(mut self, on: bool) -> Self {
         self.whole_record = on;
         self
     }
 
     /// Sets `allow_regex`.
     #[must_use]
-    pub const fn allow_regex(mut self, on: bool) -> Self {
+    pub const fn with_allow_regex(mut self, on: bool) -> Self {
         self.allow_regex = on;
         self
     }
 
     /// Sets `root_presence`.
     #[must_use]
-    pub const fn root_presence(mut self, on: bool) -> Self {
+    pub const fn with_root_presence(mut self, on: bool) -> Self {
         self.root_presence = on;
         self
     }
 
     /// Sets `missing_parent_false`.
     #[must_use]
-    pub const fn missing_parent_false(mut self, on: bool) -> Self {
+    pub const fn with_missing_parent_false(mut self, on: bool) -> Self {
         self.missing_parent_false = on;
         self
     }
 
     /// Sets `dotted_root_keys`.
     #[must_use]
-    pub const fn dotted_root_keys(mut self, on: bool) -> Self {
+    pub const fn with_dotted_root_keys(mut self, on: bool) -> Self {
         self.dotted_root_keys = on;
         self
     }
 
     /// Sets `fallback`.
     #[must_use]
-    pub const fn fallback(mut self, fallback: Fallback) -> Self {
+    pub const fn with_fallback(mut self, fallback: Fallback) -> Self {
         self.fallback = fallback;
         self
     }

@@ -221,7 +221,7 @@ mod tests {
     fn a_string_or_number_event_is_the_body() {
         let record = r#"{"host":"h","event":"<13>Nov  6 08:01:02 fw01 sshd: up","index":"i"}"#;
         let (got, _) = read(record);
-        let Ok(Parsed::Body { span, hint: None }) = got else {
+        let Ok(Parsed::Body { span, format: None }) = got else {
             panic!("{got:?}");
         };
         assert_eq!(&record[span], "<13>Nov  6 08:01:02 fw01 sshd: up");

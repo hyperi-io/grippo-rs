@@ -266,10 +266,10 @@ impl Plan {
     }
 
     /// [`Self::is_match`], `Err` where the backtracking tier gave up.
-    pub(super) fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimit> {
+    pub(super) fn try_is_match(&self, hay: &[u8]) -> Result<bool, BacktrackLimitError> {
         match self {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.on(hay).is_match(hay).map_err(|_| BacktrackLimit),
+            Self::Backtrack(r) => r.on(hay).is_match(hay).map_err(|_| BacktrackLimitError),
             Self::LineEnd(le) if le.terminators.final_in(hay).is_none() => {
                 le.inner.try_is_match(hay)
             }
@@ -278,13 +278,13 @@ impl Plan {
     }
 
     /// [`Self::find`], `Err` where the backtracking tier gave up.
-    pub(super) fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimit> {
+    pub(super) fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         match self {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Self::Backtrack(r) => {
                 Ok(r.on(hay)
                     .find(hay)
-                    .map_err(|_| BacktrackLimit)?
+                    .map_err(|_| BacktrackLimitError)?
                     .map(|m| Match {
                         start: m.start(),
                         end: m.end(),
@@ -343,7 +343,7 @@ impl Plan {
         &self,
         hay: &[u8],
         from: usize,
-    ) -> Result<Option<Match>, BacktrackLimit> {
+    ) -> Result<Option<Match>, BacktrackLimitError> {
         if from > hay.len() {
             return Ok(None);
         }
@@ -383,7 +383,7 @@ impl Plan {
             Self::Backtrack(r) => r
                 .on(hay)
                 .find_from_pos(hay, from)
-                .map_err(|_| BacktrackLimit)?
+                .map_err(|_| BacktrackLimitError)?
                 .map(|m| Match {
                     start: m.start(),
                     end: m.end(),
@@ -1307,7 +1307,12 @@ impl LineEnd {
     /// rule of the final terminator's kind. `Err` when `inner` gave up or the rule is the marked
     /// search, which answers.
     #[inline(never)]
-    fn by_kind(&self, hay: &[u8], t: usize, from: usize) -> Result<Option<Match>, BacktrackLimit> {
+    fn by_kind(
+        &self,
+        hay: &[u8],
+        t: usize,
+        from: usize,
+    ) -> Result<Option<Match>, BacktrackLimitError> {
         match self.rule_at(hay, t) {
             EndRule::Ordered { tie_long } => self.ordered(hay, t, from, tie_long),
             EndRule::Whole => self.inner.find_from(hay, from),
@@ -1315,7 +1320,7 @@ impl LineEnd {
                 Some(cut) if from <= t => self.inner.find_from(cut, from),
                 _ => Ok(None),
             },
-            EndRule::Marked | EndRule::PerKind => Err(BacktrackLimit),
+            EndRule::Marked | EndRule::PerKind => Err(BacktrackLimitError),
         }
     }
 
@@ -1330,7 +1335,7 @@ impl LineEnd {
         t: usize,
         from: usize,
         tie_long: bool,
-    ) -> Result<Option<Match>, BacktrackLimit> {
+    ) -> Result<Option<Match>, BacktrackLimitError> {
         let short = match hay.get(..t) {
             Some(cut) if from <= t => self.inner.find_from(cut, from)?,
             _ => None,
@@ -1390,7 +1395,7 @@ impl LineEnd {
 /// when `find` gave up.
 fn each_java(
     hay: &[u8],
-    mut find: impl FnMut(usize) -> Result<Option<Match>, BacktrackLimit>,
+    mut find: impl FnMut(usize) -> Result<Option<Match>, BacktrackLimitError>,
     mut f: impl FnMut(Match) -> bool,
 ) -> bool {
     let mut at = 0;
@@ -1448,7 +1453,7 @@ fn java_end(search: impl FnOnce(&mut [Option<NonMaxUsize>]) -> Option<PatternID>
 /// others read it as no match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the backtracking limit was reached before the search finished")]
-pub struct BacktrackLimit;
+pub struct BacktrackLimitError;
 
 /// Where Java's next search starts after `m`: its end, or one character past
 /// an empty match. A UTF-8 lead byte takes the continuation bytes after it, up

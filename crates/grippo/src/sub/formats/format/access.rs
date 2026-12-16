@@ -162,9 +162,9 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
 ///
 /// # Errors
 ///
-/// As [`Dissect::new`] on the translated pattern.
+/// As [`Dissect::from_config`] on the translated pattern.
 pub fn nginx(format: &str) -> Result<Dissect, DissectError> {
-    Dissect::new(&DissectConfig {
+    Dissect::from_config(&DissectConfig {
         pattern: nginx_pattern(format),
         ..DissectConfig::default()
     })
@@ -175,9 +175,9 @@ pub fn nginx(format: &str) -> Result<Dissect, DissectError> {
 /// # Errors
 ///
 /// [`AccessError::Directive`] as [`apache_pattern`], and
-/// [`AccessError::Dissect`] as [`Dissect::new`] on the translated pattern.
+/// [`AccessError::Dissect`] as [`Dissect::from_config`] on the translated pattern.
 pub fn apache(format: &str) -> Result<Dissect, AccessError> {
-    Ok(Dissect::new(&DissectConfig {
+    Ok(Dissect::from_config(&DissectConfig {
         pattern: apache_pattern(format)?,
         ..DissectConfig::default()
     })?)

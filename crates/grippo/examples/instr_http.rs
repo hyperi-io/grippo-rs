@@ -168,7 +168,7 @@ fn body(
     }
     Parsed::Body {
         span: head..end,
-        hint: kind,
+        format: kind,
     }
 }
 

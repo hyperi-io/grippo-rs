@@ -105,7 +105,7 @@ buf.drain(..used); // "c" waits for the rest of its line
 
 The buffer never holds more than one frame's start: `max_bytes` and a counted frame's header. `consumed()` is the stream offset of the buffer's front, `partial_len()` the bytes the last `Need` left, and `discarding()` is true while an oversize frame, reported when it ends, is dropped.
 
-`Writer` refuses a record a scanner with the same config wouldn't read back as itself, and writes nothing for it. `WriteRefused` names why: empty, its own delimiter, a trailing `\r` under `strip`, octet-counted without `<`, not one JSON or `MessagePack` value, over `max_bytes`, or a first record opening with a byte order mark.
+`Writer` refuses a record a scanner with the same config wouldn't read back as itself, and writes nothing for it. `WriteError` names why: empty, its own delimiter, a trailing `\r` under `strip`, octet-counted without `<`, not one JSON or `MessagePack` value, over `max_bytes`, or a first record opening with a byte order mark.
 
 ## tokio
 

@@ -32,17 +32,17 @@ const INTERVAL_MAX: u32 = 65535;
 /// Why a multi-line `^` that may end a match needs the backtracking tier.
 const MULTILINE: &str = "a multi-line ^ that may end a match runs only on the backtracking tier, \
      since PCRE2's ^ skips the end after a final newline: turn on \
-     StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
+     StrMatcherBuilder::backtracking (the backtracking feature)";
 
 /// Why `\R` needs the backtracking tier.
 const LINEBREAK: &str = "\\R is atomic in PCRE2, which gives back nothing of a \\r\\n it took, \
      and only the backtracking tier reads that: turn on StrMatcherBuilder::backtracking (the \
-     strmatch-backtracking feature)";
+     backtracking feature)";
 
 /// Why a repeat PCRE2 makes possessive needs the backtracking tier.
 const AUTO_POSSESSIVE: &str = "a repeat PCRE2 makes possessive, since it reads what follows as \
      sharing no character with it when some are shared, and only the backtracking tier reads \
-     that: turn on StrMatcherBuilder::backtracking (the strmatch-backtracking feature)";
+     that: turn on StrMatcherBuilder::backtracking (the backtracking feature)";
 
 /// Why a repeat PCRE2 may make possessive is refused.
 const AUTO_POSSESSIVE_UNREAD: &str = "a repeat of ., \\R, \\S, \\h or \\v that PCRE2 may make \

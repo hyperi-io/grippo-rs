@@ -44,7 +44,7 @@ The budgets are indicative ns a call on a haystack of about 200 bytes, from `cra
 
 A pattern with lookaround or a backreference, such as `(?<!\d)\d{4}(?!\d)`, fails by default with `BuildError::Syntax` and a hint that names the feature. With the `backtracking` feature and `backtracking(true)` on the builder, it runs on fancy-regex at `Tier::Backtracking`, below `Regex` for a `min_tier` gate. Only a pattern regex-syntax rejects goes there. It logs and counts like a regex fall-through.
 
-A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. The `try_` calls, `try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn`, `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimit)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
+A search that passes fancy-regex's backtracking limit counts as no match: `is_match` is false, a replace borrows the input and a split gives it back as one piece. The `try_` calls, `try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn`, `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str`, return `Err(BacktrackLimitError)` there instead, so a filter can tell a miss from a search that didn't finish. fancy-regex reads bytes as UTF-8, so its `.` and classes skip invalid bytes.
 
 The limit counts backtracks, not steps, and each backtrack into a backreference compares it again. `^(a+)+\1$` on a line of `a`s ending in `b` takes 1.9M instructions at 4,096 bytes and 31M at 32,768, about the square of the length, well inside the limit.
 
@@ -539,7 +539,7 @@ assert_eq!(hits, [(0, 0), (1, 1)]);
 | `StrMatcher::is_match`, `find`, `find_iter` | match, first match, every non-overlapping match |
 | `StrMatcher::captures`, `captures_into`, `captures_iter`, `create_captures`, `group_len`, `group_names`, `group_index` | capture groups of one match or every match |
 | `StrMatcher::replacement`, `try_replacement`, `replace`, `replacen`, `replace_all`, `split`, `splitn` | replace and split. `try_replacement` returns a `ReplaceError` where Java throws |
-| `StrMatcher::try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimit)` where the backtracking tier gave up. The `_str` forms are `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str` |
+| `StrMatcher::try_is_match`, `try_find`, `try_find_iter`, `try_captures`, `try_replacen`, `try_splitn` | the same, `Err(BacktrackLimitError)` where the backtracking tier gave up. The `_str` forms are `try_is_match_str`, `try_find_str`, `try_find_iter_str` and `try_replacen_str` |
 | `StrMatcher::replace_str`, `replacen_str`, `replace_all_str` | replace over a `&str`, giving `Cow<str>` with no UTF-8 pass over the result |
 | `StrMatcher::is_match_str`, `find_str`, `find_iter_str`, `captures_str`, `captures_into_str`, `captures_iter_str`, `split_str`, `splitn_str` | match, find, capture and split over a `&str`, never at an offset inside a character. `split_str` gives `&str` pieces |
 | `Captures::get`, `name`, `is_match`, `group_len`, `expand` | one match's groups, and a replacement filled from them |
@@ -556,4 +556,4 @@ assert_eq!(hits, [(0, 0), (1, 1)]);
 | `SignatureSet::for_each_match_spans`, `best_spans`, `SignatureMatch { index, at, span }` | several spans of one record taken together |
 | `SignatureError::EmptyLiteral`, `TooManyAllOf`, `TooMany`, `Automaton` | signature build errors |
 
-`Match { start, end }` and `SetMatch { start, end, pattern_idx }` are end-exclusive byte offsets: `&hay[start..end]` is the match.
+`Match { start, end }` and `SetMatch { start, end, index }` are end-exclusive byte offsets: `&hay[start..end]` is the match.

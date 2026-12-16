@@ -148,7 +148,7 @@ impl Parser for Cri {
         );
         Ok(Parsed::Body {
             span: body..end,
-            hint: (input.get(body) == Some(&b'{')).then_some("ndjson"),
+            format: (input.get(body) == Some(&b'{')).then_some("ndjson"),
         })
     }
 }
@@ -162,11 +162,11 @@ mod tests {
     fn a_full_and_a_partial_line() {
         let line = b"2026-11-26T00:22:33.123456789Z stdout F {\"level\":\"info\"}\n";
         let mut out = Fields::new();
-        let Parsed::Body { span, hint } = Cri::new().parse(line, &mut out).unwrap() else {
+        let Parsed::Body { span, format } = Cri::new().parse(line, &mut out).unwrap() else {
             panic!("no body")
         };
         assert_eq!(&line[span], b"{\"level\":\"info\"}");
-        assert_eq!(hint, Some("ndjson"));
+        assert_eq!(format, Some("ndjson"));
         assert_eq!(&*out.get("stream").unwrap().bytes, b"stdout");
         assert_eq!(&*out.get("partial").unwrap().bytes, b"false");
 

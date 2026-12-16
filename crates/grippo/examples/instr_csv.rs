@@ -45,7 +45,7 @@ fn bodies() -> Vec<Vec<u8>> {
 fn reader() -> CsvReader {
     let mut config = CsvConfig::default();
     config.header_row = true;
-    CsvReader::new(config).unwrap()
+    CsvReader::from_config(&config).unwrap()
 }
 
 /// Records and value bytes over every body.

@@ -3,7 +3,7 @@
 ## To 0.5
 
 - `Refusal`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.
-- `ParseOutcome`'s `layers` and `rest` are methods: `layers()` returns a `usize` and `rest()` an `Option<Range<usize>>`.
+- `ParseOutcome`'s `layers`, `rest`, `status` and `error` are methods: `layers()` returns a `usize`, `rest()` an `Option<Range<usize>>`, `status()` a `ParseStatus` and `error()` an `Option<&ParseError>`. `instance(&plan)` is `None` for a plan that didn't parse the record, where it gave the name at the same index in another plan.
 - `Scrubber::gitleaks()` and `ScrubRules::gitleaks()` are now `bundled()`, which adds grippo's own rules to gitleaks' defaults. Python's default config is the bundled rules too. `GITLEAKS` still holds gitleaks' rules alone, so code building from it doesn't get grippo's. Build from `BUNDLED` or `RuleConfig::bundled()` instead.
 - `Fields::write_json(reading, &mut out)` writes a record as one JSON object that `serde_json` reads, or returns a `FieldsJsonError`. Use it in place of a writer of your own ([record.md](record.md#sources)).
 - `Fields::write_json` writes a repeated XML element as a list of objects. Code that handled `FieldsJsonError::Clash` for one can drop that path.
@@ -25,6 +25,20 @@
 - Build `Capture`, `FieldValue`, `LayeredBytes` and the three ua rules with `new`, `TimeDefaults` with `default()` and its `with_zone`, `with_year`, `with_now` and `with_year_rule`, and `Rules` from `default()` with its lists pushed to.
 - `StrMatcher::reason()` on the byte and literal tiers starts with the tier, `byte:` or `literal:`, in place of `shape:`. `shape:contains-byte` is `byte:contains`, `shape:byte-set` is `byte:set`, `shape:contains-literal` is `literal:contains`, `shape:exact-match` is `literal:exact`, and `starts-with`, `ends-with` and `exact` take `byte:` for one byte. Update any code or dashboard that matches on the old strings.
 - `StrMatcher::cost()` gives the row of the engine the plan runs: `literal`, a compare at a fixed place, for an anchored literal or start classes, where it gave `memchr` or `memmem`. A class run that ends the haystack has no row and gives `None`.
+- `Chain`'s field is private. Make one with `Chain::from(hops)` or by parsing text, read it as a slice (`chain.iter()`, `chain[0]`) and take the hops back with `Vec::from(chain)`. A hop can be edited in place, and none can be added.
+- `max_invocations` over 65,536 fails `ParsePlan::compile` with `PlanError::OverLimit`, as `max_depth` over 64 does.
+- `Parsed::Body { span, hint }` is `Parsed::Body { span, format }`, and `Decoded::with_hint` and `hint()` are `with_format` and `format()`. A process that registers more than 64 distinct formats gets `other` from `ParseOutcome::format()` for each past the 64th.
+- A parser builds from its config with `from_config`: `Csv::new(config)`, `CsvReader::new(config)`, `Kv::new(&config)` and `Dissect::new(&config)` are `from_config(&config)`. `Csv` and `CsvReader` take the config by reference, as the others do.
+- `expr::Options`' setters are `with_allow_regex`, `with_root_presence`, `with_missing_parent_false`, `with_dotted_root_keys`, `with_fallback` and `with_whole_record`. The fields keep their names.
+- `SetMatch::pattern_idx` is `index`, as `SignatureMatch` and `SetError` name theirs.
+- An error's byte position is `offset`, and its words are `reason`: `at` is `offset` in `json::KeyError::Malformed`, `PathError::Syntax`, `xml::XmlPathError::Syntax`, `strmatch::BuildError::GlobSyntax`, every `ReplaceError` variant and `uri::percent::PercentError::BadEscape`, and `why` is `reason` in the two `Syntax` variants.
+- `json::Slot` reads as `xml::Slot` and `record::Miss` do: `MissingKey` and `MissingParent(i)` are `MissingRoot`, for the path's first key, and `MissingField(i)`, for the key or index at step `i` after it. `xml::Slot` is `#[non_exhaustive]`, so a `match` on it needs a `_` arm.
+- `json::LiteralIndex` and `record::LiteralRows` are both `LiteralRowSet`, as the other matcher sets end in `Set`. On `record::LiteralRowSet`, `first` and `matching` are `first_record` and `matching_record`, as `ProgramSet` names them, and `index()` is `json()`.
+- `framing::WriteRefused` is `WriteError` and `strmatch::BacktrackLimit` is `BacktrackLimitError`.
+- Cargo features: `full` is `all-formats` and now turns on `format-kv-patterns` too, `both-paths` is `parse-both-paths` and `compare-number` is `json-compare-number`.
+- `scrub::LogFp::ALL` is a `&'static [LogFp]`. `log_fp` and `skip_log_fp` take any iterator of `LogFp` or `&LogFp`, so `log_fp(LogFp::ALL)` still reads.
+- `grippo::parse` exports `EditSink`, `FieldEdits` and `Scope`.
+- Every public error type implements `Classify`: `IpNetworkError`, `IpSetError`, `RangeError`, `ZoneError`, `AccessError`, `FieldsJsonError` and `UnknownLogFp` gain it.
 
 ## Behaviour in 0.5
 
