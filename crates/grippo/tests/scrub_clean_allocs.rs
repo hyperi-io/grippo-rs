@@ -9,53 +9,16 @@
 //! A scrub over a value or line with nothing to find allocates nothing once
 //! the scratch is warm, read through a counting allocator.
 
-#![allow(unsafe_code, reason = "a counting global allocator over System")]
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use grippo::scrub::{JsonBytes, Scrubber, TextBytes};
+use grippo_testkit::alloc::{self, Counting};
 use grippo_testkit::corpus;
-
-thread_local! {
-    static CALLS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// [`System`], counting the calls each thread makes to it.
-struct Counting;
-
-fn count() {
-    let _ = CALLS.try_with(|n| n.set(n.get() + 1));
-}
-
-// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
-        // SAFETY: the caller's contract for `alloc` is passed on as it came.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `System`, as every allocation here does.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count();
-        // SAFETY: the caller's contract for `realloc` is passed on as it came.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
 /// Allocator calls `f` makes.
 fn calls(f: impl FnOnce()) -> usize {
-    let before = CALLS.with(Cell::get);
-    f();
-    CALLS.with(Cell::get) - before
+    alloc::calls_by(f).1
 }
 
 const FIELDS: [(&str, &str); 6] = [

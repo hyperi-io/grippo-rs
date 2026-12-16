@@ -9,19 +9,36 @@
 name = "grippo-fuzz"
 version = "0.0.0"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
-grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml"] }
+grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml", "framing", "format-kv-patterns"] }
+base64 = ">=0.23.1, <0.24"
 fancy-regex = { version = ">=0.20.2, <0.21", default-features = false, features = ["std", "unicode", "perf"] }
 libfuzzer-sys = ">=0.4.13, <0.5"
+serde_json = ">=1.0.157, <2"
 
 [[bin]]
 name = "grok_native_vs_regex"
 path = "fuzz_targets/grok_native_vs_regex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "factory"
+path = "fuzz_targets/factory.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "framers"
+path = "fuzz_targets/framers.rs"
 test = false
 doc = false
 bench = false

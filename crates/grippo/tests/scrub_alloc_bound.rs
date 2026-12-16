@@ -9,44 +9,9 @@
 //! A scrub of fields allocates in proportion to the names it reads, however
 //! deep they nest.
 
-#![allow(unsafe_code, reason = "a counting global allocator over System")]
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
 use grippo::scrub::{FindKind, RuleConfig, Scrubber};
-
-thread_local! {
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-}
-
-/// [`System`], counting the bytes each thread asks it for.
-struct Counting;
-
-fn count(bytes: usize) {
-    let _ = ALLOCATED.try_with(|n| n.set(n.get() + bytes));
-}
-
-// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
-        // SAFETY: the caller's contract for `alloc` is passed on as it came.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `System`, as every allocation here does.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size);
-        // SAFETY: the caller's contract for `realloc` is passed on as it came.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use grippo_testkit::alloc::{self, Counting};
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
@@ -61,9 +26,9 @@ fn an_over_deep_name_to_rename_allocates_in_proportion_to_it() {
     let deep = format!(r#"["alice@example.com"]{}"#, ".a".repeat(20_000));
     let mut fields = Fields::new();
     fields.field(&deep, FieldValue::borrowed(b"1", Hint::Text));
-    let before = ALLOCATED.with(Cell::get);
+    let before = alloc::requested();
     assert!(s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
-    let used = ALLOCATED.with(Cell::get) - before;
+    let used = alloc::requested() - before;
     assert!(report.count("credential-field", FindKind::Malformed) > 0);
     assert!(
         used < 200 * deep.len(),
@@ -90,8 +55,8 @@ fn a_clean_fields_scrub_keeps_its_plan_in_the_scratch() {
         fields.field(name, FieldValue::borrowed(value.as_bytes(), Hint::Text));
     }
     assert!(!s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
-    let before = ALLOCATED.with(Cell::get);
+    let before = alloc::requested();
     assert!(!s.scrub_fields_with(&mut fields, &mut scratch, &mut report));
-    let used = ALLOCATED.with(Cell::get) - before;
+    let used = alloc::requested() - before;
     assert!(used < 1000, "{used} bytes for six clean fields");
 }

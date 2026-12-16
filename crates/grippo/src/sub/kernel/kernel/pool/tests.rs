@@ -71,6 +71,24 @@ fn thread_ids_run_out_without_wrapping() {
     assert!((0..1000).all(|_| next_id(&fresh) > IN_USE));
 }
 
+/// A slot count rounds up to a power of two and stops at `MAX_SLOTS`, however
+/// many are asked for.
+#[test]
+fn a_slot_count_rounds_up_and_stops_at_the_cap() {
+    // (slots asked for, slots made)
+    for (asked, made) in [
+        (1, 1),
+        (3, 4),
+        (MAX_SLOTS, MAX_SLOTS),
+        (MAX_SLOTS + 1, MAX_SLOTS),
+        (1000, MAX_SLOTS),
+        (usize::MAX, MAX_SLOTS),
+    ] {
+        let pool: Pool<Vec<u8>> = Pool::with_slots(asked);
+        assert_eq!(pool.shards().len(), made, "{asked} slots asked for");
+    }
+}
+
 /// A take inside the owner's `make` gets a value of its own from the slots.
 #[test]
 fn a_take_inside_make_gets_its_own_value() {

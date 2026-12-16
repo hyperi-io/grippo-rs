@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Project:   grippo
 # File:      fuzz/seed_from_corpus.py
-# Purpose:   Seed the parsers fuzz target from the committed real-world corpus
+# Purpose:   Seed the parsers, factory and framers fuzz targets from the committed real-world corpus
 # Language:  Python
 #
 # License:   Apache-2.0
@@ -9,8 +9,11 @@
 
 """Write each committed corpus line, once per stock parser, to
 fuzz/corpus/parsers/. The first byte of a seed picks the parser, as the
-target reads it. cargo-fuzz keeps that directory out of git."""
+target reads it. Each line also goes once to fuzz/corpus/factory/ and
+fuzz/corpus/framers/, the picks taken in turn, and a framers seed's second
+byte is its read size. cargo-fuzz keeps those directories out of git."""
 
+import gzip
 import hashlib
 import sys
 import tomllib
@@ -21,27 +24,40 @@ ROOT = Path(__file__).resolve().parent.parent
 PARSERS = 16
 
 
+def stored(source: Path, row: dict) -> Path:
+    """Where the corpus keeps a manifest file, as the testkit's File::stored names it."""
+    base = row["path"].removesuffix(".gz")
+    lines = ".lines" if row["keep"].startswith("extract") else ""
+    return source / f"{base}{lines}{'.gz' if row.get('gzip') else ''}"
+
+
 def main() -> int:
     corpus = ROOT / "tests" / "corpus"
     manifest = tomllib.loads((corpus / "manifest.toml").read_text(encoding="utf-8"))
-    out = ROOT / "fuzz" / "corpus" / "parsers"
-    out.mkdir(parents=True, exist_ok=True)
-    written = 0
+    dirs = {t: ROOT / "fuzz" / "corpus" / t for t in ("parsers", "factory", "framers")}
+    for d in dirs.values():
+        d.mkdir(parents=True, exist_ok=True)
+    written = taken = 0
     for source in manifest["source"]:
         if source["mode"] != "committed":
             continue
         for row in source["file"]:
-            path = row["path"] + (".lines" if row["keep"].startswith("extract") else "")
-            data = (corpus / source["id"] / path).read_bytes()
+            data = stored(corpus / source["id"], row).read_bytes()
+            if row.get("gzip"):
+                data = gzip.decompress(data)
             records = data.split(b"\n") if row["unit"] == "line" else [data]
             for record in records:
                 if not record or len(record) > 4096:
                     continue
-                for pick in range(PARSERS):
-                    seed = bytes([pick]) + record
-                    (out / hashlib.sha256(seed).hexdigest()).write_bytes(seed)
+                seeds = [("parsers", bytes([pick]) + record) for pick in range(PARSERS)]
+                turn = taken % 256
+                seeds.append(("factory", bytes([turn]) + record))
+                seeds.append(("framers", bytes([turn, 1 + taken % 64]) + record))
+                taken += 1
+                for target, seed in seeds:
+                    (dirs[target] / hashlib.sha256(seed).hexdigest()).write_bytes(seed)
                     written += 1
-    print(f"{written} seeds in {out}")
+    print(f"{written} seeds in {dirs['parsers'].parent}")
     return 0
 
 

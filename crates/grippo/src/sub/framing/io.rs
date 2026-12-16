@@ -193,11 +193,6 @@ impl Feed {
         self.held.len()
     }
 
-    /// Stream bytes fed so far: the stream offset of the next input.
-    pub(crate) fn fed(&self) -> u64 {
-        self.scanner.consumed() + u64::try_from(self.held.len()).unwrap_or(u64::MAX)
-    }
-
     /// Frame `input`, the next bytes of the stream, `eof` when it is the
     /// last, giving each frame to `emit`.
     #[inline]

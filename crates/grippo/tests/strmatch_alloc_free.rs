@@ -11,57 +11,21 @@
 //! for each Regex-tier iterator alive beside another, and the first
 //! span read on a thread whose searches only counted.
 
-#![allow(unsafe_code, reason = "a counting global allocator over System")]
 #![allow(
     clippy::unwrap_used,
     reason = "a pattern that fails to build is a test bug"
 )]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use grippo::strmatch::{StrMatcher, Tier};
+use grippo_testkit::alloc::{self, Counting};
 use grippo_testkit::corpus;
-
-thread_local! {
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-}
-
-/// [`System`], counting the bytes each thread asks it for.
-struct Counting;
-
-fn count(bytes: usize) {
-    let _ = ALLOCATED.try_with(|n| n.set(n.get() + bytes));
-}
-
-// SAFETY: every call goes to `System` unchanged, and counting allocates nothing.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size());
-        // SAFETY: the caller's contract for `alloc` is passed on as it came.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `System`, as every allocation here does.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count(new_size);
-        // SAFETY: the caller's contract for `realloc` is passed on as it came.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
 
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
 /// The bytes `run` allocates on this thread.
 fn allocated(run: impl FnOnce()) -> usize {
-    let before = ALLOCATED.with(Cell::get);
-    run();
-    ALLOCATED.with(Cell::get) - before
+    alloc::requested_by(run).1
 }
 
 #[test]

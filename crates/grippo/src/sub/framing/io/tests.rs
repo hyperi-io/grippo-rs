@@ -972,6 +972,7 @@ fn a_run_of_junk_between_two_values_is_one_malformed_however_it_is_read() {
         let sevens: Vec<&[u8]> = body.chunks(7).collect();
         for pieces in [vec![&body[..]], singles, sevens] {
             assert_eq!(scan(&c, &pieces).events, want, "{name}");
+            same_as_steps(&c, &pieces).unwrap();
         }
     }
 }
@@ -1346,7 +1347,7 @@ fn a_feed_borrows_what_an_input_holds_whole_and_holds_only_a_cut_frame() {
     feed.push(b"a\r\nb\nc", false, &mut emit);
     assert_eq!(feed.held(), 1);
     feed.push(b"d\ne", false, &mut emit);
-    assert_eq!(feed.fed(), 9);
+    assert_eq!(feed.held(), 1);
     feed.push(b"", true, &mut emit);
     assert_eq!(
         out,
@@ -1383,13 +1384,13 @@ type Framed = (Vec<Vec<u8>>, Option<Fail>);
 /// What a plan's stream framing gives for each of `inputs` and then the end
 /// of the stream, as the step machine reads them: each input's records, and
 /// its first error, a cut first at the end. A malformed offset counts from the
-/// input's start.
+/// stream's start.
 fn stepped(c: &StreamConfig, inputs: &[&[u8]]) -> Vec<Framed> {
     let truncated = |e: &Ev| match *e {
         Ev::Over(len, true, _) | Ev::Cut(len) => Some(Fail::Truncated(len)),
         _ => None,
     };
-    let group = |events: &[Ev], base: u64, eof: bool| -> Framed {
+    let group = |events: &[Ev], eof: bool| -> Framed {
         let records = events
             .iter()
             .filter_map(|e| match e {
@@ -1400,9 +1401,7 @@ fn stepped(c: &StreamConfig, inputs: &[&[u8]]) -> Vec<Framed> {
         let first = events.iter().find_map(|e| match *e {
             Ev::Rec(_) => None,
             Ev::Over(len, false, _) => Some(Fail::TooLong(len)),
-            Ev::Bad(offset) => Some(Fail::Malformed(
-                usize::try_from(offset.saturating_sub(base)).unwrap(),
-            )),
+            Ev::Bad(offset) => Some(Fail::Malformed(usize::try_from(offset).unwrap())),
             _ => truncated(e),
         });
         let cut = if eof {
@@ -1415,18 +1414,16 @@ fn stepped(c: &StreamConfig, inputs: &[&[u8]]) -> Vec<Framed> {
     let mut scanner = Scanner::new(c);
     let mut buf = Vec::new();
     let mut claimed = 0;
-    let mut base = 0_u64;
     let mut out = Vec::new();
     for input in inputs {
         buf.extend_from_slice(input);
         let mut events = Vec::new();
         drain(&mut scanner, &mut buf, false, &mut events, &mut claimed);
-        out.push(group(&events, base, false));
-        base += input.len() as u64;
+        out.push(group(&events, false));
     }
     let mut events = Vec::new();
     drain(&mut scanner, &mut buf, true, &mut events, &mut claimed);
-    out.push(group(&events, base, true));
+    out.push(group(&events, true));
     out
 }
 
