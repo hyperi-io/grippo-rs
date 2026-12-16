@@ -103,8 +103,8 @@ pub struct Call<'a> {
 /// token for, a vertical tab or a no-break space among them, an unclosed or
 /// broken literal, or a lone backtick.
 pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
-    let tokens =
-        lex::tokens(text).map_err(|e| RefusalError::new(e.span, e.why.into(), ErrorClass::Malformed))?;
+    let tokens = lex::tokens(text)
+        .map_err(|e| RefusalError::new(e.span, e.why.into(), ErrorClass::Malformed))?;
     let mut out = scan(text, &tokens);
     #[cfg(feature = "expr-cel")]
     if let Some(read) = super::fallback::reads(text, true) {

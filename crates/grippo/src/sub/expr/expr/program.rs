@@ -191,7 +191,11 @@ pub(super) fn no_cel(text: &str, lowered: RefusalError) -> RefusalError {
 /// `refusal`, the lowering's of `text`, with cel's parse errors in its place
 /// when it's read and cel's parser rejects the text.
 #[cfg(feature = "expr-cel")]
-pub(super) fn with_parse_errors(text: &str, options: &Options, refusal: RefusalError) -> RefusalError {
+pub(super) fn with_parse_errors(
+    text: &str,
+    options: &Options,
+    refusal: RefusalError,
+) -> RefusalError {
     refusal.checked_by_cel(text, options.root_presence)
 }
 
@@ -718,7 +722,11 @@ impl Program {
         Err(no_cel(lexed.text, lowered))
     }
 
-    fn lower(lexed: &Lexed<'_>, options: &Options, max_fields: usize) -> Result<Self, RefusalError> {
+    fn lower(
+        lexed: &Lexed<'_>,
+        options: &Options,
+        max_fields: usize,
+    ) -> Result<Self, RefusalError> {
         let ast = parse::parse(lexed)?;
         let mut lower = Lower::new(options, lexed.text.len(), max_fields);
         let root = lower.node(ast)?;
