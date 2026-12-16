@@ -13,6 +13,7 @@
 - `TimeFormat::strptime`, `RenderFormat::strftime` and `FormatCache` return a `FormatError`. It holds the `Directive` and `Pattern` variants that `TimeError` had.
 - `TimeError` is `Copy`. `Range` holds a `RangeError` and `Syntax` a `&'static str`, so a refused time read no longer has jiff's message text or `source()`.
 - `ZoneError` is `Copy`.
+- `TimeReader` and `BatchReader` have `read_int`, `read_uint` and `read_float`. Each reads a number as `read_value` reads it, so code that builds a `Value::Int`, `Value::UInt` or `Value::Float` only to call `read_value` can pass the number.
 - `FramingPlan::frame_each(input, state, now, each)` gives each record to a closure in place of a `Vec`. `frame` is unchanged. A `FrameState` that `finish` ended no longer keeps its stream buffers, so the next stream's first cut record allocates again.
 - `Frame::context` is a `FrameContext` in place of a `Vec`. It derefs to the same slice of `(name, bytes)` pairs, and an empty one costs nothing to make or drop. Build one with `collect()`.
 - These types are `#[non_exhaustive]`, so a later field or variant ships in a patch: the structs `Arg`, `Capture`, `ChainError`, `Family`, `field::Field`, `FieldValue`, `LayeredBytes`, `SetError`, `TimeDefaults` and `ua::{Client, Device, DeviceRule, Os, OsRule, Rules, UserAgent, UserAgentRule}`, and the enums `Edge`, `Escaped`, `Levels`, `ua::RegexFlag` and `Specificity`. A `match` on one of the enums needs a `_` arm, and destructuring one of the structs needs `..`.

@@ -449,6 +449,42 @@ impl TimeReader {
         gated(self.count, self, value, record)
     }
 
+    /// [`TimeReader::read_value`] of a [`Value::Int`] holding `n`, for a caller that holds the
+    /// integer and builds no value.
+    ///
+    /// # Errors
+    ///
+    /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
+    pub fn read_int(&self, n: i64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.count, self, Number::Int(n), record)
+    }
+
+    /// [`TimeReader::read_value`] of a [`Value::UInt`] holding `n`, for a caller that holds the
+    /// integer and builds no value.
+    ///
+    /// # Errors
+    ///
+    /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
+    pub fn read_uint(&self, n: u64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.count, self, Number::UInt(n), record)
+    }
+
+    /// [`TimeReader::read_value`] of a [`Value::Float`] holding `f`, for a caller that holds the
+    /// float and builds no value.
+    ///
+    /// # Errors
+    ///
+    /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
+    pub fn read_float(&self, f: f64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.count, self, Number::Float(f), record)
+    }
+
     /// A reader for one batch on one worker, which ends with the batch.
     #[must_use]
     pub fn batch(&self, batch: &BatchContext) -> BatchReader<'_> {
@@ -505,6 +541,39 @@ impl BatchReader<'_> {
         record: &RecordContext<'_>,
     ) -> Result<Stamp, TimeError> {
         gated(self.reader.count, self, value, record)
+    }
+
+    /// [`TimeReader::read_int`] in this batch.
+    ///
+    /// # Errors
+    ///
+    /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
+    pub fn read_int(&self, n: i64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.reader.count, self, Number::Int(n), record)
+    }
+
+    /// [`TimeReader::read_uint`] in this batch.
+    ///
+    /// # Errors
+    ///
+    /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
+    pub fn read_uint(&self, n: u64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.reader.count, self, Number::UInt(n), record)
+    }
+
+    /// [`TimeReader::read_float`] in this batch.
+    ///
+    /// # Errors
+    ///
+    /// As [`TimeReader::read`].
+    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
+    #[inline(always)]
+    pub fn read_float(&self, f: f64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.reader.count, self, Number::Float(f), record)
     }
 }
 
