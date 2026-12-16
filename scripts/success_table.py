@@ -886,6 +886,11 @@ def parse(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     args.only = {s for s in args.only.split(",") if s}
     args.n_of = {}
+    # A shared bench slot hands the job its CPU, and other jobs run on the rest.
+    if shared_cpu := os.environ.get("HYPERI_AI_BENCH_CPU"):
+        if args.elapsed:
+            parser.error("a shared bench slot counts instructions only: drop --elapsed")
+        args.pin = shared_cpu
     if not args.elapsed and not args.pin:
         args.pin = hybrid_pin()
     if args.elapsed and not args.reuse:
