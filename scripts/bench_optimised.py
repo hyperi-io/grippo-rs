@@ -612,6 +612,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.base and (args.exe or args.against or args.control):
         parser.error("--base builds both sides: drop --exe, --against and --control")
+    # A shared bench slot hands the job its CPU, and other jobs run on the rest.
+    if shared_cpu := os.environ.get("HYPERI_AI_BENCH_CPU"):
+        if args.elapsed:
+            parser.error("a shared bench slot counts instructions only: drop --elapsed")
+        args.pin = shared_cpu
     if args.instructions or args.elapsed:
         instruction_mode(args)
         return
