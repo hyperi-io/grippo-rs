@@ -329,6 +329,10 @@ impl<'p> Js<'p> {
     fn sequence(&mut self) -> Result<(), &'static str> {
         let mut atom = false;
         while let Some(b) = self.byte(0) {
+            // A quantifier right after a `)` repeats that group. Any other token ends its reach.
+            if !matches!(b, b'*' | b'+' | b'?' | b'{') {
+                self.last_closed = None;
+            }
             let now = match b {
                 b'\\' => self.escape()?,
                 b'[' => {
@@ -399,6 +403,7 @@ impl<'p> Js<'p> {
                                     rejects: write \\{");
                     }
                     None => {
+                        self.last_closed = None;
                         self.push("\\x{7B}", 1);
                         Some(true)
                     }

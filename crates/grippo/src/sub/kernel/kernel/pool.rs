@@ -226,16 +226,19 @@ impl<T> Pool<T> {
     }
 
     /// Values `make` has made for this pool.
+    #[cfg(test)]
     pub fn made(&self) -> usize {
         self.made.load(Ordering::Relaxed)
     }
 
     /// Slots made so far, 0 before the first take off the owner.
+    #[cfg(test)]
     pub fn slots(&self) -> usize {
         self.shards.get().map_or(0, |slots| slots.len())
     }
 
     /// Spare values in the slots, not counting the owner's.
+    #[cfg(test)]
     pub fn spares(&self) -> usize {
         self.shards.get().map_or(0, |slots| {
             slots

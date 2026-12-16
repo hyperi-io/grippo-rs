@@ -29,7 +29,7 @@ use aho_corasick::{
     MatchKind, PatternID, Span, StartKind,
 };
 
-use crate::sub::core::rare::rarest;
+use crate::sub::core::rare::{Case, rarest};
 use crate::sub::kernel::kernel::payback::{Payback, State, Terms};
 
 /// A set of literals, searched the way [`Rule`] picked for it.
@@ -300,11 +300,11 @@ pub(crate) const DENSITY: Density = Density {
 /// What a scan's [`Walker`] costs and saves a dense byte, fitted to the
 /// sshd words: its DFA builds in about 4,400 instructions a literal byte and
 /// 40K more (454K for 17 words of 95 bytes, 1.72M for 64 of 385), and a
-/// dense byte walked saves 10 on 17 Teddy patterns, 33 on 32 and 51 on 64.
+/// dense byte walked saves 5 on 17 Teddy patterns, 33 on 32 and 51 on 64.
 fn walk_terms(literal_bytes: usize, patterns: usize) -> Terms {
     let n = u32::try_from(patterns.clamp(17, 64)).unwrap_or(64);
     let saving = if n < 32 {
-        10 + 23 * (n - 17) / 15
+        5 + 28 * (n - 17) / 15
     } else {
         33 + 18 * (n - 32) / 32
     };
@@ -554,8 +554,11 @@ impl Walker {
 #[derive(Debug)]
 pub(crate) struct Tuned {
     given: Planned,
-    /// Each rung's engine, set once the bytes searched pass its `after`.
+    /// Each rung's engine, set once the bytes searched pass its entry in `afters`.
     rungs: [OnceLock<Planned>; RUNGS.len()],
+    /// The bytes each rung waits for on this many patterns: a plan saves
+    /// less a byte on fewer, and each [`Rung::after`] is priced on 64.
+    afters: [usize; RUNGS.len()],
     /// Bytes searched, not written once the last rung is set.
     searched: AtomicUsize,
     /// A bit a rung, set by the one thread that plans it, and [`SETTLED`]
@@ -639,8 +642,10 @@ impl Tuned {
             ends.push(bytes.len());
             longest = longest.max(l.len());
         }
+        let patterns = ends.len().clamp(UNPLANNED + 1, 64);
         let tuned = Self {
             rungs: Default::default(),
+            afters: std::array::from_fn(|k| RUNGS[k].after.saturating_mul(64) / patterns),
             searched: AtomicUsize::new(0),
             claimed: AtomicU8::new(0),
             given,
@@ -682,9 +687,9 @@ impl Tuned {
             .zip(&self.rungs)
             .enumerate()
             .rev()
-            .find(|(_, (rung, at))| before + (to - from) >= rung.after && at.get().is_none())
+            .find(|&(i, (_, at))| before + (to - from) >= self.afters[i] && at.get().is_none())
         {
-            if before < rung.after
+            if before < self.afters[i]
                 && let Some(m) = self.probe::<IDS>(hay, from, to)
             {
                 self.searched.fetch_add(m.end() - from, Ordering::Relaxed);
@@ -744,7 +749,7 @@ impl Tuned {
             .zip(&self.rungs)
             .enumerate()
             .rev()
-            .find(|(_, (rung, at))| searched >= rung.after && at.get().is_none())
+            .find(|&(i, (_, at))| searched >= self.afters[i] && at.get().is_none())
             && self.claimed.fetch_or(1 << i, Ordering::Relaxed) & (1 << i) == 0
         {
             self.plan(rung, at);
@@ -830,6 +835,7 @@ impl Clone for Tuned {
         Self {
             given: self.given.clone(),
             rungs: self.rungs.clone(),
+            afters: self.afters,
             searched: AtomicUsize::new(self.searched.load(Ordering::Relaxed)),
             claimed: AtomicU8::new(0),
             bytes: self.bytes.clone(),
@@ -1381,7 +1387,7 @@ pub(super) enum Rule {
 pub(super) fn rule<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Rule {
     if fold {
         if let [needle] = literals
-            && rarest(needle.as_ref()).is_some()
+            && rarest(needle.as_ref(), Case::Either).is_some()
         {
             Rule::Rare
         } else if window_width(literals).is_some() {
@@ -1479,7 +1485,7 @@ fn sorted_walk<P: AsRef<[u8]>>(literals: &[P], fold: bool) -> Vec<&[u8]> {
 impl Rare {
     /// Rule 1's scan for `needle`, `None` when it doesn't hold.
     fn new(needle: &[u8]) -> Option<Self> {
-        let (at, _) = rarest(needle)?;
+        let (at, _) = rarest(needle, Case::Either)?;
         Some(Self {
             needle: needle.into(),
             at,
@@ -2626,7 +2632,8 @@ mod tests {
         let want: Vec<(usize, usize)> = re.find_iter(&log).map(|g| (g.start(), g.end())).collect();
         assert_ne!(want, []);
         let m = StrMatcher::new(&pattern).unwrap();
-        let passes = RUNGS[RUNGS.len() - 1].after / log.len() / 8 + 2;
+        // The last rung waits twice its 64-word bytes on 32 words.
+        let passes = RUNGS[RUNGS.len() - 1].after * 2 / log.len() / 8 + 2;
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {

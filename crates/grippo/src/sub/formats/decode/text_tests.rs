@@ -417,6 +417,17 @@ mod rsyslog_rows {
             "{got:?}"
         );
         assert_eq!(out, b"kept");
+        // Text far past the cap is refused before it is copied, escape or none.
+        let plain = vec![b'a'; 1 << 20];
+        let escaped = [&b"#011"[..], &plain].concat();
+        for long in [plain, escaped] {
+            let mut out = Vec::new();
+            let got = decoder(b'#', Escaped::Controls)
+                .with_max_bytes(10)
+                .decode(&long, &mut out);
+            assert!(matches!(got, Err(ParseError::Limit { .. })), "{got:?}");
+            assert!(out.is_empty() && out.capacity() <= 64, "{}", out.capacity());
+        }
     }
 
     #[test]

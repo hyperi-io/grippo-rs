@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! The driver's own tests run on the stock parsers, in
-//! `src/format/chain_tests.rs`.
+//! `src/sub/formats/format/chain_tests.rs`.
 
 use std::sync::Arc;
 
@@ -109,6 +109,18 @@ fn a_chain_string_reads_into_the_list_it_is_short_for() {
 }
 
 #[test]
+fn a_chain_gives_its_hops_by_value_by_reference_or_to_edit() {
+    let mut chain: Chain = "syslog > cef".parse().unwrap();
+    let syslog = chain[0].clone();
+    for hop in &mut chain {
+        *hop = syslog.clone();
+    }
+    let want = vec![syslog.clone(), syslog];
+    assert_eq!(chain, Chain::from(want.clone()));
+    assert_eq!(chain.into_iter().collect::<Vec<_>>(), want);
+}
+
+#[test]
 fn a_string_that_is_no_chain_says_where() {
     let cases = [
         ("", 0, "expected a parser name"),
@@ -130,6 +142,7 @@ fn a_string_that_is_no_chain_says_where() {
             "expected a quoted field name",
         ),
         (r#"syslog > field("msg):cef"#, 24, "no closing quote"),
+        (r#"syslog > field("ab\"#, 19, "no closing quote"),
         (r#"syslog > field("\q"):cef"#, 15, "isn't a JSON string"),
         (
             r#"syslog > field("msg") cef"#,

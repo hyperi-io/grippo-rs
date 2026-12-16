@@ -21,7 +21,7 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use super::logfp::{RecordUnit, UnitOf};
-use super::walk::{Event, ValueKind, Values, surviving, unit_text};
+use super::walk::{Event, ValueKind, Values, recycle, surviving, unit_text};
 use super::{FindKind, Report, Scrub, ScrubScratch, Scrubber};
 
 impl Scrubber {
@@ -104,13 +104,16 @@ impl Scrubber {
             let scoped = self.names_scoped();
             let mut names = self.take_names(scratch);
             let mut may_mask = false;
+            let mut events = recycle(std::mem::take(&mut scratch.value_events));
+            let mut todo = recycle(std::mem::take(&mut scratch.value_todo));
             let memo = &mut scratch.keys;
-            let mut events = events(root, |key| {
+            fill_events(root, (&mut events, &mut todo), |key| {
                 if !scoped {
                     names.push(key.as_bytes());
                     may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
                 }
             });
+            scratch.value_todo = recycle(todo);
             let mut observed = Vec::new();
             let mut held = self.names_hold_secret(names, scratch, &mut observed);
             let read =
@@ -126,8 +129,13 @@ impl Scrubber {
                 (held, may_mask) = self.read_keys_mask(&events, &edits, scratch, &mut observed);
             }
             self.count_observed(observed, report);
-            let rekey = (held || may_mask) && self.count_renames(root, &edits, scratch, report)?;
-            Ok::<_, Collide>((edits, rekey))
+            let rekey = if held || may_mask {
+                self.count_renames(root, &edits, scratch, report)
+            } else {
+                Ok(false)
+            };
+            scratch.value_events = recycle(events);
+            Ok::<_, Collide>((edits, rekey?))
         })
         .ok()
     }
@@ -369,11 +377,28 @@ impl Scrub for Value {
     }
 }
 
+/// The values of a `serde_json::Value`, each with its index in document order.
+type Events<'a> = Vec<Event<'a, (usize, &'a Value)>>;
+
+/// A value of a `serde_json::Value` still to read: the value, its depth and its key.
+pub(super) type Todo<'a> = (&'a Value, usize, Option<&'a str>);
+
 /// Every value in `root`, in document order with its index in that order,
 /// each object's keys handed to `key`.
-fn events(root: &Value, mut key: impl FnMut(&str)) -> Vec<Event<'_, (usize, &Value)>> {
-    let mut out = Vec::new();
-    let mut todo: Vec<(&Value, usize, Option<&str>)> = vec![(root, 0, None)];
+fn events(root: &Value, key: impl FnMut(&str)) -> Events<'_> {
+    let (mut out, mut todo) = (Vec::new(), Vec::new());
+    fill_events(root, (&mut out, &mut todo), key);
+    out
+}
+
+/// [`events`] into `out`, both it and the working space `todo` empty to start,
+/// `todo` empty at the end.
+fn fill_events<'a>(
+    root: &'a Value,
+    (out, todo): (&mut Events<'a>, &mut Vec<Todo<'a>>),
+    mut key: impl FnMut(&str),
+) {
+    todo.push((root, 0, None));
     while let Some((v, depth, at)) = todo.pop() {
         let kind = match v {
             Value::Null => ValueKind::Null,
@@ -396,7 +421,6 @@ fn events(root: &Value, mut key: impl FnMut(&str)) -> Vec<Event<'_, (usize, &Val
         let index = out.len();
         out.push(Event::new(depth, at.map(Cow::Borrowed), kind, (index, v)));
     }
-    out
 }
 
 /// Replaces the value at each index in `edits` with its string, the indices

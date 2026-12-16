@@ -16,6 +16,7 @@ use std::cell::Cell;
 
 use super::{Miss, Wanted, first_bad_unicode_escape, number_end, plain, same_bytes, space};
 use crate::sub::core::lease::Lease;
+use crate::sub::core::space::json_space;
 use crate::sub::record::path::unescape;
 
 /// The most paths and the most nodes a tree holds, one bit each.
@@ -279,6 +280,15 @@ pub(super) struct KeyTree {
     one_each: bool,
 }
 
+/// The set bits of `bits`, lowest first.
+fn ones(mut bits: u64) -> impl Iterator<Item = u32> {
+    std::iter::from_fn(move || {
+        let b = (bits != 0).then(|| bits.trailing_zeros())?;
+        bits &= bits - 1;
+        Some(b)
+    })
+}
+
 impl KeyTree {
     /// The tree of `paths`, by position, with `root_of` each path's root
     /// key as the plan numbers them. A plan of more than [`MAX`] paths or
@@ -402,9 +412,28 @@ impl KeyTree {
             .map_or(0, |leaves| leaves.path[l] as usize)
     }
 
-    /// The plan's paths with no keys.
-    pub(super) fn empty(&self) -> impl Iterator<Item = usize> {
-        self.empty.iter().map(|&i| i as usize)
+    /// The plan's positions of the tree paths at the bits of `bits`, lowest
+    /// bit first.
+    #[inline]
+    pub(super) fn plan_paths(&self, bits: u64) -> impl Iterator<Item = usize> + '_ {
+        ones(bits).map(|b| self.path(b))
+    }
+
+    /// Gives `out` `MissingRoot` for the tree paths at the bits of `gone`, then
+    /// for each path with no keys that `wanted` names.
+    pub(super) fn missing_roots<T>(
+        &self,
+        gone: u64,
+        wanted: &Wanted,
+        out: &mut impl FnMut(usize, Result<T, Miss>),
+    ) {
+        let empty = self.empty.iter().map(|&i| i as usize);
+        for i in self
+            .plan_paths(gone)
+            .chain(empty.filter(|&i| wanted.has(i)))
+        {
+            out(i, Err(Miss::MissingRoot));
+        }
     }
 
     /// The tree paths `wanted` names, one bit each.
@@ -413,16 +442,9 @@ impl KeyTree {
         if wanted.is_all() {
             return self.paths;
         }
-        let mut want = 0;
-        let mut bits = self.paths;
-        while bits != 0 {
-            let b = bits.trailing_zeros();
-            bits &= bits - 1;
-            if wanted.has(self.path(b)) {
-                want |= 1 << b;
-            }
-        }
-        want
+        ones(self.paths)
+            .filter(|&b| wanted.has(self.path(b)))
+            .fold(0, |want, b| want | 1 << b)
     }
 
     /// The tree paths `wanted` names and the ones of them a scan reads, one
@@ -501,11 +523,6 @@ impl KeyTree {
                 );
             }
         }
-    }
-
-    /// The paths in the tree, one bit each.
-    pub(super) const fn paths(&self) -> u64 {
-        self.paths
     }
 
     /// Whether a node finds its children through a table.
@@ -1021,11 +1038,7 @@ fn lone_read<'a, H: Halt>(
 #[cold]
 #[inline(never)]
 fn key_missing<'a, H: Halt>(json: &[u8], at: usize) -> Result<Option<Result<&'a str, Miss>>, H> {
-    let after_comma = json[..at]
-        .iter()
-        .rev()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        == Some(&b',');
+    let after_comma = json[..at].iter().rev().find(|&&b| !json_space(b)) == Some(&b',');
     if after_comma {
         Err(H::fault())
     } else {

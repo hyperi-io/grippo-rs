@@ -553,8 +553,8 @@ fn every_lowered_definition_agrees_on_lines_drawn_from_its_regex() {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
@@ -909,8 +909,8 @@ fn an_absent_optional_tail_is_decided_natively() {
 #[ignore = "a report, not a check"]
 fn by_hand_report_the_library_lowering_share() {
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let mut blockers = std::collections::BTreeMap::<&str, usize>::new();
     let mut lowered = 0;
     for name in &names {
@@ -1332,7 +1332,7 @@ fn a_list_captures_as_the_combined_regex_does() {
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        let oracle = |input: &[u8]| {
+        let combined_answer = |input: &[u8]| {
             let mut caps = combined.create_captures();
             combined.search_captures(&regex_automata::Input::new(input), &mut caps);
             let pid = caps.pattern()?;
@@ -1364,7 +1364,7 @@ fn a_list_captures_as_the_combined_regex_does() {
                 for input in [format!("x {line}"), half, line] {
                     assert_eq!(
                         regex_fields(&g, input.as_bytes()),
-                        oracle(input.as_bytes()),
+                        combined_answer(input.as_bytes()),
                         "{list:?} on {input:?}"
                     );
                 }
@@ -1380,8 +1380,8 @@ fn a_first_try_budget_covers_matching_lines() {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
     let lib = Library::default();
-    let mut names: Vec<&String> = lib.defs.keys().collect();
-    names.sort();
+    let mut names: Vec<&str> = lib.names().collect();
+    names.sort_unstable();
     let mut runner = TestRunner::new_with_rng(
         Config::default(),
         TestRng::from_seed(RngAlgorithm::ChaCha, &[7; 32]),
@@ -1411,7 +1411,7 @@ fn a_first_try_budget_covers_matching_lines() {
                 if outcome == Outcome::Matched {
                     lines += 1;
                     if spent > budget {
-                        over.push(name.as_str());
+                        over.push(*name);
                     }
                 }
             }
@@ -1675,9 +1675,9 @@ static WHOLE_BUILT: std::sync::LazyLock<Vec<(Grok, Listed)>> = std::sync::LazyLo
 /// A field name and the bytes written under it.
 type Written = Vec<(String, Vec<u8>)>;
 
-/// The first pattern in list order that matches `input`, and the captures it
+/// The first pattern in list order that fancy-regex matches on `input`, and the captures it
 /// writes, empty ones left out.
-fn oracle_of(listed: &Listed, input: &[u8]) -> Option<(usize, Written)> {
+fn fancy_first_match(listed: &Listed, input: &[u8]) -> Option<(usize, Written)> {
     listed.iter().enumerate().find_map(|(i, (re, captures))| {
         let caps = re.captures(input).unwrap()?;
         let fields = re
@@ -1736,7 +1736,7 @@ proptest! {
     ) {
         let (g, listed) = &WHOLE_BUILT[which];
         let input = body.concat();
-        let want = oracle_of(listed, input.as_bytes());
+        let want = fancy_first_match(listed, input.as_bytes());
         prop_assert_eq!(&indexed(g, input.as_bytes()), &want, "{:?}", input);
         let regex = regex_fields(g, input.as_bytes())
             .map(|f| f.into_iter().filter(|(_, v)| !v.is_empty()).collect::<Vec<_>>());
@@ -1773,7 +1773,7 @@ fn whole_lists_agree_on_lines_drawn_from_their_regexes() {
                 let line = lines.new_tree(&mut runner).unwrap().current();
                 let half: String = line.chars().take(line.chars().count() / 2).collect();
                 for input in [format!("x {line}"), format!("{line}\nx"), half, line] {
-                    let want = oracle_of(listed, input.as_bytes());
+                    let want = fancy_first_match(listed, input.as_bytes());
                     hits += usize::from(want.is_some());
                     assert_eq!(indexed(g, input.as_bytes()), want, "{list:?} on {input:?}");
                 }
@@ -1880,8 +1880,8 @@ fn corpus_builder(var: &str, row: &Row, rows: &[Row], backtrack: bool) -> GrokBu
 /// library and unknown names an error: the build with no whole-line options.
 fn lowered_on_the_default_span(row: &Row, rows: &[Row]) -> bool {
     let mut lib = Library::default();
-    for (name, def) in &row.aliases(rows).defs {
-        lib.add(name.clone(), def.clone());
+    for (name, def) in row.aliases(rows).entries() {
+        lib.add(name, def);
     }
     Grok::builder("grok:b")
         .pattern(row.text.clone())
@@ -1996,7 +1996,7 @@ fn every_whole_corpus_call_takes_the_first_listed_match() {
                 let line = lines.new_tree(&mut runner).unwrap().current();
                 let half: String = line.chars().take(line.chars().count() / 2).collect();
                 for input in [format!("x\n{line}"), format!("{line}\n"), half, line] {
-                    let want = oracle_of(&listed, input.as_bytes());
+                    let want = fancy_first_match(&listed, input.as_bytes());
                     hits += usize::from(want.is_some());
                     assert_eq!(indexed(&g, input.as_bytes()), want, "{source} on {input:?}");
                 }

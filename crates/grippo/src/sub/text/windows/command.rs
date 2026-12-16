@@ -182,18 +182,60 @@ pub fn command_at(
     }
 }
 
+/// How far a read that takes its positions in order has gone along a line, so
+/// a position on the same line goes on from there and one on another line, or
+/// before it, starts that line's read at its first byte.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LineCursor(Option<usize>);
+
+impl LineCursor {
+    /// A cursor that has read up to `upto`.
+    #[must_use]
+    pub const fn at(upto: usize) -> Self {
+        Self(Some(upto))
+    }
+
+    /// Where the read for `at` starts, and whether that is the first byte of a
+    /// line the cursor hasn't read.
+    #[must_use]
+    #[inline]
+    pub fn start(self, text: &[u8], at: usize) -> (usize, bool) {
+        match self.0 {
+            Some(upto) if upto <= at && memchr::memchr(b'\n', &text[upto..at]).is_none() => {
+                (upto, false)
+            }
+            _ => (
+                memchr::memrchr(b'\n', &text[..at]).map_or(0, |p| p + 1),
+                true,
+            ),
+        }
+    }
+
+    /// How far the cursor has read, `None` before its first position.
+    #[must_use]
+    pub const fn upto(self) -> Option<usize> {
+        self.0
+    }
+
+    /// Moves the cursor to `upto`.
+    #[inline]
+    pub const fn set(&mut self, upto: usize) {
+        self.0 = Some(upto);
+    }
+}
+
 /// Whether a command start sits in a JSON string, walked so each byte of a
 /// line is read once across every start on it.
 #[derive(Debug, Clone, Default)]
 pub struct StringWalk {
-    /// Where the walk stands, `None` before the first call.
-    pos: Option<usize>,
+    /// Where the walk stands.
+    cursor: LineCursor,
     /// The line's first byte past blanks is `"`, or a `{` or `[` a JSON value follows.
     json: bool,
     /// That byte is `{` or `[` and a string or bracket follows, so the line
     /// is JSON rather than a guess.
     sure: bool,
-    /// The walk at `pos` is inside a string.
+    /// The walk at its cursor is inside a string.
     inside: bool,
 }
 
@@ -203,13 +245,9 @@ impl StringWalk {
     /// spaces, tabs and CR, and a walk of its strings from there ends inside
     /// one at `at`, or on the byte after an escape's backslash.
     pub fn inside(&mut self, text: &[u8], at: usize) -> bool {
-        let resume = self
-            .pos
-            .filter(|&p| p <= at && memchr::memchr(b'\n', &text[p..at]).is_none());
-        let mut from = if let Some(p) = resume {
-            p
-        } else {
-            let line = memchr::memrchr(b'\n', &text[..at]).map_or(0, |p| p + 1);
+        let (from, fresh) = self.cursor.start(text, at);
+        let mut from = if fresh {
+            let line = from;
             let lead = text[line..at]
                 .iter()
                 .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
@@ -235,11 +273,13 @@ impl StringWalk {
             self.sure = bracket && (matches!(rest.first(), Some(b'"' | b'{' | b'[')) || word);
             self.inside = false;
             line + lead
+        } else {
+            from
         };
         if !self.json {
             // JSON behind a prefix, as a syslog line holds it, starts at its first `{"` or `["`.
             let Some(open) = json_open(text, from, at) else {
-                self.pos = Some(at);
+                self.cursor.set(at);
                 return false;
             };
             (self.json, from) = (true, open);
@@ -264,7 +304,7 @@ impl StringWalk {
                 i += 1;
             }
         }
-        self.pos = Some(i);
+        self.cursor.set(i);
         self.inside && i <= at + 1
     }
 

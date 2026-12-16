@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/expr/expr/time/tests.rs
+// Purpose:   Tests for CEL timestamps and durations against cel's chrono feature
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Timestamps and durations against cel 0.16.1's chrono feature, the oracle,
 //! and against cel-spec's conformance cases: `timestamps.textproto` of
 //! <https://github.com/cel-expr/cel-conformance> (Apache-2.0), committed under

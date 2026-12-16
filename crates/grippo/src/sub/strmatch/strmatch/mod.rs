@@ -115,14 +115,12 @@ pub use crate::sub::signature::signature::{
     MAX_ALL_OF, MAX_VERIFY, Signature, SignatureBuilder, SignatureError, SignatureMatch,
     SignatureScratch, SignatureSet, Specificity, Verify,
 };
-/// A regex with a search cache stack per core, for the crates whose own
-/// regex tiers search on the hot path.
-#[doc(hidden)]
-pub use cached::CachedRegex;
+#[cfg(test)]
+pub(crate) use direct::GaveUp;
 /// A regex's lazy DFA pair searched without meta's front door, for the crates
 /// whose regex tiers reject on the hot path.
 #[doc(hidden)]
-pub use direct::{Direct, DirectPlan, GaveUp};
+pub use direct::{Direct, DirectPlan};
 #[cfg(feature = "glob")]
 pub use glob::{GlobBuilder, GlobMatcher};
 pub use ops::{Captures, ReplaceError, ReplaceSyntax, Replacement};
@@ -154,6 +152,27 @@ pub struct SetMatch {
     pub end: usize,
     /// Position of the matching pattern in the set's input order.
     pub index: usize,
+}
+
+/// [`StrMatcherSet::find_iter`]'s matches: one source's as it finds them, or
+/// several sources' merged and sorted.
+enum SetIter<M, O> {
+    Merged(M),
+    One(O),
+    Sorted(std::vec::IntoIter<SetMatch>),
+}
+
+impl<M: Iterator<Item = SetMatch>, O: Iterator<Item = SetMatch>> Iterator for SetIter<M, O> {
+    type Item = SetMatch;
+
+    #[inline]
+    fn next(&mut self) -> Option<SetMatch> {
+        match self {
+            Self::Merged(m) => m.next(),
+            Self::One(o) => o.next(),
+            Self::Sorted(s) => s.next(),
+        }
+    }
 }
 
 /// Failure modes during construction.
@@ -726,9 +745,10 @@ impl StrMatcherBuilder {
 
     /// Reject (or warn about) patterns that classify below this tier.
     ///
-    /// Tier ordering (highest -> lowest): `Byte > Literal > LiteralSet >
-    /// Regex`. Setting `min_tier(LiteralSet)` allows Byte/Literal/
-    /// `LiteralSet` but triggers `on_below_min` for Regex.
+    /// Tiers rank as [`Tier::rank`] orders them, fastest first:
+    /// `Fixed > Byte > Literal > LiteralSet > Field > Regex > Backtracking`. Setting
+    /// `min_tier(LiteralSet)` allows the first four and triggers
+    /// `on_below_min` for the last three.
     #[must_use]
     pub const fn min_tier(mut self, tier: Tier) -> Self {
         self.min_tier = Some(tier);
@@ -1100,6 +1120,28 @@ impl MergedAc {
     const fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> scan::ScanIter<'m, 'h> {
         self.scan.find_iter(hay)
     }
+
+    /// Every match in `hay`, named by the caller's pattern index.
+    fn hits<'m, 'h>(&'m self, hay: &'h [u8]) -> impl Iterator<Item = SetMatch> + use<'m, 'h> {
+        self.find_iter(hay).map(|hit| SetMatch {
+            start: hit.start(),
+            end: hit.end(),
+            index: self.pattern_indices[hit.pattern().as_usize()],
+        })
+    }
+}
+
+/// Every match of `matcher` in `hay`, named by its pattern `index`.
+fn hits_of<'m, 'h>(
+    index: usize,
+    matcher: &'m StrMatcher,
+    hay: &'h [u8],
+) -> impl Iterator<Item = SetMatch> + use<'m, 'h> {
+    matcher.find_iter(hay).map(move |hit| SetMatch {
+        start: hit.start,
+        end: hit.end,
+        index,
+    })
 }
 
 impl StrMatcherSet {
@@ -1185,27 +1227,21 @@ impl StrMatcherSet {
     /// lower-indexed pattern wins (consistent with the input order).
     /// Matches across different patterns may overlap.
     pub fn find_iter(&self, hay: &[u8]) -> impl Iterator<Item = SetMatch> {
-        let mut all: Vec<SetMatch> = Vec::new();
-        if let Some(m) = &self.merged {
-            for hit in m.find_iter(hay) {
-                all.push(SetMatch {
-                    start: hit.start(),
-                    end: hit.end(),
-                    index: m.pattern_indices[hit.pattern().as_usize()],
-                });
+        // One source alone yields in `(start, index)` order already.
+        match (&self.merged, self.individual.as_slice()) {
+            (Some(m), []) => SetIter::Merged(m.hits(hay)),
+            (None, [(index, lone)]) => SetIter::One(hits_of(*index, lone, hay)),
+            (m, individual) => {
+                let mut all: Vec<SetMatch> = m.iter().flat_map(|m| m.hits(hay)).collect();
+                all.extend(
+                    individual
+                        .iter()
+                        .flat_map(|(index, matcher)| hits_of(*index, matcher, hay)),
+                );
+                all.sort_by_key(|m| (m.start, m.index));
+                SetIter::Sorted(all.into_iter())
             }
         }
-        for (idx, matcher) in &self.individual {
-            for hit in matcher.find_iter(hay) {
-                all.push(SetMatch {
-                    start: hit.start,
-                    end: hit.end,
-                    index: *idx,
-                });
-            }
-        }
-        all.sort_by_key(|m| (m.start, m.index));
-        all.into_iter()
     }
 
     /// How many patterns landed in each tier: `set.tier_counts()[Tier::Regex]`.
@@ -1262,7 +1298,10 @@ impl StrMatcherBuilder {
                 // case variants they stand for.
                 Some((lits, true)) if !option_folds => case_variants(&lits),
                 _ => None,
-            };
+            }
+            // The merged automaton takes the longest literal at a start, so a
+            // pattern whose own literals nest, as `a|ab` does, keeps its order alone.
+            .filter(|lits| !nested(lits));
             match merged {
                 Some(lits) => {
                     for lit in lits {
@@ -1296,6 +1335,15 @@ impl StrMatcherBuilder {
             tiers,
         })
     }
+}
+
+/// Whether one of `literals` is a proper prefix of another.
+fn nested(literals: &[Vec<u8>]) -> bool {
+    let mut sorted: Vec<&[u8]> = literals.iter().map(Vec::as_slice).collect();
+    sorted.sort_unstable();
+    sorted
+        .windows(2)
+        .any(|pair| pair[0].len() < pair[1].len() && pair[1].starts_with(pair[0]))
 }
 
 /// Every ASCII case of each of `literals`, or `None` when they number more

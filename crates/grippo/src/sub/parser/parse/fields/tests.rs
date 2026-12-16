@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/parser/parse/fields/tests.rs
+// Purpose:   Tests for Fields, the parsed record
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Where `Fields` keeps each value, and what open, close, rollback, set,
 //! rename and retain leave behind. The corpus reference in the record module holds
 //! the reads to the record this one replaced.
@@ -812,4 +820,44 @@ fn an_edit_sink_leaves_the_fields_of_a_bare_one() {
     let edited = scoped_fields(|fields| walk_scopes(&mut EditSink::new(&edits, fields)));
     assert_eq!(bare.0.len(), 6);
     assert_eq!(edited, bare);
+}
+
+/// Two elements whose marks settle out of write order: `a` waits past `b`'s
+/// field once its own first field is renamed away or dropped.
+fn interleaved() -> Fields<'static> {
+    let mut f = Fields::new();
+    f.push_prefix("a");
+    f.repeat_filled();
+    f.pop_prefix();
+    f.field_copy("a.x", b"1", Hint::Text);
+    f.push_prefix("b");
+    f.repeat_filled();
+    f.pop_prefix();
+    f.field_copy("b.y", b"2", Hint::Text);
+    f.field_copy("a.z", b"3", Hint::Text);
+    f
+}
+
+#[test]
+fn marks_that_settle_out_of_order_survive_copy_and_retain() {
+    let mut renamed = interleaved();
+    renamed.rename(0, "other");
+    let mut by_field = FieldByField(Fields::new());
+    renamed.write_to(&mut by_field);
+    let mut whole = Fields::new();
+    renamed.write_to(&mut whole);
+    assert_eq!(
+        held(&by_field.0),
+        held(&whole),
+        "a copy by field keeps every mark"
+    );
+    let mut retained = interleaved();
+    retained.retain(|n, _| n != "a.x");
+    let marks: Vec<usize> = retained
+        .b
+        .repeats
+        .as_ref()
+        .map_or_else(Vec::new, |r| r.marks.iter().map(|m| m.at).collect());
+    assert!(marks.is_sorted(), "{marks:?}");
+    assert_eq!(held(&retained).len(), 2, "both elements still hold a field");
 }

@@ -19,10 +19,11 @@ use aho_corasick::MatchKind;
 
 use crate::sub::strmatch::strmatch::scan::LiteralScan;
 use crate::sub::text::windows::command::{
-    Flags, JsonString, Plain, Spelling, StringWalk, Word, Words, command_at, words,
+    Flags, JsonString, LineCursor, Plain, Spelling, StringWalk, Word, Words, command_at, words,
 };
 
 use super::config::CommandSpec;
+use super::field::backslash_run;
 
 /// Where the secret sits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,15 +167,14 @@ struct Quotes {
 impl Quotes {
     /// The quotes before `at` on its line.
     fn at(&mut self, text: &[u8], at: usize) -> Parity {
+        let cursor = self
+            .line
+            .map_or_else(LineCursor::default, |l| LineCursor::at(l.upto));
+        let (start, fresh) = cursor.start(text, at);
         let mut line = match self.line {
-            Some(line)
-                if line.upto <= at && memchr::memchr(b'\n', &text[line.upto..at]).is_none() =>
-            {
-                line
-            }
+            Some(line) if !fresh => line,
             _ => {
                 self.bare = None;
-                let start = memchr::memrchr(b'\n', &text[..at]).map_or(0, |p| p + 1);
                 Parity {
                     upto: start,
                     plain: false,
@@ -215,7 +215,7 @@ impl Quotes {
         {
             return close;
         }
-        let close = line_close(text, at).filter(|&c| {
+        let close = string_close(text, at, Reach::Line).filter(|&c| {
             let after = c
                 + 1
                 + text[c + 1..]
@@ -229,29 +229,80 @@ impl Quotes {
     }
 }
 
-/// The first bare `"` from `at` on its line.
-fn line_close(text: &[u8], at: usize) -> Option<usize> {
-    let mut i = at;
-    loop {
-        let c = i + memchr::memchr2(b'"', b'\n', &text[i..])?;
-        if text[c] == b'\n' {
-            return None;
-        }
-        if text[..c].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0 {
-            return Some(c);
-        }
-        i = c + 1;
-    }
-}
-
 /// How far a line was read for [`json_close`], so each byte is read once
 /// across the secrets on it.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct LineHead {
-    /// Read up to here, `usize::MAX` before the first read.
-    upto: usize,
-    /// The line opens on a `"`, or holds a `{` or `[` opening a string before `upto`.
-    json: bool,
+    /// Read up to here.
+    cursor: LineCursor,
+    /// The line the cursor is on, which every read on it answers from.
+    line: Option<LineOpens>,
+}
+
+/// Where the first string a `{` or `[` opens on a line is, found as far as the reads on the line go.
+#[derive(Debug)]
+struct LineOpens {
+    /// The line's first byte.
+    start: usize,
+    /// The line opens on a `"`.
+    quoted: bool,
+    /// The `{` and `[` before here have no string after them, or the first that has is `first`.
+    scanned: usize,
+    /// Where the opening of the first string a `{` or `[` opens, past blanks,
+    /// ends: its `"` or `\"` included.
+    first: Option<usize>,
+}
+
+impl LineOpens {
+    /// The line from `start`.
+    fn new(text: &[u8], start: usize) -> Self {
+        let first = text[start..]
+            .iter()
+            .find(|&&b| !matches!(b, b' ' | b'\t' | b'\r'));
+        Self {
+            start,
+            quoted: first == Some(&b'"'),
+            scanned: start,
+            first: None,
+        }
+    }
+
+    /// Whether a read that ends at `at` on this line finds a string opened.
+    ///
+    /// The first `{` or `[` a string follows ends its opening soonest, so one
+    /// answer serves a read at any position, in any order.
+    fn json(&mut self, text: &[u8], at: usize) -> bool {
+        if self.quoted {
+            return true;
+        }
+        if self.first.is_none() && self.scanned < at {
+            self.first = self.open_before(text, at);
+            self.scanned = at;
+        }
+        self.first.is_some_and(|by| by <= at)
+    }
+
+    /// Where the opening ends of the first string a `{` or `[` before `at`
+    /// opens, past blanks, from `scanned` on.
+    fn open_before(&self, text: &[u8], at: usize) -> Option<usize> {
+        memchr::memchr2_iter(b'{', b'[', &text[self.scanned..at]).find_map(|i| {
+            let open = self.scanned + i;
+            let rest = &text[open + 1..];
+            let blanks = rest
+                .iter()
+                .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
+                .count();
+            let after = &rest[blanks..];
+            let width = if after.starts_with(b"\"") {
+                1
+            } else if after.starts_with(b"\\\"") {
+                2
+            } else {
+                return None;
+            };
+            Some(open + 1 + blanks + width)
+        })
+    }
 }
 
 impl LineHead {
@@ -259,28 +310,19 @@ impl LineHead {
     /// before `at` that a `"` or `\"` follows past blanks, as a JSON object or
     /// list opens a string. Any other `{`, as in `{tag}`, leaves the line text.
     fn json(&mut self, text: &[u8], at: usize) -> bool {
-        if self.upto > at || memchr::memchr(b'\n', &text[self.upto..at]).is_some() {
-            let start = memchr::memrchr(b'\n', &text[..at]).map_or(0, |p| p + 1);
-            let first = text[start..]
-                .iter()
-                .find(|&&b| !matches!(b, b' ' | b'\t' | b'\r'));
-            *self = Self {
-                upto: start,
-                json: first == Some(&b'"'),
-            };
+        let behind = self
+            .line
+            .as_ref()
+            .zip(self.cursor.upto())
+            .is_some_and(|(line, upto)| line.start <= at && at < upto);
+        if !behind {
+            let (from, fresh) = self.cursor.start(text, at);
+            if fresh {
+                self.line = Some(LineOpens::new(text, from));
+            }
         }
-        let opens_string = |open: usize| {
-            let rest = &text[open + 1..at];
-            let blanks = rest
-                .iter()
-                .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r'))
-                .count();
-            rest[blanks..].starts_with(b"\"") || rest[blanks..].starts_with(b"\\\"")
-        };
-        self.json |= memchr::memchr2_iter(b'{', b'[', &text[self.upto..at])
-            .any(|i| opens_string(self.upto + i));
-        self.upto = at;
-        self.json
+        self.cursor.set(at);
+        self.line.as_mut().is_some_and(|line| line.json(text, at))
     }
 }
 
@@ -291,10 +333,7 @@ impl CommandScan<'_> {
         Self {
             walk: StringWalk::default(),
             room: 4 * len + 1024,
-            head: LineHead {
-                upto: usize::MAX,
-                json: false,
-            },
+            head: LineHead::default(),
             quotes: Quotes::default(),
             flagged: None,
         }
@@ -617,7 +656,10 @@ impl CommandRule {
                         continue;
                     };
                     let start = word.span.start;
-                    (start, string_close(text, start).unwrap_or(text.len()))
+                    (
+                        start,
+                        string_close(text, start, Reach::Text).unwrap_or(text.len()),
+                    )
                 } else {
                     let Some(word) = words::<Plain>(text, q, starts, false).next_word() else {
                         continue;
@@ -792,22 +834,7 @@ fn is_token(text: &[u8], secret: &Range<usize>) -> bool {
                 .or_else(|| text[secret.end..].starts_with(q).then_some(rest))
         })
         .unwrap_or(bytes);
-    let Some(inner) = secret.strip_prefix(b"[").and_then(|s| s.strip_suffix(b"]")) else {
-        return false;
-    };
-    let Some(cut) = memchr::memrchr(b'_', inner) else {
-        return false;
-    };
-    let (stem, suffix) = (&inner[..cut], &inner[cut + 1..]);
-    let hex = suffix.len() == 32
-        && suffix
-            .iter()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    !stem.is_empty()
-        && stem
-            .iter()
-            .all(|&b| b > b' ' && !b.is_ascii_lowercase() && !matches!(b, b'[' | b']'))
-        && (hex || suffix == b"REDACTED")
+    super::redact::is_token(secret)
 }
 
 /// The span over both secrets, or the one there is.
@@ -818,17 +845,33 @@ fn union(a: Option<Range<usize>>, b: Option<Range<usize>>) -> Option<Range<usize
     }
 }
 
-/// The first `"` from `at` no odd run of backslashes escapes.
-fn string_close(text: &[u8], at: usize) -> Option<usize> {
+/// How far [`string_close`] looks for the close.
+#[derive(Clone, Copy)]
+enum Reach {
+    /// To the end of the line.
+    Line,
+    /// To the end of the text.
+    Text,
+}
+
+/// The first `"` from `at` no odd run of backslashes escapes, within `reach`.
+#[inline]
+fn string_close(text: &[u8], at: usize, reach: Reach) -> Option<usize> {
     let mut i = at;
-    while let Some(hop) = memchr::memchr(b'"', &text[i..]) {
+    loop {
+        let hop = match reach {
+            Reach::Line => memchr::memchr2(b'"', b'\n', &text[i..]),
+            Reach::Text => memchr::memchr(b'"', &text[i..]),
+        }?;
         let q = i + hop;
-        if text[..q].iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 0 {
+        if text[q] == b'\n' {
+            return None;
+        }
+        if backslash_run(&text[..q]).is_multiple_of(2) {
             return Some(q);
         }
         i = q + 1;
     }
-    None
 }
 
 /// Where a Plain read secret meets a JSON string's close: the first bare `"`
@@ -854,7 +897,7 @@ fn json_close(
     };
     let mut i = secret.start;
     while i < secret.end {
-        let q = string_close(text, i).filter(|&q| q < secret.end)?;
+        let q = string_close(&text[..secret.end], i, Reach::Text)?;
         let after = blanks(q + 1);
         let closes = match text.get(after) {
             None | Some(b'}' | b']' | b':' | b'\n') => true,

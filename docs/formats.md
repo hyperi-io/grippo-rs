@@ -63,7 +63,7 @@ A file's header line parses in 136 ns under `auto`. Detecting it costs text that
 | `extra_quotes` | none | More quote characters, each closed by itself: `'` beside `"` |
 | `reading` | `pairs` | `line` reads the line whole as pairs, else it's `ParseError::Malformed` with nothing written |
 | `whitespace` | `lenient` | Under `line`, `strict` starts a value straight after the separator: `a= 1` gives `a` empty and `1` is the next key |
-| `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes: `basic` is `\n`, `\\` and `\"`, and `go` is what Go's `strconv.Quote` writes, as logfmt below reads it |
+| `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes: `basic` is `\n`, `\\` and `\"`, and `go` is what Go's `strconv.Quote` writes, as logfmt below reads it. `go` under `pairs` fails `Kv::from_config` with `KvConfigError::EscapesReading` |
 | `trim_cr` | off | Drops the `\r`s that end the record before it reads, as a line split at `\n` leaves them: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does |
 | `pair_pattern` | none | A linear-time regex between pairs in place of `pair`, such as `,\s*`. Lookaround and backreferences are refused. Under `pairs` only, with `format-kv-patterns` |
 | `separator_pattern` | none | A linear-time regex between key and value in place of `separator`. A key runs to its first match, and a pair delimiter before that leaves the key no value |
@@ -175,7 +175,7 @@ sonic-rs reads the record on x86_64 and aarch64, and serde_json on every other t
 
 - An element's own text is one value, written when the element closes and never trimmed. White space between child elements writes nothing. A repeated name is written again.
 - A value is borrowed from the input unless it was put together: a reference resolved, or text either side of a child joined.
-- Namespace prefixes and `xmlns` declarations are dropped. Names are flat, so `<a.b>` and `<a><b>` write the same name.
+- Namespace prefixes and `xmlns` declarations are dropped. A name holding `.` is quoted, so `<a.b>` writes `["a.b"]` where `<a><b>` writes `a.b`.
 - `Xml::from_config("xml:events", &config)` takes `keyed` rules: `{ path: "Event.EventData.Data", attribute: "Name" }` names each `Data` element by its `Name` value, so `<Data Name="user">bob</Data>` writes `Event.EventData.user`.
 - It isn't a validating parser. It checks UTF-8, end tags, comments, one attribute name an element, one root with only white space outside it, and every reference. A reference names a character as XML 1.1 allows one, so `&#x1;` in a command line reads, and `&#0;`, a surrogate, U+FFFE and U+FFFF don't. A control character as a raw byte reads too. A `<!DOCTYPE>` is rejected, so no entity is ever defined.
 - A document that fails anywhere writes nothing. Nesting past 64 elements, more than 256 attributes on one, or names past the JSON parser's budget is `ParseError::Limit`.
@@ -215,18 +215,21 @@ A delimiter or quote that is `\n` or `\r` is `CsvConfigError::Separators` for `C
 use grippo::format::csv::{ColumnNames, CsvConfig, CsvReader};
 use grippo::parse::Fields;
 
-let mut config = CsvConfig::default();
-config.header_row = true;
-config.columns = ColumnNames::Col0;
-let mut reader = CsvReader::from_config(&config)?;
-let mut records = Vec::new();
-for chunk in [&b"a,b\n\"x"[..], b"\ny\",2\n"] {
-    reader.frame(chunk, &mut records)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = CsvConfig::default();
+    config.header_row = true;
+    config.columns = ColumnNames::Col0;
+    let mut reader = CsvReader::from_config(&config)?;
+    let mut records = Vec::new();
+    for chunk in [&b"a,b\n\"x"[..], b"\ny\",2\n"] {
+        reader.frame(chunk, &mut records)?;
+    }
+    reader.finish(&mut records)?;
+    let mut row = Fields::new();
+    reader.parse(&records[0].bytes, &mut row)?;
+    // a = "x\ny", b = "2"
+    Ok(())
 }
-reader.finish(&mut records)?;
-let mut row = Fields::new();
-reader.parse(&records[0].bytes, &mut row)?;
-// a = "x\ny", b = "2"
 ```
 
 - A record ends at `\n`, `\r\n` or `\r` outside quotes, so a quoted field can hold line ends and run across any number of chunks. A blank line is no record.

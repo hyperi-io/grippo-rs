@@ -12,14 +12,17 @@ Framers that split a byte stream into records, join the pieces of a container lo
 use std::time::Instant;
 use grippo::framing::{FrameState, FramingConfig, FramingPlan};
 
-let config: FramingConfig = serde_saphyr::from_str("{kind: stream, split: octet_counted}")?;
-let plan = FramingPlan::new(config)?;
-let mut state = FrameState::default();
-let mut records = Vec::new();
-for read in [&b"15 <13>hello w"[..], b"orld<14>bye\n"] {
-    plan.frame(read, &mut state, Instant::now(), &mut records)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config: FramingConfig = serde_saphyr::from_str("{kind: stream, split: octet_counted}")?;
+    let plan = FramingPlan::new(config)?;
+    let mut state = FrameState::default();
+    let mut records = Vec::new();
+    for read in [&b"15 <13>hello w"[..], b"orld<14>bye\n"] {
+        plan.frame(read, &mut state, Instant::now(), &mut records)?;
+    }
+    // records: "<13>hello world", "<14>bye"
+    Ok(())
 }
-// records: "<13>hello world", "<14>bye"
 ```
 
 `new` fails with a `FramingConfigError` for a multi-line `start` regex that doesn't build or a bound set to 0. In a parse plan the same config goes under `framing:`, `plan.framing()` returns the `FramingPlan` it built, and `ParsePlan::frame`, `flush` and `finish` call it.
@@ -84,14 +87,19 @@ Use `each` unless you need a step at a time. It runs LF and NUL lines through on
 ```rust
 use grippo::framing::{Scanner, StreamConfig, StreamFrame};
 
-let mut scanner = Scanner::new(&StreamConfig::default());
-let mut buf = b"a\nb\r\nc".to_vec();
-let used = scanner.each(&buf, false, |frame| {
-    if let StreamFrame::Record(line) = frame {
-        handle(line); // "a", then "b"
-    }
-});
-buf.drain(..used); // "c" waits for the rest of its line
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut scanner = Scanner::new(&StreamConfig::default());
+    let mut buf = b"a\nb\r\nc".to_vec();
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    let used = scanner.each(&buf, false, |frame| {
+        if let StreamFrame::Record(line) = frame {
+            lines.push(line.to_vec()); // "a", then "b"
+        }
+    });
+    buf.drain(..used); // "c" waits for the rest of its line
+    assert_eq!(lines, [b"a".to_vec(), b"b".to_vec()]);
+    Ok(())
+}
 ```
 
 | `ScanStep` | Means |

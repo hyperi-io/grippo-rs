@@ -232,7 +232,7 @@ pub(super) static ROWS: &[Row] = &[
     Row {
         id: "phone",
         region: None,
-        pattern: || r"\+?\d[\d \-.()]{6,20}\d",
+        pattern: || r"[+\x{ff0b}]\d[\d \-.()]{6,20}\d",
         scan: Scan::Ids,
         check: phone,
         anchor: Anchor::None,
@@ -853,7 +853,7 @@ impl Pii {
         while let Some(m) = self.regex.find(Input::new(bytes).range(at..)) {
             let wide = m.range();
             let before = text[..wide.start].chars().next_back();
-            let inside = before.is_some_and(|c| is_digit(c) || c == '+');
+            let inside = before.is_some_and(|c| is_digit(c) || matches!(c, '+' | '\u{ff0b}'));
             let end = (!inside)
                 .then(|| {
                     id_ends(text, wide.clone())

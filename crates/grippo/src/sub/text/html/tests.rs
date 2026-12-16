@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/html/tests.rs
+// Purpose:   Tests for stripping HTML markup
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 
 use super::strip_html;
@@ -85,6 +93,7 @@ fn character_references_decode_once() {
         ("&ne;", "\u{2260}"),
         ("1 &lt; 2 > 0", "1 < 2 > 0"),
         ("a <b &amp;", "a <b &"),
+        ("a & b &zz; &amp; c", "a & b &zz; & c"),
     ];
     for &(input, want) in cases {
         assert_eq!(strip_html(input), want, "{input:?}");
@@ -93,7 +102,15 @@ fn character_references_decode_once() {
 
 #[test]
 fn text_without_a_tag_is_borrowed() {
-    for input in ["a & b", "&unknown;", "&amp x", "a < b", "a > b", ""] {
+    for input in [
+        "a & b",
+        "&unknown;",
+        "&amp x",
+        "a < b",
+        "a > b",
+        "",
+        "a & b &zz; &#; &",
+    ] {
         assert!(
             matches!(strip_html(input), Cow::Borrowed(s) if s == input),
             "{input:?}"

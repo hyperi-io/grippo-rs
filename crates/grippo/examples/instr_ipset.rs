@@ -15,6 +15,8 @@
 //! - `set`: `IpSet` built once, then `contains`.
 //! - `hand`: a hand-written matcher taken from a consumer, which matches each
 //!   name by std's predicates and parses each CIDR on every call.
+//! - `hand-parsed`: the same matcher over a list read once, the names kept and
+//!   each CIDR parsed in setup.
 //! - `build`: `IpSet` built for the one address, as when each record brings
 //!   its own list.
 //!
@@ -102,6 +104,14 @@ fn main() -> ExitCode {
             let entries = entries.clone();
             Box::new(move |i| u64::from(hand::ip_in_networks(address(i), black_box(&entries))))
         }));
+        let entries = list.clone();
+        arms.push(Arm::new(
+            format!("hand-parsed/{name}"),
+            move || -> Iteration {
+                let nets = hand::parsed(&entries);
+                Box::new(move |i| u64::from(hand::ip_in_parsed(address(i), black_box(&nets))))
+            },
+        ));
         arms.push(Arm::new(format!("build/{name}"), move || -> Iteration {
             let entries = list.clone();
             Box::new(move |i| {
@@ -153,6 +163,56 @@ mod hand {
             "public" => !ip_in_networks(ip, &["private", "loopback", "link_local_unicast"]),
             cidr => cidr_contains(cidr, address),
         })
+    }
+
+    /// One list entry read once: a range name, or a network and its prefix length.
+    pub enum Net {
+        Name(&'static str),
+        Cidr(IpAddr, u32),
+        Never,
+    }
+
+    /// `networks` read once, as a consumer that kept its parsed list would.
+    pub fn parsed(networks: &[&'static str]) -> Vec<Net> {
+        networks
+            .iter()
+            .map(|&network| match network.split_once('/') {
+                _ if !network.contains(['.', ':']) => Net::Name(network),
+                Some((net, bits)) => match (net.parse(), bits.parse()) {
+                    (Ok(net), Ok(bits)) => Net::Cidr(net, bits),
+                    _ => Net::Never,
+                },
+                None => network.parse().map_or(Net::Never, |ip: IpAddr| {
+                    Net::Cidr(ip, if ip.is_ipv4() { 32 } else { 128 })
+                }),
+            })
+            .collect()
+    }
+
+    /// [`ip_in_networks`] over a list [`parsed`] read once.
+    pub fn ip_in_parsed(ip: &str, networks: &[Net]) -> bool {
+        let Ok(address) = ip.parse::<IpAddr>() else {
+            return false;
+        };
+        networks.iter().any(|network| match network {
+            Net::Name(name) => ip_in_networks(ip, &[name]),
+            Net::Cidr(net, bits) => in_network(*net, *bits, address),
+            Net::Never => false,
+        })
+    }
+
+    fn in_network(network: IpAddr, bits: u32, address: IpAddr) -> bool {
+        match (network, address) {
+            (IpAddr::V4(network), IpAddr::V4(address)) if bits <= 32 => {
+                let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+                u32::from(network) & mask == u32::from(address) & mask
+            }
+            (IpAddr::V6(network), IpAddr::V6(address)) if bits <= 128 => {
+                let mask = u128::MAX.checked_shl(128 - bits).unwrap_or(0);
+                u128::from(network) & mask == u128::from(address) & mask
+            }
+            _ => false,
+        }
     }
 
     fn cidr_contains(cidr: &str, address: IpAddr) -> bool {

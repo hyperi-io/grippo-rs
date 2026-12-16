@@ -465,17 +465,18 @@ fn flag_runs(text: &[u8]) -> (&[u8], &[u8], &[u8]) {
 }
 
 /// The ASCII set for a Perl class letter, in the form its position needs.
+/// The space is `\x20`, as verbose mode drops a literal one even in a class.
 pub const fn ascii_set(letter: u8, in_class: bool) -> Option<&'static str> {
     Some(match (letter, in_class) {
         (b'd', false) => "[0-9]",
         (b'd', true) => "0-9",
         (b'w', false) => "[0-9A-Za-z_]",
         (b'w', true) => "0-9A-Za-z_",
-        (b's', false) => r"[\t\n\x0B\x0C\r ]",
-        (b's', true) => r"\t\n\x0B\x0C\r ",
+        (b's', false) => r"[\t\n\x0B\x0C\r\x20]",
+        (b's', true) => r"\t\n\x0B\x0C\r\x20",
         (b'D', _) => "[^0-9]",
         (b'W', _) => "[^0-9A-Za-z_]",
-        (b'S', _) => r"[^\t\n\x0B\x0C\r ]",
+        (b'S', _) => r"[^\t\n\x0B\x0C\r\x20]",
         _ => return None,
     })
 }
@@ -1087,18 +1088,17 @@ fn range_item(span: Span, a: u8, z: u8) -> ClassSetItem {
 }
 
 /// A Unicode class with the other case of its ASCII letters added, negated
-/// after the fold when the class is. `None` when it holds no ASCII letter.
+/// after the fold when the class is, `\P{..}` or `\p{name!=value}` alike.
+/// `None` when it holds no ASCII letter.
 fn fold_unicode(class: &ast::ClassUnicode, pattern: &str) -> Option<ClassBracketed> {
     let mut positive = class.clone();
     positive.negated = false;
-    if matches!(
-        positive.kind,
-        ClassUnicodeKind::NamedValue {
-            op: ast::ClassUnicodeOpKind::NotEqual,
-            ..
-        }
-    ) {
-        return None;
+    let mut negated = class.negated;
+    if let ClassUnicodeKind::NamedValue { op, .. } = &mut positive.kind
+        && *op == ast::ClassUnicodeOpKind::NotEqual
+    {
+        *op = ast::ClassUnicodeOpKind::Equal;
+        negated = !negated;
     }
     let text = &pattern[class.span.start.offset..class.span.end.offset];
     let parsed = regex_syntax::ParserBuilder::new()
@@ -1108,7 +1108,7 @@ fn fold_unicode(class: &ast::ClassUnicode, pattern: &str) -> Option<ClassBracket
     let HirKind::Class(Class::Unicode(mut set)) = parsed.into_kind() else {
         return None;
     };
-    if class.negated {
+    if negated {
         set.negate();
     }
     let extra: Vec<ClassSetItem> = set
@@ -1123,7 +1123,7 @@ fn fold_unicode(class: &ast::ClassUnicode, pattern: &str) -> Option<ClassBracket
     items.extend(extra);
     Some(ClassBracketed {
         span: class.span,
-        negated: class.negated,
+        negated,
         kind: ClassSet::Item(ClassSetItem::Union(ClassSetUnion {
             span: class.span,
             items,

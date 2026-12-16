@@ -64,7 +64,7 @@ impl Classify for crate::sub::plan::plan::both_paths::DisagreementError {
 #[cfg(test)]
 mod tests {
     use crate::sub::core::{Classify, ErrorClass};
-    use crate::sub::framing::FramingConfigError;
+    use crate::sub::framing::frame::FramingConfigError;
     use crate::sub::parser::parse::ResolveError;
     use crate::sub::signature::signature::SignatureError;
 

@@ -473,12 +473,14 @@ impl<'a> Fields<'a> {
         };
         let mut starts = Vec::new();
         self.starts(repeats, 0, |_| true, &mut starts);
-        (0..starts.len())
+        let mut all: Vec<(usize, &str, bool)> = (0..starts.len())
             .filter_map(|k| {
                 let (_, name) = self.mark_of(repeats, k)?;
                 Some((starts[k].0, name, starts[k].1))
             })
-            .collect()
+            .collect();
+        all.sort_by_key(|&(at, ..)| at);
+        all
     }
 
     /// Each repeat in write order: the field its element starts at and the
@@ -705,31 +707,37 @@ impl<'a> Fields<'a> {
     /// Rename each field `rename` gives a name, in one pass over the names.
     /// `rename` sees each field's position and name in write order.
     pub fn rename_each<N: AsRef<str>>(&mut self, mut rename: impl FnMut(usize, &str) -> Option<N>) {
-        let mut renamed: Vec<(usize, N)> = Vec::new();
+        let (mut renamed, mut new) = (Lease::take(&RENAMED), Lease::take(&NEW_NAMES));
         let mut moves = false;
         for (i, name) in self.names().enumerate() {
-            if let Some(new) = rename(i, name) {
-                moves |= new.as_ref().len() != name.len();
-                renamed.push((i, new));
+            if let Some(to) = rename(i, name) {
+                let to = to.as_ref();
+                moves |= to.len() != name.len();
+                new.push_str(to);
+                renamed.push((i, new.len()));
             }
         }
         if !moves {
-            for (i, name) in &renamed {
-                self.rename(*i, name.as_ref());
+            let mut from = 0;
+            for &(i, to) in &*renamed {
+                self.rename(i, &new[from..to]);
+                from = to;
             }
             return;
         }
-        for &(i, _) in &renamed {
+        for &(i, _) in &*renamed {
             self.copy_repeat_names(i);
         }
         let old = std::mem::take(&mut self.b.names);
-        let grown: usize = renamed.iter().map(|(_, n)| n.as_ref().len()).sum();
-        let mut names = String::with_capacity(old.len() + grown);
-        let mut renamed = renamed.into_iter().peekable();
-        let mut start = 0;
+        let mut names = String::with_capacity(old.len() + new.len());
+        let mut renamed = renamed.iter().peekable();
+        let (mut start, mut from) = (0, 0);
         for (i, end) in self.b.name_end.iter_mut().enumerate() {
             match renamed.next_if(|(at, _)| *at == i) {
-                Some((_, name)) => names.push_str(name.as_ref()),
+                Some(&(_, to)) => {
+                    names.push_str(&new[from..to]);
+                    from = to;
+                }
                 None => names.push_str(old.get(start..*end).unwrap_or_default()),
             }
             start = *end;
@@ -742,7 +750,8 @@ impl<'a> Fields<'a> {
 
     /// Keep only the fields `keep` accepts, in write order.
     pub fn retain(&mut self, mut keep: impl FnMut(&str, FieldValue<'_>) -> bool) {
-        let kept: Vec<bool> = self.iter().map(|(name, value)| keep(name, value)).collect();
+        let mut kept = Lease::take(&KEPT);
+        kept.extend(self.iter().map(|(name, value)| keep(name, value)));
         if kept.iter().all(|&k| k) {
             return;
         }
@@ -802,8 +811,12 @@ impl<'a> Fields<'a> {
         let mut new = Repeats::default();
         let mut starts = Vec::new();
         self.starts(&old, 0, |i| kept.get(i) == Some(&true), &mut starts);
-        for (k, &(i, held)) in starts.iter().enumerate() {
-            let Some((_, name)) = self.mark_of(&old, k).filter(|_| held) else {
+        // A mark that waited past a later one's field starts after it, so the marks go in by start.
+        let mut order: Vec<usize> = (0..starts.len()).filter(|&k| starts[k].1).collect();
+        order.sort_by_key(|&k| starts[k].0);
+        for k in order {
+            let i = starts[k].0;
+            let Some((_, name)) = self.mark_of(&old, k) else {
                 continue;
             };
             // Field `i` is in the element, so its name still holds the element's.
@@ -1287,6 +1300,15 @@ thread_local! {
     /// The starts [`RepeatStarts`] works out once a mark waits, kept for the
     /// thread's next record.
     static MOVED: Cell<Vec<(usize, bool)>> = const { Cell::new(Vec::new()) };
+    /// The order [`RepeatStarts`] gives those starts in.
+    static MOVED_ORDER: Cell<Vec<usize>> = const { Cell::new(Vec::new()) };
+    /// Each field [`Fields::retain`] keeps.
+    static KEPT: Cell<Vec<bool>> = const { Cell::new(Vec::new()) };
+    /// Each field [`Fields::rename_each`] renames, and where its name ends in
+    /// [`NEW_NAMES`].
+    static RENAMED: Cell<Vec<(usize, usize)>> = const { Cell::new(Vec::new()) };
+    /// The names [`Fields::rename_each`] gives, back to back.
+    static NEW_NAMES: Cell<String> = const { Cell::new(String::new()) };
 }
 
 /// [`Fields::repeats`]: each mark read as the write reaches it while every
@@ -1297,8 +1319,19 @@ pub(crate) struct RepeatStarts<'s, 'a> {
     repeats: Option<&'s Repeats>,
     /// The next mark.
     k: usize,
-    /// The first mark that didn't hold its field, and the starts from it.
-    moved: Option<(usize, Lease<Vec<(usize, bool)>>)>,
+    /// The marks from the first that didn't hold its field, by start.
+    moved: Option<Moved>,
+}
+
+/// The marks [`RepeatStarts`] gives once one didn't hold its field.
+struct Moved {
+    /// That mark.
+    first: usize,
+    /// Each mark's start and whether its field is under its name, from `first`.
+    starts: Lease<Vec<(usize, bool)>>,
+    /// The marks by start, as offsets from `first`, and the next one to give.
+    order: Lease<Vec<usize>>,
+    next: usize,
 }
 
 impl<'s> Iterator for RepeatStarts<'s, '_> {
@@ -1308,29 +1341,43 @@ impl<'s> Iterator for RepeatStarts<'s, '_> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let (at, name, held) = self.fields.holds(self.repeats?, self.k)?;
-        self.k += 1;
-        if held && self.moved.is_none() {
-            return Some((at, name, true));
+        if self.moved.is_none() {
+            let (at, name, held) = self.fields.holds(self.repeats?, self.k)?;
+            self.k += 1;
+            if held {
+                return Some((at, name, true));
+            }
         }
-        self.moved(name)
+        self.moved()
     }
 }
 
 impl<'s> RepeatStarts<'s, '_> {
-    /// The start of the mark just read, `name`, once a mark hasn't held its
-    /// field.
+    /// The next mark by start once mark `self.k - 1` hasn't held its field.
+    /// One that waited past a later mark's field comes after that mark.
     #[cold]
     #[inline(never)]
-    fn moved(&mut self, name: &'s str) -> Option<(usize, &'s str, bool)> {
-        let k = self.k - 1;
+    fn moved(&mut self) -> Option<(usize, &'s str, bool)> {
+        let repeats = self.repeats?;
         if self.moved.is_none() {
+            let first = self.k - 1;
             let mut starts = Lease::take(&MOVED);
-            self.fields.starts(self.repeats?, k, |_| true, &mut starts);
-            self.moved = Some((k, starts));
+            self.fields.starts(repeats, first, |_| true, &mut starts);
+            let mut order = Lease::take(&MOVED_ORDER);
+            order.extend(0..starts.len());
+            order.sort_by_key(|&j| starts[j].0);
+            self.moved = Some(Moved {
+                first,
+                starts,
+                order,
+                next: 0,
+            });
         }
-        let (first, starts) = self.moved.as_ref()?;
-        let &(start, held) = starts.get(k - first)?;
+        let moved = self.moved.as_mut()?;
+        let j = *moved.order.get(moved.next)?;
+        moved.next += 1;
+        let (start, held) = moved.starts[j];
+        let (_, name) = self.fields.mark_of(repeats, moved.first + j)?;
         Some((start, name, held))
     }
 }

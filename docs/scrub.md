@@ -9,6 +9,8 @@ Scrub finds secrets, credentials and personal data in a record's text and replac
 Build one `Scrubber` and share it across threads. `scrub_text`, `scrub_json` and `scrub_value` take their buffers from a pool the rules hold, one pair a calling thread. A thread that reads the counts, or scrubs in a hot loop, keeps a `ScrubScratch` and a `Report` and calls the `_with` form, as below. `with_buffers` lends the pooled pair to any `_with` call.
 
 ```rust
+use grippo::scrub::{FindKind, RuleConfig, Scrubber};
+
 let config = RuleConfig::from_toml(
     r#"
     [[rules]]
@@ -37,7 +39,7 @@ assert_eq!(report.count("api-key", FindKind::LowEntropy), 1);
 assert_eq!(report.count("api-key", FindKind::AllowlistedValue), 1);
 ```
 
-`Scrubber::bundled()` builds the same thing from the bundled rules, with every layer on. `BUNDLED` is gitleaks' default rules followed by grippo's own, each with an id starting `grippo-`. Those find a private key cut before its END line, GitHub's 2026 installation token and Slack's rotated tokens. `GITLEAKS` is gitleaks' rules alone.
+`Scrubber::bundled()` builds the same thing from the bundled rules, with every layer on. `BUNDLED` is gitleaks' default rules followed by grippo's own, each with an id starting `grippo-`. Those find a private key cut before its END line, GitHub's 2026 installation token, Slack's rotated tokens, the password `mysql` takes glued to `-p` and the one `sqlcmd` takes after `-P`. `GITLEAKS` is gitleaks' rules alone.
 
 ## A whole record, in place or as a copy
 
@@ -61,7 +63,8 @@ Raw bytes don't say what format they are, so the newtype says it. Each record go
 
 The case this is for is a log line written into one buffer, record after record:
 
-```rust
+<!-- doctest: ignored, a fragment: `events`, `sink` and `JsonBytes` are the caller's -->
+```rust,ignore
 let scrubber = Scrubber::bundled().unwrap();
 let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
 let mut line = JsonBytes(Vec::with_capacity(1024));
@@ -86,7 +89,7 @@ Most lines hold nothing to mask, so each layer rules a value out before its real
 
 - The walk reads raw JSON once, checking it as it goes.
 - A value runs the keyword pass only when it holds the first three bytes of some keyword, looked up a byte pair at a time in a table.
-- The text layer reads a value only when it holds `:`, `=`, `?` or `&`, a `b` or `v` with room after it for a bearer token or a refused header, or a `-` or PowerShell dash that opens a command-line flag. A key there, and a field name with no parent, is spelled only when its letters and digits hold a term's first three.
+- The text layer reads a value only when it holds `:`, `=`, `?` or `&`, a `b` or `v` with room after it for a bearer token or a refused header, or a `-` or PowerShell dash that opens a command-line flag. A key there, and a field name with no parent, is spelled only when its letters and digits hold a whole term, so `user` and `receiver` don't pass for `userpw` and `recovery_code`. Text holding a `\b`, `\f`, `\n`, `\r` or `\t` is held only to a term's first three letters and digits (all of `pw`), because that escape decodes to a separator inside a quoted name.
 - A PII check runs its pattern only on a value with as many digits and bytes as its shortest match, and the email check only on one with an `@` or `%`.
 
 What's left on a clean line is the walk, each value's bookkeeping and the keyword table, which reads every byte of every value.
@@ -299,7 +302,7 @@ A field name splits into words on separators and case changes. It's a credential
 - A bare `key` or `value` is a credential under a parent with a credential name, as under `client_auth`.
 - A term of six letters or more may end a word part-way or take a plural `s`: `PGPASSWORD`, `passwords`. A shorter term's plural can be a count, so `tokens` masks a string but `max_tokens=4096` keeps its number.
 
-A Luhn-valid number counts as a card when it's grouped as cards are printed (4-4-4-4, 4-6-5 or 4-6-4), or when a card word such as `card`, `cc`, `visa`, `ccnum` or `cardno` sits as a whole word or its plural in the 30 characters before it, or a card word in Chinese, Japanese, Korean or Russian sits anywhere in them. An IBAN needs mod 97 and its country's format. The national check some countries add, such as France's RIB key, isn't run. A phone number is parsed with no default region, and kept when libphonenumber calls it valid.
+A Luhn-valid number counts as a card when it's grouped as cards are printed (4-4-4-4, 4-6-5 or 4-6-4), or when a card word such as `card`, `cc`, `visa`, `ccnum` or `cardno` sits as a whole word or its plural in the 30 characters before it, or a card word in Chinese, Japanese, Korean or Russian sits anywhere in them. An IBAN needs mod 97 and its country's format. The national check some countries add, such as France's RIB key, isn't run. A phone number starts with `+` or the full-width plus U+FF0B, is parsed with no default region, and is kept when libphonenumber calls it valid.
 
 ### Regional ids
 
@@ -328,7 +331,7 @@ Sensitive context beats every member, Epoch included: `card=1748503543012` masks
 
 A key or a word that anchors the check is that context, and a value under or after one is checked whatever it looks like. Today's card check takes a bare or ungrouped digit run only with such an anchor, so for it the bare-number members, `UuidTail` and `WinSid` apply only once a check to come takes a value without one. `Digest`, `SshAlgo` and `DigitColumns` apply now.
 
-An exemption also needs no sensitive word anywhere in its unit: a word or name that anchors the check, or a credential's name at any word of any name or of up to 4 names on one line, as in `password_sha256` and `client:key_hash`. The unit is the whole text a call scrubs, a record's every name, value and namespace URI, a field's path and value, or an argument and its flag. Text that looks like a token counts as any other, and a record's names are checked with no exemption.
+An exemption also needs no sensitive word anywhere in its unit: a word or name that anchors the check, or a credential's name at any word of any name or of up to 4 names on one line, as in `password_sha256` and `client:key_hash`. A key past 256 bytes counts as holding one. The unit is the whole text a call scrubs, a record's every name, value and namespace URI, a field's path and value, or an argument and its flag. Text that looks like a token counts as any other, and a record's names are checked with no exemption.
 
 The tokens a call writes are in its unit too. A value left is held until the call ends, and masked if a token names a credential, as `[CREDIT_CARD_REDACTED]` and `[AWS_ACCESS_TOKEN_REDACTED]` do, or holds a word that anchors its check. A second scrub reads those tokens, so it changes nothing.
 
@@ -397,7 +400,7 @@ A number's text is read as `serde_json` writes it, so `1.5e3` and `1500.0` are t
 - A key ending in `name`, `key`, `field` or `header` names a pair's value and one ending in `value`, `values` or `val` holds it, in any case, as `ParameterKey` and `ParameterValue` do. An object of one of each reads the value under the name, so `{"name": "DB_PASSWORD", "value": ...}` masks as `{"DB_PASSWORD": ...}` does. With more of either, every value reads under the first name that is a credential. With no credential name, a lone `value` still reads under a lone `name`, so `{"name": "card", "displayName": "Visa", "value": ...}` is a card. A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks. With no name, a kind member such as `type` or `kind` naming a credential names every value, so `{"type": "password", "value": ...}` masks. These are read in structured input only, so `[{"Name":"DB_PASSWORD","Value":"x"}]` masks as a JSON field and passes through `scrub_text`.
 - An object whose `kind` is `Secret`, as a Kubernetes Secret is, has every member of its `data` and `stringData` masked, keys kept, whatever the credential terms. Only an exception on the member's own path keeps it. `metadata`, `type` and a ConfigMap's `data` stay as they are.
 - A key ending in `Label` names the sibling keyed as the rest of it, so CEF's `cs1Label=Password cs1=...` masks `cs1`. A value both a label and a pair's name name masks when either is a credential.
-- In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. In a list running curl, after `env`, `sudo` or another wrapper within its first 8 items, the `user:password` after `-u`, `--user`, `-U` or `--proxy-user`, or glued to `-u` or `-U`, masks its password alone, whatever the credential terms, as `scrub_argument_with` masks it after those flags from any program. The `-U` parameters PowerShell's `curl` alias takes, such as `-Uri:` and `-UserAgent:`, stay. A bare word names the next item only in a list holding a flag such as `--db`, so a list of field names such as `["password", "username"]` names none.
+- In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. In a list running curl, after `env`, `sudo` or another wrapper within its first 8 items, the `user:password` after `-u`, `--user`, `-U` or `--proxy-user`, or glued to `-u` or `-U`, masks its password alone, whatever the credential terms, as `scrub_argument_with` masks it after those flags from any program. Two `-U` parameters PowerShell's `curl` alias takes stay, only with the value that is not a password: `-Uri:` with a `scheme://` start and `-UseBasicParsing:` with `$true` or `$false`. Any other `-u...:` item is curl's `-u` and masks, so `-uri:hunter2` is user `ri` with password `hunter2`, and `-UserAgent:` and `-UnixSocket:` mask whatever their value. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username"]` names none.
 
 `scrub_text_with` reads none of these as a pair, nor YAML text `api:\n  hash: h` or CSV text under a header row, though a rule can still match across a list item's `","`. Nor does it pair a flag with the next item of a JSON string list, so `{"argv":["mysql","--password","x"]}` comes back unchanged: parse the JSON first. Each scrubs through the record path once a parser has named its fields.
 
@@ -448,6 +451,10 @@ AWS's documented example key, `AKIAIOSFODNN7EXAMPLE`, stays in the text. gitleak
 A `Scrubber` is compiled rules plus a policy, and the rules are the cost. Compile them once as `ScrubRules` and build a policy for each way you scrub.
 
 ```rust
+use grippo::scrub::ScrubRules;
+
+let text = b"key=abc123";
+let watch_only = false;
 let rules = ScrubRules::bundled().unwrap();
 let enforce = rules.policy().build().unwrap();
 let observe = rules.policy().observe_all().build().unwrap();

@@ -731,6 +731,37 @@ fn set_earliest_match_returns_lowest_start() {
     assert_eq!(m.index, 1); // "foo" was second in input
 }
 
+/// A pattern in a set ends its match where [`StrMatcher`] ends it, alone or
+/// beside other patterns, the merged literals included.
+#[test]
+fn a_set_pattern_ends_where_its_own_matcher_does() {
+    for (patterns, hay) in [
+        (&["a|ab"][..], "ab"),
+        (&["ab|a"], "ab"),
+        (&["a|ab"], "xab ab"),
+        (&["a|ab", "zz"], "xab ab zz"),
+        (&["a|ab", r"\d+"], "ab 12"),
+    ] {
+        let set = StrMatcherSet::new(patterns).unwrap();
+        let mut ours: Vec<(usize, usize, usize)> = Vec::new();
+        for (index, pattern) in patterns.iter().enumerate() {
+            let one = StrMatcher::new(pattern).unwrap();
+            ours.extend(
+                one.find_iter(hay.as_bytes())
+                    .map(|m| (m.start, index, m.end)),
+            );
+        }
+        ours.sort_unstable();
+        let got: Vec<(usize, usize, usize)> = set
+            .find_iter(hay.as_bytes())
+            .map(|m| (m.start, m.index, m.end))
+            .collect();
+        assert_eq!(got, ours, "{patterns:?} on {hay:?}");
+        let first = set.find(hay.as_bytes()).map(|m| (m.start, m.index, m.end));
+        assert_eq!(first, ours.first().copied(), "{patterns:?} on {hay:?}");
+    }
+}
+
 #[test]
 fn set_is_match_short_circuits_on_first_hit() {
     let set = StrMatcherSet::new(["impossible", "foo"]).unwrap();
@@ -767,6 +798,22 @@ fn ascii_case_insensitive_alternation() {
     assert!(m.is_match(b"akia1234"));
     assert!(m.is_match(b"ghp_abc"));
     assert!(m.is_match(b"AKIA1234"));
+}
+
+/// A property written `name!=value` folds as its `\P` form does, the fold
+/// first and the negation after.
+#[test]
+fn ascii_case_insensitive_not_equal_property_folds_as_its_negation() {
+    for pattern in [r"\P{Ll}", r"\p{gc!=Ll}", r"[\p{gc!=Ll}]", r"\P{gc!=Lu}"] {
+        let m = StrMatcher::builder()
+            .ascii_case_insensitive(true)
+            .build(pattern)
+            .unwrap();
+        let re = regex::bytes::Regex::new(&format!("(?i){pattern}")).unwrap();
+        for hay in [&b"a"[..], b"A", b"1", b"-"] {
+            assert_eq!(m.is_match(hay), re.is_match(hay), "{pattern} on {hay:?}");
+        }
+    }
 }
 
 /// Folded literals and sets, by the option and inline, find what the regex
@@ -1657,7 +1704,7 @@ mod ops {
             .collect()
     }
 
-    fn oracle(re: &regex::bytes::Regex, hay: &[u8]) -> Spans {
+    fn regex_crate(re: &regex::bytes::Regex, hay: &[u8]) -> Spans {
         re.captures_iter(hay)
             .map(|c| c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect())
             .collect()
@@ -1672,7 +1719,7 @@ mod ops {
     /// Every op on `m` gives the regex crate's answer on `hay`.
     fn assert_ops_agree(m: &StrMatcher, re: &regex::bytes::Regex, hay: &[u8], template: &str) {
         let label = format!("{:?} ({}) on {hay:?}", m.pattern(), m.tier());
-        assert_eq!(ours(m, hay), oracle(re, hay), "captures_iter {label}");
+        assert_eq!(ours(m, hay), regex_crate(re, hay), "captures_iter {label}");
         assert_eq!(
             m.captures(hay).map(|c| first_groups(&c)),
             re.captures(hay)
@@ -2102,8 +2149,8 @@ mod ops {
             );
             if *syntax == Rust {
                 let re = regex::bytes::Regex::new(pattern).unwrap();
-                let oracle = re.replace_all(hay.as_bytes(), with.as_bytes());
-                assert_eq!(got.as_ref(), oracle.as_ref(), "{pattern} {with:?}");
+                let theirs = re.replace_all(hay.as_bytes(), with.as_bytes());
+                assert_eq!(got.as_ref(), theirs.as_ref(), "{pattern} {with:?}");
             }
             // The first match expanded in place reads as `replace` writes it.
             let hay = hay.as_bytes();
@@ -3658,7 +3705,7 @@ mod ops {
                 .unwrap();
             let flags = if ci { "(?i)" } else { "" };
             let re = regex::bytes::Regex::new(&format!("{flags}{written}")).unwrap();
-            prop_assert_eq!(ours(&m, hay.as_bytes()), oracle(&re, hay.as_bytes()), "{} as {}", pattern, written);
+            prop_assert_eq!(ours(&m, hay.as_bytes()), regex_crate(&re, hay.as_bytes()), "{} as {}", pattern, written);
         }
 
         #[test]
@@ -4692,12 +4739,12 @@ mod java_dialect {
     }
 }
 
-/// What a dialect did with the rows an engine's oracle wrote, and the checker
-/// each dialect's oracle tests share.
-mod oracle {
+/// What a dialect did with the rows a reference engine wrote, and the checker
+/// each dialect's tests against its engine share.
+mod engine_rows {
     use super::*;
 
-    /// What the dialect did with a set of oracle rows.
+    /// What the dialect did with a set of engine rows.
     #[derive(Default)]
     pub(super) struct Outcome {
         /// Rows the engine reads.
@@ -4970,7 +5017,7 @@ mod oracle {
 /// The Java dialect held to `java.util.regex` itself: the rows
 /// `scripts/dialect_oracle.py` writes from a pinned JDK.
 mod java_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str) -> Result<StrMatcher, BuildError> {
@@ -4988,7 +5035,7 @@ mod java_oracle {
     /// dialect-run pattern holds `(?m:`, which the Java reader refuses.
     #[test]
     fn possessive_repeats_read_as_the_jdk_does() {
-        super::oracle::check_possessive(
+        super::engine_rows::check_possessive(
             include_str!("../../../../../../tests/fixtures/dialect/possessive_java.jsonl"),
             &|pattern, _| build(pattern),
             "Java",
@@ -5038,7 +5085,7 @@ mod java_oracle {
         );
     }
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_JAVA_FIXTURE` names the file. A short file, or one
     /// the dialect reads too little of to prove anything, fails.
     #[test]
@@ -5141,7 +5188,7 @@ mod java_oracle {
 /// The PCRE2 dialect held to pcre2test: the rows `scripts/dialect_oracle.py`
 /// writes from it in UTF mode.
 mod pcre2_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str, flags: &str) -> Result<StrMatcher, BuildError> {
@@ -5179,7 +5226,7 @@ mod pcre2_oracle {
             out.read * CORPUS_HAYS,
             "each read row ran on every haystack"
         );
-        super::oracle::assert_hints(&out, CORPUS_REFUSED);
+        super::engine_rows::assert_hints(&out, CORPUS_REFUSED);
     }
 
     /// The corpus rows.
@@ -5216,11 +5263,11 @@ mod pcre2_oracle {
         ("a pattern that can match empty", 1),
     ];
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_PCRE2_FIXTURE` names the file.
     #[test]
     fn random_patterns_read_as_pcre2test_does() {
-        super::oracle::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
+        super::engine_rows::check_random("GRIPPO_DIALECT_PCRE2_FIXTURE", &build, "pcre2test", 30);
     }
 
     /// Start-anchored class patterns on lines opening on U+017F and U+212A,
@@ -5238,7 +5285,7 @@ mod pcre2_oracle {
     /// Possessive group repeats, which PCRE2 reads as one atomic group.
     #[test]
     fn possessive_group_repeats_read_as_pcre2test_does() {
-        super::oracle::check_possessive(
+        super::engine_rows::check_possessive(
             include_str!("../../../../../../tests/fixtures/dialect/possessive_pcre2.jsonl"),
             &build,
             "pcre2test",
@@ -5280,7 +5327,7 @@ mod pcre2_oracle {
 /// The JavaScript dialect held to node: the rows `scripts/dialect_oracle.py`
 /// writes from `RegExp`.
 mod js_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str, _flags: &str) -> Result<StrMatcher, BuildError> {
@@ -5324,7 +5371,7 @@ mod js_oracle {
             out.read * CORPUS_HAYS,
             "each read row ran on every haystack, or has none for one"
         );
-        super::oracle::assert_hints(&out, CORPUS_REFUSED);
+        super::engine_rows::assert_hints(&out, CORPUS_REFUSED);
     }
 
     /// The corpus rows.
@@ -5357,11 +5404,11 @@ mod js_oracle {
         ("lookaround, (?=...)", 12),
     ];
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_JS_FIXTURE` names the file.
     #[test]
     fn random_patterns_read_as_node_does() {
-        super::oracle::check_random("GRIPPO_DIALECT_JS_FIXTURE", &build, "node", 30);
+        super::engine_rows::check_random("GRIPPO_DIALECT_JS_FIXTURE", &build, "node", 30);
     }
 }
 
@@ -5492,7 +5539,7 @@ mod replace_oracle {
                 assert_eq!(out.refused.len(), $refused, "{}", out.refused.join("\n"));
             }
 
-            /// The rows of a random run of the oracle, when the environment
+            /// The rows of a random run of the engine, when the environment
             /// variable names the file.
             #[test]
             fn $random() {
@@ -6122,7 +6169,7 @@ mod js_dialect {
 /// The Python dialect held to `CPython`'s `re`: the rows
 /// `scripts/dialect_oracle.py` writes from it for str patterns.
 mod python_oracle {
-    use super::oracle::{Outcome, check};
+    use super::engine_rows::{Outcome, check};
     use super::*;
 
     fn build(pattern: &str, flags: &str) -> Result<StrMatcher, BuildError> {
@@ -6145,7 +6192,7 @@ mod python_oracle {
     /// the patterns scheduled dialect run 48464610648 found.
     #[test]
     fn possessive_repeats_read_as_cpython_does() {
-        super::oracle::check_possessive(
+        super::engine_rows::check_possessive(
             include_str!("../../../../../../tests/fixtures/dialect/possessive_python.jsonl"),
             &build,
             "CPython",
@@ -6178,7 +6225,7 @@ mod python_oracle {
             out.read * CORPUS_HAYS,
             "each read row ran on every haystack"
         );
-        super::oracle::assert_hints(&out, CORPUS_REFUSED);
+        super::engine_rows::assert_hints(&out, CORPUS_REFUSED);
     }
 
     /// Real syslog lines joined by LF and by CRLF, with blank lines and
@@ -6238,11 +6285,11 @@ mod python_oracle {
         ("lookaround, (?=...)", 42),
     ];
 
-    /// The answers for random patterns a run of the oracle wrote, when
+    /// The answers for random patterns a run of the engine wrote, when
     /// `GRIPPO_DIALECT_PYTHON_FIXTURE` names the file.
     #[test]
     fn random_patterns_read_as_cpython_does() {
-        super::oracle::check_random("GRIPPO_DIALECT_PYTHON_FIXTURE", &build, "CPython", 30);
+        super::engine_rows::check_random("GRIPPO_DIALECT_PYTHON_FIXTURE", &build, "CPython", 30);
     }
 }
 
@@ -8642,5 +8689,76 @@ mod dense_upgrade {
             }
         });
         assert!(regex(&m).upgrade().unwrap().get().is_some());
+    }
+}
+
+mod verified_reads {
+    use super::*;
+
+    #[test]
+    fn line_end_find_within_keeps_the_span_match() {
+        let le = StrMatcher::builder()
+            .java_line_end(true)
+            .build("a+|b$")
+            .unwrap();
+        assert_eq!(
+            le.find_within(b"aaa", 0, 2),
+            StrMatcher::new("a+|b$").unwrap().find_within(b"aaa", 0, 2)
+        );
+    }
+
+    #[test]
+    fn line_end_find_within_reads_a_final_terminator_in_view() {
+        let le = StrMatcher::builder()
+            .java_line_end(true)
+            .build("a+|b$")
+            .unwrap();
+        let span = |from, to| le.find_within(b"aaa\n", from, to).map(|m| (m.start, m.end));
+        assert_eq!(span(0, 2), Some((0, 2)));
+        assert_eq!(span(0, 3), Some((0, 3)));
+        assert_eq!(span(1, 3), Some((1, 3)));
+    }
+
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn js_backreference_after_a_later_quantifier_builds() {
+        for p in [r"(a)b*\1", r"(a)x?\1", r"(a)b{0,2}\1"] {
+            assert!(
+                StrMatcher::builder()
+                    .dialect(Dialect::JavaScript)
+                    .backtracking(true)
+                    .build(p)
+                    .is_ok(),
+                "{p}"
+            );
+        }
+    }
+
+    #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+    #[test]
+    fn python_reads_two_leading_flag_groups() {
+        let python = |p: &str| {
+            StrMatcher::builder()
+                .dialect(Dialect::Python)
+                .backtracking(true)
+                .build(p)
+        };
+        assert!(python("(?s)(?i)a").is_ok());
+        assert!(python("a(?i)b").is_err());
+    }
+
+    #[cfg(feature = "glob")]
+    #[test]
+    fn a_star_before_braces_keeps_the_leading_dot_rule() {
+        let g = GlobMatcher::builder()
+            .literal_separator(true)
+            .literal_leading_dot(true)
+            .build("*{?,a}")
+            .unwrap();
+        assert!(!g.is_match(b"."));
+        assert!(!g.is_match(b".a"));
+        assert!(g.is_match(b"a"));
+        assert!(g.is_match(b"xa"));
+        assert!(g.is_match(b"ab"));
     }
 }

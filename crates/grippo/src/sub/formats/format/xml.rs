@@ -354,9 +354,9 @@ fn resolved(raw: &str) -> Option<String> {
 
 /// Which of `start`'s attributes are keyed by their qualified names, so no two
 /// share a key. `named_by` named the element and writes no key. The names are
-/// read again only when the tag holds a colon.
+/// read again only when one holds a colon.
 fn qualified_attributes(start: &BytesStart<'_>, named_by: Option<&str>) -> Kept {
-    if !start.attributes_raw().contains(':') {
+    if !colon_outside_values(start.attributes_raw().as_bytes()) {
         return Kept::Bits(0);
     }
     let names: Vec<&str> = start
@@ -373,6 +373,27 @@ fn qualified_attributes(start: &BytesStart<'_>, named_by: Option<&str>) -> Kept 
             names[i]
         }
     })
+}
+
+/// Whether a tag's attribute text holds a `:` outside its quoted values, as a prefixed name does.
+/// A URL or a time in a value holds one and says nothing about the names.
+fn colon_outside_values(raw: &[u8]) -> bool {
+    // Most tags hold no colon at all, and one search settles those.
+    if memchr::memchr(b':', raw).is_none() {
+        return false;
+    }
+    let mut rest = raw;
+    while let Some(at) = memchr::memchr3(b':', b'"', b'\'', rest) {
+        let found = rest[at];
+        if found == b':' {
+            return true;
+        }
+        let Some(close) = memchr::memchr(found, &rest[at + 1..]) else {
+            return false;
+        };
+        rest = &rest[at + close + 2..];
+    }
+    false
 }
 
 impl<'s, 'a> Walk<'s, 'a, '_> {

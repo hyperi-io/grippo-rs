@@ -40,6 +40,7 @@ use grippo::json::Compare;
 use grippo::parse::{Fields, ParsePlan, ParseStatus, Parser};
 use grippo::path::Path;
 use grippo::record::{Found, Json, LiteralRowSet, Reads, Record, Xml};
+use grippo_testkit::cel_int::int_text;
 use grippo_testkit::corpus;
 use grippo_testkit::json_fields::{self, Field, Kind as JsonKind};
 
@@ -65,19 +66,6 @@ fn is_ident(name: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// `text` as an integer the way CEL's `int()` reads a field: `0x` then hex digits, else an
-/// optional sign and decimal digits, blanks trimmed.
-fn int_text(text: &str) -> Option<i64> {
-    let text = text.trim();
-    match text.strip_prefix("0x") {
-        Some(hex) if !hex.starts_with(['+', '-']) => {
-            i64::try_from(u64::from_str_radix(hex, 16).ok()?).ok()
-        }
-        Some(_) => None,
-        None => text.parse().ok(),
-    }
 }
 
 /// The flat records sharing the most common first field, picked and read from their JSON so every
@@ -273,7 +261,7 @@ impl Source {
 /// record. `firstloop`: the same twelve as separate programs run in order,
 /// stopping at the first that takes the record.
 fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
-    sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
+    let arm = sizes::arm("W7", format!("{family}-{}", kind.name()), move || {
         let source = Source::new(kind);
         let texts = texts(family, kind, &source.flat);
         let first = family.starts_with("first");
@@ -339,7 +327,12 @@ fn filter_arm(family: &'static str, kind: Kindof) -> Arm {
         });
         iteration
     })
-    .interference_sensitive(false)
+    .interference_sensitive(false);
+    // Setup checks the first filter takes every record, and on raw JSON and `Fields` the other
+    // eleven name fields no record holds, so each of these returns 1 every iteration.
+    let one_each = matches!(family, "firstcall" | "firstloop")
+        || (family == "firstset" && kind != Kindof::Xml);
+    if one_each { arm.expect(1) } else { arm }
 }
 
 /// The rows that take `record`, then how many of `programs` take it, all read
@@ -475,6 +468,8 @@ fn size_arm(name: &'static str) -> Arm {
             "big-syslog" => {
                 let plan = ParsePlan::from_chain("syslog", &format::Formats::stock()).unwrap();
                 let line = big_syslog();
+                let status = plan.parse(&line, &mut Fields::new()).status();
+                assert_eq!(status, ParseStatus::Parsed, "the 64 KB syslog line");
                 let mut scratch = plan.scratch();
                 Box::new(move |_| {
                     let mut fields = Fields::new();
@@ -488,6 +483,10 @@ fn size_arm(name: &'static str) -> Arm {
                 let records = records_with(28..=36, usize::MAX);
                 select_all(&records);
                 let zipped: Vec<Vec<u8>> = records.iter().map(|r| gzip(r)).collect();
+                for (at, zip) in zipped.iter().enumerate() {
+                    let status = plan.parse(zip, &mut Fields::new()).status();
+                    assert_eq!(status, ParseStatus::Parsed, "gzipped record {at}");
+                }
                 let mut scratch = plan.scratch();
                 Box::new(move |i| {
                     let mut fields = Fields::new();

@@ -16,6 +16,8 @@ use std::borrow::Cow;
 use memchr::{memchr, memchr2};
 use thiserror::Error;
 
+use crate::sub::core::hex;
+
 /// What `+` decodes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plus {
@@ -190,8 +192,8 @@ fn unescape(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentEr
             at = i + 1;
             continue;
         }
-        let high = bytes.get(i + 1).copied().and_then(hex);
-        let low = bytes.get(i + 2).copied().and_then(hex);
+        let high = bytes.get(i + 1).copied().and_then(hex::digit);
+        let low = bytes.get(i + 2).copied().and_then(hex::digit);
         match (high, low) {
             (Some(high), Some(low)) => {
                 if out.len() == start {
@@ -216,14 +218,4 @@ fn unescape(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentEr
     }
     out.extend_from_slice(&bytes[copied..]);
     Ok(true)
-}
-
-/// The value of one ASCII hex digit.
-const fn hex(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }

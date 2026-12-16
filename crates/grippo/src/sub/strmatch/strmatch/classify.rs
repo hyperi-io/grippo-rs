@@ -36,7 +36,7 @@ use regex_automata::meta;
 use regex_automata::util::captures::GroupInfo;
 use regex_automata::util::primitives::PatternID;
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
-use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look, Repetition};
+use regex_syntax::hir::{Class, Hir, HirKind, Literal, Look};
 
 use super::cached::CachedRegex;
 use super::dense;
@@ -60,6 +60,9 @@ const CLASS_BYTE_CAP: usize = 16;
 
 /// Most bytes a start-anchored class run checks, each with a 272-byte table.
 const START_CLASS_CAP: usize = 16;
+
+/// The backtracks one backtracking-tier search may take before it fails.
+const SEARCH_BACKTRACKS: usize = 1_000_000;
 
 /// Soft-cap on the number of literals we'll lift into an Aho-Corasick
 /// automaton. Beyond this the AC build cost dominates and the meta
@@ -691,7 +694,9 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
             Cow::Borrowed(text)
         };
         let mut builder = fancy_regex::RegexBuilder::new(&text);
-        builder.case_insensitive(opts.case_insensitive);
+        builder
+            .case_insensitive(opts.case_insensitive)
+            .backtrack_limit(SEARCH_BACKTRACKS);
         builder.build().ok()
     };
     let Some(r) = build(java_end_text.as_deref().unwrap_or(&text)) else {

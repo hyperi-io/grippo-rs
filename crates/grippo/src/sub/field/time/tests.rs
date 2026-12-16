@@ -945,6 +945,80 @@ fn java_two_digit_years_and_offset_parts_read_as_java_time_does() {
     }
 }
 
+/// `yyyy` needs four digits of its own, and an hour of the day takes no `a` on the other side of
+/// noon, as java.time reads them.
+#[test]
+fn v4_java_wide_year_needs_its_own_four_digits() {
+    let d = TimeDefaults::default();
+    let fraction = "yyyy-MM-dd HH:mm:ss.SSSS";
+    let meridiem = "yyyy-MM-dd HH:mm:ss a";
+    // the pattern, the text and its instant, none for a refusal
+    let rows: &[(&str, &str, Option<&str>)] = &[
+        (
+            fraction,
+            "0023-01-01 00:00:00.0000",
+            Some("0023-01-01T00:00:00Z"),
+        ),
+        (fraction, "23-01-01 00:00:00.0000", None),
+        (fraction, "23-01-01 00:00:00.0023", None),
+        (fraction, "-23-01-01 00:00:00.0023", None),
+        (fraction, "-023-01-01 00:00:00.0023", None),
+        ("yyyy G", "0023 BC", Some("-000022-01-01T00:00:00Z")),
+        ("yyyy G", "23 BC", None),
+        (meridiem, "2026-01-01 14:30:00 AM", None),
+        (meridiem, "2026-01-01 02:30:00 PM", None),
+        (meridiem, "2026-01-01 12:30:00 AM", None),
+        (
+            meridiem,
+            "2026-01-01 14:30:00 PM",
+            Some("2026-01-01T14:30:00Z"),
+        ),
+        (
+            meridiem,
+            "2026-01-01 02:30:00 am",
+            Some("2026-01-01T02:30:00Z"),
+        ),
+        (
+            "yyyy-MM-dd a kk:mm",
+            "2026-01-01 AM 24:30",
+            Some("2026-01-01T00:30:00Z"),
+        ),
+        ("yyyy-MM-dd a kk:mm", "2026-01-01 PM 24:30", None),
+        (
+            "yyyy-MM-dd hh:mm:ss a",
+            "2026-01-01 02:30:00 PM",
+            Some("2026-01-01T14:30:00Z"),
+        ),
+    ];
+    for &(pattern, input, want) in rows {
+        let got = parse_time(&java(pattern), input.as_bytes(), &d);
+        assert_eq!(got.ok(), want.map(utc), "{pattern} {input}: {got:?}");
+    }
+}
+
+/// A region id that names no zone, or isn't spelled as the database spells it, stops a list in a
+/// stamp with no year as it does in one with a year.
+#[cfg(feature = "time-tz")]
+#[test]
+fn v4_java_unknown_zone_with_no_year_is_a_zone_error() {
+    let d = TimeDefaults {
+        now: Some(utc("2026-06-01T00:00:00Z")),
+        ..TimeDefaults::default()
+    };
+    let named = java("MMM dd HH:mm:ss VV");
+    for input in [
+        &b"Jan 01 00:00:00 Mars/Olympus_Mons"[..],
+        b"Jan 01 00:00:00 australia/sydney",
+    ] {
+        let got = parse(&named, input, &d);
+        assert!(matches!(got, Err(TimeError::Zone(_))), "{got:?}");
+        let got = parse_any(&[named.clone(), java("MMM dd HH:mm:ss")], input, &d);
+        assert!(matches!(got, Err(TimeError::Zone(_))), "{got:?}");
+    }
+    let got = parse_time(&named, b"Jan 01 00:00:00 Australia/Sydney", &d);
+    assert_eq!(got, Ok(utc("2025-12-31T13:00:00Z")));
+}
+
 const FRACTIONS: &str =
     "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
 const CISCO: &str = "[EEE ]MMM [ ]d[ yyyy] HH:mm:ss[.SSS][ z]";
@@ -4703,45 +4777,49 @@ fn place_keeps_the_offset_its_zone_source_gives() {
         ..TimeDefaults::default()
     };
     let off = |h: i32, m: i32| Offset::from_seconds(h * 3600 + m * 60).unwrap();
-    let named = |name| Some(ZoneRead::Named(name));
+    let (sydney_zone, lord_howe) = (
+        TimeZone::get("Australia/Sydney").unwrap(),
+        TimeZone::get("Australia/Lord_Howe").unwrap(),
+    );
+    let named = |tz| Some(TextZone::Named(tz));
     // A fold (April) and a gap (October) resolve as jiff's compatible rule
     // does, and a named zone's offset is the one at the resolved instant.
     let cases = [
         (
             "2026-04-05T02:30:00",
-            Some(ZoneRead::Fixed(Offset::UTC)),
+            Some(TextZone::Fixed(Offset::UTC)),
             "2026-04-05T02:30:00Z",
             Some(Offset::UTC),
         ),
         (
             "2026-04-05T02:30:00",
-            Some(ZoneRead::Fixed(off(5, 30))),
+            Some(TextZone::Fixed(off(5, 30))),
             "2026-04-04T21:00:00Z",
             Some(off(5, 30)),
         ),
         ("2026-04-05T02:30:00", None, "2026-04-04T15:30:00Z", None),
         (
             "2026-04-05T02:30:00",
-            named("Australia/Sydney"),
+            named(&sydney_zone),
             "2026-04-04T15:30:00Z",
             Some(off(11, 0)),
         ),
         ("2026-10-04T02:30:00", None, "2026-10-03T16:30:00Z", None),
         (
             "2026-10-04T02:30:00",
-            named("Australia/Sydney"),
+            named(&sydney_zone),
             "2026-10-03T16:30:00Z",
             Some(off(11, 0)),
         ),
         (
             "2026-10-04T02:15:00",
-            named("Australia/Lord_Howe"),
+            named(&lord_howe),
             "2026-10-03T15:45:00Z",
             Some(off(11, 0)),
         ),
         (
             "1969-12-31T23:59:59.5",
-            Some(ZoneRead::Fixed(off(-5, 0))),
+            Some(TextZone::Fixed(off(-5, 0))),
             "1970-01-01T04:59:59.5Z",
             Some(off(-5, 0)),
         ),
@@ -4755,14 +4833,10 @@ fn place_keeps_the_offset_its_zone_source_gives() {
             "{civil} {zone:?}"
         );
     }
-    assert!(
-        place(
-            "2026-01-01T00:00:00".parse().unwrap(),
-            named("Nowhere/Atlantis"),
-            &sydney
-        )
-        .is_err()
-    );
+    assert!(matches!(
+        resolve_named("Nowhere/Atlantis", Spelling::Exact),
+        Err(TimeError::Zone(ZoneError::Unknown))
+    ));
 }
 
 /// `zone`'s offset in seconds at `at`.
@@ -5584,7 +5658,7 @@ fn a_gap_or_fold_resolves_under_each_rule() {
             ..TimeDefaults::default()
         };
         for (rule, want) in [Compatible, Earlier, Later, Reject].into_iter().zip(wants) {
-            for text_zone in [None, Some(ZoneRead::Named(zone))] {
+            for text_zone in [None, Some(TextZone::Named(&defaults.zone))] {
                 let got = place_with(dt, text_zone, &defaults, Some(rule));
                 match want {
                     Some((instant, effective)) => {
@@ -5623,7 +5697,7 @@ fn a_fixed_offset_resolves_uniquely_under_every_rule() {
         let zone_less = place_with(dt, None, &plus_ten, Some(rule)).unwrap();
         let text = place_with(
             dt,
-            Some(ZoneRead::Fixed(Offset::from_hours(1).unwrap())),
+            Some(TextZone::Fixed(Offset::from_hours(1).unwrap())),
             &plus_ten,
             Some(rule),
         )

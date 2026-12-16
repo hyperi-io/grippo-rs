@@ -465,13 +465,7 @@ impl Plan {
                 .flatten(),
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             Self::Backtrack(_) => None,
-            // A Java `$` reads to the haystack's end, and keeps its leftmost
-            // match when it ends by `to`.
-            Self::LineEnd(_) => self
-                .find_from(hay, from)
-                .ok()
-                .flatten()
-                .filter(|m| m.end <= to),
+            Self::LineEnd(le) => le.find_within(hay, from, to),
         }
     }
 
@@ -1270,6 +1264,21 @@ impl LineEnd {
         self.per_kind
             .as_ref()
             .map_or(self.rule, |rules| rules[self.terminators.kind(hay, t)])
+    }
+
+    /// [`Plan::find_within`] for a Java `$`: each `$` reads all of `hay`, and
+    /// the match is searched within `from..to` rather than cut at `to`.
+    fn find_within(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
+        let Some(t) = self.terminators.final_in(hay) else {
+            return self.inner.find_within(hay, from, to);
+        };
+        match &self.java {
+            JavaEnd::Literals { .. } => self.find_at(hay, t, from).filter(|m| m.end <= to),
+            JavaEnd::Regex { find, .. } => {
+                let input = Input::new(hay).span(from..to);
+                java_end(|slots| find.search_slots(&input, slots))
+            }
+        }
     }
 
     /// The first match starting at `from` or later in `hay`, whose final line

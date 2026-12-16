@@ -306,12 +306,30 @@ impl std::ops::DerefMut for Chain {
     }
 }
 
+impl IntoIterator for Chain {
+    type Item = HopConfig;
+    type IntoIter = std::vec::IntoIter<HopConfig>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
 impl<'a> IntoIterator for &'a Chain {
     type Item = &'a HopConfig;
     type IntoIter = std::slice::Iter<'a, HopConfig>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Chain {
+    type Item = &'a mut HopConfig;
+    type IntoIter = std::slice::IterMut<'a, HopConfig>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
     }
 }
 

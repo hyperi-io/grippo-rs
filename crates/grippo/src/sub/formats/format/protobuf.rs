@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::tree::{Tree, each_scalar};
+use crate::sub::core::hex;
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
@@ -203,13 +204,8 @@ fn map_key(key: &MapKey) -> Cow<'_, str> {
 }
 
 /// Append `bytes` to `out` as lower-case hex.
-fn hex(bytes: &[u8], out: &mut Vec<u8>) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    out.extend(
-        bytes
-            .iter()
-            .flat_map(|b| [DIGITS[usize::from(b >> 4)], DIGITS[usize::from(b & 15)]]),
-    );
+fn hex_text(bytes: &[u8], out: &mut Vec<u8>) {
+    out.extend(bytes.iter().flat_map(|&b| hex::lower(b)));
 }
 
 /// Append `bytes` to `out` as standard base64, padded: how OTLP/JSON writes a
@@ -262,7 +258,7 @@ fn walk(
         Value::F64(f) => float(tree, name, *f)?,
         Value::String(s) => tree.copy(name, s.as_bytes(), Hint::Text)?,
         Value::Bytes(b) if naming == Naming::OtlpJson && id => {
-            tree.with(name, Hint::Text, b.len() * 2, &mut |out| hex(b, out))?;
+            tree.with(name, Hint::Text, b.len() * 2, &mut |out| hex_text(b, out))?;
         }
         Value::Bytes(b) if naming == Naming::OtlpJson => {
             tree.with(name, Hint::Text, b.len().div_ceil(3) * 4, &mut |out| {
@@ -345,16 +341,28 @@ impl Parser for Protobuf {
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let m = DynamicMessage::decode(self.message.clone(), input).map_err(|_| {
-            ParseError::Malformed {
-                offset: 0,
-                reason: "protobuf that doesn't decode as the configured message",
-            }
-        })?;
+        let m =
+            DynamicMessage::decode(self.message.clone(), input).map_err(|e| decode_error(&e))?;
         let mut tree = Tree::new(out, input.len());
         let walked = tree.map(None, |tree| message(tree, m.fields(), self.naming));
         tree.finish(walked)?;
         Ok(Parsed::Done)
+    }
+}
+
+/// Why `input` didn't decode. prost stops at 100 nested messages, past the 64 the tree allows, so
+/// its depth error is the same limit.
+#[cold]
+fn decode_error(error: &prost_reflect::prost::DecodeError) -> ParseError {
+    if error.to_string().ends_with("recursion limit reached") {
+        ParseError::Limit {
+            what: "a document nested deeper than 64 levels",
+        }
+    } else {
+        ParseError::Malformed {
+            offset: 0,
+            reason: "protobuf that doesn't decode as the configured message",
+        }
     }
 }
 
@@ -586,6 +594,7 @@ mod tests {
             (truncated, Err("malformed")),
             (vec![0xff, 0xff, 0xff], Err("malformed")),
             (nested(70, false), Err("limit")),
+            (nested(120, false), Err("limit")),
             // The empty message is the 64th container, then the 65th.
             (
                 nested(62, true),

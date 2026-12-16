@@ -27,11 +27,12 @@ use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
 use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
-    FormatError, RangeError, Stamp, TimeDefaults, TimeError, ZoneRead, check_date, nanos, num,
-    place, run, scope, today, year_for,
+    FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, ZoneRead, check_date, nanos,
+    num, place, resolve_named, run, scope, today, year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
+use crate::sub::tzdb::Spelling;
 
 #[cfg(test)]
 pub(super) mod reference;
@@ -497,14 +498,18 @@ struct Path<'i> {
 #[derive(Debug, Clone, Copy, Default)]
 struct Fields {
     year: Option<i16>,
+    /// The digits the year was written with, which `yyyy` needs four of.
+    year_digits: u8,
     /// `G` read `BC`: the year read is the year of that era.
     bc: bool,
     month: Option<i8>,
     day: Option<i8>,
     day_of_year: Option<i16>,
     meridiem: Option<Meridiem>,
-    /// Moved to the meridiem's side of noon whichever is read first.
+    /// A 12-hour clock's hour is moved to the meridiem's side of noon whichever is read first.
     hour: Option<i8>,
+    /// `H` or `k` read the hour, which a meridiem must agree with rather than move.
+    hour_of_day: bool,
     minute: Option<i8>,
     second: Option<i8>,
     nanos: Option<i32>,
@@ -513,11 +518,28 @@ struct Fields {
 impl Fields {
     fn set_hour(&mut self, hour: i8) {
         self.hour = Some(self.meridiem.map_or(hour, |m| noon_side(m, hour)));
+        self.hour_of_day = false;
+    }
+
+    const fn set_hour_of_day(&mut self, hour: i8) {
+        self.hour = Some(hour);
+        self.hour_of_day = true;
     }
 
     fn set_meridiem(&mut self, m: Meridiem) {
-        self.hour = self.hour.map(|hour| noon_side(m, hour));
+        if !self.hour_of_day {
+            self.hour = self.hour.map(|hour| noon_side(m, hour));
+        }
         self.meridiem = Some(m);
+    }
+
+    /// Whether an hour of the day and a meridiem were both read and fall on different sides of
+    /// noon, as `14:30 AM` does, which java.time refuses.
+    const fn clock_conflicts(&self) -> bool {
+        match (self.hour_of_day, self.hour, self.meridiem) {
+            (true, Some(hour), Some(m)) => noon_side(m, hour) != hour,
+            _ => false,
+        }
     }
 
     fn broken_down(&self) -> Result<BrokenDownTime, jiff::Error> {
@@ -549,15 +571,26 @@ impl<'i> Path<'i> {
         if self.at != input.len() {
             return Err(miss());
         }
+        if self.fields.clock_conflicts() {
+            return Err(TimeError::Range(RangeError::Impossible));
+        }
         let mut tm = self.fields.broken_down().map_err(TimeError::read)?;
+        let named;
+        let zone = match self.zone {
+            None => None,
+            Some(ZoneRead::Fixed(off)) => Some(TextZone::Fixed(off)),
+            Some(ZoneRead::Named(name)) => {
+                named = resolve_named(name, Spelling::Exact)?;
+                Some(TextZone::Named(&named))
+            }
+        };
         let dt = civil(
             &mut tm,
-            input,
-            (d, self.zone),
-            (seen.year(), self.fields.bc),
+            (d, zone),
+            (seen.year(), self.fields.year_digits),
             seen.clock(),
         )?;
-        place(dt, self.zone, d)
+        place(dt, zone, d)
     }
 
     /// Read `step` from where this path is in `input`.
@@ -592,6 +625,7 @@ impl<'i> Path<'i> {
                 } else {
                     year
                 });
+                f.year_digits = year_digits(&rest[sign..sign + used]);
                 sign + used
             }
             Step::Year2 => {
@@ -641,14 +675,14 @@ impl<'i> Path<'i> {
             }
             Step::Hour => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour(bound(Field::Hour, n)?);
+                f.set_hour_of_day(bound(Field::Hour, n)?);
                 used
             }
             Step::ClockHour => {
                 let (n, used) = number(rest, 2)?;
                 // The clock hour of the day runs 1 to 24, and 24 is hour 0.
                 let hour: i8 = bound(Field::ClockHour, n)?;
-                f.set_hour(hour % 24);
+                f.set_hour_of_day(hour % 24);
                 used
             }
             Step::Hour12 => {
@@ -778,12 +812,21 @@ fn to_date(tm: &BrokenDownTime) -> Result<Date, TimeError> {
     tm.to_date().map_err(TimeError::read)
 }
 
-/// The date and time `tm` gives, as Java resolves a reading with these letters.
+/// The digits in `number`, the text a year step read: all of it but the white space before them.
+fn year_digits(number: &[u8]) -> u8 {
+    let lead = number
+        .iter()
+        .take_while(|b| b.is_ascii_whitespace())
+        .count();
+    u8::try_from(number.len() - lead).unwrap_or(u8::MAX)
+}
+
+/// The date and time `tm` gives, as Java resolves a reading with these letters. `digits` is
+/// how many the year was written with.
 fn civil(
     tm: &mut BrokenDownTime,
-    input: &[u8],
-    (d, zone): (&TimeDefaults, Option<ZoneRead<'_>>),
-    (year, bc): (Year, bool),
+    (d, zone): (&TimeDefaults, Option<TextZone<'_>>),
+    (year, digits): (Year, u8),
     clock: Clock,
 ) -> Result<DateTime, TimeError> {
     // Java resolves the date from its numbers and ignores a day name that disagrees.
@@ -803,12 +846,10 @@ fn civil(
                 .map_err(TimeError::read)?
         }
         Year::Wide => {
-            let year = tm
-                .year()
-                .ok_or(TimeError::Shape("a timestamp in the Java pattern"))?;
-            // The year as the text writes it: a `BC` year counts back from 0.
-            let written = if bc { 1 - year } else { year };
-            if (0..1000).contains(&written) && !four_digits_in(input, written) {
+            if tm.year().is_none() {
+                return Err(TimeError::Shape("a timestamp in the Java pattern"));
+            }
+            if digits < 4 {
                 return Err(TimeError::Shape("a 4-digit year"));
             }
             first_of_year(tm).map_err(TimeError::read)?;
@@ -857,23 +898,12 @@ fn first_of_year(tm: &mut BrokenDownTime) -> Result<(), jiff::Error> {
 
 /// The year for a text with no date at all: Java's is 1 January this year, in the zone that
 /// places the text.
-fn this_year(d: &TimeDefaults, zone: Option<ZoneRead<'_>>) -> Result<i16, TimeError> {
+fn this_year(d: &TimeDefaults, zone: Option<TextZone<'_>>) -> Result<i16, TimeError> {
     match (d.year, d.now) {
         (Some(year), _) => Ok(year),
-        (None, Some(now)) => Ok(today(d, zone, now)?.year()),
+        (None, Some(now)) => Ok(today(d, zone, now).year()),
         (None, None) => Err(TimeError::NoYear),
     }
-}
-
-/// `year`, zero-padded to four digits, appears in `input`.
-fn four_digits_in(input: &[u8], year: i16) -> bool {
-    let mut digits = [b'0'; 4];
-    let mut y = year.unsigned_abs();
-    for slot in digits.iter_mut().rev() {
-        *slot = b'0' + u8::try_from(y % 10).unwrap_or(0);
-        y /= 10;
-    }
-    input.windows(4).any(|w| w == digits)
 }
 
 /// The zone at the front of `rest`, after any whitespace, and the bytes it took.

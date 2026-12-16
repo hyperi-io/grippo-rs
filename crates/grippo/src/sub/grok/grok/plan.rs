@@ -570,6 +570,7 @@ impl Plan {
             spent: false,
             passes: 0,
             pass_end: 0,
+            depth: 0,
         };
         ctx.caps.clear();
         let outcome = seq(&self.steps, None, at, &mut ctx);
@@ -612,6 +613,7 @@ impl Plan {
             spent: false,
             passes: 0,
             pass_end: 0,
+            depth: 0,
         };
         let last = if self.anchored { 0 } else { h.len() };
         let line_starts = (self.anchored && self.lines)
@@ -1419,7 +1421,7 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                 atomic,
                 ..
             } => {
-                *rest_nullable = f.nullable;
+                *rest_nullable = f.nullable && !f.partly;
                 *then_end = f.end;
                 let mut overlap = alphabet.set.clone();
                 overlap.intersect(&f.first);
@@ -2167,7 +2169,15 @@ struct Ctx<'h, 'c> {
     passes: usize,
     /// Where the last pass of a straight loop ended.
     pass_end: usize,
+    /// [`seq`] calls open now, up to [`MAX_OPEN`].
+    depth: usize,
 }
+
+/// The most [`seq`] calls open at once. Each choice, run and field ahead
+/// nests the rest of the match inside it, so a flat list of thousands would
+/// take the stack as deep as the pattern is long. Past this the steps are
+/// unsure and the regex answers.
+const MAX_OPEN: usize = 512;
 
 /// Spend `n` of the budget: 1 for a byte scanned, [`STEP`] for a step run or
 /// an end tried. `false` once it's gone.
@@ -2181,8 +2191,19 @@ const fn charge(ctx: &mut Ctx<'_, '_>, n: usize) -> bool {
     }
 }
 
-/// Run `steps` from `i`, then `cont`.
-fn seq(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'_, '_>) -> Outcome {
+/// Run `steps` from `i`, then `cont`, or [`Outcome::Unsure`] past [`MAX_OPEN`].
+fn seq(steps: &[Step], cont: Option<&Cont<'_>>, i: usize, ctx: &mut Ctx<'_, '_>) -> Outcome {
+    if ctx.depth == MAX_OPEN {
+        return Outcome::Unsure;
+    }
+    ctx.depth += 1;
+    let out = seq_in(steps, cont, i, ctx);
+    ctx.depth -= 1;
+    out
+}
+
+/// [`seq`] within its depth.
+fn seq_in(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'_, '_>) -> Outcome {
     let h = ctx.h;
     for (k, step) in steps.iter().enumerate() {
         if !charge(ctx, STEP) {

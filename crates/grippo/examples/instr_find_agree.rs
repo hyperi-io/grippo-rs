@@ -231,6 +231,11 @@ fn many(name: &'static str, size: Range<usize>, n: usize, batch: bool) -> Arm {
                 (builder.build(), slots)
             })
             .collect();
+        // Each record's keys, picked in setup so the count holds no allocation of the bench's.
+        let keys: Vec<Vec<String>> = recs
+            .iter()
+            .map(|(.., roots)| spread(roots, n).into_iter().map(str::to_owned).collect())
+            .collect();
         Box::new(move |i: usize| {
             let at = i % recs.len();
             let json = Json::new(&recs[at].0);
@@ -244,8 +249,8 @@ fn many(name: &'static str, size: Range<usize>, n: usize, batch: bool) -> Arm {
                     found += u64::from(stage.at(*slot).is_ok());
                 }
             } else {
-                for key in spread(&recs[at].4, n) {
-                    found += u64::from(json.find(&[key]).is_ok());
+                for key in &keys[at] {
+                    found += u64::from(json.find(&[key.as_str()]).is_ok());
                 }
             }
             found

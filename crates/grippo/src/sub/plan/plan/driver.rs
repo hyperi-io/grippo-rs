@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use thiserror::Error;
 
-use super::capture::{Budget, Capture, Captured, Glob, Promote, Want};
+use super::capture::{Budget, Capture, Captured, Glob, GotPool, Promote, Want};
 use super::chain::ChainError;
 use super::config::{FallbackConfig, FormatChoice, HopConfig, ParseConfig, Settings};
 use super::trace::{Trace, TraceEvent, TraceFailure, TraceInput, TraceStep};
@@ -428,6 +428,8 @@ pub struct ScanScratch {
         Reverse<u8>,
         usize,
     )>,
+    /// Buffers for the values a hop keeps for the next.
+    got: GotPool,
 }
 
 /// The most entries a scan buffer that grows with the input keeps when it goes
@@ -441,6 +443,7 @@ impl ScanScratch {
             scratch: SignatureScratch::default(),
             body: SignatureScratch::default(),
             ranked: Vec::new(),
+            got: GotPool::default(),
         }
     }
 
@@ -1227,6 +1230,7 @@ impl ParsePlan {
             scratch: self.detect.set.scratch(),
             body: self.bodies.set.scratch(),
             ranked: Vec::new(),
+            got: GotPool::default(),
         }
     }
 
@@ -1537,7 +1541,13 @@ impl ParsePlan {
         } = scan;
         let scratch = if body { body_scratch } else { scratch };
         candidates.set.for_each_match(bytes, scratch, |m| {
-            let sig = self.parsers[candidates.ids[m.index]].signature();
+            let parser = &self.parsers[candidates.ids[m.index]];
+            // Rank by the signature the set was built from.
+            let sig = if body {
+                parser.body_signature()
+            } else {
+                parser.signature()
+            };
             ranked.push((Reverse(sig.specificity()), Reverse(sig.priority()), m.index));
         });
         ranked.sort_unstable();
@@ -1601,7 +1611,8 @@ impl ParsePlan {
         let (result, got) = match self.want(at.hop) {
             Want::Nothing => (call(parser.as_ref(), input, out, own), Vec::new()),
             want => {
-                let mut capture = Capture::new(&mut *out, want, budget, traced);
+                let got = cx.scan.got.take();
+                let mut capture = Capture::new(&mut *out, want, got, budget, traced);
                 let result = call(parser.as_ref(), input, &mut capture, own);
                 let kept = match &result {
                     Ok(Parsed::Done | Parsed::Decoded(_)) => true,
@@ -1620,6 +1631,7 @@ impl ParsePlan {
         if cx.budget.is_spent() {
             out.rollback(mark);
             budget.refund_copies(copied);
+            cx.scan.got.give(got);
             cx.truncate(at, input);
             return Attempt::Stopped;
         }
@@ -1629,6 +1641,7 @@ impl ParsePlan {
                 let Some(body) = input.get(span) else {
                     out.rollback(mark);
                     budget.refund_copies(copied);
+                    cx.scan.got.give(got);
                     let error = ParseError::Malformed {
                         offset: 0,
                         reason: "a parser returned a body outside its input",
@@ -1659,11 +1672,13 @@ impl ParsePlan {
             Ok(_) => {
                 out.rollback(mark);
                 budget.refund_copies(copied);
+                cx.scan.got.give(got);
                 return Attempt::NoMatch;
             }
             Err(error) => {
                 out.rollback(mark);
                 budget.refund_copies(copied);
+                cx.scan.got.give(got);
                 self.count(cx.counts.as_deref_mut(), Count::Error(id));
                 cx.step(
                     at,
@@ -1730,7 +1745,13 @@ impl ParsePlan {
     }
 
     /// Run what follows hop `at.hop` on what its parser produced.
-    fn below<'i>(&self, at: At<'_>, won: Won<'i>, out: &mut dyn FieldSink<'i>, cx: &mut Run<'_>) {
+    fn below<'i>(
+        &self,
+        at: At<'_>,
+        mut won: Won<'i>,
+        out: &mut dyn FieldSink<'i>,
+        cx: &mut Run<'_>,
+    ) {
         let parent = won.step;
         let depth = at.depth + 1;
         let body = Origin::Body { parent };
@@ -1744,10 +1765,10 @@ impl ParsePlan {
             if at.depth == self.max_depth {
                 self.at_the_limit(down, parent, &won, cx);
             } else {
-                if let Some(body) = won.body {
+                if let Some(body) = won.body.take() {
                     self.body(down, body, out, cx);
                 }
-                for value in won.got {
+                for value in won.got.drain(..) {
                     self.value(down, parent, value, out, cx);
                 }
             }
@@ -1761,16 +1782,20 @@ impl ParsePlan {
             match &next.selector {
                 Selector::Body if next.implicit => {
                     down.need = Need::Optional;
-                    if let Some(body) = won.body.filter(|b| self.bodies.set.could_fire(b.bytes())) {
+                    if let Some(body) = won
+                        .body
+                        .take()
+                        .filter(|b| self.bodies.set.could_fire(b.bytes()))
+                    {
                         self.detect_body(down, body, out, cx);
                     }
                 }
-                Selector::Body => match won.body {
+                Selector::Body => match won.body.take() {
                     Some(body) => self.body(down, body, out, cx),
                     None => self.missing(down, TraceEvent::NoBody, out, cx),
                 },
                 Selector::Field(name) => {
-                    if let Some(value) = won.got.into_iter().next() {
+                    if let Some(value) = won.got.pop() {
                         self.value(down, parent, value, out, cx);
                     } else {
                         down.origin = Origin::Value { parent, name };
@@ -1779,12 +1804,13 @@ impl ParsePlan {
                 }
                 Selector::Each | Selector::Names(_) => {
                     down.need = Need::Optional;
-                    for value in won.got {
+                    for value in won.got.drain(..) {
                         self.value(down, parent, value, out, cx);
                     }
                 }
             }
         }
+        cx.scan.got.give(won.got);
     }
 
     /// Detect a body no hop names, on detection's own calls and bytes, so the

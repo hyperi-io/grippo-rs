@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use super::NameBudget;
 use crate::sub::core::path::key_part;
+use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::core::tier::Tier;
 use crate::sub::json::json::Brackets;
 use crate::sub::parser::parse::{
@@ -744,7 +745,10 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
         }
         match name {
             Cow::Borrowed(text) => Cow::Borrowed(&text[1..]),
-            Cow::Owned(text) => Cow::Owned(text[1..].to_owned()),
+            Cow::Owned(mut text) => {
+                text.remove(0);
+                Cow::Owned(text)
+            }
         }
     }
 
@@ -827,7 +831,7 @@ impl<'s, 'de, const DIALECT: bool> Cx<'s, 'de, DIALECT> {
         {
             return Some(byte);
         }
-        while matches!(self.input.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+        while self.input.get(self.pos).copied().is_some_and(json_space) {
             self.pos += 1;
         }
         self.input.get(self.pos).copied()
@@ -1463,10 +1467,7 @@ fn past_bom<'a>(
 /// walked, and so is one whose root closes, as the walk finds where it
 /// breaks.
 fn cut_short(record: &[u8]) -> bool {
-    let last = record
-        .iter()
-        .rev()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+    let last = record.iter().rev().find(|&&b| !json_space(b));
     last != Some(&b'}') && never_closes(record)
 }
 
@@ -1512,10 +1513,7 @@ impl Ndjson {
     /// Read `input`, a record with no byte order mark before it.
     fn read<'a>(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
         // `{` then a key or `}`, or it isn't a JSON object at all.
-        let opens = input.get(1..).and_then(|rest| {
-            rest.iter()
-                .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        });
+        let opens = input.get(skip_space(input, 1));
         if input.first() != Some(&b'{') || !matches!(opens, Some(b'"' | b'}')) {
             return Ok(Parsed::NoMatch);
         }
@@ -1578,10 +1576,7 @@ impl Ndjson {
         record: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Parsed, ParseError> {
-        let opens = record.get(1..).and_then(|rest| {
-            rest.iter()
-                .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        });
+        let opens = record.get(skip_space(record, 1));
         if record.first() != Some(&b'{') || !matches!(opens, Some(b'"' | b'}')) || cut_short(record)
         {
             return Ok(Parsed::NoMatch);
@@ -2867,10 +2862,7 @@ mod tests {
 
         /// Whether `record` opens as an object the readers walk.
         fn opens(record: &[u8]) -> bool {
-            let next = record.get(1..).and_then(|rest| {
-                rest.iter()
-                    .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-            });
+            let next = record.get(crate::sub::core::space::skip_space(record, 1));
             record.first() == Some(&b'{') && matches!(next, Some(b'"' | b'}'))
         }
 

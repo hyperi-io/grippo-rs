@@ -22,8 +22,7 @@ quality:
     feature_matrix_tests: blocking
     # Every tracked Cargo.lock must resolve under `cargo metadata --locked`.
     cargo_lock: blocking
-  # Jobs of .github/workflows/wasm.yml, repeated so a local check predicts them,
-  # and expr-cel built beside cel's chrono feature, which no workspace build can turn on.
+  # Jobs of .github/workflows/wasm.yml and local-gates.yml, repeated so a local check predicts them.
   local_gates:
     - name: wasm32-wasip2 build, default features
       command: ["cargo", "build", "-p", "grippo", "--target", "wasm32-wasip2"]
@@ -40,6 +39,12 @@ quality:
       command: ["cargo", "test", "-p", "grippo", "--doc", "--all-features"]
     - name: doc tests, default features
       command: ["cargo", "test", "-p", "grippo", "--doc"]
+    # The fuzz crate is its own workspace, so no workspace gate builds its targets.
+    - name: fuzz targets compile
+      command: ["cargo", "check", "--manifest-path", "fuzz/Cargo.toml", "--locked", "--all-targets"]
+    # The scripts' Python helpers are tested, and no other gate runs them.
+    - name: scripts tests
+      command: ["python3", "-m", "pytest", "scripts"]
 test:
   enabled: true
   coverage: false
@@ -49,6 +54,8 @@ test:
   # The full tier runs the slow #[ignore] tests. A `by_hand_` test needs a local
   # file, a quiet host or a reader, so it runs only when named.
   full:
+    # A release runs the full tier first.
+    required_for_release: true
     rust:
       filter: "not test(/(^|::)by_hand_/)"
 build:

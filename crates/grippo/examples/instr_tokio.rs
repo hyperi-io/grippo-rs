@@ -9,7 +9,7 @@
 //! The corpus's syslog lines through W3's `parse` and `scrub` steps, each
 //! bare and through `sized`, which a record under its size calls in place:
 //!
-//! - `parse`: the `syslog` parser into a reused `Fields`.
+//! - `parse`: the `syslog` parser into a fresh `Fields` a record.
 //! - `parse_sized`: the same through `sized(Work::Json, ..)`.
 //! - `scrub`: then `Scrubber::bundled()` over the fields, in place.
 //! - `scrub_sized`: the scrub through `sized(Work::Scrub, ..)`.

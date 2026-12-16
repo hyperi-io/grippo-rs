@@ -1,6 +1,6 @@
 # grippo
 
-Grok, regex, CEL and scrubbing on typed primitives. Up to 8 times faster than the stock Rust regex.
+Grok, regex, CEL and scrubbing on optimised tuned typed primitives. Up to 5 times faster than the stock Rust regex.
 
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)
@@ -78,86 +78,7 @@ Every matcher and parser reports a worst-case tier: `Fixed`, `Byte`, `Literal`, 
 
 Most rules are written as grok or regex today. grippo runs each pattern on the cheapest tier that gives the same answer. The regex engine runs only for a pattern nothing cheaper can take. On our rule corpus, 2,415 of 2,445 grok patterns run on native steps. Of the other 30, 7 take the regex tier, 20 need backtracking and 3 don't build (6 Dec 2026).
 
-```mermaid
----
-config:
-  theme: base
-  look: neo
-  fontFamily: Inter, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif
-  flowchart:
-    curve: linear
-    nodeSpacing: 40
-    rankSpacing: 64
-    padding: 18
-    wrappingWidth: 280
-    htmlLabels: true
-  elk:
-    preset: modelOrder
-  themeVariables:
-    fontSize: 15px
-    lineColor: "#64748B"
-    primaryTextColor: "#0F172A"
-    nodeBorder: "#334155"
-    clusterBorder: "#0072B2"
-    edgeLabelBackground: "#FFFFFF"
-  themeCSS: >-
-    p{margin:0}
-    .node[data-look] rect,.node[data-look] path,.node[data-look] polygon,.node[data-look] .outer-path{filter:drop-shadow(0 1px 2px rgba(15,23,42,.10)) drop-shadow(0 6px 14px rgba(15,23,42,.10))}
-    .node rect{rx:10px;ry:10px}
-    .cluster rect{rx:16px;ry:16px}
-    .node .label div{min-width:150px}
-    .node.decision .label div{min-width:0}
-    .cluster[data-look] rect{filter:none}
-    .nodeLabel{line-height:1.35}
-    .nodeLabel b{font-weight:600;font-size:15px;letter-spacing:-0.01em}
-    .nodeLabel span{font-size:12.5px;font-weight:400;color:#334155}
-    .cluster-label span.nodeLabel{display:inline-block;background:#FFFFFF;color:#0B2A3F;border:1.5px solid #0072B2;border-radius:999px;padding:2px 12px;font-size:11.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
-    .flowchart-link{stroke-width:1.75px}
-    .labelBkg{background:transparent!important}
-    span.edgeLabel{display:inline-block;background:#FFFFFF!important;color:#1E293B;border:1px solid #94A3B8;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:500}
-    span.edgeLabel p{background:transparent!important}
-    .label-icon{width:20px;height:20px;vertical-align:-4px;margin-right:6px}
-    .icon-shape path[stroke-width="0"][fill="none"]{fill:#FFFFFF;stroke:#FFFFFF;stroke-width:12px;stroke-linejoin:round}
-    .icon-shape p{background:transparent!important;color:#0F172A}
-    .ingest .label-icon{color:#0E8A7D}
-    .xform .label-icon{color:#7B4FB0}
-    .load .label-icon{color:#0072B2}
-    .bus .label-icon{color:#A8517F}
-    .store .label-icon{color:#00785A}
-    .ui .label-icon{color:#D9480F}
-    .ext .label-icon{color:#64748B}
----
-flowchart LR
-  accTitle: L4 Detail -- Where a pattern runs
-  accDescr: A pattern runs on the first tier that can answer it. One byte or a set of literals is a scan, with no engine. A grok or regex pattern that lowers runs on the field scanners, as native steps or generated code. Only a pattern neither can take falls back to the regex engine, and backtracking runs only when a build turns it on.
-  lit{"<b>Byte or literals?</b>"}
-  scan("<b>Byte or literal scan</b><br/><span>memchr, aho-corasick</span>")
-  lowers{"<b>Lowers?</b>"}
-  steps("<b>Field scanners</b><br/><span>native steps or generated code</span>")
-  regex("<b>Regex engine, fallback</b><br/><span>regex-automata</span>")
-  back("<b>Backtracking</b><br/><span>fancy-regex, opt-in</span>")
-  lit -->|"yes"| scan
-  lit -->|"no"| lowers
-  lowers -->|"yes"| steps
-  lowers -->|"no"| regex
-  regex -.->|"lookaround, backrefs"| back
-  class regex,back ext
-  class lit,lowers decision
-  class scan,steps part
-  %% merrow:begin
-  classDef ingest fill:#FFFFFF,stroke:#0E8A7D,stroke-width:3px,color:#0F172A
-  classDef xform fill:#FFFFFF,stroke:#7B4FB0,stroke-width:3px,color:#0F172A
-  classDef load fill:#FFFFFF,stroke:#0072B2,stroke-width:3px,color:#0F172A
-  classDef bus fill:#FFFFFF,stroke:#A8517F,stroke-width:3px,color:#0F172A
-  classDef store fill:#FFFFFF,stroke:#00785A,stroke-width:3px,color:#0F172A
-  classDef ui fill:#FFFFFF,stroke:#D9480F,stroke-width:3px,color:#0F172A
-  classDef ext fill:#F4F6F8,stroke:#94A3B8,stroke-width:1.5px,stroke-dasharray:5 4,color:#0F172A
-  classDef decision fill:#FFFFFF,stroke:#9A6700,stroke-width:3px,color:#0F172A
-  classDef error fill:#FFFFFF,stroke:#C2410C,stroke-width:3px,color:#0F172A
-  classDef control fill:#FFFFFF,stroke:#334155,stroke-width:3px,color:#0F172A
-  classDef part fill:#FFFFFF,stroke:#94A3B8,stroke-width:1.5px,color:#0F172A
-  %% merrow:end
-```
+![L4 Detail -- Where a pattern runs. A pattern runs on the first tier that can answer it. One byte or a set of literals is a scan, with no engine. A grok or regex pattern that lowers runs on the field scanners, as native steps or generated code. Only a pattern neither can take falls back to the regex engine, and backtracking runs only when a build turns it on.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/where-a-pattern-runs-light.svg)
 
 *Figure 1. L4 Detail -- Where a pattern runs.* Up: [L3 Components -- grippo](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md).
 
@@ -167,15 +88,7 @@ flowchart LR
 
 So porting a rule set needs no rewrite (though we do recommend you do that if you have time, it pays off).
 
-Compiled stock grok patterns on our bench host (28 Nov 2026), against a DFA in front of PCRE2-JIT:
-
-| Line | grippo | DFA + PCRE2-JIT | PCRE2-JIT alone |
-| --- | --- | --- | --- |
-| access log, hit | 326 ns | 621 ns | 253 ns |
-| syslog, hit | 166 ns | 554 ns | 148 ns |
-| access log, late miss | 118 ns | 178 ns | 3,758 ns |
-
-PCRE2-JIT alone is quicker on a hit, but a line that fails late costs it 3.8 us, which is why it gets a DFA in front. Measure on your own lines before you plan capacity.
+Compiled stock grok patterns ran 1.5 to 3.3 times as fast as a DFA in front of PCRE2-JIT on our access log and syslog lines (28 Nov 2026, [docs/benchmarks.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/benchmarks.md#compiled-stock-formats-against-pcre2-jit)).
 
 [docs/grok.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) and [docs/strmatch.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) have the detail. [docs/benchmarks.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/benchmarks.md) has the method, the misses and the firewall line.
 
@@ -209,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Build the plan once per source. The parsers you name are the ones that run, and a chain naming one your build left out fails when it compiles, with the feature to turn on. `all-formats` turns on every format and decoder. A chain whose last parser hands on a body, as `syslog` does its message, detects that body. Values are detected where a hop says so:
+Build the plan once per source. The parsers you name are the ones that run, and a chain naming one your build left out fails when it compiles, with the feature to turn on. `full` turns on every format and decoder. A chain whose last parser hands on a body, as `syslog` does its message, detects that body. Values are detected where a hop says so:
 
 | Chain | What runs |
 | --- | --- |
@@ -237,7 +150,7 @@ Lowered filters run 48 to 158 times as fast as cel 0.16.1's interpreter on small
 
 ## Scrub
 
-`scrub` finds secrets, credentials and PII, and masks or hashes each. Secrets use gitleaks' rules plus your own, and credentials are found by field name and in `key=value` text. PII is email addresses, card numbers, IBANs and phone numbers (with `scrub-phone`), each confirmed by its own check such as Luhn. It works on any record grippo reads, through every stock layer or the one you scope it to, and writes each masked value back into its layer, escaped for that format. A find inside a decoded layer is an error.
+`scrub` finds secrets, credentials and PII, and masks or hashes each. Secrets use gitleaks' rules, grippo's own and yours, and credentials are found by field name and in `key=value` text. PII is email addresses, card numbers, IBANs and phone numbers (with `scrub-phone`), each confirmed by its own check such as Luhn. It works on any record grippo reads, through every stock layer or the one you scope it to, and writes each masked value back into its layer, escaped for that format. A find inside a decoded layer is an error.
 
 You get the record back rewritten in place, or as a new copy when anything changed, and a report counting finds by rule that never holds a value. Build one `Scrubber` and share it across threads. [docs/scrub.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/scrub.md) has the rules, the scope and the report.
 
@@ -264,6 +177,12 @@ codegen-units = 1
 
 ## Docs, help and licence
 
+Grok, the formats, CEL filters and scrub are all built from the same two primitives.
+
+![L3 Components -- How grippo's parts build on each other. The field scanners and strmatch are the primitives. Grok lowers its patterns onto them, and the formats read values with the scanners. CEL filters work on the records the parsers read, and scrub works through their layers.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/grippo-parts-light.svg)
+
+*Figure 2. L3 Components -- How grippo's parts build on each other. A grok parser can run as one hop of a format chain, and CEL filters and scrub call strmatch directly.* Up: top of grippo-rs.
+
 - API reference: <https://docs.rs/grippo>
 - [docs/architecture.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md): the parts, the crates and how a record moves through them. [docs/upgrading.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md) has what changed in 0.5.
 - [docs/record.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/record.md): the record a filter or scrub reads, from JSON, text, XML or parser fields.
@@ -274,7 +193,7 @@ The default features are `strmatch` and `parse`, and [docs/feature-flags.md](htt
 
 A bug or a question goes in an [issue](https://github.com/hyperi-io/grippo-rs/issues). [CONTRIBUTING.md](https://github.com/hyperi-io/grippo-rs/blob/main/CONTRIBUTING.md) has the commands that test a change. Security reports follow [SECURITY.md](https://github.com/hyperi-io/grippo-rs/blob/main/SECURITY.md).
 
-[Apache-2.0](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE). Third-party attributions are in [NOTICE](https://github.com/hyperi-io/grippo-rs/blob/main/NOTICE).
+[Apache-2.0](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE). [NOTICE](https://github.com/hyperi-io/grippo-rs/blob/main/NOTICE) has the third-party notices, [LICENSES](https://github.com/hyperi-io/grippo-rs/tree/main/LICENSES) their licence texts, and [crates/grippo/LICENSES](https://github.com/hyperi-io/grippo-rs/tree/main/crates/grippo/LICENSES) the texts for the code the crate ships.
 
 ---
 

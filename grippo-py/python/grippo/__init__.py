@@ -6,10 +6,7 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
-
-Up to 8 times faster than the stock Rust regex.
-"""
+"""Bring the fastest Rust Grok, regex, CEL and scrubbing to Python."""
 
 import importlib.metadata as _metadata
 

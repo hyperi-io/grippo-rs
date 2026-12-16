@@ -5389,12 +5389,60 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
         ),
         // PowerShell's curl alias takes its web parameters as `-Name:value`.
         (
-            serde_json::json!(["curl", "-Uri:https://x.example/a", "-UserAgent:Mozilla/5.0"]),
-            serde_json::json!(["curl", "-Uri:https://x.example/a", "-UserAgent:Mozilla/5.0"]),
+            serde_json::json!(["curl", "-Uri:https://x.example/a", "-UseBasicParsing:$true"]),
+            serde_json::json!(["curl", "-Uri:https://x.example/a", "-UseBasicParsing:$true"]),
         ),
         (
-            serde_json::json!(["pwsh", "-Command", "curl", "-unixsocket:/run/d.sock"]),
-            serde_json::json!(["pwsh", "-Command", "curl", "-unixsocket:/run/d.sock"]),
+            serde_json::json!([
+                "pwsh",
+                "-Command",
+                "curl",
+                "-URI:HTTPS://x.example/a",
+                "-UseBasicParsing:$False",
+                "-Uri:https://hunter2xyz",
+            ]),
+            serde_json::json!([
+                "pwsh",
+                "-Command",
+                "curl",
+                "-URI:HTTPS://x.example/a",
+                "-UseBasicParsing:$False",
+                "-Uri:https://hunter2xyz",
+            ]),
+        ),
+        // A web parameter's name with a value of another form is curl's `-u` and a password.
+        (
+            serde_json::json!([
+                "curl",
+                "-uri:hunter2xyz",
+                "-UseBasicParsing:hunter2xyz",
+                "-Uri:ftp:/hunter2xyz",
+            ]),
+            serde_json::json!([
+                "curl",
+                format!("-uri:{m}"),
+                format!("-UseBasicParsing:{m}"),
+                format!("-Uri:{m}"),
+            ]),
+        ),
+        // -UserAgent and -UnixSocket take free text, so any value may be a password.
+        (
+            serde_json::json!([
+                "curl",
+                "-useragent:secret/part",
+                "-UserAgent:Mozilla/5.0",
+                "-unixsocket:/secret",
+                "-unixsocket:C:\\secret",
+                "-unixsocket:hunter2xyz",
+            ]),
+            serde_json::json!([
+                "curl",
+                format!("-useragent:{m}"),
+                format!("-UserAgent:{m}"),
+                format!("-unixsocket:{m}"),
+                format!("-unixsocket:{m}"),
+                format!("-unixsocket:{m}"),
+            ]),
         ),
     ] {
         // Scoped to the list, the password still masks.
@@ -5411,6 +5459,125 @@ fn a_curl_user_flag_masks_the_password_after_the_colon() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A record's list holding a switch with its value, whatever the switch is
+/// called, reads as a command line, so a bare credential word names the item
+/// after it. A `/` switch does only under a credential name.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_switch_holding_its_value_makes_a_record_list_a_command_line() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    for (flag, masked) in [
+        ("--db", true),
+        ("--password=abc", true),
+        ("--token=abc", true),
+        ("--api-key=abc", true),
+        ("--env=my_secret", true),
+        ("-Dmode=fast", true),
+        ("/token:abc", true),
+        ("/a:b", false),
+        ("--=x", false),
+        ("tool", false),
+    ] {
+        let mut record = serde_json::json!({"argv": ["tool", flag, "secret", "hunter2"]});
+        s.scrub_value_with(&mut record, &mut scratch, &mut report);
+        assert_eq!(
+            !record.to_string().contains("hunter2"),
+            masked,
+            "{flag}: {record}"
+        );
+    }
+}
+
+/// A rule with no keyword whose match runs from a name into its value masks
+/// a field of that name as it masks the text.
+#[test]
+fn a_rule_with_no_keyword_masks_the_field_its_match_names() {
+    let toml = "[[rules]]\nid = \"svc\"\nregex = '''svc_badge=([A-Z0-9]{20})'''\n";
+    let rules = ScrubRules::new(&RuleConfig::from_toml(toml).unwrap()).unwrap();
+    let value = b"ABCDEFGHIJ0123456789";
+    for layers in [Layers::SECRET, Layers::ALL] {
+        let s = rules.policy().layers(layers).build().unwrap();
+        let (mut scratch, mut report) = (s.scratch(), s.report());
+        let line = [b"svc_badge=".as_slice(), value].concat();
+        let text = s.scrub_text_with(&line, &mut scratch, &mut report);
+        assert!(text.is_some(), "{layers:?}: text");
+        for (path, masked) in [
+            (&["svc_badge"][..], true),
+            (&["svc", "badge"], true),
+            (&["other"], false),
+        ] {
+            let field = s.scrub_field_with(path, value, &mut scratch, &mut report);
+            assert_eq!(field.is_some(), masked, "{layers:?}: {path:?}");
+        }
+    }
+}
+
+/// A keyword that runs across two keys of a path, as `co_api_key` does in
+/// `co` then `api_key`, masks the value as the one key does.
+#[test]
+fn a_keyword_across_two_path_keys_masks_the_value() {
+    let config = RuleConfig::bundled().unwrap();
+    let rules = ScrubRules::builder()
+        .only_rules(["cohere-api-token"])
+        .build(&config)
+        .unwrap();
+    let s = rules.policy().layers(Layers::SECRET).build().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let token = b"Xk9mQ2vR7tL4pW8nZ3jB6cF1hY5sD0gA2eK7uN9q";
+    for path in [
+        &["co_api_key"][..],
+        &["co", "api_key"],
+        &["x", "co_api_key"],
+        &["x", "co", "api_key"],
+    ] {
+        let field = s.scrub_field_with(path, token, &mut scratch, &mut report);
+        assert!(field.is_some(), "{path:?}");
+    }
+}
+
+/// A token a hashing scrub wrote stays as it is when scrubbed again, as a
+/// field and as text.
+#[test]
+fn a_hashed_token_is_not_hashed_again() {
+    let key = HashKey::new(b"fleet-key-sixteen".to_vec()).unwrap();
+    let rules = ScrubRules::bundled().unwrap();
+    let s = rules
+        .policy()
+        .redaction(Redaction::Hash(key))
+        .build()
+        .unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let first = s
+        .scrub_field_with(&["password"], b"hunter2", &mut scratch, &mut report)
+        .unwrap();
+    assert!(first.starts_with(b"[CREDENTIAL_FIELD_"), "{first:?}");
+    let again = s.scrub_field_with(&["password"], &first, &mut scratch, &mut report);
+    assert_eq!(again, None);
+    let once = s
+        .scrub_text_with(br#"{"password":"hunter2"}"#, &mut scratch, &mut report)
+        .unwrap();
+    assert_eq!(
+        s.scrub_text_with(&once, &mut scratch, &mut report),
+        None,
+        "{}",
+        String::from_utf8_lossy(&once)
+    );
+}
+
+/// A name of many words, beside text the log fingerprints exempt, costs time
+/// in step with its length.
+#[test]
+fn a_long_underscored_name_scrubs_in_linear_time() {
+    let s = Scrubber::bundled().unwrap();
+    scrubs_in_linear_time(&s, |n| {
+        format!(
+            "cipher chacha20-poly1305@openssh.com user=bob pas_{}",
+            "a_".repeat(8 * n)
+        )
+    });
 }
 
 /// curl's password and a Secret's data mask whatever the credential terms,
@@ -7462,11 +7629,10 @@ fn a_document_that_breaks_after_a_find_comes_back_masked() {
     assert_eq!(report.count(FIELD_RULE, FindKind::Malformed), 12);
 }
 
-/// Fable's probes of a JSON record that doesn't parse: a lone surrogate
-/// escape, a byte that isn't UTF-8, a byte order mark, and secrets placed
-/// where a colon makes a token look like a key. Every token is masked, keys
-/// included, and only the delimiters and white space stay. `~` in an expected
-/// output is one mask.
+/// A JSON record that doesn't parse, with a lone surrogate escape, a byte
+/// that isn't UTF-8, a byte order mark or secrets placed where a colon makes a
+/// token look like a key. Every token is masked, keys included, and only the
+/// delimiters and white space stay. `~` in an expected output is one mask.
 #[test]
 fn a_json_record_that_does_not_parse_fails_closed_and_masks_every_token() {
     const M: &str = "\"[CREDENTIAL_FIELD_REDACTED]\"";
@@ -10049,6 +10215,13 @@ fn a_buffer_grown_past_the_limit_leaves_the_pool() {
         scratch.number.reserve(1 << 20);
         scratch.pending.reserve(1 << 20);
         scratch.spellings.reserve(1 << 20);
+        scratch.context.reserve(1 << 20);
+        scratch.opened.reserve(1 << 20);
+        #[cfg(feature = "scrub-json")]
+        {
+            scratch.value_events.reserve(1 << 20);
+            scratch.value_todo.reserve(1 << 20);
+        }
     };
     for panics in [false, true] {
         let call = std::panic::AssertUnwindSafe(|| {
@@ -10060,7 +10233,8 @@ fn a_buffer_grown_past_the_limit_leaves_the_pool() {
         assert_eq!(std::panic::catch_unwind(call).is_err(), panics);
         let pair = s.compiled().pool.get(|| (s.scratch(), s.report()));
         let scratch = &pair.0;
-        let rooms = [
+        #[allow(unused_mut, reason = "two rooms are added only with scrub-json")]
+        let mut rooms = vec![
             scratch.lower.room(),
             scratch.spliced.room(),
             scratch.names.lines.room(),
@@ -10069,12 +10243,74 @@ fn a_buffer_grown_past_the_limit_leaves_the_pool() {
             scratch.number.room(),
             scratch.pending.room(),
             scratch.spellings.room(),
+            scratch.context.room(),
+            scratch.opened.room(),
         ];
+        #[cfg(feature = "scrub-json")]
+        rooms.extend([scratch.value_events.room(), scratch.value_todo.room()]);
         assert!(
             rooms.iter().all(|&r| r <= KEEP_BYTES),
             "{panics}: {rooms:?}"
         );
     }
+}
+
+/// A record that grows the scratch's buffers past the lease's limit leaves
+/// none of them over it for the next call. The name and key buffers are grown
+/// by hand, as no call the bundled rules read reaches them.
+#[test]
+fn a_huge_record_leaves_the_next_call_a_trimmed_scratch() {
+    use crate::sub::core::lease::{KEEP_BYTES, Scratch};
+    let s = Scrubber::bundled().unwrap();
+    let rooms = |scratch: &ScrubScratch| {
+        [
+            ("joined", scratch.joined.room()),
+            ("keyword_hits", scratch.keyword_hits.room()),
+            ("keys.words", scratch.keys.words.room()),
+            ("keys.joined", scratch.keys.joined.room()),
+            ("keys.levels", scratch.keys.levels.room()),
+            (
+                "hits",
+                scratch.hits.hit_capacity() * size_of::<(u32, usize, usize)>(),
+            ),
+        ]
+    };
+    let commands = "mysql -pa ".repeat(20_000);
+    let grown = s.with_buffers(|scratch, report| {
+        s.scrub_text_with(commands.as_bytes(), scratch, report);
+        scratch.joined.reserve(1 << 20);
+        scratch.keys.words.reserve(1 << 20);
+        scratch.keys.joined.reserve(1 << 20);
+        scratch.keys.levels = ScopeLevels::with_room(1 << 20);
+        rooms(scratch)
+    });
+    let small = grown.iter().filter(|&&(_, room)| room <= KEEP_BYTES);
+    assert_eq!(small.count(), 0, "a buffer did not grow: {grown:?}");
+    let pair = s.compiled().pool.get(|| (s.scratch(), s.report()));
+    let kept = rooms(&pair.0);
+    assert!(kept.iter().all(|&(_, room)| room <= KEEP_BYTES), "{kept:?}");
+}
+
+/// A `Value` scrub gives its buffers back to the scratch, so the next record
+/// of the same size grows none.
+#[cfg(feature = "scrub-json")]
+#[test]
+fn a_value_scrub_keeps_its_buffers_for_the_next_record() {
+    let s = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (s.scratch(), s.report());
+    let mut record = serde_json::json!({"msg": "hello", "items": [1, 2, {"k": "v"}]});
+    s.scrub_value_with(&mut record, &mut scratch, &mut report);
+    let kept = (
+        scratch.value_events.capacity(),
+        scratch.value_todo.capacity(),
+    );
+    assert!(kept.0 >= 7 && kept.1 > 0, "{kept:?}");
+    s.scrub_value_with(&mut record, &mut scratch, &mut report);
+    let again = (
+        scratch.value_events.capacity(),
+        scratch.value_todo.capacity(),
+    );
+    assert_eq!(kept, again);
 }
 
 /// An empty doubled-quote value masks nothing past the next pair's key, which

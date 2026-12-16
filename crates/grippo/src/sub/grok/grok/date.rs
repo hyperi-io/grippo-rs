@@ -82,14 +82,17 @@ pub fn date_pattern(format: &str) -> Result<String, GrokError> {
                     }
                     // White space that matches nothing leaves the number a
                     // digit to run into, so the number takes any count of
-                    // digits only before white space that is there.
+                    // digits only before white space that is there. An
+                    // absent `%.f` has no digit to run, so its white space
+                    // may match nothing.
                     Follow::Spaced(0) => {
                         out.push_str("(?:(?:");
                         out.push_str(&free);
                         out.push(')');
                         out.push_str(SPACE);
                         out.push('+');
-                        if let Some(fixed) = fixed {
+                        if let Some(fixed) = fixed.or_else(|| item.can_be_empty().then(String::new))
+                        {
                             out.push_str("|(?:");
                             out.push_str(&fixed);
                             out.push(')');
@@ -273,6 +276,24 @@ mod tests {
     fn whole(format: &str) -> regex::Regex {
         let re = date_pattern(format).unwrap();
         regex::Regex::new(&format!("^(?:{re})$")).unwrap()
+    }
+
+    /// An absent `%.f` before white space and a digit leaves the white space
+    /// free to match nothing, as jiff reads it.
+    #[test]
+    fn an_absent_fraction_leaves_its_white_space_optional() {
+        let format = "%T%.f %Y";
+        let re = whole(format);
+        for (text, hit) in [
+            ("18:30:00 2026", true),
+            ("18:30:002026", true),
+            ("18:30:00.5 2026", true),
+            ("18:30:00.52026", false),
+        ] {
+            assert_eq!(re.is_match(text), hit, "{text}");
+            let read = jiff::fmt::strtime::parse(format, text).is_ok();
+            assert_eq!(read, hit, "jiff on {text}");
+        }
     }
 
     #[test]

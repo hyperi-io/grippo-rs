@@ -117,7 +117,7 @@ pub fn missing_feature(name: &str) -> Option<&'static str> {
 }
 
 /// Every feature [`missing_feature`] can name.
-#[doc(hidden)]
+#[cfg(test)]
 pub fn feature_names() -> impl Iterator<Item = &'static str> {
     FORMAT_FEATURES.iter().map(|&(_, feature, _)| feature)
 }

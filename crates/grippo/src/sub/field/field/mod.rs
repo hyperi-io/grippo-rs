@@ -85,6 +85,7 @@ pub use crate::sub::field::kernel::ByteClass;
 
 /// One anchored scan's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Scan {
     /// The regex matches from the start position up to this end.
     Match(usize),
@@ -793,7 +794,7 @@ fn touched(h: &[u8], end: usize) {
 const fn touched(_h: &[u8], _end: usize) {}
 
 /// Start recording where scanners read, on this thread.
-#[cfg(feature = "grok-meter")]
+#[cfg(all(test, feature = "grok-meter"))]
 #[doc(hidden)]
 pub fn reach_reset() {
     HIGH.with(|r| r.set(0));
@@ -801,7 +802,7 @@ pub fn reach_reset() {
 
 /// The end of the logical extent of the scans on this thread since
 /// [`reach_reset`].
-#[cfg(feature = "grok-meter")]
+#[cfg(all(test, feature = "grok-meter"))]
 #[doc(hidden)]
 #[must_use]
 pub fn reach_high() -> usize {

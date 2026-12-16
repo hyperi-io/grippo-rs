@@ -22,9 +22,16 @@
 //! - `text-many-tokens`: `scrub_text_with` on a line holding 32 tokens and
 //!   3 KiB of plain text after them.
 //! - `text-winpath`: `scrub_text_with` on the same line ending in a Windows path.
+//! - `text-json-escaped`: `scrub_text_with` on a JSON log line of about 256 B whose
+//!   message holds quoted words, so the text holds `\"`.
 //! - `text-url`, `text-url-user`, `text-url-password`: `scrub_text_with` on the
 //!   same line ending in a URL with no userinfo, with a user alone, or with a
 //!   password the URL masker replaces.
+//! - `xml-event`: a Sysmon event of the corpus, scrubbed in place as W4's `scrub` row does, with
+//!   the `xml` feature.
+//! - `value-clean`, `value-secret`: a `serde_json::Value` of the 200 B JSON line, with or without
+//!   a token, scrubbed in place, with the `scrub-json` feature.
+//! - `value-clone`: the copy alone, which `value-secret` pays.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -91,6 +98,8 @@ use std::process::ExitCode;
 
 use aho_corasick::AhoCorasick;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
+#[cfg(feature = "xml")]
+use grippo::scrub::XmlBytes;
 use grippo::scrub::{BUNDLED, JsonBytes, RuleConfig, RuleSpec, Scrubber};
 use instr::{Arm, Iteration};
 use regex::bytes::{NoExpand, Regex, RegexBuilder, RegexSetBuilder};
@@ -532,6 +541,15 @@ fn arms() -> Vec<Arm> {
         text_arm("text-winpath", || {
             url_lines(|n| format!(r"opened C:\Users\svc{n}\AppData\Local\app\cache.db"))
         }),
+        text_arm("text-json-escaped", || {
+            (0..300)
+                .map(|n| {
+                    let tail =
+                        format!(r#"user {n} said "account" and "client" config record header"#);
+                    String::from_utf8(json_line(256, &tail)).unwrap()
+                })
+                .collect()
+        }),
         text_arm("text-url", || {
             url_lines(|n| format!("get https://cdn.example.net/v1/{n}?sig=a1b2"))
         }),
@@ -567,15 +585,20 @@ fn arms() -> Vec<Arm> {
             Box::new(move |_: usize| template.clone().len() as u64)
         }),
         Arm::new("field-path", || {
-            let pairs = corpus_pairs(20_000);
+            let pairs: &'static [(Vec<String>, Vec<u8>)] = corpus_pairs(20_000).leak();
+            // Each path as `&str` keys, built in setup so the count holds no allocation of the bench's.
+            let paths: Vec<Vec<&str>> = pairs
+                .iter()
+                .map(|(path, _)| path.iter().map(String::as_str).collect())
+                .collect();
             let scrubber = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
             Box::new(move |i: usize| {
                 report.clear();
-                let (path, value) = &pairs[i % pairs.len()];
-                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let at = i % pairs.len();
+                let (path, value) = (&paths[at], &pairs[at].1);
                 scrubber
-                    .scrub_field_with(&path, value, &mut scratch, &mut report)
+                    .scrub_field_with(path, value, &mut scratch, &mut report)
                     .map_or(0, |v| v.len() as u64)
             })
         }),
@@ -607,8 +630,75 @@ fn arms() -> Vec<Arm> {
             })
         }),
     ];
+    #[cfg(feature = "xml")]
+    out.push(xml_arm());
+    #[cfg(feature = "scrub-json")]
+    out.extend([
+        value_arm("value-clean", false),
+        value_arm("value-secret", true),
+        value_clone_arm(),
+    ]);
     out.extend(net_arms());
     out
+}
+
+/// The corpus's Sysmon events scrubbed in place, as W4's `scrub` arm does.
+#[cfg(feature = "xml")]
+fn xml_arm() -> Arm {
+    Arm::new("xml-event", || {
+        let mut events: Vec<Vec<u8>> = Vec::new();
+        grippo_testkit::corpus::for_each_record("xml-lines", |r| {
+            if r.bytes.starts_with(b"<Event") {
+                events.push(r.bytes.to_vec());
+            }
+        });
+        assert!(!events.is_empty(), "the corpus has no Sysmon event");
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut buffer = XmlBytes(Vec::with_capacity(4096));
+        Box::new(move |i: usize| {
+            report.clear();
+            buffer.0.clear();
+            buffer.0.extend_from_slice(&events[i % events.len()]);
+            let changed = scrubber.scrub_in_place_with(&mut buffer, &mut scratch, &mut report);
+            buffer.0.len() as u64 + u64::from(changed)
+        })
+    })
+}
+
+/// A `serde_json::Value` of a 200 B JSON line scrubbed in place, a fresh copy
+/// each time when it holds a token to mask.
+#[cfg(feature = "scrub-json")]
+fn value_arm(name: &'static str, secret: bool) -> Arm {
+    Arm::new(name, move || {
+        let tail = if secret { token() } else { String::new() };
+        let template: serde_json::Value = serde_json::from_slice(&json_line(200, &tail)).unwrap();
+        let scrubber = Scrubber::bundled().unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        let mut record = template.clone();
+        Box::new(move |_: usize| {
+            report.clear();
+            if secret {
+                record = template.clone();
+            }
+            u64::from(scrubber.scrub_value_with(&mut record, &mut scratch, &mut report))
+        })
+    })
+}
+
+/// The copy of the `value-secret` record alone.
+#[cfg(feature = "scrub-json")]
+fn value_clone_arm() -> Arm {
+    Arm::new("value-clone", || {
+        let template: serde_json::Value =
+            serde_json::from_slice(&json_line(200, &token())).unwrap();
+        Box::new(move |_: usize| {
+            template
+                .clone()
+                .as_object()
+                .map_or(0, |fields| fields.len() as u64)
+        })
+    })
 }
 
 /// The credential key names a developer lists.

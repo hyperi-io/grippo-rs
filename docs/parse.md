@@ -20,7 +20,8 @@ Regex and grok are the porting shortcut, for when you have a pattern that works 
 
 ## A parser
 
-```rust
+<!-- doctest: ignored, a signature listing of the trait, not a program -->
+```rust,ignore
 pub trait Parser: Send + Sync {
     fn name(&self) -> &str;
     fn tier(&self) -> Tier;

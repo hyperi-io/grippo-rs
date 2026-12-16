@@ -6,8 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-// I'd love these as nested crates but cargo can't publish them yet (rust-lang/rfcs#3452).
-// When it can I'll split them back out.
+// One crate until cargo publishes nested crates (rust-lang/rfcs#3452).
 
 //! The modules grippo is built from. The crate root re-exports the public
 //! surface, and a path only this tree holds can change in any release.

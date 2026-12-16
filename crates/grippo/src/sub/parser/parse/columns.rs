@@ -50,6 +50,7 @@ impl Columns {
     }
 
     /// Whether the header named nothing.
+    #[cfg(test)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.ends.is_empty()

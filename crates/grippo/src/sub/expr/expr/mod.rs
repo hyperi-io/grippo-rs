@@ -52,6 +52,6 @@ pub use valued::ValueProgram;
 #[cfg(all(test, feature = "expr-cel"))]
 pub(crate) use fallback::parse as cel_parse;
 #[cfg(test)]
-mod oracle_tests;
+mod cel_interpreter_tests;
 #[cfg(test)]
 mod tests;

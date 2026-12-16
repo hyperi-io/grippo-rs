@@ -204,7 +204,8 @@ impl Feed {
         }
     }
 
-    /// Decode `input` to UTF-8, then frame it with each frame owned.
+    /// Decode `input` to UTF-8, then frame it with each frame owned. A stream
+    /// that settles on UTF-8 drops its decoder, so later inputs are borrowed.
     #[inline(never)]
     fn push_decoded<'a>(&mut self, input: &[u8], eof: bool, emit: &mut impl Emit<'a>) {
         let mut decoded = std::mem::take(&mut self.decoded);
@@ -213,6 +214,10 @@ impl Feed {
             text.push(input, eof, |bytes| decoded.extend_from_slice(bytes));
         }
         self.push_utf8(&decoded, eof, &mut Owned(emit, PhantomData));
+        if self.text.as_ref().is_some_and(Text::is_utf8) {
+            self.text = None;
+            decoded = Vec::new();
+        }
         self.decoded = decoded;
     }
 

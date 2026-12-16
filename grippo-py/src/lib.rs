@@ -178,7 +178,11 @@ struct PolicyArgs<'py> {
 impl PolicyArgs<'_> {
     /// The policy over `rules`, and its credential terms when it runs the
     /// field layer.
-    fn build(self, rules: &RustRules) -> PyResult<(RustScrubber, Option<CredentialMatcher>)> {
+    fn build(
+        self,
+        py: Python<'_>,
+        rules: &RustRules,
+    ) -> PyResult<(RustScrubber, Option<CredentialMatcher>)> {
         let mut builder = rules
             .policy()
             .redaction(self.redaction)
@@ -201,8 +205,7 @@ impl PolicyArgs<'_> {
         for (ids, list) in &self.allow_rules {
             builder = builder.allow_rules(ids.clone(), allowlist(list)?);
         }
-        let inner = builder
-            .build()
+        let inner = gil::detached(py, || builder.build())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let credentials = inner.layers().runs(Layer::Field).then_some(self.matcher);
         Ok((inner, credentials))
@@ -410,7 +413,7 @@ impl Scrubber {
             }
             let compiled = gil::detached(py, || compile.build(&rules))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
-            let (inner, credentials) = args.build(&compiled)?;
+            let (inner, credentials) = args.build(py, &compiled)?;
             Ok(Self { inner, credentials })
         })
     }
@@ -584,6 +587,7 @@ impl ScrubRules {
     )]
     fn policy(
         &self,
+        py: Python<'_>,
         redaction: &str,
         hash_key: Option<Vec<u8>>,
         layers: Option<Vec<String>>,
@@ -614,7 +618,7 @@ impl ScrubRules {
                 log_fp: log_fp_members(log_fp)?,
                 skip_log_fp: log_fp_members(skip_log_fp)?,
             };
-            let (inner, credentials) = args.build(&self.inner)?;
+            let (inner, credentials) = args.build(py, &self.inner)?;
             Ok(Scrubber { inner, credentials })
         })
     }
@@ -807,8 +811,8 @@ fn rule_token(rule: &str) -> PyResult<String> {
     guarded(|| Ok(grippo::scrub::rule_token(rule)))
 }
 
-/// `gil_used = false`: every class is `frozen` and the one mutable global sits behind a
-/// lock, so a free-threaded interpreter keeps the GIL off.
+/// `gil_used = false`: every class is `frozen` and each module global is set once or sits
+/// behind a lock or an atomic, so a free-threaded interpreter keeps the GIL off.
 #[pymodule(gil_used = false)]
 #[pyo3(name = "_grippo")]
 fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {

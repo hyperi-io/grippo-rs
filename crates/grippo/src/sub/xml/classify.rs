@@ -36,10 +36,13 @@ impl Classify for XmlPathError {
 }
 
 impl Classify for EnvelopeError {
-    /// [`ErrorClass::Malformed`]: a config's envelope list is wrong as written.
+    /// [`ErrorClass::Malformed`]: the config is wrong as written.
     fn class(&self) -> ErrorClass {
         match self {
-            Self::Duplicate { .. } | Self::BadPath(_) => ErrorClass::Malformed,
+            Self::Duplicate { .. }
+            | Self::BadPath(_)
+            | Self::EmptyAttrPrefix
+            | Self::CarryOverlap { .. } => ErrorClass::Malformed,
         }
     }
 }
@@ -110,6 +113,14 @@ mod tests {
                 ErrorClass::Malformed,
             ),
             (EnvelopeError::BadPath("soap".into()), ErrorClass::Malformed),
+            (EnvelopeError::EmptyAttrPrefix, ErrorClass::Malformed),
+            (
+                EnvelopeError::CarryOverlap {
+                    key: "k".into(),
+                    path: "/doc/head".into(),
+                },
+                ErrorClass::Malformed,
+            ),
         ];
         for (error, class) in envelopes {
             assert_eq!(error.class(), class, "{error}");

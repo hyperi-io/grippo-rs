@@ -317,6 +317,10 @@ impl<'u> Unit<'u> {
 /// as in `API key`, `Telegram API hash` or `client:key_hash`.
 const KEY_NAMES: usize = 4;
 
+/// The longest key [`names_credential`] reads. A longer one holds a
+/// credential's name, so no exemption reads it, and the read stays linear.
+const KEY_LIMIT: usize = 256;
+
 /// Whether a name in `text`, a run of [`pii::is_name_char`]s, holds a
 /// credential's name at any word. A name is read into its words by
 /// [`super::field::joined_words`] with the names after it on its line, up to
@@ -359,6 +363,9 @@ pub(super) fn names_credential(text: &str, credentials: &CredentialMatcher) -> b
         {
             key.push(' ');
             key.push_str(name);
+        }
+        if key.len() > KEY_LIMIT {
+            return true;
         }
         let words = super::field::joined_words(&key);
         let ends = words.match_indices('_').map(|(at, _)| at);

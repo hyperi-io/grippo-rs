@@ -34,6 +34,7 @@
 use std::mem::MaybeUninit;
 
 use httparse::{EMPTY_HEADER, Header, ParserConfig, Request, Response, Status};
+use serde::{Deserialize, Serialize};
 
 use crate::sub::core::fold::{ends_with_fold, find_fold};
 use crate::sub::core::number::Number;
@@ -44,31 +45,20 @@ use crate::sub::kernel::kernel::lower::{FOLD_BYTES, lower_part};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
 
-pub use settings::HttpConfig;
-
 /// Most headers one message may hold.
 pub const MAX_HEADERS: usize = 128;
 
-#[allow(
-    clippy::empty_enums,
-    reason = "serde's derive for a struct with no fields writes an empty enum"
-)]
-mod settings {
-    use serde::{Deserialize, Serialize};
-
-    /// An HTTP parser's settings. The name picks what it reads, so a chain's
-    /// `settings` holds `{}` for `http` or `headers`, and any other key is
-    /// refused.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(default, deny_unknown_fields)]
-    #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-    #[non_exhaustive]
-    pub struct HttpConfig {
-        /// Hand on the body that is there when it is shorter than
-        /// `Content-Length`, for a response to `HEAD` or a capture cut short.
-        /// Off, a short body is `Malformed`.
-        pub incomplete_body: bool,
-    }
+/// An HTTP parser's settings. The name picks what it reads, `http` or `headers`, and a key other
+/// than these settings is refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct HttpConfig {
+    /// Hand on the body that is there when it is shorter than
+    /// `Content-Length`, for a response to `HEAD` or a capture cut short.
+    /// Off, a short body is `Malformed`.
+    pub incomplete_body: bool,
 }
 
 /// Why an [`HttpConfig`] didn't build.

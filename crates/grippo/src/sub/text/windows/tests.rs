@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/windows/tests.rs
+// Purpose:   Tests for splitting Windows command lines into arguments
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use std::borrow::Cow;
 use std::iter::repeat_n;
 

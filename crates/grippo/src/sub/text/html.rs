@@ -14,6 +14,8 @@
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
+use memchr::{memchr, memchr_iter};
+
 use crate::sub::core::fold::lower_into;
 
 /// The longest reference body [`entity`] resolves: `#1114111` and `thetasym`.
@@ -51,15 +53,14 @@ const MAX_ENTITY_BODY: usize = 8;
 #[must_use]
 pub fn strip_html(text: &str) -> Cow<'_, str> {
     if !text.contains('<') || !text.contains('>') {
-        if !text.contains('&') {
+        let bytes = text.as_bytes();
+        let Some(first) = memchr_iter(b'&', bytes).find(|&amp| reference(bytes, amp, 0).is_some())
+        else {
             return Cow::Borrowed(text);
-        }
-        let mut out = text.to_owned();
-        return if decode_in_place(&mut out, 0) {
-            Cow::Owned(out)
-        } else {
-            Cow::Borrowed(text)
         };
+        let mut out = text.to_owned();
+        decode_in_place(&mut out, 0, first);
+        return Cow::Owned(out);
     }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
@@ -70,7 +71,9 @@ pub fn strip_html(text: &str) -> Cow<'_, str> {
     }
     let tail = out.len();
     out.push_str(&text[cursor..]);
-    decode_in_place(&mut out, tail);
+    if let Some(first) = memchr(b'&', out.as_bytes()) {
+        decode_in_place(&mut out, tail, first);
+    }
     Cow::Owned(out)
 }
 
@@ -226,42 +229,23 @@ fn raw_text_end(text: &str, name: &str, name_end: usize) -> Option<usize> {
     None
 }
 
-/// Decodes each character reference in `text` once, left to right, in place:
-/// a decoded character is never longer than the reference it replaces. A
-/// reference with no `;` decodes only when it ends the text at or after
-/// `tail`, where the text after the last tag starts. `true` when one decoded.
-fn decode_in_place(text: &mut String, tail: usize) -> bool {
-    if !text.contains('&') {
-        return false;
-    }
+/// Decodes each character reference in `text` from the `&` at `first` on,
+/// once, left to right, in place: a decoded character is never longer than the
+/// reference it replaces.
+fn decode_in_place(text: &mut String, tail: usize, first: usize) {
     let mut bytes = std::mem::take(text).into_bytes();
-    let (mut read, mut write) = (0, 0);
-    let mut decoded = false;
-    while let Some(offset) = bytes[read..].iter().position(|&b| b == b'&') {
+    let (mut read, mut write) = (first, first);
+    while let Some(offset) = memchr(b'&', &bytes[read..]) {
         let amp = read + offset;
         bytes.copy_within(read..amp, write);
         write += amp - read;
-        let body = amp + 1;
-        let window = &bytes[body..bytes.len().min(body + MAX_ENTITY_BODY + 1)];
-        // A window shorter than the longest body runs to the end of the text.
-        let at_end = amp >= tail && window.len() <= MAX_ENTITY_BODY;
-        let found = pair(&bytes[amp..]).or_else(|| {
-            let (len, used) = match window.iter().position(|&b| b == b';') {
-                Some(len) => (len, len + 1),
-                None if at_end => (window.len(), window.len()),
-                None => return None,
-            };
-            let name = std::str::from_utf8(&bytes[body..body + len]).ok()?;
-            Some((entity(name)?, 1 + used))
-        });
-        if let Some((ch, used)) = found {
+        if let Some((ch, used)) = reference(&bytes, amp, tail) {
             write += ch.encode_utf8(&mut bytes[write..]).len();
             read = amp + used;
-            decoded = true;
         } else {
             bytes[write] = b'&';
             write += 1;
-            read = body;
+            read = amp + 1;
         }
     }
     let tail = bytes.len() - read;
@@ -269,7 +253,25 @@ fn decode_in_place(text: &mut String, tail: usize) -> bool {
     bytes.truncate(write + tail);
     *text = String::from_utf8(bytes)
         .unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned());
-    decoded
+}
+
+/// The character the reference whose `&` is at `amp` stands for, and the bytes
+/// it takes. One with no `;` decodes only when it ends the text at or after
+/// `tail`, where the text after the last tag starts.
+fn reference(bytes: &[u8], amp: usize, tail: usize) -> Option<(char, usize)> {
+    let body = amp + 1;
+    let window = &bytes[body..bytes.len().min(body + MAX_ENTITY_BODY + 1)];
+    // A window shorter than the longest body runs to the end of the text.
+    let at_end = amp >= tail && window.len() <= MAX_ENTITY_BODY;
+    pair(&bytes[amp..]).or_else(|| {
+        let (len, used) = match memchr(b';', window) {
+            Some(len) => (len, len + 1),
+            None if at_end => (window.len(), window.len()),
+            None => return None,
+        };
+        let name = std::str::from_utf8(&bytes[body..body + len]).ok()?;
+        Some((entity(name)?, 1 + used))
+    })
 }
 
 /// The character `&<body>;` stands for.

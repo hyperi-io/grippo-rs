@@ -1,8 +1,8 @@
 # grippo
 
-Bring the fastest Rust Grok, regex, CEL and scrubbing to Python. Up to 8 times faster than the stock Rust regex.
+Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
 
-Python bindings for [grippo](https://github.com/hyperi-io/grippo-rs) Rust. Every call runs grippo's Rust code, already faster than the stock Rust crates, so Python gets that speed and not a port.
+Python bindings for [grippo](https://github.com/hyperi-io/grippo-rs) Rust. Calls run grippo's Rust code, so Python gets that speed and not a port. `LiteralSet` is the exception: it wraps the aho-corasick crate.
 
 ## Optimised Primitives
 
@@ -42,7 +42,9 @@ LiteralSet(["db-1", "alice"], boundary=True).find_all(
 )  # [(0, 5, 1), (9, 13, 0)]
 ```
 
-One abi3 wheel serves Python 3.11 and later. A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
+PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work.
+
+The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
 
 ## Scrubbing
 
@@ -50,7 +52,7 @@ Build one `Scrubber` and share it across threads.
 
 - `scrub_text_or_none(text)` gives the scrubbed text, or `None` when there's no change, so a caller that just wants to know skips the copy.
 - A value runs on through a lone surrogate in `scrub_text` and is masked whole. A surrogate outside a masked value comes back as it went in.
-- `scrub_value(value, *, default=None, max_depth=32, max_strings=64)` reads any Python value the way a log record's fields are read. A dict's own keys and string values are always read. A list or dict that `max_strings` or `max_nodes` cuts partway reads as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its length, and so does each holding it below the record, so a value never goes out without the keys beside it, as `{"value": ..., "name": "password"}` needs. A container `max_depth` deep reads `<depth limit>`, and one inside itself `<cycle>`. NaN and the infinities read by name. Anything else, such as `bytes`, `datetime`, `Decimal` or a `set`, goes through `default`, `str` when `None`, and one that raises reads `<unprintable TYPE>`. Keys are scrubbed too, and their order is kept.
+- `scrub_value(value, *, default=None, max_depth=32, max_strings=64, max_nodes=100_000)` reads any Python value the way a log record's fields are read. A dict's own keys and string values are always read. A list or dict that `max_strings` or `max_nodes` cuts partway reads as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its length, and so does each holding it below the record, so a value never goes out without the keys beside it, as `{"value": ..., "name": "password"}` needs. A container `max_depth` deep reads `<depth limit>`, and one inside itself `<cycle>`. NaN and the infinities read by name. Anything else, such as `bytes`, `datetime`, `Decimal` or a `set`, goes through `default`, `str` when `None`, and one that raises reads `<unprintable TYPE>`. Keys are scrubbed too, and their order is kept.
 - In `scrub_value`, a tuple, or a two-item list inside a list, whose first item names a credential keeps the name and masks the value, as a header list holds them. An int past 64 bits reads as its decimal text. `None` or an empty string under a credential name is kept, as there is nothing in it.
 - `Scrubber(only_rules=[...])` builds just those config rules. `without_rules=[...]` leaves rules out by id, a PII check or the credential-field rule included.
 - `Scrubber(redaction="hash", hash_key=...)` writes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the secret, keyed as [below](#keys-and-hash-keys).
@@ -58,7 +60,7 @@ Build one `Scrubber` and share it across threads.
 
 The module functions need no `Scrubber`:
 
-- `is_credential_name(name, parent="", *, extra=())` says whether a field name holds a credential, and `mask_text(text, mask, *, extra=())` masks every credential value in a text. `extra` adds terms to `SENSITIVE_FIELDS`, a `frozenset`, for that call.
+- `is_credential_name(name, parent=None, *, extra=None)` says whether a field name holds a credential, and `mask_text(text, mask=MASK_VALUE, *, extra=None)` masks every credential value in a text. `extra` adds terms to `SENSITIVE_FIELDS`, a `frozenset`, for that call.
 - The text layer and `mask_text` mask a header value an HTTP client's error quotes as refused, whole and past `\` escapes: `Illegal header value b'Basic dXNlcg=='` keeps its head and quotes and loses the value. One that never closes is masked to the end of its line.
 - `mask_url_userinfo(text, mask=MASK_VALUE, *, keep_user=True)` masks every URL password, and the user too with `keep_user=False`. `MASK_VALUE` is `***REDACTED***`.
 - `url_passwords(text)` lists every URL password in a text, as written.

@@ -25,7 +25,7 @@ use serde_json::json;
 
 use crate::sub::core::tier::Tier;
 use crate::sub::formats::format;
-use crate::sub::framing::FrameState;
+use crate::sub::framing::frame::FrameState;
 use crate::sub::parser::parse::{
     FieldBuffers, FieldSink, FieldValue, Fields, Hint, ParseError, Parsed, Parser, Parsers,
     SinkMark,

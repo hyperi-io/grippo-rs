@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/record/record/literal_rows.rs
-// Purpose:   A JsonLiteralRowSet answered on any record through one set of paths
+// Purpose:   A json::LiteralRowSet answered on any record through one set of paths
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -9,7 +9,9 @@
 //! `path equals literal` rows answered on any [`Record`]: raw JSON, a raw
 //! line, the fields a parser chain wrote or raw XML. Each path is read as
 //! [`Record::find`] reads it, through one compiled [`Reads`], and the rows of
-//! each value are one hash lookup in a [`JsonLiteralRowSet`].
+//! each value are one hash lookup in a [`json::LiteralRowSet`].
+//!
+//! [`json::LiteralRowSet`]: JsonLiteralRowSet
 
 use super::{Kind, Reads, ReadsBuilder, Record, Slot, Stage};
 use crate::sub::record::json::{Compare, LiteralRowSet as JsonLiteralRowSet, Scalar};
@@ -19,12 +21,17 @@ use crate::sub::record::path::{Path, Step};
 ///
 /// A path is read as its key lists: a dotted path read whole key first is
 /// tried as each of its readings in order, and the first that finds a value
-/// wins, as [`JsonLiteralRowSet`] reads raw JSON. A reading with an array index
-/// finds nothing, since [`Record::find`] takes keys alone. A value matches as
-/// [`JsonLiteralRowSet::rows_for`] matches it: a string decoded, a number as the
-/// record writes it, `true` or `false`.
+/// wins, as [`json::LiteralRowSet`] reads raw JSON. A reading with an array
+/// index finds nothing, since [`Record::find`] takes keys alone. A value
+/// matches as [`json::LiteralRowSet::rows_for`] matches it: a string decoded, a
+/// number as the record writes it, `true` or `false`.
 ///
-/// On raw JSON, [`JsonLiteralRowSet::matching_with`] reads every path in one pass.
+/// On raw JSON, [`json::LiteralRowSet::matching_with`] on [`json()`](Self::json)
+/// reads every path in one pass.
+///
+/// [`json::LiteralRowSet`]: JsonLiteralRowSet
+/// [`json::LiteralRowSet::rows_for`]: JsonLiteralRowSet::rows_for
+/// [`json::LiteralRowSet::matching_with`]: JsonLiteralRowSet::matching_with
 #[derive(Debug)]
 pub struct LiteralRowSet {
     index: JsonLiteralRowSet,
@@ -39,7 +46,8 @@ pub struct LiteralRowSet {
 
 impl LiteralRowSet {
     /// Indexes `rows`, each a path, a literal and how they compare, as
-    /// [`JsonLiteralRowSet::new`] does. A row's id is its position in `rows`.
+    /// [`json::LiteralRowSet::new`](JsonLiteralRowSet::new) does. A row's id is
+    /// its position in `rows`.
     #[must_use]
     pub fn new<I, L>(rows: I) -> Self
     where

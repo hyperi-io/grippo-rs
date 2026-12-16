@@ -27,6 +27,7 @@ mod error;
 pub(crate) mod escape;
 pub mod fold;
 pub mod fp;
+pub(crate) mod hex;
 mod hint;
 #[doc(hidden)]
 pub mod lease;
@@ -37,6 +38,13 @@ pub mod path;
 pub(crate) mod rare;
 #[cfg(any(feature = "record", feature = "xml"))]
 pub(crate) mod siblings;
+#[cfg(any(
+    feature = "format-ndjson",
+    feature = "framing",
+    feature = "json",
+    feature = "record"
+))]
+pub(crate) mod space;
 #[doc(hidden)]
 pub mod tier;
 mod value;

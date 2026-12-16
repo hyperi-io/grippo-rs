@@ -576,14 +576,7 @@ fn row_text(cell: &str) -> String {
 
 #[test]
 fn the_documented_table_is_what_each_call_gives() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/convert.md");
-    let Ok(doc) = std::fs::read_to_string(&path) else {
-        eprintln!(
-            "{} isn't here, so there is no table to hold",
-            path.display()
-        );
-        return;
-    };
+    let doc = include_str!("../../../../docs/convert.md");
     let mut header = false;
     let mut rows = 0;
     for line in doc.lines().filter(|l| l.starts_with('|')) {

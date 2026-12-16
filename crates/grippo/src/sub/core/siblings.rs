@@ -16,8 +16,6 @@
 //! The caller keeps the names and each parent's child ids: this module keeps
 //! a [`Names`] a parent and the one [`Wide`] table.
 
-use std::hash::BuildHasher as _;
-
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 
@@ -124,7 +122,7 @@ impl Names {
 
     /// The child of `parent` named `name`. `children` lists the parent's child
     /// ids, one a name, and is read only at or under [`WIDE`] names.
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn find<'n>(
         self,
         parent: u32,
@@ -176,8 +174,7 @@ impl Names {
     }
 }
 
-#[cold]
-#[inline(never)]
+#[cfg(test)]
 fn find_wide<'n>(
     parent: u32,
     name: &[u8],

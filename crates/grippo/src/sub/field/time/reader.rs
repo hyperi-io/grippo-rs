@@ -449,40 +449,16 @@ impl TimeReader {
         gated(self.count, self, value, record)
     }
 
-    /// [`TimeReader::read_value`] of a [`Value::Int`] holding `n`, for a caller that holds the
-    /// integer and builds no value.
+    /// [`TimeReader::read_value`] of the number `n`, for a caller that holds the number and
+    /// builds no value.
     ///
     /// # Errors
     ///
     /// As [`TimeReader::read`].
     #[allow(clippy::inline_always, reason = "the body is a test and a call")]
     #[inline(always)]
-    pub fn read_int(&self, n: i64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        numbered(self.count, self, Number::Int(n), record)
-    }
-
-    /// [`TimeReader::read_value`] of a [`Value::UInt`] holding `n`, for a caller that holds the
-    /// integer and builds no value.
-    ///
-    /// # Errors
-    ///
-    /// As [`TimeReader::read`].
-    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
-    #[inline(always)]
-    pub fn read_uint(&self, n: u64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        numbered(self.count, self, Number::UInt(n), record)
-    }
-
-    /// [`TimeReader::read_value`] of a [`Value::Float`] holding `f`, for a caller that holds the
-    /// float and builds no value.
-    ///
-    /// # Errors
-    ///
-    /// As [`TimeReader::read`].
-    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
-    #[inline(always)]
-    pub fn read_float(&self, f: f64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        numbered(self.count, self, Number::Float(f), record)
+    pub fn read_number(&self, n: Number, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.count, self, n, record)
     }
 
     /// A reader for one batch on one worker, which ends with the batch.
@@ -543,37 +519,15 @@ impl BatchReader<'_> {
         gated(self.reader.count, self, value, record)
     }
 
-    /// [`TimeReader::read_int`] in this batch.
+    /// [`TimeReader::read_number`] in this batch.
     ///
     /// # Errors
     ///
     /// As [`TimeReader::read`].
     #[allow(clippy::inline_always, reason = "the body is a test and a call")]
     #[inline(always)]
-    pub fn read_int(&self, n: i64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        numbered(self.reader.count, self, Number::Int(n), record)
-    }
-
-    /// [`TimeReader::read_uint`] in this batch.
-    ///
-    /// # Errors
-    ///
-    /// As [`TimeReader::read`].
-    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
-    #[inline(always)]
-    pub fn read_uint(&self, n: u64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        numbered(self.reader.count, self, Number::UInt(n), record)
-    }
-
-    /// [`TimeReader::read_float`] in this batch.
-    ///
-    /// # Errors
-    ///
-    /// As [`TimeReader::read`].
-    #[allow(clippy::inline_always, reason = "the body is a test and a call")]
-    #[inline(always)]
-    pub fn read_float(&self, f: f64, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
-        numbered(self.reader.count, self, Number::Float(f), record)
+    pub fn read_number(&self, n: Number, record: &RecordContext<'_>) -> Result<Stamp, TimeError> {
+        numbered(self.reader.count, self, n, record)
     }
 }
 
@@ -602,7 +556,8 @@ impl Inner {
         })
     }
 
-    /// [`parse_at`], where an RFC 2822 stamp reads its zone name through this reader's names.
+    /// [`parse_at`], where an RFC 2822 stamp reads its zone name through this reader's names. With
+    /// the bundled names it reads as [`parse_at`] does, through the fixed-layout kernel.
     fn parse_one(
         &self,
         format: &TimeFormat,
@@ -610,7 +565,9 @@ impl Inner {
         defaults: &TimeDefaults,
     ) -> Result<Stamp, TimeError> {
         match format {
-            TimeFormat::Rfc2822 => rfc2822_with(input, Some(&self.options.names)),
+            TimeFormat::Rfc2822 if !self.options.names.is_bundled() => {
+                rfc2822_with(input, Some(&self.options.names))
+            }
             _ => parse_at(format, input, defaults),
         }
     }

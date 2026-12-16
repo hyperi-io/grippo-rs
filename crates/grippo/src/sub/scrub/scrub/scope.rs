@@ -14,6 +14,7 @@
 use std::ops::ControlFlow;
 
 use super::{KeyPath, Scrubber, same_skeleton};
+use crate::sub::core::lease;
 
 /// A path's keys, root first, each placed against one policy's scope and
 /// exceptions, down to the first settled one. Reading a path keeps every
@@ -30,6 +31,32 @@ pub(super) struct ScopeLevels {
     /// For the root and each level, a bit for each scope path then each
     /// exception still matching that far.
     alive: Vec<u64>,
+}
+
+impl lease::Scratch for ScopeLevels {
+    fn clear(&mut self) {
+        self.owner = 0;
+        self.text.clear();
+        self.levels.clear();
+        self.alive.clear();
+    }
+
+    fn room(&self) -> usize {
+        lease::Scratch::room(&self.text)
+            + lease::Scratch::room(&self.levels)
+            + lease::Scratch::room(&self.alive)
+    }
+}
+
+#[cfg(test)]
+impl ScopeLevels {
+    /// Levels holding `bytes` of room, to see the scratch trim them.
+    pub(super) fn with_room(bytes: usize) -> Self {
+        Self {
+            text: String::with_capacity(bytes),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

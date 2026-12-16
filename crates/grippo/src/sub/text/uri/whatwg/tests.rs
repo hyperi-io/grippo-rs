@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/text/uri/whatwg/tests.rs
+// Purpose:   Tests for the WHATWG URL reading
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use super::WhatwgUri;
 
 #[test]

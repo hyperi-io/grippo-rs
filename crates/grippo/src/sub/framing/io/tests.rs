@@ -1356,6 +1356,39 @@ fn a_feed_borrows_what_an_input_holds_whole_and_holds_only_a_cut_frame() {
     );
 }
 
+/// A `Bom` stream with no mark, and one with a UTF-8 mark, read their first
+/// input through the decoder and borrow every record after it.
+#[test]
+fn a_bom_stream_that_settles_on_utf8_borrows_its_records() {
+    for first in [&b"a\nb"[..], b"\xef\xbb\xbfa\nb"] {
+        let c = StreamConfig {
+            encoding: StreamEncoding::Bom,
+            ..conf(StreamSplit::Lf, MB)
+        };
+        let mut feed = Feed::new(&c);
+        let mut out: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut emit = |f: StreamFrame<Cow<'_, [u8]>>| {
+            if let StreamFrame::Record(bytes) = f {
+                out.push((bytes.to_vec(), matches!(bytes, Cow::Borrowed(_))));
+            }
+        };
+        feed.push(first, false, &mut emit);
+        feed.push(b"\nc\nd\n", false, &mut emit);
+        feed.push(b"e\n", true, &mut emit);
+        assert_eq!(
+            out,
+            [
+                (b"a".to_vec(), false),
+                (b"b".to_vec(), false),
+                (b"c".to_vec(), true),
+                (b"d".to_vec(), true),
+                (b"e".to_vec(), true),
+            ],
+            "{first:?}"
+        );
+    }
+}
+
 /// A stream framing's error as a plan returns it, without its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Fail {
@@ -2139,6 +2172,33 @@ mod on_tokio {
                 }
             }
         }
+    }
+
+    /// PowerShell's UTF-8 output, with its mark and with it cut off, read as
+    /// `Bom`: the codec drops its decoder once the stream settles on UTF-8,
+    /// and reads what the sync reader reads at any read size.
+    #[test]
+    fn a_tokio_stream_reads_a_utf8_bom_stream_as_the_sync_reader_does() {
+        let mut read_n = 0;
+        for (image, bytes) in
+            crate::sub::framing::shared_tests::windows_text::lab("ps_utf8_bom.txt")
+        {
+            let bare = bytes
+                .strip_prefix(crate::sub::core::UTF8_BOM)
+                .unwrap_or(&bytes);
+            for body in [&bytes[..], bare] {
+                read_n += 1;
+                let c = StreamConfig {
+                    encoding: StreamEncoding::Bom,
+                    ..conf(StreamSplit::Lf, MB)
+                };
+                let want = read_frames(&c, body, 8192, 8192);
+                for chunk in [1, 2, 7, 4096] {
+                    assert_eq!(read(&c, body, chunk), want, "{image}, {chunk} at a time");
+                }
+            }
+        }
+        assert!(read_n > 0, "windows-lab holds no PowerShell samples");
     }
 
     /// Real files that open with a byte order mark, and junk, oversize and

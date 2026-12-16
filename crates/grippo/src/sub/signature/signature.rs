@@ -590,12 +590,18 @@ impl Signature {
             return self.first_any_of(head).map(|(_, at)| at);
         };
         let mut calls = 0_u8;
-        // One cursor a literal, so a miss is searched once and a hit resumes after itself.
-        let mut next: Vec<Option<(usize, usize)>> = self
-            .any_of
-            .iter()
-            .map(|f| f.find(head).map(|at| (at + f.bytes().len(), at)))
-            .collect();
+        // One cursor a literal, so a miss is searched once and a hit resumes after itself. A
+        // set searches directly only up to DIRECT_LITERALS, and `may_match` may take more.
+        let (mut stack, mut spilled) = ([None; DIRECT_LITERALS], Vec::new());
+        let next: &mut [Option<(usize, usize)>] = if self.any_of.len() <= DIRECT_LITERALS {
+            &mut stack[..self.any_of.len()]
+        } else {
+            spilled.resize(self.any_of.len(), None);
+            &mut spilled
+        };
+        for (cursor, f) in next.iter_mut().zip(&self.any_of) {
+            *cursor = f.find(head).map(|at| (at + f.bytes().len(), at));
+        }
         // Hits come in the order a set reports them, overlapping ones included.
         while let Some((i, (_, at))) = next
             .iter()

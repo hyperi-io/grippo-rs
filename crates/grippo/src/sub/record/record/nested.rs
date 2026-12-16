@@ -262,17 +262,18 @@ impl LayerPlan {
     /// isn't known this way, so a body hop after it reads nothing.
     ///
     /// A JSON `base` is held to what [`LayerPlan::open`] holds a JSON first
-    /// layer to: a record that doesn't end as it began, or under
-    /// [`LayerCache::checked`] isn't one whole document, answers every read
-    /// with [`Miss::Malformed`].
+    /// layer to: a record that opens with a byte order mark, doesn't end as it
+    /// began, or under [`LayerCache::checked`] isn't one whole document,
+    /// answers every read with [`Miss::Malformed`].
     #[must_use]
     pub fn over<'a, R: Walk<'a>>(&'a self, base: R, cache: &'a LayerCache<'a>) -> Layered<'a, R> {
         let torn = base.raw_json().is_some_and(|(bytes, _)| {
-            !if cache.whole {
-                Json::is_valid(bytes)
-            } else {
-                Json::is_closed(bytes)
-            }
+            bytes.starts_with(b"\xEF\xBB\xBF")
+                || !if cache.whole {
+                    Json::is_valid(bytes)
+                } else {
+                    Json::is_closed(bytes)
+                }
         });
         Layered {
             base,

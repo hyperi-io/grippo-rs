@@ -136,8 +136,8 @@ CI decides. Read the result of each CI job, never a local summary. A push that t
 | Negate a file inside an excluded directory in `.gitignore` | Exclude with `.cargo/*` so the negation applies | `.cargo/` excludes the directory, so `!.cargo/config.toml` does nothing and the file never commits |
 | Add a default-feature dependency that needs an OS runtime | Put it behind a feature | The `wasm32-wasip2` build fails, and so does every WASM and PyO3 consumer |
 | Edit `crates/grippo/src/sub/grok/grok/stock.rs` by hand | Change the pattern file and regenerate | The stale-file test fails |
-| Call `unwrap`, `expect` or `panic!` in library code, or write `unsafe` | Return an error | The workspace lints deny all four. Tests may unwrap |
-| Name another product's log tool, search tool or schema in a comment or a doc | Name the device, protocol or standard (syslog, CEF, an RFC) | Credits to other projects live in `NOTICE` and `docs/provenance.md` and nowhere else |
+| Call `unwrap`, `expect` or `panic!` in library code, or write `unsafe` | Return an error. `unsafe` goes in `sub/kernel` alone, with its prior art in the module doc | The workspace lints deny all four. Tests may unwrap |
+| Name another product in a comment or a doc | Name the format, protocol or standard (syslog, CEF, an RFC). A wire value grippo must match, a required attribution, and a reference implementation named once where grippo matches its behaviour are the exceptions | Other products' names are their trademarks. Credits live in `NOTICE` and `docs/provenance.md` |
 | Write a number into a doc from memory | Run the bench and copy its output into `docs/benchmarks.md` with the date and build | A figure with no run behind it can't be checked |
 
 ### Where this sits

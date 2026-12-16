@@ -18,6 +18,7 @@
     reason = "a test: a panic is the failing check"
 )]
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -185,15 +186,17 @@ fn strmatch_digests() -> Value {
 
 /// Byte spans of `field` in `text` as the binding's `find_all` reads them:
 /// the field's scan at each char, its regex anchored there where it defers.
-fn field_spans(field: &Field, text: &str) -> Vec<(usize, usize)> {
+/// `regex` holds the field's regex, built on its first defer.
+fn field_spans(field: &Field, regex: &OnceCell<Regex>, text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let end = match (field.scan)(text.as_bytes(), at) {
             Scan::Match(end) => Some(end),
             Scan::NoMatch => None,
-            Scan::Defer => Regex::new(field.regex)
-                .unwrap()
+            // Defer, or an answer a later grippo adds: the regex says.
+            _ => regex
+                .get_or_init(|| Regex::new(field.regex).unwrap())
                 .find(Input::new(text).range(at..).anchored(Anchored::Yes))
                 .map(|m| m.end()),
         };
@@ -210,14 +213,15 @@ fn field_spans(field: &Field, text: &str) -> Vec<(usize, usize)> {
 
 fn field_digests() -> Value {
     let fields: Vec<&Field> = FIELDS.iter().map(|name| field(name).unwrap()).collect();
+    let regexes: Vec<OnceCell<Regex>> = fields.iter().map(|_| OnceCell::new()).collect();
     let all = records(&TEXT_TAGS);
     let mut rows = BTreeMap::new();
     for (key, texts) in &all {
         let mut feed = Feed(Sha256::new());
         for text in texts {
-            for f in &fields {
+            for (f, regex) in fields.iter().zip(&regexes) {
                 let mut at = (0, 0);
-                let spans: Vec<(usize, usize)> = field_spans(f, text)
+                let spans: Vec<(usize, usize)> = field_spans(f, regex, text)
                     .into_iter()
                     .map(|(start, end)| {
                         let start = char_at(text, start, &mut at);

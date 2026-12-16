@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/record/record/literal_rows/tests.rs
+// Purpose:   Tests for the record literal row set
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 use serde_json::Value as Json;
 
 use super::LiteralRowSet;

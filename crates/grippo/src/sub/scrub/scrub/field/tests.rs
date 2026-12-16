@@ -633,6 +633,73 @@ proptest::proptest! {
     }
 }
 
+/// Separators and encodings that sit inside a name: `%5B` and `%5d` decode to a bracket, the
+/// backslash escapes to a control character.
+const ENCODED_SPLITS: [&str; 9] = ["", "_", "-", "%5B", "%5d", r"\t", r"\b", r"\f", r"\n"];
+
+/// Letters that spell the terms of the set a text is held to, and the bytes of an encoding.
+const NEAR_ALPHABET: &[u8] = b"pwastokbfnrdBD5_\\% ";
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(5_000))]
+
+    /// A term with an encoding between any two of its letters is never ruled out.
+    #[test]
+    fn an_encoding_inside_a_term_never_rules_it_out(
+        term in proptest::sample::select(SENSITIVE_FIELDS.to_vec()),
+        cuts in proptest::collection::vec(proptest::sample::select(ENCODED_SPLITS.to_vec()), 32),
+        around in "[a-z0-9_ ]{0,6}",
+    ) {
+        let matcher = CredentialMatcher::default_terms();
+        let mut name = around.clone();
+        for (i, c) in term.chars().filter(char::is_ascii_alphanumeric).enumerate() {
+            name.push_str(cuts[i % cuts.len()]);
+            name.push(c);
+        }
+        name.push_str(&around);
+        let pair = format!("x {name}=v");
+        proptest::prop_assert!(matcher.may_name_in_text(&name, false), "{:?} from {:?}", name, term);
+        proptest::prop_assert!(matcher.may_name_in_text(&pair, false), "{:?}", pair);
+    }
+
+    /// Where a text's letters as written hold no term start, the letters beside its encodings
+    /// answer as the whole text decoded does.
+    #[test]
+    fn the_letters_beside_an_encoding_answer_as_the_text_decoded_does(
+        literals in proptest::collection::vec(
+            proptest::collection::vec(proptest::sample::select(b"pwastok".to_vec()), 2..5), 1..6),
+        bytes in proptest::collection::vec(proptest::sample::select(NEAR_ALPHABET.to_vec()), 0..44),
+    ) {
+        let literals: Vec<&[u8]> = literals.iter().map(Vec::as_slice).collect();
+        let starts = Prefixes::new(literals.iter().copied());
+        let text = String::from_utf8(bytes).expect("ASCII");
+        if !starts.may_hold_folded(text.as_bytes(), Fold::Alnum) {
+            for reading in [Decoding::Brackets, Decoding::Escapes, Decoding::Both] {
+                let decoded = starts.may_hold(folded_letters(&without_encodings(&text, reading)).bytes());
+                proptest::prop_assert_eq!(
+                    near_encodings(&starts, text.as_bytes(), reading),
+                    decoded,
+                    "{:?} read {:?}", text, reading
+                );
+            }
+        }
+    }
+}
+
+/// Where the 48 bytes beside an encoding hold too few letters to say, the text isn't ruled out.
+#[test]
+fn an_encoding_far_from_its_letters_rules_nothing_out() {
+    let starts = Prefixes::new([&b"pw"[..]]);
+    let far = |gap: usize| format!("x{}\\t{}y", " ".repeat(gap), " ".repeat(gap));
+    for (gap, want) in [(10, false), (46, false), (60, true)] {
+        assert_eq!(
+            near_encodings(&starts, far(gap).as_bytes(), Decoding::Escapes),
+            want,
+            "gap {gap}"
+        );
+    }
+}
+
 #[test]
 fn digit_groups_stop_at_a_word() {
     let colon = |rest: &str| rest.starts_with(ends_colon_value);
@@ -3289,7 +3356,116 @@ fn a_name_that_may_spell_a_term_reads_the_same_when_told_it_is_plain() {
     }
 }
 
-/// ASCII text with a backslash and no escape reads as its skeleton's lower-cased letters and digits.
+/// A word that only starts like a term doesn't make a name, so text holding none whole is ruled out.
+#[test]
+fn text_with_a_word_that_starts_like_a_term_is_ruled_out() {
+    let matcher = CredentialMatcher::default_terms();
+    for (text, may) in [
+        ("user", false),
+        ("net user svc5 hunter2 /add", false),
+        ("dfe_receiver::sink", false),
+        ("the recovery of a room, an administrator", false),
+        ("rec", false),
+        ("userpw=x", true),
+        ("user_pw: x", true),
+        ("recovery_code=x", true),
+        ("RecoveryCode: x", true),
+        ("net user svc5 hunter2 /add && echo adminpwd=x", true),
+        (
+            "a very long line that goes on past the length read one byte at a time, then userpw=x",
+            true,
+        ),
+        (
+            "a very long line that goes on past the length read one byte at a time, then user=x",
+            false,
+        ),
+    ] {
+        for plain in [false, true] {
+            assert_eq!(
+                matcher.may_name_in(text, plain),
+                may,
+                "{text:?} plain={plain}"
+            );
+            assert_eq!(
+                matcher.may_name_in_text(text, plain),
+                may,
+                "{text:?} plain={plain}"
+            );
+        }
+    }
+}
+
+/// A key's `%5B` and `%5D` are read as the brackets they encode, so a term can be spelled from
+/// letters the encoding sits between, and the text layer's gate lets the text through.
+#[test]
+fn an_encoded_bracket_splits_a_term_the_text_layer_still_reads() {
+    let matcher = CredentialMatcher::default_terms();
+    for text in [
+        "api%5Bkey%5D=hunter2",
+        "a=1&session%5bid%5d=hunter2",
+        "a very long line that goes on past the length read one byte at a time, then api%5Bkey%5D=x",
+    ] {
+        assert!(!matcher.may_name_in(text, true), "{text:?}");
+        assert!(matcher.may_name_in_text(text, true), "{text:?}");
+    }
+    for text in ["x%5Bz%5D=y", "50%25 of 5B=x"] {
+        assert!(!matcher.may_name_in_text(text, true), "{text:?}");
+    }
+}
+
+/// A `%5B`, `%5D` or `\t` that splits a term inside its first two bytes leaves the term no prefix in
+/// the raw letters, so the gate reads the decoded name too and the value still masks.
+#[test]
+fn an_escape_inside_a_terms_first_bytes_still_masks_its_value() {
+    let matcher = CredentialMatcher::default_terms();
+    for (text, want) in [
+        (
+            "x%5Bfunctions_key%5D=hunter2",
+            "x%5Bfunctions_key%5D=[REDACTED]",
+        ),
+        ("pa%5Bssword%5D=hunter2", "pa%5Bssword%5D=[REDACTED]"),
+        ("a%5Bpi_key%5D=hunter2", "a%5Bpi_key%5D=[REDACTED]"),
+        ("p%5Bw%5D=hunter2", "p%5Bw%5D=[REDACTED]"),
+        ("pa%5bssword%5d=hunter2", "pa%5bssword%5d=[REDACTED]"),
+        (
+            r#"name="se\tcret"; value="hunter2""#,
+            r#"name="se\tcret"; value="[REDACTED]""#,
+        ),
+        (
+            r#"name="pa\tssword"; value="hunter2""#,
+            r#"name="pa\tssword"; value="[REDACTED]""#,
+        ),
+        (
+            r#"name="p\tw"; value="hunter2""#,
+            r#"name="p\tw"; value="[REDACTED]""#,
+        ),
+        ("x[functions_key]=hunter2", "x[functions_key]=[REDACTED]"),
+        ("p[w]=hunter2", "p[w]=[REDACTED]"),
+        (
+            "caf\u{e9} p%5Bw%5D=hunter2",
+            "caf\u{e9} p%5Bw%5D=[REDACTED]",
+        ),
+        (
+            "caf\u{e9} name=\"p\\tw\"; value=\"hunter2\"",
+            "caf\u{e9} name=\"p\\tw\"; value=\"[REDACTED]\"",
+        ),
+    ] {
+        assert_eq!(masked(text), want, "{text:?}");
+        assert!(matcher.may_name_in_text(text, false), "{text:?}");
+    }
+    assert!(matcher.may_name_in_text(r"p%5Ba\tssword%5D=x", false));
+    for text in [
+        "x%5Bz%5D=y",
+        r#"name="a\tb"; value="hunter2""#,
+        r#"{"a":"line one\nline two","b":"c\td"}"#,
+        r"C:\temp\new\bin\file.txt opened",
+    ] {
+        assert!(!matcher.may_name_in_text(text, false), "{text:?}");
+    }
+}
+
+/// ASCII text with a backslash and no `\u` reads as its skeleton's lower-cased letters and digits:
+/// as whole terms, or as a term's first three bytes where a `\b`, `\f`, `\n`, `\r` or `\t` splits a name.
 #[test]
 fn ascii_text_with_a_backslash_reads_as_its_skeleton_spells_it() {
     let matcher = CredentialMatcher::default_terms();
@@ -3300,17 +3476,28 @@ fn ascii_text_with_a_backslash_reads_as_its_skeleton_spells_it() {
         r"D:\logs\app\2026-12-13.log opened for read",
         r"a\tb\nc\x41",
         r"C:\secrets\",
+        r"C:\Users\Public\config\client.ini opened by user",
+        r"C:\temp\new name=x",
+        r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#,
+        r#"{"msg":"name=\"sec\\tret\"; value=\"x\""}"#,
     ] {
         let spelt: String = skeleton(text)
             .chars()
             .filter(|c| c.is_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
-        assert_eq!(
-            matcher.may_name_in(text, false),
-            matcher.starts.may_hold(spelt.bytes()),
-            "{text}"
-        );
+        let splits_a_name = ["\\b", "\\f", "\\n", "\\r", "\\t"]
+            .iter()
+            .any(|escape| text.contains(escape));
+        let want = if splits_a_name {
+            matcher.starts.may_hold(spelt.bytes())
+        } else {
+            matcher
+                .terms
+                .iter()
+                .any(|term| spelt.contains(term.as_str()))
+        };
+        assert_eq!(matcher.may_name_in(text, false), want, "{text}");
     }
 }
 
@@ -3817,6 +4004,48 @@ fn headers_brackets_escaped_keys_spaced_names_and_flags_mask_their_value_only() 
         (
             "user%5Bpassword%5D=hunter2&x=1",
             format!("user%5Bpassword%5D={MASK}&x=1"),
+        ),
+        ("api[key]=hunter2&x=1", format!("api[key]={MASK}&x=1")),
+        (
+            "api%5Bkey%5D=hunter2&x=1",
+            format!("api%5Bkey%5D={MASK}&x=1"),
+        ),
+        (
+            "a=1&session%5bid%5d=hunter2",
+            format!("a=1&session%5bid%5d={MASK}"),
+        ),
+        (
+            r#"name="sec\tret"; value="hunter2""#,
+            format!(r#"name="sec\tret"; value="{MASK}""#),
+        ),
+        (
+            r#"name="tok\ren"; value="hunter2""#,
+            format!(r#"name="tok\ren"; value="{MASK}""#),
+        ),
+        (
+            r#"name="api\nkey"; value="hunter2""#,
+            format!(r#"name="api\nkey"; value="{MASK}""#),
+        ),
+        (
+            r#"{"msg":"name=\"sec\\tret\"; value=\"hunter2\""}"#,
+            format!(r#"{{"msg":"name=\"sec\\tret\"; value=\"{MASK}\""}}"#),
+        ),
+        (
+            r#"C:\temp\new name="sec\tret"; value="hunter2""#,
+            format!(r#"C:\temp\new name="sec\tret"; value="{MASK}""#),
+        ),
+        (
+            r#"D:\logs\app opened name="api\nkey"; value="hunter2""#,
+            format!(r#"D:\logs\app opened name="api\nkey"; value="{MASK}""#),
+        ),
+        (
+            r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#,
+            r#"{"msg":"user said \"hi\" in the account section, client config record header"}"#
+                .to_owned(),
+        ),
+        (
+            r"C:\Users\Public\config\client.ini opened by user",
+            r"C:\Users\Public\config\client.ini opened by user".to_owned(),
         ),
         (
             "a[password][0]=hunter2 b=1",

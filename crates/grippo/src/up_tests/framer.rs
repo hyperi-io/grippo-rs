@@ -15,9 +15,14 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use crate::Tier;
-use crate::framing::*;
-use crate::parse::*;
-use crate::parse::{FieldSink, ParseConfig, ParsePlan, Parsed, Parser, Parsers};
+use crate::framing::{
+    CarriageReturns, ContainerConfig, ContainerFormat, FrameError, FrameState, FramingConfig,
+    FramingPlan, JsonPointer, JsonPointerConfig, MultiLineConfig, PointerError, StreamConfig,
+    StreamEncoding, StreamFrame, StreamSplit, frames,
+};
+use crate::parse::{
+    FieldSink, Fields, ParseConfig, ParseError, ParsePlan, Parsed, Parser, Parsers,
+};
 use crate::strmatch::Signature;
 
 /// What a run of inputs gave: each record, then each input's error.
@@ -1133,8 +1138,8 @@ fn a_json_pointer_is_read_as_rfc_6901_says() {
         ("/a/0", Ok(vec!["a", "0"])),
         ("/~01/~10", Ok(vec!["~1", "/0"])),
         ("items", Err(PointerError::NoSlash("items".to_owned()))),
-        ("/a~2", Err(PointerError::Tilde { at: 2 })),
-        ("/ab/c~", Err(PointerError::Tilde { at: 5 })),
+        ("/a~2", Err(PointerError::Tilde { offset: 2 })),
+        ("/ab/c~", Err(PointerError::Tilde { offset: 5 })),
     ] {
         let got = text.parse::<JsonPointer>().map(|p| p.tokens().to_vec());
         let want = want.map(|w| w.into_iter().map(str::to_owned).collect::<Vec<_>>());

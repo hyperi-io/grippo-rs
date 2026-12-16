@@ -11,7 +11,7 @@ name = "grippo"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Grok, regex, CEL and scrubbing on typed primitives. Up to 8 times faster than the stock Rust regex."
+description = "Grok, regex, CEL and scrubbing on optimised tuned typed primitives. Up to 5 times faster than the stock Rust regex."
 repository = "https://github.com/hyperi-io/grippo-rs"
 documentation = "https://docs.rs/grippo"
 readme = "../../README.md"
@@ -88,13 +88,13 @@ format-msgpack = ["parse", "dep:rmp", "dep:rmpv"]
 format-protobuf = ["parse", "dep:base64", "dep:prost", "dep:prost-reflect"]
 format-otlp = ["format-protobuf"]
 # The formats that pull in no crate of their own.
-formats = [
+formats-native = [
     "format-cef", "format-syslog", "format-leef", "format-csv", "format-kv", "format-dissect",
     "format-cri", "format-w3c", "format-access", "format-uri", "format-query",
     "format-prometheus", "format-cloud",
 ]
 # The eight formats a log pipeline reads most.
-stock = [
+formats-common = [
     "format-cef", "format-cri", "format-gelf", "format-kv", "format-leef", "format-ndjson",
     "format-syslog", "format-xml",
 ]
@@ -123,7 +123,7 @@ decode-text = ["parse", "charset"]
 # The control characters rsyslog escapes on receive, such as #011 for a tab.
 decode-rsyslog = ["parse"]
 # Every format and decoder, and grok and backtracking, for a build that wants them all.
-all-formats = [
+full = [
     "format-cef", "format-syslog", "format-leef", "format-ndjson", "format-gelf", "format-hec",
     "format-beats", "format-csv",
     "format-kv", "format-kv-patterns", "format-dissect", "format-cri", "format-w3c", "format-xml",
@@ -139,7 +139,7 @@ scrub = [
 scrub-json = ["scrub"]
 scrub-phone = ["scrub", "dep:rlibphonenumber"]
 # Raw JSON records: a stack-safe depth check, many field paths read in one pass, and top-level keys set in place.
-json = ["dep:ahash", "dep:wide"]
+json = ["dep:ahash", "dep:hashbrown", "dep:wide"]
 # A literal row that compares numbers as serde_json prints them. Pulls serde_json.
 json-compare-number = ["json", "dep:serde_json"]
 # Bytes in UTF-16 or a legacy code page turned to UTF-8 a chunk at a time.
@@ -185,7 +185,7 @@ serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 xxhash-rust = { workspace = true }
 aho-corasick = { workspace = true, optional = true }
-ahash = { version = ">=0.8.16, <0.9", optional = true }
+ahash = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 cel = { workspace = true, features = ["regex", "parser_pratt"], optional = true }
@@ -403,6 +403,10 @@ name = "instr_w3c"
 required-features = ["format-w3c"]
 
 [[example]]
+name = "instr_cri"
+required-features = ["format-cri"]
+
+[[example]]
 name = "instr_http"
 required-features = ["format-http"]
 
@@ -608,6 +612,10 @@ workspace = true
 [[test]]
 name = "macros_grok"
 required-features = ["strmatch", "glob", "grok", "format-cri", "format-syslog"]
+
+[[test]]
+name = "json_fields_agree"
+required-features = ["format-ndjson"]
 
 [[test]]
 name = "macros_stock"

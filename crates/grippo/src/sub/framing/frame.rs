@@ -40,7 +40,7 @@ pub use container::{ContainerConfig, ContainerFormat};
 #[cfg(feature = "framing")]
 pub use json::{JsonPointer, JsonPointerConfig, PointerError};
 #[cfg(feature = "framing")]
-pub use json::{RS, Scan, Step as JsonStep, space};
+pub use json::{RS, Scan, Step as JsonStep};
 #[cfg(all(feature = "framing", feature = "format-msgpack"))]
 pub(crate) use msgpack::{Pack, PackStep};
 #[cfg(feature = "framing")]
@@ -600,8 +600,22 @@ impl FramingPlan {
             each(frame);
             return Ok(());
         }
+        self.frame_each_whole(input, state, now, each)
+    }
+
+    /// [`Self::frame_each`] for the framings that join or read a document, a call of its own so
+    /// a stream's caller saves no registers for them.
+    #[inline(never)]
+    fn frame_each_whole<'a>(
+        &self,
+        input: &'a [u8],
+        state: &mut FrameState,
+        now: Instant,
+        each: impl FnMut(Frame<'a>),
+    ) -> Result<(), FrameError> {
         #[cfg(feature = "framing")]
         if let FramingConfig::Container(c) = &self.config {
+            let mut each = each;
             container::frame(c, input, state.joins(), now, &mut Each(&mut each));
             return Ok(());
         }
@@ -1004,10 +1018,7 @@ fn json_array<'a>(input: &'a [u8], max: usize, out: &mut Vec<Frame<'a>>) -> Resu
         .strip_prefix(crate::sub::core::UTF8_BOM)
         .unwrap_or(input);
     let text = std::str::from_utf8(input).map_err(|_| malformed("JSON that isn't UTF-8"))?;
-    let start = input
-        .iter()
-        .position(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-        .unwrap_or(input.len());
+    let start = crate::sub::core::space::skip_space(input, 0);
     match input.get(start) {
         Some(b'[') => {
             let mark = out.len();
@@ -1225,47 +1236,6 @@ fn otlp_json<'a>(
     Ok(())
 }
 
-/// A log record's own properties: each name as decoded, so an escaped
-/// spelling reads as the name, and its value's raw text, borrowed from the
-/// record whatever escapes it holds.
-#[cfg(feature = "format-ndjson")]
-struct Properties<'a>(Vec<(Cow<'a, str>, &'a serde_json::value::RawValue)>);
-
-/// A property name, borrowed when it holds no escape.
-#[cfg(feature = "format-ndjson")]
-#[derive(serde::Deserialize)]
-struct Name<'a>(#[serde(borrow)] Cow<'a, str>);
-
-#[cfg(feature = "format-ndjson")]
-impl<'de> serde::Deserialize<'de> for Properties<'de> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Members;
-
-        impl<'de> serde::de::Visitor<'de> for Members {
-            type Value = Properties<'de>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a JSON object")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut all = Vec::new();
-                while let Some((Name(name), raw)) =
-                    map.next_entry::<Name<'de>, &'de serde_json::value::RawValue>()?
-                {
-                    all.push((name, raw));
-                }
-                Ok(Properties(all))
-            }
-        }
-
-        deserializer.deserialize_map(Members)
-    }
-}
-
 /// The log record `record` with its own `traceId` and `spanId` properties in
 /// lower-case hex. OTLP/JSON writes them as case-insensitive hex, so
 /// `5B8E...` and `5b8e...` are one id, and the protobuf reading writes it
@@ -1275,34 +1245,37 @@ impl<'de> serde::Deserialize<'de> for Properties<'de> {
 /// as written. The record is borrowed unless an id changes.
 #[cfg(feature = "format-ndjson")]
 fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
+    use crate::sub::json::json::{Kind, read_keys};
+
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    if let Ok(Properties(properties)) = serde_json::from_str::<Properties<'_>>(&record) {
-        for (name, raw) in &properties {
-            if !matches!(&**name, "traceId" | "spanId") {
+    // A record that doesn't index as an object keeps its ids as written.
+    let _ = read_keys(record.as_bytes(), |members| {
+        for member in members.iter() {
+            if !matches!(&*member.name(), "traceId" | "spanId") {
                 continue;
             }
-            let text = raw.get();
-            let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+            let Some(value) = member.value().filter(|v| v.kind() == Kind::Str) else {
                 continue;
             };
-            let Some(at) = record.substr_range(text).map(|span| span.start) else {
+            let (span, text) = (value.span(), value.text());
+            let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
                 continue;
             };
             if id.contains('\\') {
                 // Written with escapes: the id is the decoded text.
-                let decoded: Option<String> = serde_json::from_str(text).ok();
-                if let Some(decoded) = decoded.filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
+                if let Some(decoded) = value
+                    .to_str()
+                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
                 {
-                    let plain = format!("\"{}\"", decoded.to_ascii_lowercase());
-                    edits.push((at..at + text.len(), plain));
+                    edits.push((span, format!("\"{}\"", decoded.to_ascii_lowercase())));
                 }
             } else if id.bytes().all(|b| b.is_ascii_hexdigit())
                 && id.bytes().any(|b| b.is_ascii_uppercase())
             {
-                edits.push((at + 1..at + 1 + id.len(), id.to_ascii_lowercase()));
+                edits.push((span.start + 1..span.end - 1, id.to_ascii_lowercase()));
             }
         }
-    }
+    });
     if edits.is_empty() {
         return record;
     }

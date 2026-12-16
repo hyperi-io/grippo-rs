@@ -38,6 +38,7 @@ use chrono::format::{Item, Parsed, StrftimeItems, parse as chrono_parse};
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone as _};
 use chrono_tz::Tz;
 use grippo::Value;
+use grippo::number::Number;
 use grippo::time::{
     BatchContext, EpochUnit, IsoProfile, ReadOptions, RecordContext, Stamp, StrptimeDialect,
     TimeDefaults, TimeError, TimeFormat, TimeReader, parse, parse_any, parse_value,
@@ -838,6 +839,20 @@ fn text_arm(name: &str, format: TimeFormat) -> ArmDef {
     })
 }
 
+/// A [`TimeReader`] of the one format `format` reading the text of a sample, as a pipeline holds one.
+fn reader_read_arm(format: TimeFormat) -> ArmDef {
+    ArmDef::new("grippo-reader".to_owned(), Prec::Nanos, move || {
+        let reader = TimeReader::new([format.clone()], ReadOptions::default()).unwrap();
+        let record = RecordContext::default();
+        call(move |text| {
+            reader
+                .read(text.as_bytes(), &record)
+                .ok()
+                .map(|stamp| at(stamp.timestamp))
+        })
+    })
+}
+
 /// A [`TimeReader`] of the one format `format` reading the text of a sample as a `Value::Str`.
 fn reader_text_arm(format: TimeFormat) -> ArmDef {
     ArmDef::new("grippo-reader_value".to_owned(), Prec::Nanos, move || {
@@ -973,10 +988,12 @@ fn int_arms(nums: &'static [i64], unit: EpochUnit, unsigned: bool) -> Vec<ArmDef
             nums,
             Prec::Nanos,
             |n: i64| Value::UInt(n.cast_unsigned()),
-            |reader, n: i64, record| reader.read_uint(n.cast_unsigned(), record),
+            |reader, n: i64, record| reader.read_number(Number::UInt(n.cast_unsigned()), record),
         )
     } else {
-        count_arms(unit, nums, Prec::Nanos, Value::Int, TimeReader::read_int)
+        count_arms(unit, nums, Prec::Nanos, Value::Int, |reader, n, record| {
+            reader.read_number(Number::Int(n), record)
+        })
     };
     arms.extend(alternatives_of(nums, unit, Some));
     arms
@@ -1068,7 +1085,7 @@ fn float_arms(floats: &'static [f64], unit: EpochUnit) -> Vec<ArmDef> {
         floats,
         Prec::Micros,
         Value::Float,
-        TimeReader::read_float,
+        |reader, f, record| reader.read_number(Number::Float(f), record),
     );
     arms.extend([
         by_count(
@@ -1339,6 +1356,7 @@ fn rfc2822_arms(with_httpdate: bool) -> Vec<ArmDef> {
             TimeFormat::Rfc2822,
             TimeDefaults::default(),
         ),
+        reader_read_arm(TimeFormat::Rfc2822),
         jiff_rfc2822(),
         chrono_rfc2822(),
         time_rfc2822(),

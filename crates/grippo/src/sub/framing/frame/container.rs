@@ -21,7 +21,8 @@ use memchr::memchr;
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
-use super::json::{key_is, members, skip_space};
+use super::json::{key_is, members};
+use crate::sub::core::space::skip_space;
 
 /// Which container log format the lines are in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,11 +85,13 @@ pub(super) struct Joins {
 /// A line joined from the pieces so far.
 #[derive(Debug, Default, Clone)]
 struct Run {
-    /// The first piece whole, with each later piece's message added.
+    /// The first piece up to the end of its message, with each later piece's
+    /// message added.
     bytes: Vec<u8>,
-    /// Where the next message goes: the end of a CRI line, or the closing
-    /// quote of a json-file line's `log`.
-    at: usize,
+    /// The first piece after its message: nothing for a CRI line, the rest of
+    /// a json-file line from the closing quote of its `log`. It goes back on
+    /// at release, so a piece added moves none of it.
+    tail: Vec<u8>,
     /// The CRI tag as the first piece wrote it, set to `F` and the line's tags
     /// when the last piece arrives.
     tag: Range<usize>,
@@ -118,6 +121,9 @@ impl Run {
             }
             drop(self.bytes.splice(end..end, self.tags.drain(..)));
         }
+        self.bytes.extend_from_slice(&self.tail);
+        self.tail.clear();
+        self.tail.shrink_to(TAGS_KEEP);
         self.tags.clear();
         self.tags.shrink_to(TAGS_KEEP);
         self.tag_count = 0;
@@ -125,9 +131,10 @@ impl Run {
         Frame::new(std::mem::take(&mut self.bytes))
     }
 
-    /// The length the line has when released: its bytes and the later tags.
+    /// The length the line has when released: its bytes, the first piece's
+    /// tail and the later tags.
     const fn projected(&self) -> usize {
-        self.bytes.len() + self.tags.len()
+        self.bytes.len() + self.tail.len() + self.tags.len()
     }
 
     fn waited_out(&self, c: &ContainerConfig, now: Instant) -> bool {
@@ -138,9 +145,11 @@ impl Run {
     /// Hold `line`, the first piece, as line `order`. Every tag it wrote is
     /// kept, so a line released alone is the line that came in.
     fn begin(&mut self, line: &[u8], piece: &Piece, order: u64, now: Instant) {
+        let (head, tail) = line.split_at(piece.message.end);
         self.bytes.clear();
-        self.bytes.extend_from_slice(line);
-        self.at = piece.message.end;
+        self.bytes.extend_from_slice(head);
+        self.tail.clear();
+        self.tail.extend_from_slice(tail);
         self.tag = piece.tag.clone();
         self.tags.clear();
         self.tag_count = tags_in(&line[piece.tag.clone()]).count;
@@ -155,8 +164,6 @@ impl Run {
         self.tags.extend_from_slice(later.text);
         self.tag_count += later.count;
         self.bytes.extend_from_slice(message);
-        self.bytes[self.at..].rotate_right(message.len());
-        self.at += message.len();
         self.latest = Some(now);
     }
 }

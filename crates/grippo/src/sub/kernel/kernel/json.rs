@@ -18,8 +18,7 @@
 //! The same loads report whether the string held a byte past ASCII, so a caller that needs UTF-8
 //! checks only a string that has one.
 
-/// The hex digits of `\u00XX`.
-const HEX: &[u8; 16] = b"0123456789abcdef";
+use crate::sub::core::hex;
 
 /// The letter after the `\` of a byte's escape: `u` for `\u00XX`, 0 for a byte written as it is.
 const fn letters(named: bool) -> [u8; 256] {
@@ -85,16 +84,28 @@ pub fn quote_str(out: &mut String, s: &str) {
 )]
 #[inline]
 pub fn quote_utf8(out: &mut String, s: &[u8]) -> bool {
-    // SAFETY: the bytes appended are `s` with ASCII escapes in place of its ASCII bytes. They are
-    // UTF-8 when `s` has no byte past ASCII, and when it has, the check below cuts them off again
-    // unless `s` is UTF-8. Nothing can read `out` before this call returns.
-    let bytes = unsafe { out.as_mut_vec() };
-    let len = bytes.len();
-    if quote::<true>(bytes, s) && std::str::from_utf8(s).is_err() {
-        bytes.truncate(len);
-        return false;
+    /// Cuts the bytes back to `len` when dropped, unless disarmed with `None`.
+    struct Cut<'v> {
+        bytes: &'v mut Vec<u8>,
+        len: Option<usize>,
     }
-    true
+    impl Drop for Cut<'_> {
+        fn drop(&mut self) {
+            if let Some(len) = self.len {
+                self.bytes.truncate(len);
+            }
+        }
+    }
+    // SAFETY: `s` with ASCII escapes is UTF-8 when `s` is, and `cut` takes the bytes off again on
+    // any other outcome, an unwind out of `quote` included.
+    let bytes = unsafe { out.as_mut_vec() };
+    let len = Some(bytes.len());
+    let mut cut = Cut { bytes, len };
+    let utf8 = !quote::<true>(cut.bytes, s) || std::str::from_utf8(s).is_ok();
+    if utf8 {
+        cut.len = None;
+    }
+    utf8
 }
 
 #[inline]
@@ -126,12 +137,8 @@ fn portable<const NAMED_ESCAPES: bool, const QUOTED: bool>(out: &mut Vec<u8>, s:
         let letter = letters[usize::from(byte)];
         out.extend_from_slice(&[b'\\', letter]);
         if letter == b'u' {
-            out.extend_from_slice(&[
-                b'0',
-                b'0',
-                HEX[usize::from(byte >> 4)],
-                HEX[usize::from(byte & 15)],
-            ]);
+            let [hi, lo] = hex::lower(byte);
+            out.extend_from_slice(&[b'0', b'0', hi, lo]);
         }
         rest = &rest[at + 1..];
     }
@@ -149,7 +156,7 @@ mod x86 {
         _mm_set_epi64x, _mm_set1_epi8, _mm_setzero_si128, _mm_storeu_si128,
     };
 
-    use super::{HEX, table};
+    use super::{hex, table};
 
     /// One bit for each of the 16 bytes of `v` that needs an escape: a `"`, a `\` or a byte below
     /// 0x20, which is a byte equal to the smaller of itself and 0x1F.
@@ -190,8 +197,9 @@ mod x86 {
             }
             *dst.add(2) = b'0';
             *dst.add(3) = b'0';
-            *dst.add(4) = HEX[usize::from(byte >> 4)];
-            *dst.add(5) = HEX[usize::from(byte & 15)];
+            let [hi, lo] = hex::lower(byte);
+            *dst.add(4) = hi;
+            *dst.add(5) = lo;
         }
         6
     }

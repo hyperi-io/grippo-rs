@@ -29,6 +29,8 @@ use std::str::FromStr;
 use memchr::{memchr, memchr2};
 use thiserror::Error;
 
+use crate::sub::core::hex;
+
 /// The most dotted parts a whole-key-first path may have: a path of `n` parts
 /// has `2^(n-1)` readings.
 pub const MAX_DOTTED_PARTS: usize = 8;
@@ -422,12 +424,11 @@ fn push_quoted(out: &mut String, key: &str) {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if u32::from(c) < 0x20 => {
+            c @ '\0'..='\u{1f}' => {
+                let [hi, lo] = hex::lower(c as u8);
                 out.push_str("\\u00");
-                let code = u32::from(c);
-                for digit in [code >> 4, code & 0xF] {
-                    out.push(char::from_digit(digit, 16).unwrap_or('0'));
-                }
+                out.push(char::from(hi));
+                out.push(char::from(lo));
             }
             c => out.push(c),
         }
@@ -664,18 +665,13 @@ fn code_point(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
         0xDC00..=0xDFFF => return Err(Malformed),
         code => code,
     };
+    let code = u32::try_from(code).map_err(|_| Malformed)?;
     Ok((char::from_u32(code).ok_or(Malformed)?, rest))
 }
 
 /// Four hex digits at the start of `raw`.
-fn hex4(raw: &[u8]) -> Result<u32, Malformed> {
-    raw.get(..4)
-        .ok_or(Malformed)?
-        .iter()
-        .try_fold(0, |code, &b| {
-            let digit = char::from(b).to_digit(16).ok_or(Malformed)?;
-            Ok((code << 4) | digit)
-        })
+fn hex4(raw: &[u8]) -> Result<u64, Malformed> {
+    raw.get(..4).and_then(hex::value).ok_or(Malformed)
 }
 
 #[cfg(test)]

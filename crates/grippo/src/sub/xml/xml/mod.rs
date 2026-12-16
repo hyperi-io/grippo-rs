@@ -164,9 +164,7 @@ impl Keyed {
     #[doc(hidden)]
     pub fn applies<'n>(&self, names: impl IntoIterator<Item = &'n [u8]>) -> bool {
         let mut names = names.into_iter();
-        self.path
-            .split('.')
-            .all(|part| names.next() == Some(part.as_bytes()))
+        crate::sub::xml::path::keys(&self.path).all(|part| names.next() == Some(part.as_bytes()))
             && names.next().is_none()
     }
 }
@@ -223,13 +221,17 @@ pub struct XmlConfig {
     /// takes one. An element path gives an array of that element's values,
     /// one ending `/@name`, or `.@name`, an attribute's string. Only what closed before the record
     /// starts is copied, and an entry clears when its parent element re-opens.
+    /// One element is carried at a time, so no element entry may name the
+    /// element of another or one inside it.
     #[serde(deserialize_with = "ordered_map", serialize_with = "pairs_as_map")]
     #[cfg_attr(
         feature = "schemars",
         schemars(with = "std::collections::HashMap<String, String>")
     )]
     pub carry: Vec<(String, String)>,
-    /// What goes before an attribute name.
+    /// What goes before an attribute name. Never empty, so an attribute and a
+    /// child element of one name stay two keys.
+    #[serde(deserialize_with = "prefix_in", serialize_with = "prefix_out")]
     pub attr_prefix: String,
     /// The key for an element's text.
     pub text_key: String,
@@ -277,15 +279,58 @@ impl Default for XmlConfig {
 }
 
 impl XmlConfig {
-    /// Whether the envelopes hold two for one root, or a path that is empty or
-    /// has an empty step, as serde would reject.
+    /// What serde would reject: an empty `attr_prefix`, an element `carry`
+    /// entry at or inside another's element, two envelopes for one root, or
+    /// an envelope path that is empty or has an empty step.
     ///
     /// # Errors
     ///
-    /// The first [`EnvelopeError`] in list order.
+    /// The first [`EnvelopeError`], in that order and then in list order.
     pub fn check(&self) -> Result<(), EnvelopeError> {
+        if self.attr_prefix.is_empty() {
+            return Err(EnvelopeError::EmptyAttrPrefix);
+        }
+        check_carry(&self.carry)?;
         check_envelopes(&self.envelopes)
     }
+}
+
+fn prefix_in<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let prefix = String::deserialize(d)?;
+    if prefix.is_empty() {
+        return Err(serde::de::Error::custom(EnvelopeError::EmptyAttrPrefix));
+    }
+    Ok(prefix)
+}
+
+fn prefix_out<S: serde::Serializer>(prefix: &str, s: S) -> Result<S::Ok, S::Error> {
+    if prefix.is_empty() {
+        return Err(serde::ser::Error::custom(EnvelopeError::EmptyAttrPrefix));
+    }
+    s.serialize_str(prefix)
+}
+
+/// Each element entry of `pairs`, refused at or inside an earlier one's
+/// element. An attribute entry is read apart, so it may sit anywhere.
+fn check_carry(pairs: &[(String, String)]) -> Result<(), EnvelopeError> {
+    let mut elements: Vec<Vec<String>> = Vec::new();
+    for (key, path) in pairs {
+        let steps = local_steps(path);
+        if steps.last().is_some_and(|step| step.starts_with('@')) {
+            continue;
+        }
+        if elements
+            .iter()
+            .any(|e| e.starts_with(&steps) || steps.starts_with(e))
+        {
+            return Err(EnvelopeError::CarryOverlap {
+                key: key.clone(),
+                path: path.clone(),
+            });
+        }
+        elements.push(steps);
+    }
+    Ok(())
 }
 
 /// The envelopes, rejected as [`XmlConfig::check`] rejects them.
@@ -340,6 +385,7 @@ fn pairs_as_map<S: serde::Serializer>(pairs: &[(String, String)], s: S) -> Resul
     if let Some((key, path)) = pairs.iter().find(|(_, path)| bad_carry(path)) {
         return Err(serde::ser::Error::custom(carry_error(key, path)));
     }
+    check_carry(pairs).map_err(serde::ser::Error::custom)?;
     s.collect_map(pairs.iter().map(|(k, v)| (k, v)))
 }
 
@@ -387,6 +433,7 @@ fn ordered_map<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, St
                 }
                 pairs.push((key, path));
             }
+            check_carry(&pairs).map_err(serde::de::Error::custom)?;
             Ok(pairs)
         }
     }
@@ -585,7 +632,7 @@ pub struct EnvelopeSpec {
     pub fault_fields: FaultPaths,
 }
 
-/// Why an [`XmlConfig`]'s envelopes are rejected.
+/// Why an [`XmlConfig`] is rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum EnvelopeError {
@@ -601,6 +648,17 @@ pub enum EnvelopeError {
     /// empty step.
     #[error("xml: envelope {0}: a path is empty or has an empty step")]
     BadPath(String),
+    /// `attr_prefix` is empty.
+    #[error("xml: attr_prefix is empty")]
+    EmptyAttrPrefix,
+    /// A `carry` element entry at or inside an earlier entry's element.
+    #[error("xml: carry {key}: {path:?} is at or inside an earlier entry's element")]
+    CarryOverlap {
+        /// The entry's output key.
+        key: String,
+        /// The entry's path.
+        path: String,
+    },
 }
 
 /// SOAP 1.1 and 1.2.

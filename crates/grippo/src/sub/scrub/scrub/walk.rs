@@ -33,10 +33,7 @@ use super::logfp::{RecordUnit, UnitOf};
 use super::pii::Gate;
 use super::scope::ScopeLevels;
 use super::written::{Held, Written};
-use super::{
-    FieldException, FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber,
-    role_of,
-};
+use super::{FieldLayer, FindKind, Layer, Report, Role, Scope, ScrubScratch, Scrubber, role_of};
 
 /// The values a [`super::LogFp`] exemption left in one event's value, by the
 /// event's index and place.
@@ -334,6 +331,8 @@ impl Scrubber {
         self.own(report);
         let mut stack = std::mem::take(&mut scratch.stack);
         let mut path: Vec<&str> = recycle(std::mem::take(&mut scratch.path));
+        let mut context: Vec<InForce<'_>> = recycle(std::mem::take(&mut scratch.context));
+        let mut opened: Vec<Opened<'_>> = recycle(std::mem::take(&mut scratch.opened));
         link(events, &mut stack);
         let flags = self.layers.runs(Layer::Field) || self.layers.runs(Layer::Pii);
         let spellings = &mut scratch.spellings;
@@ -355,11 +354,13 @@ impl Scrubber {
             report,
             |i, at, out| edits.push((i, at, out)),
             &mut held,
-            (&mut stack, &mut path),
+            (&mut stack, &mut path, &mut context, &mut opened),
         );
         scratch.unit_names = names;
         scratch.stack = stack;
         scratch.path = recycle(path);
+        scratch.context = recycle(context);
+        scratch.opened = recycle(opened);
         done?;
         let left = std::mem::take(&mut scratch.left);
         let left = surviving(events, edits.iter().map(|(j, ..)| *j), left);
@@ -555,7 +556,7 @@ impl Scrubber {
         report: &mut Report,
         mut masked: impl FnMut(usize, P, Vec<u8>),
         held: &mut Vec<HeldIn<P>>,
-        (lens, path): (&mut Vec<usize>, &mut Vec<&'e str>),
+        (lens, path, context, opened): Buffers<'_, 'e>,
     ) -> Result<(), Malformed> {
         // The path's length after the event at each depth.
         lens.clear();
@@ -564,12 +565,6 @@ impl Scrubber {
             names.write(out);
         };
         let unit = RecordUnit::deferred(&fill);
-        // The context of the event and each container above it.
-        let mut context: Vec<InForce<'e>> = Vec::new();
-        // Each credential list or object opened for an exception below it, by
-        // depth, `true`, and each excepted one, `false`, with its renamed path:
-        // every value below the last `true` is masked unless an exception covers it.
-        let mut opened: Vec<(usize, bool, Option<Renamed<'e>>)> = Vec::new();
         let mut i = 0;
         while let Some(e) = events.get(i) {
             let index = i;
@@ -579,7 +574,7 @@ impl Scrubber {
                 context.pop();
             }
             while opened.last().is_some_and(|&(depth, ..)| depth >= e.depth) {
-                close(&mut opened);
+                close(opened);
             }
             if let Some(k) = e.key.as_deref() {
                 path.push(k);
@@ -599,7 +594,7 @@ impl Scrubber {
             match self.scope_of(path) {
                 Scope::In => {}
                 Scope::Above => {
-                    self.opened_above(e, path, &mut opened, scratch);
+                    self.opened_above(e, path, opened, scratch);
                     continue;
                 }
                 Scope::Out => {
@@ -641,10 +636,10 @@ impl Scrubber {
                     if !self.layers.runs(Layer::Field)
                         || !(e.marked == Marked::Secret || self.credential_at(read, None, scratch))
                     {
-                        self.name_below(e, path, &mut opened);
+                        self.name_below(e, path, opened);
                         continue;
                     }
-                    let renamed = renamed_of(&opened);
+                    let renamed = renamed_of(opened);
                     let excepted = self.excepted_at(path, e.also.as_ref(), renamed);
                     let opens = !excepted && self.opens(path, e.also.as_ref(), renamed);
                     if excepted || opens {
@@ -668,7 +663,7 @@ impl Scrubber {
                 }
                 ValueKind::Str => {
                     let bytes = values.bytes(e.pos).ok_or(Malformed)?;
-                    let (read, keys) = read_and_keys(path, &context, e.also.as_ref());
+                    let (read, keys) = read_and_keys(path, context, e.also.as_ref());
                     let read = read.as_deref().unwrap_or(path);
                     let unit = UnitOf::Record(&unit);
                     let keys = keys.as_deref().unwrap_or(read);
@@ -676,7 +671,7 @@ impl Scrubber {
                         Some(_) => self.credential_read(read, path, Some(&bytes), scratch),
                         None => (read, false),
                     };
-                    if excepted || self.lifted(path, e.also.as_ref(), &opened) {
+                    if excepted || self.lifted(path, e.also.as_ref(), opened) {
                         self.named_excepted((read, keys), &bytes, true, scratch, report)
                     } else {
                         self.scrub_string(e, &bytes, (path, read, keys), unit, scratch, report)
@@ -686,7 +681,7 @@ impl Scrubber {
                     let mut text = std::mem::take(&mut scratch.number);
                     text.clear();
                     let read = values.scalar(e.pos, &mut text);
-                    let (under, keys) = read_and_keys(path, &context, e.also.as_ref());
+                    let (under, keys) = read_and_keys(path, context, e.also.as_ref());
                     let under = under.as_deref().unwrap_or(path);
                     let keys = keys.as_deref().unwrap_or(under);
                     let (under, excepted) = match e.also {
@@ -698,7 +693,7 @@ impl Scrubber {
                     let out = read.and_then(|()| {
                         let unit = UnitOf::Record(&unit);
                         let num = text.as_bytes();
-                        if excepted || self.lifted(path, e.also.as_ref(), &opened) {
+                        if excepted || self.lifted(path, e.also.as_ref(), opened) {
                             return self.named_excepted((under, keys), num, false, scratch, report);
                         }
                         self.scrub_scalar(e, num, (path, under, keys), unit, scratch, report)
@@ -1070,7 +1065,7 @@ fn mark_flags<'a, P: Copy>(
 enum Flag<'a> {
     /// It names the item, as `--password` does.
     Names(Cow<'a, str>),
-    /// It holds its own value, as `/password:x` does, so the list is a
+    /// It holds its own value, as `--token=abc` does, so the list is a
     /// command line and the item is named by nothing.
     Holds,
 }
@@ -1160,7 +1155,7 @@ fn flag_name<'a>(
     if !flag.first().is_some_and(|&b| opens(b)) {
         return None;
     }
-    let holds = |s: &str| super::holds_credential(credentials, s).then_some(Flag::Holds);
+    let holds = |s: &str| super::holds_value(credentials, s).then_some(Flag::Holds);
     match utf8(flag)? {
         Cow::Borrowed(s) => super::flag_name(credentials, s, words)
             .map(|found| Flag::Names(found.name))
@@ -1176,16 +1171,33 @@ fn flag_name<'a>(
 /// check it anchors, or the name a sibling or a flag gives a list or object.
 /// Beside it, the depth of the event that gives it and the place in the path
 /// it goes before.
-type InForce<'p> = (usize, usize, &'p str);
+pub(super) type InForce<'p> = (usize, usize, &'p str);
+
+/// A credential list or object opened for an exception below it: its depth,
+/// whether it masks, and its renamed path.
+pub(super) type Opened<'p> = (usize, bool, Option<Renamed<'p>>);
+
+/// The buffers a record walk works in, leased from the scratch and empty to
+/// start: the path's length after the event at each depth, the key path, the
+/// context of the event and each container above it, and each credential list
+/// or object opened for an exception below it, by depth, `true`, and each
+/// excepted one, `false`, with its renamed path. Every value below the last
+/// `true` is masked unless an exception covers it.
+type Buffers<'b, 'e> = (
+    &'b mut Vec<usize>,
+    &'b mut Vec<&'e str>,
+    &'b mut Vec<InForce<'e>>,
+    &'b mut Vec<Opened<'e>>,
+);
 
 /// The renames a list or object and each above it give, by the length of
 /// the record path each applies at, in rising order. A value below reads
 /// under its record path with any of them applied.
-type Renamed<'p> = Vec<(usize, Rename<'p>)>;
+pub(super) type Renamed<'p> = Vec<(usize, Rename<'p>)>;
 
 /// What a sibling's or flag's name does to the path it applies at.
 #[derive(Debug, Clone, Copy)]
-enum Rename<'p> {
+pub(super) enum Rename<'p> {
     /// Replaces its last key, as [`Also::Named`] reads.
     Named(&'p str),
     /// Follows its last key, as [`Also::Under`] reads.

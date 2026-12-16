@@ -30,6 +30,7 @@ use regex_automata::util::syntax;
 use regex_automata::{Anchored, Input, MatchKind, hybrid, meta};
 use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
 use regex_syntax::hir::{Hir, HirKind, Look, Properties};
+use std::borrow::Borrow;
 
 /// A regex's lazy DFA pair, with a cache a pool slot.
 #[derive(Debug)]
@@ -72,21 +73,38 @@ impl Direct {
         syntax: syntax::Config,
         config: meta::Config,
     ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
-        fn meta<P: AsRef<str>>(
-            regexes: &[P],
-            syntax: syntax::Config,
-            config: meta::Config,
-        ) -> Result<meta::Regex, Box<meta::BuildError>> {
-            meta::Builder::new()
-                .configure(config)
-                .syntax(syntax)
-                .build_many(regexes)
-                .map_err(Box::new)
+        match syntax::parse_many_with(regexes, &syntax) {
+            Ok(hirs) => Self::meta_parsed(regexes, &hirs, syntax, config),
+            // meta's own build names the pattern and the error.
+            Err(_) => Err(meta(regexes, syntax, config)
+                .err()
+                .unwrap_or_else(|| unreachable!("invariant: meta parses as parse_many_with"))),
         }
+    }
+
+    /// [`Direct::meta`] for `regexes` already parsed with `syntax` as `hirs`,
+    /// so the build parses them no more. The dense rebuild and the pair, both
+    /// deferred, parse the text when they're built.
+    ///
+    /// # Errors
+    ///
+    /// The regex's build error.
+    pub(crate) fn meta_parsed<H: Borrow<Hir>>(
+        regexes: &[&str],
+        hirs: &[H],
+        syntax: syntax::Config,
+        config: meta::Config,
+    ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
+        assert_eq!(regexes.len(), hirs.len(), "one parsed pattern a regex");
         let (regex, dense) = dense::lazy_first(
             &config,
-            |nfa| nfa.syntax(syntax).build_many(regexes).ok(),
-            |config| meta(regexes, syntax, config),
+            |nfa| nfa.build_many_from_hir(hirs).ok(),
+            |config| {
+                meta::Builder::new()
+                    .configure(config)
+                    .build_many_from_hir(hirs)
+                    .map_err(Box::new)
+            },
             || {
                 let owned: Box<[Box<str>]> = regexes.iter().map(|&r| r.into()).collect();
                 move |config| meta(&owned, syntax, config)
@@ -240,6 +258,19 @@ impl DirectPlan {
             span: max - min,
         })
     }
+}
+
+/// `regexes` as one `meta::Regex`, parsed with `syntax`.
+fn meta<P: AsRef<str>>(
+    regexes: &[P],
+    syntax: syntax::Config,
+    config: meta::Config,
+) -> Result<meta::Regex, Box<meta::BuildError>> {
+    meta::Builder::new()
+        .configure(config)
+        .syntax(syntax)
+        .build_many(regexes)
+        .map_err(Box::new)
 }
 
 /// The prefix literals meta's prefilter is built from, as regex-automata

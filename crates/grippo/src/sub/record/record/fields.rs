@@ -1378,20 +1378,6 @@ fn write_string(s: &str, out: &mut String) {
 
 #[cfg(test)]
 mod json_tests;
-#[cfg(all(
-    test,
-    feature = "format-kv",
-    feature = "format-ndjson",
-    feature = "format-xml"
-))]
-mod oracle;
-#[cfg(all(
-    test,
-    feature = "format-kv",
-    feature = "format-ndjson",
-    feature = "format-xml"
-))]
-mod oracle_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;

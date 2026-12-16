@@ -7,5 +7,5 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
 # "<source>/<file>:<line> <rule>" = true, false, or "unsure" (counted as wrong),
-# judged on the whole record against the rule's own description. The verdicts
-# are a model review.
+# judged on the whole record against the rule's own description. Each verdict
+# is a reviewed judgement of one find, not ground truth.

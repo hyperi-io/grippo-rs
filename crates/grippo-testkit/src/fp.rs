@@ -762,7 +762,15 @@ fn widened(p: f64, up: bool) -> f64 {
 /// by [`MARGIN`], so float error in the CDF can't put it on the low side. The
 /// search stops when its ends are adjacent floats. 1 with nothing seen or all
 /// of it taken.
+///
+/// # Panics
+///
+/// When `alpha` isn't inside (0, 1), where the search never ends.
 pub fn upper(k: u32, n: u32, alpha: f64) -> f64 {
+    assert!(
+        alpha > 0.0 && alpha < 1.0,
+        "alpha {alpha} is outside (0, 1)"
+    );
     if n == 0 || k >= n {
         return 1.0;
     }
@@ -773,7 +781,15 @@ pub fn upper(k: u32, n: u32, alpha: f64) -> f64 {
 ///
 /// It is the greatest `p` the search reaches with `P(X >= k) < alpha`,
 /// lowered by [`MARGIN`], so it never sits on the high side. 0 for none taken.
+///
+/// # Panics
+///
+/// When `alpha` isn't inside (0, 1), where the search never ends.
 pub fn lower(k: u32, n: u32, alpha: f64) -> f64 {
+    assert!(
+        alpha > 0.0 && alpha < 1.0,
+        "alpha {alpha} is outside (0, 1)"
+    );
     if n == 0 || k == 0 {
         return 0.0;
     }
@@ -951,9 +967,6 @@ pub fn reviewed(finds: u32, sampled: u32, wrong: u32, records: usize) -> Reviewe
 pub fn gated(p: f64) -> u8 {
     percent(p, 1.0 + p)
 }
-
-/// Who reviews the sampled finds, as a row's note names them.
-pub const REVIEWER: &str = "model review";
 
 /// A reviewer's call on one sampled find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

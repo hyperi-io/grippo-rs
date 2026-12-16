@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/json/json/keys/tests.rs
+// Purpose:   Tests for reading and splicing a JSON object's top-level keys
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! Top-level keys read, stripped and set on raw JSON, against `serde_json`
 //! reading the same bytes, and the consumers' own cases.
 
@@ -1103,7 +1111,7 @@ const TAILS: &[(&str, &[&str], Reached)] = &[
         HEADER,
         Reached::Tail(&["_source", "_org_id"]),
     ),
-    (r#"{"a":1}"#, &[], Reached::Tail(&[])),
+    (r#"{"a":1}"#, &[], Reached::Whole(&["a"])),
     (
         r#"{"a":1,"_org_id":"acme"}"#,
         &["_org_id", "_org_id"],
@@ -1759,15 +1767,17 @@ fn a_wide_record_leaves_no_large_index_with_the_thread() {
 
 #[test]
 fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
-    let repeat = |name: &str, at| {
+    let repeat = |name: &str, offset| {
         Ok(Some(RepeatedKey {
             name: name.to_owned(),
-            at,
+            offset,
         }))
     };
-    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 14] = [
+    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 17] = [
         (r#"{"user":"guest","user":"admin"}"#, repeat("user", 16)),
         (r#"{"user":"a","\u0075ser":"b"}"#, repeat("user", 12)),
+        (r#"{"\u0061":1,"\u0061":2}"#, repeat("a", 12)),
+        (r#"{"\u0061":{"\u0062":1},"\u0062":2}"#, Ok(None)),
         (r#"{"a":{"x":1,"x":2}}"#, repeat("x", 12)),
         (r#"{"a":{"x":1},"a":{"x":2}}"#, repeat("a", 13)),
         (r#"[{"k":1},{"k":2},{"k":1,"k":2}]"#, repeat("k", 24)),
@@ -1780,10 +1790,27 @@ fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
         (r#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
         (r#"{"a":[1}"#, Err(KeyError::Malformed { offset: 7 })),
         (r#"{"a":1,"b""#, Err(KeyError::Malformed { offset: 10 })),
+        // An undecodable key stops the walk before a later repeat.
+        (
+            r#"{"\ud800":1,"user":"guest","user":"admin"}"#,
+            Err(KeyError::Malformed { offset: 1 }),
+        ),
     ];
     for (json, want) in cases {
         assert_eq!(repeated_key(json.as_bytes()), want, "{json}");
     }
+}
+
+/// The thread keeps the repeated-key table of a small record and drops one a
+/// wide record grew past the cap.
+#[test]
+fn a_wide_record_leaves_no_large_repeat_table_with_the_thread() {
+    assert_eq!(repeated_key(br#"{"a":1,"b":2}"#), Ok(None));
+    assert!(Lease::take(&super::REPEATS).room() > 0);
+    let members: Vec<String> = (0..20_000).map(|i| format!(r#""k{i}":{i}"#)).collect();
+    let json = format!("{{{}}}", members.join(","));
+    assert_eq!(repeated_key(json.as_bytes()), Ok(None));
+    assert_eq!(Lease::take(&super::REPEATS).room(), 0);
 }
 
 proptest! {
@@ -1794,12 +1821,20 @@ proptest! {
         let second = (0..members.len()).find(|&i| members[..i].iter().any(|(k, _)| *k == members[i].0));
         for mut style in styles(seed) {
             let written = Record::new(&members, &mut style);
-            let want = second.map(|i| RepeatedKey { name: members[i].0.clone(), at: written.members[i].start });
+            let want = second.map(|i| RepeatedKey { name: members[i].0.clone(), offset: written.members[i].start });
             prop_assert_eq!(repeated_key(written.json.as_bytes()), Ok(want.clone()), "{}", written.json);
             let nested = format!("[0,{{\"r\":{}}}]", written.json);
             let shift = nested.len() - written.json.len() - 2;
-            let want = want.map(|w| RepeatedKey { at: w.at + shift, ..w });
+            let want = want.map(|w| RepeatedKey { offset: w.offset + shift, ..w });
             prop_assert_eq!(repeated_key(nested.as_bytes()), Ok(want), "{}", nested);
         }
     }
+}
+
+#[test]
+fn a_tail_read_for_no_names_still_reads_an_object() {
+    let mut index = KeyIndex::new();
+    assert!(index.read_tail_first(b"not json }", &[]).is_err());
+    let mut index = KeyIndex::new();
+    assert!(index.read_tail_first(b"{}", &[]).unwrap().is_whole());
 }

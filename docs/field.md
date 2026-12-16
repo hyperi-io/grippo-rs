@@ -62,9 +62,12 @@ The validator sees the matched text only, so `2001:db8::1x` still scans as `2001
 ```rust
 use grippo::ip::IpNetwork;
 
-let private: IpNetwork = "172.16.0.0/12".parse()?;
-assert!(private.contains("172.31.0.9".parse()?));
-assert!(!private.contains("::ffff:172.31.0.9".parse()?));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let private: IpNetwork = "172.16.0.0/12".parse()?;
+    assert!(private.contains("172.31.0.9".parse()?));
+    assert!(!private.contains("::ffff:172.31.0.9".parse()?));
+    Ok(())
+}
 ```
 
 - The address is what std's `IpAddr` reads, so a zone (`%en0`) or a leading zero in an octet is refused. The prefix length is 1 to 3 digits, no leading zero, up to 32 or 128.
@@ -81,19 +84,22 @@ The tests hold every `cidr` row of the CEL conformance suite, and every address 
 ```rust
 use grippo::ip::IpSet;
 
-let internal = IpSet::new(["private", "loopback", "192.0.2.0/24"])?;
-assert!(internal.contains("10.1.2.3".parse()?));
-assert!(internal.contains("::ffff:192.0.2.7".parse()?));
-assert!(!internal.contains("8.8.8.8".parse()?));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let internal = IpSet::new(["private", "loopback", "192.0.2.0/24"])?;
+    assert!(internal.contains("10.1.2.3".parse()?));
+    assert!(internal.contains("::ffff:192.0.2.7".parse()?));
+    assert!(!internal.contains("8.8.8.8".parse()?));
+    Ok(())
+}
 ```
 
 - An IPv4 address and its IPv4-mapped IPv6 form are one address, unlike in `IpNetwork::contains`.
 - The rustdoc lists each range name's blocks. IPv6 `private` is `fd00::/8`, so add `fc00::/7` for all of RFC 4193.
 - A bad entry fails the build with its place in the list, a prefix on an IPv4-mapped address included.
 
-- Elasticsearch drops a `%zone` suffix and `IpAddr` refuses one, so strip it before the lookup.
+- `network_direction` drops a `%zone` suffix and `IpAddr` refuses one, so strip it before the lookup.
 
-The tests check each corpus address `IpAddr` reads against every name using answers from Elasticsearch's own code, plus the 49 directions in Elastic's integration tests.
+The tests check each corpus address `IpAddr` reads against every name using answers from `network_direction`'s code, plus the 49 directions in the upstream integration tests.
 
 ## Timestamps to instants
 
@@ -108,7 +114,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 | `HttpDate`, `Syslog` | What the grok field of that name matched |
 | `Epoch(unit)` | Seconds, milliseconds, microseconds or nanoseconds, with an optional fraction, a leading `+` and an exponent (`1.7e9`). `Auto` picks the unit by size. `FileTime` and `DotNetTicks` read Windows tick counts: 100 ns from 1601 and from year 1. Other units count from other epochs. See [Counts from other epochs](#counts-from-other-epochs) |
 | `MsJsonDate` | `/Date(ms)/` or `/Date(ms+hhmm)/`, as .NET and Windows PowerShell 5.1 write a JSON date, each `/` with or without its `\` |
-| `Tai64n` | A TAI64N label, `@` and 24 hex digits, as daemontools and runit write it |
+| `Tai64n` | A TAI64N label, 24 hex digits after the `@` daemontools and runit write, which may be left off |
 | `Rfc2822` | The date form mail and HTTP headers write. A zone name reads through `ZoneNames::abbreviation`. See [Zone names](#zone-names) |
 | `Strptime(format)` | A strptime format in jiff's dialect, from `TimeFormat::strptime` |
 | `Java(pattern)` | A Java-style date pattern such as `yyyy-MM-dd'T'HH:mm:ss.SSSXXX` |
@@ -122,7 +128,7 @@ With the `time` feature, `time::parse(&format, bytes, &defaults)` turns a timest
 
 Take `GROK`, `JAVA_STRICT` or `STRICT`, or start from one and set the fields. The tests hold `STRICT` to a regex of its rules on every ISO-like text in the corpus.
 
-Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822`, `Strptime` and a Java zone id. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
+Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where jiff reads it, as for `Rfc2822` and `Strptime`. A date or time that can't be, such as 30 February, is `TimeError::Range`. The ISO reader holds the date to its range before it reads the rest, so text with a date that can't be and an ending it can't read is `Range`.
 
 `time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order and the first that reads the text wins, as a config that accepts ISO 8601, then epoch milliseconds, then a pattern does. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d` and reads as `%d/%m`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject`, and `TimeError::NoYear`. With none read, the error is the last format's.
 
@@ -138,7 +144,7 @@ Text a format doesn't read is `TimeError::Shape`, or `TimeError::Syntax` where j
 - `with_windows_names()` makes `zone(text)` also read a Windows zone name such as `AUS Eastern Standard Time`, in any ASCII case, as the tz database zone CLDR's windowsZones table gives it for territory 001, ahead of a POSIX string. An alias, an id and an offset win over it. `abbreviation(text)` never reads one.
 - Ids come from the tz database jiff bundles with `time-tz`, so every host reads them the same, and match exactly, as Java reads them, so `cet` is unknown. Text over 64 bytes is `ZoneError::Unknown`.
 
-`Rfc2822` reads a name of three or more letters through `abbreviation`. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Zone`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
+`Rfc2822` reads a name of three or more letters through `abbreviation`, and a `TimeReader` with an alias reads any name through it first, `EST`, `GMT` and `UT` included. `CET` and `AEDT` give their offsets, `IST` is `TimeError::Zone`, and a name the table lacks stays UTC. RFC 5322 section 4.3 reads an alphabetic zone as `-0000` unless something outside the text says what it means, and the table is that.
 
 ### The offset the text named
 
@@ -160,7 +166,7 @@ Three more fields say how the zone placed it:
 
 `time::TimeReader::new(formats, options)` holds a list of formats and a `ReadOptions` once, and is `Send + Sync`. A stamp whose text names no zone takes the record's, else the batch's, else the reader's `ReadOptions::zone`, else `ZoneFallback`: `Utc`, or `System` for the host's zone, read once by `new`. Epoch counts, TAI64N labels and FILETIMEs are UTC and skip the chain.
 
-- `read(bytes, &record)` and `read_value(&value, &record)` read one record. `read_int(n, &record)`, `read_uint` and `read_float` read a number you hold as `read_value` reads it, with no `Value` to build. `RecordContext::zone` is the text of a zone field, read through `ReadOptions::names` and only where the stamp's text names none. Empty is unset. Text that names no zone is `TimeError::Zone`, and never a step down the chain.
+- `read(bytes, &record)` and `read_value(&value, &record)` read one record. `read_number(n, &record)` reads a `number::Number` you hold as `read_value` reads it, with no `Value` to build. `RecordContext::zone` is the text of a zone field, read through `ReadOptions::names` and only where the stamp's text names none. Empty is unset. Text that names no zone is `TimeError::Zone`, and never a step down the chain.
 - `batch(&BatchContext)` gives a `BatchReader` for one batch on one worker. `BatchContext` and `RecordContext` carry a `year` and a `date`. A time of day with no date takes the record's date, then the batch's. With neither, a Java pattern reads 1 January and strptime fails.
 - `ReadOptions::dst` is the `DstRule` for a local time in a gap or fold. `now` and `year_rule` give a year-less stamp its year in the zone that places it, and a batch's `now` wins.
 - A `ReadOptions::names` alias settles an ambiguous name such as `IST` for a record zone and an `Rfc2822` stamp.
@@ -204,11 +210,11 @@ A label is 16 hex digits of seconds and 8 of nanoseconds, with or without the `@
 
 | Letters | Reads |
 | --- | --- |
-| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits, so `23` fails and falls through to a `yy` format. `yy` reads 2000 to 2099, as java.time's base 2000 does |
+| `yyyy`, `uuuu`, `yy` | The year. Four letters need four digits of the year's own, so `23` and `-023` fail and fall through to a `yy` format. `yy` reads 2000 to 2099, as java.time's base 2000 does |
 | `M`, `MM`, `MMM`, `MMMM`, and `L` the same | The month as digits, `Nov` or `November` |
 | `d`, `dd`, `D` | The day of the month, or of the year |
 | `E` to `EEE`, `EEEE` | `Mon` or `Monday`, read and ignored: the date comes from the numbers |
-| `H`, `h` with `a` | The hour, 24-hour or 12-hour with `AM` or `PM` |
+| `H`, `h` with `a` | The hour, 24-hour or 12-hour with `AM` or `PM`. An `a` beside `H` or `k` must agree with it, so `14:30 AM` and `02:30 PM` under `HH:mm a` fail, as java.time refuses them |
 | `k` | The clock hour, 1 to 24, where 24 is hour 0 |
 | `m`, `s` | The minute and second |
 | `S` to `SSSSSSSSS` | Fraction digits. Any count reads, so `.SSS` takes `.25`. `StrptimeDialect::JavaStrict` reads exactly as many as there are letters, as java.time does, so `.SSS` takes `.250` and refuses `.25` and `.2500` |
@@ -225,7 +231,7 @@ Java resolves some patterns to less than they spell, and so does this:
 - `h` with no `a`, or a fraction with no second, reads the date at midnight.
 - A pattern with a month and no year takes `TimeDefaults::year`, else the year `year_rule` gives. Java takes the year it is read in, which is `YearRule::ThisYear`. One with no date at all reads 1 January of `year`, else of the year `now` is in, and a year with no month or day is 1 January of it.
 
-An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones with daylight saving, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` that isn't a number, an unclosed quote or a `]` with no `[` is a `FormatError::Pattern` when the format is built.
+An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones with daylight saving, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A region id the database doesn't spell exactly, such as `Mars/Olympus_Mons` or `australia/sydney`, is `TimeError::Zone`, with a year in the text or without one. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` that isn't a number, an unclosed quote or a `]` with no `[` is a `FormatError::Pattern` when the format is built.
 
 `TimeDefaults` fills in what a timestamp leaves out:
 

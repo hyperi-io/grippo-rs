@@ -77,9 +77,11 @@ impl Classify for crate::sub::formats::format::kv::KvConfigError {
             #[cfg(feature = "format-kv-patterns")]
             Self::Pattern { .. } => ErrorClass::Malformed,
             Self::PatternReading
+            | Self::EscapesReading
             | Self::PatternsOff
             | Self::Backtracking { .. }
             | Self::NextKey { .. } => ErrorClass::Refused,
+            Self::WhitespaceReading => ErrorClass::Refused,
         }
     }
 }
@@ -206,6 +208,7 @@ mod tests {
         };
         assert_eq!(empty.class(), ErrorClass::Malformed);
         assert_eq!(KvConfigError::PatternReading.class(), ErrorClass::Refused);
+        assert_eq!(KvConfigError::EscapesReading.class(), ErrorClass::Refused);
         assert_eq!(KvConfigError::PatternsOff.class(), ErrorClass::Refused);
         let backtracking = KvConfigError::Backtracking {
             which: "pair_pattern",
@@ -215,6 +218,10 @@ mod tests {
             which: "pair_pattern",
         };
         assert_eq!(next_key.class(), ErrorClass::Refused);
+        assert_eq!(
+            KvConfigError::WhitespaceReading.class(),
+            ErrorClass::Refused
+        );
     }
 
     /// Without its feature a delimiter pattern is refused when the parser

@@ -1,3 +1,11 @@
+// Project:   grippo
+// File:      crates/grippo/src/sub/xml/xml/paths/tests.rs
+// Purpose:   Tests for reading many XML paths in one pass
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
 //! XML paths read from raw documents, against roxmltree reading the same
 //! document into a tree.
 

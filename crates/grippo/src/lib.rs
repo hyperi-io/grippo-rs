@@ -6,8 +6,8 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! Grok, regex, CEL and scrubbing on typed primitives.
-//! Up to 8 times faster than the stock Rust regex.
+//! Grok, regex, CEL and scrubbing on optimised tuned typed primitives.
+//! Up to 5 times faster than the stock Rust regex.
 //!
 //! Grok and regex are how a pattern is written, not how it runs. Every
 //! matcher and parser reports the [`Tier`] it runs on, and the regex
@@ -67,12 +67,40 @@
 // Generated code names this crate `::grippo`, as it would from outside.
 extern crate self as grippo;
 
+// These features turn every other one on, so a build with all of them reports dead code.
+#[cfg_attr(
+    not(all(
+        feature = "compose",
+        feature = "convert",
+        feature = "domain",
+        feature = "expr-cel-pratt",
+        feature = "full",
+        feature = "glob",
+        feature = "grok-meter",
+        feature = "html",
+        feature = "json-compare-number",
+        feature = "macros",
+        feature = "metrics",
+        feature = "parse-both-paths",
+        feature = "schemars",
+        feature = "scrub-json",
+        feature = "scrub-phone",
+        feature = "time-tz",
+        feature = "tokio",
+        feature = "tracing",
+        feature = "ua",
+        feature = "uri-whatwg"
+    )),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "a build without every feature leaves code that only the others call"
+    )
+)]
 #[allow(
-    dead_code,
-    unused_imports,
     clippy::redundant_pub_crate,
     clippy::module_inception,
-    reason = "each feature set reaches its own part of the tree, and each module keeps its crate's layout"
+    reason = "each module keeps its crate's layout"
 )]
 mod sub;
 
@@ -324,7 +352,7 @@ pub mod scrub {
 }
 
 /// A number's text read as a value, by one of two stated readings.
-#[cfg(any(feature = "parse", feature = "record"))]
+#[cfg(any(feature = "parse", feature = "record", feature = "time"))]
 pub mod number {
     pub use crate::sub::core::number::{Number, NumberReading, NumberText, number_from_hint};
 }
@@ -457,6 +485,14 @@ pub mod tokio;
 ))]
 #[doc = include_str!("../../../README.md")]
 mod readme_examples {}
+
+#[cfg(doctest)]
+mod doc_pages;
+
+/// The unit tests count each thread's allocations, as the allocation tests do.
+#[cfg(test)]
+#[global_allocator]
+static COUNTING: grippo_testkit::alloc::Counting = grippo_testkit::alloc::Counting;
 
 #[cfg(test)]
 mod corpus_tests;

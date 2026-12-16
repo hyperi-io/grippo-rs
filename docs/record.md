@@ -10,11 +10,14 @@ One way to read a record by field path, whatever holds it: JSON from a pipeline,
 use grippo::Value;
 use grippo::record::{Json, Kind, Line, Miss, Record};
 
-let json = Json::new(br#"{"event":{"dns":{"type":"query"}}}"#);
-let at = json.find(&["event", "dns", "type"])?;
-assert_eq!(json.value(at)?, Value::from("query"));
-assert_eq!(json.kind(json.find(&["event"])?)?, Kind::Map);
-assert_eq!(json.find(&["host"]), Err(Miss::MissingRoot));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let json = Json::new(br#"{"event":{"dns":{"type":"query"}}}"#);
+    let at = json.find(&["event", "dns", "type"])?;
+    assert_eq!(json.value(at)?, Value::from("query"));
+    assert_eq!(json.kind(json.find(&["event"])?)?, Kind::Map);
+    assert_eq!(json.find(&["host"]), Err(Miss::MissingRoot));
+    Ok(())
+}
 ```
 
 A path is a slice of keys from the record's root, one key a step. A key is never split at a dot, so `["a.b"]` is one key.
@@ -50,7 +53,7 @@ Each source is a handle over borrowed data, and a reader generic over `Record` i
 
 ## Raw JSON
 
-`Json::new(bytes)` reads raw JSON. On x86-64 and aarch64 each read is one sonic-rs lookup on the bytes, with no value tree, and UTF-8 is checked only up to the value read. sonic-rs builds nowhere else, so there the lookup is the compiled path reader, which stops at the value in the same way, and `serde_json` reads each object on the path only to name a miss. A record cut short after the value, or with a stray comma or a fault past the next `,`, `}` or `]`, reads in part. A value with any other byte after it, past white space, is `Malformed`, and so is a number or literal that ends the record, since it may be cut. A byte order mark first is a fault of the record, and `Json::without_bom(bytes)` drops it. `Json::is_closed(bytes)` checks a record that opens as an object has `}` last but white space, from its two ends, and a CEL filter runs it first. It passes a record cut short at an inner `}`, two objects in a row and a trailing comma. `Json::is_valid(bytes)` checks the whole record is one JSON value whose numbers each read as a finite double, as `serde_json` reads them, and a filter runs it first under `Options::whole_record`. A repeated key reads as its first copy at every step of a path, on every route, as sonic-rs reads it. A pipeline that filters a record and then stores it where the store keeps the last copy calls `grippo::json::repeated_key(bytes)` first, which walks the record once and names the first repeated key at any depth. A root key whose quoted spelling, `"key"`, is nowhere in a record with no `\u` escape is `MissingRoot` with no lookup, even in a broken record. An empty key, or one holding `"`, `\`, `/` or a control character, is always looked up. `At` is the value's JSON text.
+`Json::new(bytes)` reads raw JSON. On x86-64 and aarch64 each read is one sonic-rs lookup on the bytes, with no value tree, and UTF-8 is checked only up to the value read. sonic-rs builds nowhere else, so there the lookup is the compiled path reader, which stops at the value in the same way, and `serde_json` reads each object on the path only to name a miss. A record cut short after the value, or with a stray comma or a fault past the next `,`, `}` or `]`, reads in part. A value with any other byte after it, past white space, is `Malformed`, and so is a number or literal that ends the record, since it may be cut. A byte order mark first is a fault of the record, and `Json::without_bom(bytes)` drops it. `Json::is_closed(bytes)` checks a record that opens as an object has `}` last but white space, from its two ends, and a CEL filter runs it first. It passes a record cut short at an inner `}`, two objects in a row and a trailing comma. `Json::is_valid(bytes)` checks the whole record is one JSON value whose numbers each read as a finite double, as `serde_json` reads them, and a filter runs it first under `Options::whole_record`. A repeated key reads as its first copy at every step of a path, on every route, as sonic-rs reads it. A pipeline that filters a record and then stores it where the store keeps the last copy calls `grippo::json::repeated_key(bytes)` first, which walks the record once and names the first repeated key at any depth. It rejects a record unless that gives `Ok(None)`, because an `Err` stops the walk before a later repeat. A root key whose quoted spelling, `"key"`, is nowhere in a record with no `\u` escape is `MissingRoot` with no lookup, even in a broken record. An empty key, or one holding `"`, `\`, `/` or a control character, is always looked up. `At` is the value's JSON text.
 
 ## Sources
 
@@ -93,12 +96,15 @@ use grippo::Value;
 use grippo::parse::Parsers;
 use grippo::record::{Json, LayerCache, LayerPlan, Record};
 
-let plan = LayerPlan::from_chain(r#"ndjson > field("doc"):xml"#, &Parsers::new())?;
-let record = br#"{"doc":"<Event><ID>7</ID></Event>"}"#;
-let cache = LayerCache::new();
-let layered = plan.over(Json::new(record), &cache);
-let at = layered.find(&["doc", "Event", "ID"])?;
-assert_eq!(layered.value(at)?, Value::from("7"));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let plan = LayerPlan::from_chain(r#"ndjson > field("doc"):xml"#, &Parsers::new())?;
+    let record = br#"{"doc":"<Event><ID>7</ID></Event>"}"#;
+    let cache = LayerCache::new();
+    let layered = plan.over(Json::new(record), &cache);
+    let at = layered.find(&["doc", "Event", "ID"])?;
+    assert_eq!(layered.value(at)?, Value::from("7"));
+    Ok(())
+}
 ```
 
 - The first hop is the record's format. A field hop's layer sits at its field, so `doc.Event.ID` is the element `ID` in the document held in `doc`. A body hop's layer sits at the key its prefix names, the parser's name by default, as a parse writes it: after `syslog > cef` the CEF fields are under `cef`.

@@ -12,8 +12,6 @@
 //! Committed sources sit under `tests/corpus/<id>/`. Local ones sit in
 //! the cache `scripts/corpus_fetch.py` fills, and are read only when present.
 
-#![allow(dead_code, reason = "each area's test uses its own part of this")]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,6 +22,7 @@ use std::time::{Duration, Instant};
 
 /// Licences a committed source may carry. The last is a source whose page
 /// names no licence but says it may be freely redistributed.
+#[cfg(test)]
 const COMMITTABLE: [&str; 11] = [
     "MIT",
     "curl",
@@ -40,7 +39,9 @@ const COMMITTABLE: [&str; 11] = [
 
 /// Most bytes one committed source, and all of them, may hold, a gzipped
 /// file counted at its packed size.
+#[cfg(test)]
 const SOURCE_CAP: u64 = 512 * 1024;
+#[cfg(test)]
 const TOTAL_CAP: u64 = 5 * 1024 * 1024;
 
 /// Most bytes one gzipped file may unpack to, committed or local. The
@@ -65,7 +66,8 @@ const SCALE_REPS: usize = 5;
 const SCALE_SLOW_REPS: usize = 2;
 const SCALE_SLOW_RUN: Duration = Duration::from_millis(250);
 const SCALE_FLOOR: Duration = Duration::from_micros(1);
-const SCALE_SEED_CAP: usize = 4 * 1024;
+/// The longest seed a cost check grows.
+pub const SCALE_SEED_CAP: usize = 4 * 1024;
 /// The work check's limit: linear work differs by `SCALE_FACTOR`, a reread of
 /// the input from each position by its square.
 const SCALE_WORK_BOUND: usize = 40;
@@ -104,7 +106,9 @@ impl Join<'static> {
 }
 
 impl Join<'_> {
-    fn repeat(&self, seed: &[u8], copies: usize) -> Vec<u8> {
+    /// `copies` copies of `seed`, joined.
+    #[must_use]
+    pub fn repeat(&self, seed: &[u8], copies: usize) -> Vec<u8> {
         let mut out = self.open.to_vec();
         for i in 0..copies {
             if i > 0 {
@@ -520,9 +524,6 @@ pub struct Tally {
     longest: Vec<u8>,
     /// Where the cost check's short input starts, or 0 for `SCALE_BYTES`.
     scale_bytes: usize,
-    /// Known bugs: a problem holding the text is counted under its note,
-    /// not failed. Each has an `#[ignore]` test that fails until it's fixed.
-    known: Vec<(&'static str, &'static str, usize)>,
 }
 
 impl Tally {
@@ -537,17 +538,8 @@ impl Tally {
         e.1 += usize::from(hit);
     }
 
-    /// Count a problem holding `text` under `bug` in place of failing on it.
-    pub fn known_bug(&mut self, text: &'static str, bug: &'static str) {
-        self.known.push((text, bug, 0));
-    }
-
     /// Record a broken invariant.
     pub fn problem(&mut self, what: &str, record: &Record<'_>, detail: &str) {
-        if let Some(k) = self.known.iter_mut().find(|k| detail.contains(k.0)) {
-            k.2 += 1;
-            return;
-        }
         self.problems.push(format!(
             "{what} on {}: {detail}: {:?}",
             record.at(),
@@ -596,7 +588,19 @@ impl Tally {
     /// its fastest of `SCALE_REPS`, so a stall on a shared host slows
     /// neither. An input `run` stops reading early costs the same at either
     /// length and passes.
-    pub fn scales(&mut self, what: &str, seed: &[u8], join: Join<'_>, mut run: impl FnMut(&[u8])) {
+    pub fn scales(&mut self, what: &str, seed: &[u8], join: Join<'_>, run: impl FnMut(&[u8])) {
+        self.scales_built(what, seed, |seed, copies| join.repeat(seed, copies), run);
+    }
+
+    /// [`Self::scales`] on inputs `build` makes from `copies` copies of `seed`, for a format whose
+    /// copies need more than a separator to stay one valid input.
+    pub fn scales_built(
+        &mut self,
+        what: &str,
+        seed: &[u8],
+        build: impl Fn(&[u8], usize) -> Vec<u8>,
+        mut run: impl FnMut(&[u8]),
+    ) {
         if seed.is_empty() || seed.len() > SCALE_SEED_CAP {
             return;
         }
@@ -604,10 +608,7 @@ impl Tally {
             .max(self.scale_bytes)
             .div_ceil(seed.len())
             .max(SCALE_MIN_COPIES);
-        let (short, long) = (
-            join.repeat(seed, copies),
-            join.repeat(seed, copies * SCALE_FACTOR),
-        );
+        let (short, long) = (build(seed, copies), build(seed, copies * SCALE_FACTOR));
         let mut time = |input: &[u8]| {
             let start = Instant::now();
             let out = catch_unwind(AssertUnwindSafe(|| run(input)));
@@ -689,14 +690,9 @@ impl Tally {
         }
     }
 
-    /// Record a problem with no single record, counted under a known bug
-    /// whose text it holds.
+    /// Record a problem with no single record.
     fn flag(&mut self, detail: String) {
-        if let Some(k) = self.known.iter_mut().find(|k| detail.contains(k.0)) {
-            k.2 += 1;
-        } else {
-            self.problems.push(detail);
-        }
+        self.problems.push(detail);
     }
 
     fn unwound<T>(
@@ -724,9 +720,6 @@ impl Tally {
     /// the rows to add, and so does a floor for a file and a check this test
     /// ran that never ran together.
     pub fn finish(self, what: &str) {
-        for (_, bug, n) in &self.known {
-            println!("{what}: {n} records hit the known bug: {bug}");
-        }
         let committed: BTreeSet<String> = MANIFEST
             .iter()
             .filter(|s| s.mode == Mode::Committed)
@@ -807,6 +800,7 @@ static FLOORS: LazyLock<BTreeMap<String, usize>> = LazyLock::new(|| {
 });
 
 /// Each line trimmed, so an excerpt matches NOTICE however it is indented.
+#[cfg(test)]
 fn trimmed(text: &str) -> String {
     text.lines().map(str::trim).collect::<Vec<_>>().join("\n")
 }
@@ -911,6 +905,7 @@ fn committed_sources_carry_a_licence_we_may_ship() {
 
 /// The licence text for each repository a fixture row quotes under a licence
 /// other than Apache-2.0, whose text is grippo's own LICENSE.
+#[cfg(test)]
 const FIXTURE_LICENCES: [(&str, &str); 32] = [
     (
         "github.com/PyCQA/pycodestyle",
@@ -987,6 +982,7 @@ const FIXTURE_LICENCES: [(&str, &str); 32] = [
 
 /// The string `key` holds in a one-line JSON object, for a value with no
 /// escapes in it, such as a URL or a licence id.
+#[cfg(test)]
 fn json_text<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     let after = &line[line.find(&format!("\"{key}\""))? + key.len() + 2..];
     let value = after.trim_start().strip_prefix(':')?.trim_start();
@@ -995,6 +991,7 @@ fn json_text<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// A URL's host and first two path segments, `github.com/owner/repo`.
+#[cfg(test)]
 fn repository(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let parts: Vec<&str> = rest.split('/').take(3).collect();

@@ -86,6 +86,7 @@ pub const fn counter(_: &'static str, _: &[(&'static str, String)]) -> Counter {
 /// [`Parser::parse_counted`] hands a parser one. What the parser adds here
 /// reaches its counters when the batch publishes. Only a batch makes one,
 /// so nothing a parser adds can be dropped unpublished.
+#[doc(hidden)]
 #[derive(Debug)]
 pub struct ParserCounts {
     /// By the parser's own slot number: the counter, and the adds it is owed.
@@ -673,6 +674,7 @@ impl Parsers {
     ///
     /// [`ResolveError::BadName`] or [`ResolveError::DottedInstance`] when the
     /// name breaks [`valid_parser_name`].
+    #[cfg(test)]
     pub(crate) fn register_unlisted(
         &mut self,
         parser: Arc<dyn Parser>,

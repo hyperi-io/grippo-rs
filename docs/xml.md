@@ -16,7 +16,8 @@ Call it directly and hand the records to whatever reads JSON. For one XML docume
 | `Paths::read_with` | A document in memory | Each path's value as sent, or why there's none ([Paths](#paths)) |
 | `record::Xml` | A document in memory | A record CEL and scrub read like JSON, and a write-back at each value's span ([As a record](#as-a-record)) |
 
-```rust
+<!-- doctest: ignored, a fragment: `bytes` and `cut` are the caller's -->
+```rust,ignore
 let cfg = Arc::new(XmlConfig::default());
 let mut stream = XmlRecords::new(Arc::clone(&cfg));
 let mut out = Vec::new();
@@ -43,7 +44,7 @@ An Atom feed with two `entry` elements gives two records. The first:
 
 With `record: auto` the records are the children of the first element down the spine that holds a repeated name. An Atom feed gives its `entry` elements, a `<rows><row/>...</rows>` export its rows. A root with children that all differ is one record. `record: /a/b/c` picks the elements by their local names.
 
-`carry` copies context that closed before a record into its `_xml.context`, in config order. An element path gives an array of its values, a path ending `/@name` an attribute's string. An entry clears when its parent element re-opens. `carry` and `single` take a slash path, `/feed/entry`, or a dotted one, `feed.entry`, with a name holding `.` quoted: `feed["a.b"]`.
+`carry` copies context that closed before a record into its `_xml.context`, in config order. An element path gives an array of its values, a path ending `/@name` an attribute's string. An entry clears when its parent element re-opens. One element is carried at a time, so an element entry at or inside another's element is refused. `carry` and `single` take a slash path, `/feed/entry`, or a dotted one, `feed.entry`, with a name holding `.` quoted: `feed["a.b"]`.
 
 An attribute, element or text key named as the metadata key, `_xml` by default, is written with `_` before it, as many as it takes to match no other key of the record, so `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and the metadata keeps its own.
 
@@ -77,7 +78,7 @@ A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transc
 | no context carried | `carry` |
 | the caps above | `limits` |
 
-`XmlConfig` reads and writes with serde, `carry` in its order, and derives a JSON Schema under `schemars`. A `serde_json::Value` sorts object keys, so `carry` keeps its order through JSON or YAML text and loses it through a `Value`. Writing a config that wouldn't read back is an error: a `record` or `carry` path with an empty step, or two envelopes for one root.
+`XmlConfig` reads and writes with serde, `carry` in its order, and derives a JSON Schema under `schemars`. A `serde_json::Value` sorts object keys, so `carry` keeps its order through JSON or YAML text and loses it through a `Value`. Writing a config that wouldn't read back is an error: a `record` or `carry` path with an empty step, an empty `attr_prefix`, two element `carry` entries where one is at or inside the other, or two envelopes for one root.
 
 ## Paths
 
@@ -86,17 +87,21 @@ A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transc
 ```rust
 use grippo::xml::{Paths, Slot, Slots, XmlPath};
 
-let paths = Paths::new([
-    XmlPath::parse("Event.System.EventID")?,
-    XmlPath::parse("Event.System.Provider@Name")?,
-    XmlPath::parse(r#"Event.EventData.Data[@Name="TargetUserName"]"#)?,
-]);
-let mut slots = Slots::new();
-for doc in batch {
-    let values = paths.read_with(doc, &mut slots);
-    if let Some(Slot::Found(v)) = values.get(2) {
-        // v.text() is the content as sent, v.to_str() with its entities decoded.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let batch: [&[u8]; 1] = [br#"<Event><System><EventID>4624</EventID><Provider Name="Security"/></System><EventData><Data Name="TargetUserName">bob</Data></EventData></Event>"#];
+    let paths = Paths::new([
+        XmlPath::parse("Event.System.EventID")?,
+        XmlPath::parse("Event.System.Provider@Name")?,
+        XmlPath::parse(r#"Event.EventData.Data[@Name="TargetUserName"]"#)?,
+    ]);
+    let mut slots = Slots::new();
+    for doc in batch {
+        let values = paths.read_with(doc, &mut slots);
+        if let Some(Slot::Found(v)) = values.get(2) {
+            // v.text() is the content as sent, v.to_str() with its entities decoded.
+        }
     }
+    Ok(())
 }
 ```
 
@@ -132,13 +137,18 @@ What a read checks: that each element on a wanted path closes with its own name,
 use grippo::expr::Program;
 use grippo::record::Xml;
 
-let filter = Program::compile(r#"Event.EventData['Data[@Name="TargetUserName"]'] == "bob""#)?;
-let hit = filter.matches_record(Xml::new(doc));
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let doc: &[u8] = br#"<Event><EventData><Data Name="TargetUserName">bob</Data></EventData></Event>"#;
+    let filter = Program::compile(r#"Event.EventData['Data[@Name="TargetUserName"]'] == "bob""#)?;
+    let hit = filter.matches_record(Xml::new(doc));
+    Ok(())
+}
 ```
 
 A Windows event names its `Data` elements by attribute. `with_keyed` keys them by that value, as the `xml` parser's `keyed` rules do, so scrub reads `<Data Name="Password">x</Data>` as the JSON `{"Password":"x"}` and masks it by name:
 
-```rust
+<!-- doctest: ignored, a fragment: `doc`, `scrubber`, `scratch`, `report` and `out` are the caller's -->
+```rust,ignore
 use grippo::record::Xml;
 use grippo::xml::Keyed;
 

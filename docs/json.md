@@ -14,17 +14,21 @@ Field paths read from a raw JSON record in one pass with no value tree (`json`),
 ```rust
 use grippo::json::{Path, Paths, Slot, Slots};
 
-let paths = Paths::new([
-    Path::parse("event.dns.type")?,
-    Path::parse(r#"labels["app.kind"]"#)?,
-    Path::whole_key_first("ResourceAttributes.service.name")?,
-]);
-let mut slots = Slots::new();
-for record in batch {
-    let values = paths.read_with(record, &mut slots);
-    if let Some(Slot::Found(v)) = values.get(0) {
-        // v.text() is the value as the record spells it, v.kind() its type.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let batch: [&[u8]; 1] = [br#"{"event":{"dns":{"type":"query"}},"labels":{"app.kind":"web"},"ResourceAttributes.service.name":"api"}"#];
+    let paths = Paths::new([
+        Path::parse("event.dns.type")?,
+        Path::parse(r#"labels["app.kind"]"#)?,
+        Path::whole_key_first("ResourceAttributes.service.name")?,
+    ]);
+    let mut slots = Slots::new();
+    for record in batch {
+        let values = paths.read_with(record, &mut slots);
+        if let Some(Slot::Found(v)) = values.get(0) {
+            // v.text() is the value as the record spells it, v.kind() its type.
+        }
     }
+    Ok(())
 }
 ```
 
@@ -56,14 +60,18 @@ Whole key first tries each grouping of the dotted parts, and the first that find
 ```rust
 use grippo::json::{Compare, LiteralRowSet, Path, Slots};
 
-let rows = LiteralRowSet::new([
-    (Path::parse("data_stream.dataset")?, "system.auth", Compare::Text),
-    (Path::parse("event.code")?, "4688", Compare::Text),
-]);
-let mut slots = Slots::new();
-let mut hits = Vec::new();
-rows.matching_with(record, &mut slots, &mut hits);
-let first = rows.first_with(record, &mut slots);
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let record: &[u8] = br#"{"data_stream":{"dataset":"system.auth"},"event":{"code":"4688"}}"#;
+    let rows = LiteralRowSet::new([
+        (Path::parse("data_stream.dataset")?, "system.auth", Compare::Text),
+        (Path::parse("event.code")?, "4688", Compare::Text),
+    ]);
+    let mut slots = Slots::new();
+    let mut hits = Vec::new();
+    rows.matching_with(record, &mut slots, &mut hits);
+    let first = rows.first_with(record, &mut slots);
+    Ok(())
+}
 ```
 
 `LiteralRowSet` answers a rules table's `field equals literal` rows together. Each path is read once with `Paths`, and its rows are one hash lookup on the value found, so 1,008 rows on one path cost one read and one lookup. `matching` gives every row true on the record, by its position in the rows, and `first` the lowest, for a table that stops at its first match.
@@ -72,7 +80,7 @@ When a field's value comes from somewhere other than the record's bytes, such as
 
 ## Equals rows on any record
 
-`record::LiteralRowSet::new(rows)` takes the same rows and answers them on any `record::Record`: a raw line, parser `Fields` or XML as well as JSON. Each path is read as `Record::find` reads it, and a path with an array index finds nothing on a record read by keys. `matching_record(record, &mut out)` lists every row true. `first_record(record)` reads the paths lowest row first and stops once no path left can give a lower row. `matching_in(&mut stage, &mut out)` reads through a `Stage` shared with other consumers after `new_in(rows, &mut builder)`. On raw JSON bytes, `matching_with` reads every path in one pass.
+`record::LiteralRowSet::new(rows)` takes the same rows and answers them on any `record::Record`: a raw line, parser `Fields` or XML as well as JSON. Each path is read as `Record::find` reads it, and a path with an array index finds nothing on a record read by keys. `matching_record(record, &mut out)` lists every row true. `first_record(record)` reads the paths lowest row first and stops once no path left can give a lower row. `matching_in(&mut stage, &mut out)` reads through a `Stage` shared with other consumers after `new_in(rows, &mut builder)`. On raw JSON bytes, `json().matching_with` reads every path in one pass.
 
 `Compare::Text` matches the value's text as the record writes it: a string decoded, a number or `true` and `false` as written. So `"123"` matches `123` and `"123"`, and `"1.50"` matches `1.50` but not `1.5`. `Compare::Str` matches a string only, as CEL's `==` with a string literal does. Null, an object, an array, a missing path or a malformed read matches no row.
 
@@ -99,22 +107,27 @@ The paths compile to a tree of keys, each node's children sorted by length then 
 ```rust
 use grippo::json::{Edit, KeyIndex, Park, Spliced, Text};
 
-let mut index = KeyIndex::new();
-let mut out = Vec::new();
-for record in batch {
-    let mut members = index.read(record)?;
-    if members.count("tenant") > 1 {
-        // The record names its tenant twice: refuse it.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let batch: [&[u8]; 1] = [br#"{"tenant":"t1","msg":"hi"}"#];
+    let source = "edge-7";
+    let mut index = KeyIndex::new();
+    let mut out = Vec::new();
+    for record in batch {
+        let mut members = index.read(record)?;
+        if members.count("tenant") > 1 {
+            // The record names its tenant twice: refuse it.
+        }
+        let edits = [
+            Edit::strip("tenant"),
+            Edit::set("source", Text::string(source), Park::IfChanged("_original")),
+        ];
+        out.clear();
+        match members.splice(&edits, &mut out)? {
+            Spliced::Unchanged(bytes) => {} // the record as it came, nothing written
+            Spliced::Written(bytes) => {}   // the record as edited, appended to `out`
+        }
     }
-    let edits = [
-        Edit::strip("tenant"),
-        Edit::set("source", Text::string(source), Park::IfChanged("_original")),
-    ];
-    out.clear();
-    match members.splice(&edits, &mut out)? {
-        Spliced::Unchanged(bytes) => {} // the record as it came, nothing written
-        Spliced::Written(bytes) => {}   // the record as edited, appended to `out`
-    }
+    Ok(())
 }
 ```
 

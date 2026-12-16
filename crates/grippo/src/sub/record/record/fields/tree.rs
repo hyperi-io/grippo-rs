@@ -18,7 +18,6 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::hash::BuildHasher as _;
 
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;

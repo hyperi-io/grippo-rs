@@ -74,6 +74,14 @@ def decode(data: bytes) -> tuple[bytes, str, str]:
     return b"", "utf-8", data.decode("utf-8")
 
 
+def is_private(ip: str) -> bool:
+    """Whether `ip` is a private address. A quad past 255 is no address, so it is replaced as public."""
+    try:
+        return ipaddress.ip_address(ip).is_private
+    except ValueError:
+        return False
+
+
 def swaps(text: str, index: int) -> dict[str, str]:
     """The stand-in for each lab-specific string in one image's text."""
     out: dict[str, str] = {}
@@ -85,7 +93,7 @@ def swaps(text: str, index: int) -> dict[str, str]:
     public = [
         ip
         for ip in sorted(set(IPV4.findall(text)))
-        if ip not in KEEP_V4 and not ipaddress.ip_address(ip).is_private
+        if ip not in KEEP_V4 and not is_private(ip)
     ]
     for n, ip in enumerate(public):
         out[ip] = f"192.0.2.{100 + index * 10 + n}"

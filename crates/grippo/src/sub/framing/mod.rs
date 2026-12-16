@@ -20,15 +20,7 @@ pub mod frame;
 #[cfg(feature = "framing")]
 pub mod io;
 
-#[cfg(feature = "framing")]
-pub use frame::{
-    CarriageReturns, ContainerConfig, ContainerFormat, JsonPointer, JsonPointerConfig,
-    PointerError, StreamConfig, StreamEncoding, StreamSplit,
-};
-pub use frame::{
-    Frame, FrameContext, FrameError, FrameState, FramingConfig, FramingConfigError, FramingPlan,
-    MultiLineConfig, Shared,
-};
+pub use frame::Frame;
 
 #[cfg(test)]
 #[allow(unused_imports, reason = "a feature set whose tests read none of it")]

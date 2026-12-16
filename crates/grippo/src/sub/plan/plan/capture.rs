@@ -21,6 +21,11 @@ use crate::sub::signature::signature::SignatureSet;
 /// Room a capture of every value starts with.
 const KEPT: usize = 16;
 
+/// The most empty buffers a [`GotPool`] holds, and the most values one may have
+/// room for when it goes back.
+const POOLED: usize = 8;
+const POOLED_ROOM: usize = 128;
+
 /// What keeping one value for the next hop is charged, on top of any copy,
 /// so a flood of tiny values draws on the budget too.
 const VALUE_COST: usize = 8;
@@ -265,6 +270,47 @@ const fn cost(value: &FieldValue<'_>) -> usize {
     VALUE_COST.saturating_add(copied)
 }
 
+/// Empty buffers for the values a hop keeps, reused hop to hop and record to
+/// record. A clone starts with none, since a buffer holds no value.
+#[derive(Default)]
+pub(super) struct GotPool(Vec<Vec<Captured<'static>>>);
+
+impl Clone for GotPool {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for GotPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("GotPool").field(&self.0.len()).finish()
+    }
+}
+
+impl GotPool {
+    /// An empty buffer, one given back when the pool has one.
+    pub(super) fn take<'i>(&mut self) -> Vec<Captured<'i>> {
+        self.0.pop().map_or_else(Vec::new, relabel)
+    }
+
+    /// Keep `got`'s room for a later [`Self::take`].
+    pub(super) fn give(&mut self, got: Vec<Captured<'_>>) {
+        if got.capacity() > 0 && got.capacity() <= POOLED_ROOM && self.0.len() < POOLED {
+            self.0.push(relabel(got));
+        }
+    }
+}
+
+/// `got` emptied, as a buffer for values that live for `'b`: std collects a
+/// `Vec`'s own iterator into its allocation, and where it can't the buffer
+/// starts with no room.
+fn relabel<'b>(mut got: Vec<Captured<'_>>) -> Vec<Captured<'b>> {
+    got.clear();
+    got.into_iter()
+        .map(|_| unreachable!("invariant: the buffer was emptied"))
+        .collect()
+}
+
 /// A value kept for the next hop.
 pub(super) struct Captured<'i> {
     /// The sink's position when it was written.
@@ -288,22 +334,19 @@ pub(super) struct Capture<'s, 'i> {
 }
 
 impl<'s, 'i> Capture<'s, 'i> {
+    /// A capture that keeps its values in `got`, an empty buffer.
     pub(super) fn new(
         inner: &'s mut dyn FieldSink<'i>,
         want: Want<'s>,
+        got: Vec<Captured<'i>>,
         budget: &'s Budget,
         named: bool,
     ) -> Self {
-        let room = match want {
-            Want::Nothing => 0,
-            Want::Field(_) => 1,
-            Want::Names(_) | Want::Values { .. } => KEPT,
-        };
         Self {
             inner,
             want,
             prefixes: PrefixStack::new(),
-            got: Vec::with_capacity(room),
+            got,
             budget,
             named,
         }
@@ -346,6 +389,12 @@ impl<'s, 'i> Capture<'s, 'i> {
         let name = self
             .named
             .then(|| self.prefixes.with_full(name, |full| Box::from(full)));
+        if self.got.capacity() == 0 {
+            self.got.reserve(match self.want {
+                Want::Field(_) => 1,
+                _ => KEPT,
+            });
+        }
         self.got.push(Captured {
             mark: self.inner.mark(),
             name,
@@ -597,7 +646,7 @@ mod tests {
         let budget = Budget::new(1000);
         let globs = [Glob::new("*")];
         let captured = scoped_fields(|fields| {
-            let mut capture = Capture::new(fields, Want::Names(&globs), &budget, false);
+            let mut capture = Capture::new(fields, Want::Names(&globs), Vec::new(), &budget, false);
             walk_scopes(&mut capture);
         });
         let promoted = scoped_fields(|fields| {
@@ -669,7 +718,7 @@ mod tests {
     fn names_keeps_every_value_a_glob_or_a_name_matches() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
         let globs = [Glob::new("a"), Glob::new("*.x")];
-        let mut capture = Capture::new(&mut inner, Want::Names(&globs), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Names(&globs), Vec::new(), &budget, false);
         capture.push_prefix("p.");
         for (name, text) in [("a", "1"), ("b.x", "2"), ("b.y", "3"), ("c.x", "4")] {
             capture.field(name, FieldValue::borrowed(text.as_bytes(), Hint::Text));
@@ -686,7 +735,7 @@ mod tests {
     #[test]
     fn a_capture_that_reads_nothing_forwards_the_native_calls() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
-        let mut capture = Capture::new(&mut inner, Want::Nothing, &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Nothing, Vec::new(), &budget, false);
         capture.number("n", Number::Int(5));
         capture.field_copy("c", b"text", Hint::Text);
         assert!(capture.into_values().is_empty());
@@ -697,7 +746,7 @@ mod tests {
     #[test]
     fn a_wanted_number_is_kept_as_text_and_forwarded_as_a_number() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
-        let mut capture = Capture::new(&mut inner, Want::Field("n"), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Field("n"), Vec::new(), &budget, false);
         capture.number("other", Number::Int(1));
         capture.number("n", Number::Float(1.5));
         capture.field_copy("n", b"second", Hint::Text);
@@ -727,11 +776,11 @@ mod tests {
             body_too: false,
             detect: None,
         };
-        let mut by1 = Capture::new(&mut s1, values, &by_field, false);
+        let mut by1 = Capture::new(&mut s1, values, Vec::new(), &by_field, false);
         by1.field("n", FieldValue::owned(b"-12".to_vec(), Hint::Int));
-        let mut by2 = Capture::new(&mut s2, values, &by_number, false);
+        let mut by2 = Capture::new(&mut s2, values, Vec::new(), &by_number, false);
         by2.number("n", Number::Int(-12));
-        let mut by3 = Capture::new(&mut s3, values, &by_copy, false);
+        let mut by3 = Capture::new(&mut s3, values, Vec::new(), &by_copy, false);
         by3.field_copy("n", b"-12", Hint::Int);
         assert_eq!(left(&by_number), left(&by_field));
         assert_eq!(left(&by_copy), left(&by_field));
@@ -740,7 +789,7 @@ mod tests {
     #[test]
     fn a_spent_budget_refuses_a_native_write() {
         let (mut inner, budget) = (Calls::default(), Budget::new(VALUE_COST));
-        let mut capture = Capture::new(&mut inner, Want::Field("n"), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Field("n"), Vec::new(), &budget, false);
         capture.number("n", Number::Int(123));
         capture.number("m", Number::Int(1));
         capture.field_copy("m", b"1", Hint::Int);
@@ -748,10 +797,30 @@ mod tests {
         assert_eq!(inner.log, Vec::<String>::new());
     }
 
+    /// A buffer given back keeps its room for the next take, at any lifetime,
+    /// and one past the room bound is dropped.
+    #[test]
+    fn a_pooled_buffer_keeps_its_room() {
+        let mut pool = GotPool::default();
+        let text = String::from("v");
+        let mut got: Vec<Captured<'_>> = Vec::with_capacity(KEPT);
+        got.push(Captured {
+            mark: SinkMark(0),
+            name: None,
+            value: FieldValue::borrowed(text.as_bytes(), Hint::Text),
+        });
+        pool.give(got);
+        let again: Vec<Captured<'static>> = pool.take();
+        assert!(again.is_empty() && again.capacity() >= KEPT);
+        pool.give(Vec::<Captured<'_>>::with_capacity(POOLED_ROOM + 1));
+        let dropped: Vec<Captured<'static>> = pool.take();
+        assert_eq!(dropped.capacity(), 0);
+    }
+
     #[test]
     fn a_rollback_drops_the_numbers_a_capture_kept() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
-        let mut capture = Capture::new(&mut inner, Want::Field("n"), &budget, false);
+        let mut capture = Capture::new(&mut inner, Want::Field("n"), Vec::new(), &budget, false);
         let mark = capture.mark();
         capture.number("n", Number::Int(9));
         capture.rollback(mark);
@@ -769,7 +838,7 @@ mod tests {
             body_too: true,
             detect: None,
         };
-        let mut capture = Capture::new(&mut inner, values, &budget, false);
+        let mut capture = Capture::new(&mut inner, values, Vec::new(), &budget, false);
         capture.field("a", FieldValue::borrowed(b"x", Hint::Text));
         let mark = capture.mark();
         capture.number("n", Number::Int(9));
@@ -791,7 +860,7 @@ mod tests {
             body_too: true,
             detect: None,
         };
-        let mut capture = Capture::new(&mut inner, values, &budget, false);
+        let mut capture = Capture::new(&mut inner, values, Vec::new(), &budget, false);
         let mark = capture.mark();
         capture.field("a", FieldValue::borrowed(b"x", Hint::Text));
         capture.number("n", Number::Int(9));
