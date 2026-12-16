@@ -25,6 +25,10 @@
 //! And `held`: stock formats with a repeated group, on the tests' sample
 //! lines, as no corpus holds them.
 //!
+//! And each pattern of `benches/grok.rs` alone on one line, as its Criterion
+//! rows run it: `<case>-hit`, `<case>-late_miss` and `<case>-other`, with
+//! `-regex` the regex crate on the expanded text.
+//!
 //! And the cold arms, each a build from the pattern text and one line, as a
 //! short-lived job runs it. `cold-list` builds the three sshd patterns and parses
 //! a failed-password line, `cold-5424` builds the RFC 5424 pattern and parses a
@@ -48,6 +52,7 @@
 
 use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, expand};
+use grippo::parse::{Parsed, Parser};
 use grippo_testkit::corpus;
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
@@ -56,12 +61,15 @@ use regex_automata::{Input, PatternID};
 mod cold;
 #[path = "common/count.rs"]
 mod count;
+#[path = "../benches/common/grok_cases.rs"]
+mod grok_cases;
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::process::ExitCode;
 
 use count::{Collect, Count};
+use grok_cases::{CASES, OTHER};
 use instr::{Arm, Iteration};
 
 const PATTERNS: [&str; 3] = [
@@ -285,6 +293,68 @@ fn held() -> Iteration {
     })
 }
 
+/// `pattern` alone on `line`, through `Grok::parse`.
+fn single(pattern: &'static str, line: &'static [u8]) -> Iteration {
+    let grok = Grok::builder("single").pattern(pattern).build().unwrap();
+    Box::new(move |_| {
+        let mut out = Count::default();
+        let done = grok.parse(line, &mut out).unwrap() == Parsed::Done;
+        out.0 + u64::from(done)
+    })
+}
+
+/// The bytes of `regex`'s `named` groups on `line`, and whether it matched.
+fn named_bytes(regex: &Regex, named: &[usize], caps: &mut Captures, line: &[u8]) -> (bool, u64) {
+    regex.search_captures(&Input::new(line), caps);
+    let bytes: usize = named
+        .iter()
+        .filter_map(|&g| caps.get_group(g))
+        .map(|s| s.len())
+        .sum();
+    (caps.is_match(), bytes as u64)
+}
+
+/// [`single`] on the regex crate: the bytes of every named group, and one for a match.
+/// Setup holds it to [`single`]'s match or miss and field bytes.
+fn single_regex(pattern: &'static str, line: &'static [u8]) -> Iteration {
+    let expanded = expand(pattern, &Library::default(), Dialect::Rust).unwrap();
+    let regex = Regex::new(&Edge::relaxed(&expanded.regex)).unwrap();
+    let mut caps = regex.create_captures();
+    let info = caps.group_info().clone();
+    let named: Vec<usize> = (1..info.group_len(PatternID::ZERO))
+        .filter(|&g| info.to_name(PatternID::ZERO, g).is_some())
+        .collect();
+    let grok = Grok::builder("single").pattern(pattern).build().unwrap();
+    let mut out = Count::default();
+    let done = grok.parse(line, &mut out).unwrap() == Parsed::Done;
+    assert_eq!(
+        (done, out.0),
+        named_bytes(&regex, &named, &mut caps, line),
+        "{pattern}: grok and the regex crate disagree"
+    );
+    Box::new(move |_| {
+        let (matched, bytes) = named_bytes(&regex, &named, &mut caps, line);
+        bytes + u64::from(matched)
+    })
+}
+
+/// Every case of `benches/grok.rs` on each of its lines, on grok and the regex crate.
+fn single_arms(arms: &mut Vec<Arm>) {
+    for case in CASES {
+        for (line, input) in [
+            ("hit", case.hit),
+            ("late_miss", case.late_miss),
+            ("other", OTHER),
+        ] {
+            let name = format!("{}-{line}", case.name);
+            arms.push(Arm::new(&*name, move || single(case.pattern, input)));
+            arms.push(Arm::new(format!("{name}-regex"), move || {
+                single_regex(case.pattern, input)
+            }));
+        }
+    }
+}
+
 /// The first line of a corpus file that holds every one of `needles`.
 fn line_with(id: &str, path: &str, needles: &[&[u8]]) -> &'static [u8] {
     let bytes = corpus::file_bytes(id, path);
@@ -442,5 +512,6 @@ fn main() -> ExitCode {
         Arm::new("held", held),
     ];
     cold_arms(&mut arms);
+    single_arms(&mut arms);
     instr::run("instr_grok_list", &arms)
 }
