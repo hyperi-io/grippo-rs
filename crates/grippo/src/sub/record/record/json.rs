@@ -654,7 +654,7 @@ impl<'a> Json<'a> {
         mut out: impl FnMut(usize, Result<&'a str, Miss>),
     ) -> bool {
         let want = tree.want(wanted);
-        let gone = want & tree.under_roots(absent.low);
+        let gone = want & tree.ruled_out(absent.low);
         let mut bits = want & !gone;
         while bits != 0 {
             let i = tree.path(bits.trailing_zeros());
@@ -2349,6 +2349,61 @@ mod planned_tests {
             }
         });
         assert!(reads > 10_000, "{reads} reads");
+    }
+
+    /// A search that rules out all roots but one finds the path left as
+    /// `find` does where its key repeats, or is spelt with an escape, or
+    /// shows up quoted inside another key or a value.
+    #[test]
+    fn a_search_leaving_one_root_reads_repeated_and_escaped_keys_as_find_does() {
+        use super::{ROUTE, SEARCH, Wanted};
+
+        let plans: [&[&[&str]]; 2] = [
+            &[&["a"], &["zz1"], &["zz2"], &["zz3"]],
+            &[&["a", "k"], &["zz1"], &["zz2"], &["zz3"]],
+        ];
+        let records = [
+            r#"{"a":1,"a":2}"#,
+            r#"{"b":0,"a":"x","a":"y","a":3}"#,
+            r#"{"a":{"k":1},"a":{"k":2}}"#,
+            r#"{"a":{"j":0},"a":{"k":2}}"#,
+            r#"{"\u0061":1,"a":2}"#,
+            r#"{"\u0061":{"k":1},"a":{"\u006b":2,"k":3}}"#,
+            r#"{"a":{"k":1},"a":{"k":2,"k":3}}"#,
+            r#"{"x\"a":1,"a":2}"#,
+            r#"{"x\"a":{"k":1},"a":{"k":2,"k":3}}"#,
+            r#"{"b":"\"a\"","a":{"k":"\"k\""}}"#,
+            r#"{"b":"\"zz1\"","a":{"k":4}}"#,
+        ];
+        let mut one_left = 0;
+        for paths in plans {
+            let paths: Vec<Vec<String>> = paths
+                .iter()
+                .map(|p| p.iter().map(|&k| k.to_owned()).collect())
+                .collect();
+            let keys: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
+            let plan = ReadPlan::new(&keys);
+            let tree = plan.keyed().expect("a keyed plan");
+            for record in records {
+                let json = Json::new(record.as_bytes());
+                one_left += usize::from(tree.one_left(plan.roots.absent(json.bytes).low));
+                for skip in [false, true] {
+                    ROUTE.set(Some(SEARCH));
+                    let mut got = vec![None; paths.len()];
+                    let skipped = json.find_some_on(&plan, &Wanted::all(), skip, |i, found| {
+                        assert!(got[i].is_none(), "slot {i} given twice");
+                        got[i] = Some(found);
+                    });
+                    ROUTE.set(None);
+                    for (i, path) in paths.iter().enumerate() {
+                        let want = json.find(path);
+                        let got = got[i].or_else(|| skipped.then_some(Err(Miss::MissingRoot)));
+                        assert_eq!(got, Some(want), "{path:?} on {record}, skip {skip}");
+                    }
+                }
+            }
+        }
+        assert!(one_left >= 16, "{one_left} reads left one root");
     }
 
     /// A plan's reads settle on the route that walks less, and give `find`'s
