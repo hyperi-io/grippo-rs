@@ -35,7 +35,7 @@
 - `json::Slot` reads as `xml::Slot` and `record::Miss` do: `MissingKey` and `MissingParent(i)` are `MissingRoot`, for the path's first key, and `MissingField(i)`, for the key or index at step `i` after it. `xml::Slot` is `#[non_exhaustive]`, so a `match` on it needs a `_` arm.
 - `json::LiteralIndex` and `record::LiteralRows` are both `LiteralRowSet`, as the other matcher sets end in `Set`. On `record::LiteralRowSet`, `first` and `matching` are `first_record` and `matching_record`, as `ProgramSet` names them, and `index()` is `json()`.
 - `framing::WriteRefused` is `WriteError` and `strmatch::BacktrackLimit` is `BacktrackLimitError`.
-- Cargo features: `full` is `all-formats` and now turns on `format-kv-patterns` too, `both-paths` is `parse-both-paths` and `compare-number` is `json-compare-number`.
+- Cargo features: `full` is `all-formats` and now turns on `format-kv-patterns` too, `both-paths` is `parse-both-paths`, `compare-number` is `json-compare-number` and `meter` is `grok-meter`.
 - `scrub::LogFp::ALL` is a `&'static [LogFp]`. `log_fp` and `skip_log_fp` take any iterator of `LogFp` or `&LogFp`, so `log_fp(LogFp::ALL)` still reads.
 - `grippo::parse` exports `EditSink`, `FieldEdits` and `Scope`.
 - Every public error type implements `Classify`: `IpNetworkError`, `IpSetError`, `RangeError`, `ZoneError`, `AccessError`, `FieldsJsonError` and `UnknownLogFp` gain it.

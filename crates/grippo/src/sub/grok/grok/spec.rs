@@ -454,14 +454,14 @@ pub fn settle(
     }
 }
 
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 thread_local! {
     static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MATCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Field `index`'s scan from `at`.
-#[cfg(not(feature = "meter"))]
+#[cfg(not(feature = "grok-meter"))]
 #[doc(hidden)]
 #[must_use]
 #[inline]
@@ -476,7 +476,7 @@ pub fn scan(index: usize, h: &[u8], at: usize, _alphabet: Class) -> crate::sub::
 /// Field `index`'s scan from `at` on a slice cut one byte past the run of
 /// `alphabet` bytes, so the scanner can't read what the charge for a miss
 /// doesn't cover. The slice lengths are what [`meter_read`] sums.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn scan(index: usize, h: &[u8], at: usize, alphabet: Class) -> crate::sub::grok::field::Scan {
@@ -493,7 +493,7 @@ pub fn scan(index: usize, h: &[u8], at: usize, alphabet: Class) -> crate::sub::g
 }
 
 /// The scans that matched on this thread since [`meter_reset`].
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn meter_matched() -> usize {
@@ -502,7 +502,7 @@ pub fn meter_matched() -> usize {
 
 /// The end of the slice a scan from `at` may read: past the run of
 /// `alphabet` bytes, the byte that stops it and the rest of that character.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 fn reach(h: &[u8], at: usize, alphabet: Class) -> usize {
     let member = |b: u8| {
         if b < 0x80 {
@@ -524,7 +524,7 @@ fn reach(h: &[u8], at: usize, alphabet: Class) -> usize {
 
 /// The bytes the scanners were handed and [`pay_read`] read, on this thread
 /// since [`meter_reset`].
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn meter_read() -> usize {
@@ -532,7 +532,7 @@ pub fn meter_read() -> usize {
 }
 
 /// Start the count of [`meter_read`] from 0.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 pub fn meter_reset() {
     READ.with(|r| r.set(0));
@@ -562,7 +562,7 @@ pub fn pay_read(h: &[u8], at: usize, alphabet: Class, fuel: &mut usize) -> bool 
         }
         read += 1;
     }
-    #[cfg(feature = "meter")]
+    #[cfg(feature = "grok-meter")]
     READ.with(|r| r.set(r.get() + read + 1));
     if let Some(left) = fuel.checked_sub(read + 1) {
         *fuel = left;

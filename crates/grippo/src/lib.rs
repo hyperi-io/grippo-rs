@@ -213,7 +213,7 @@ pub mod __private {
         Class, Compiled, FIELDS, Op, Scan, Steps, UNSET, Walk, find, fuel, memchr, memmem, ops,
         pair, pay_read, scan, settle,
     };
-    #[cfg(feature = "meter")]
+    #[cfg(feature = "grok-meter")]
     pub use crate::sub::grok::__private::{meter_matched, meter_read, meter_reset};
     #[cfg(feature = "grok")]
     pub use crate::sub::grok::grok::spec::{Gate, MAX_PASSES, STEP};

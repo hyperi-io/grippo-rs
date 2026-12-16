@@ -2684,7 +2684,7 @@ fn a_scanner_gives_the_same_answer_on_the_slice_it_is_charged_for() {
 /// read is recorded before it reads, so this holds the logical work and not
 /// only the answer. A vectorised search may load up to one vector width more,
 /// a constant per call that isn't recorded.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[test]
 fn every_scanner_reads_within_the_run_it_is_charged_for() {
     use crate::sub::grok::field::{every, reach_high, reach_reset};

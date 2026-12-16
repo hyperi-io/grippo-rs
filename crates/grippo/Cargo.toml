@@ -173,7 +173,7 @@ windows = []
 # strmatch, glob and grok.
 macros = []
 # For tests: counts the bytes that missed field scans are charged for.
-meter = ["grok"]
+grok-meter = ["grok"]
 
 # Facades only: the application installs the subscriber and the recorder.
 tracing = ["dep:tracing"]

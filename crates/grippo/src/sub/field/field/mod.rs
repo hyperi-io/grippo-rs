@@ -764,7 +764,7 @@ pub static FIELDS: &[Field] = &[
     },
 ];
 
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 thread_local! {
     /// The end of the furthest byte a scanner has asked to read.
     static HIGH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -781,19 +781,19 @@ thread_local! {
 /// a constant per call that isn't instrumented here. Reads backwards from a
 /// scan's start (`char_before`, [`Edge`]'s before checks) touch only bytes
 /// below the start, so they can't raise this forward mark.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[inline]
 fn touched(h: &[u8], end: usize) {
     let end = end.min(h.len());
     HIGH.with(|r| r.set(r.get().max(end)));
 }
 
-#[cfg(not(feature = "meter"))]
+#[cfg(not(feature = "grok-meter"))]
 #[inline]
 const fn touched(_h: &[u8], _end: usize) {}
 
 /// Start recording where scanners read, on this thread.
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 pub fn reach_reset() {
     HIGH.with(|r| r.set(0));
@@ -801,7 +801,7 @@ pub fn reach_reset() {
 
 /// The end of the logical extent of the scans on this thread since
 /// [`reach_reset`].
-#[cfg(feature = "meter")]
+#[cfg(feature = "grok-meter")]
 #[doc(hidden)]
 #[must_use]
 pub fn reach_high() -> usize {
