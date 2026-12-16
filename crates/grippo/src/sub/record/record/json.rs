@@ -791,7 +791,6 @@ impl<'a> Json<'a> {
 
     /// The roots the record rules out unread, one bit each, or `None` when
     /// every path `wanted` names is ruled out and given `MissingRoot`.
-    #[inline]
     fn find_ruled_out(
         self,
         read: &ReadPlan,
