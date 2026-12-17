@@ -1,5 +1,9 @@
 # Upgrading
 
+## To 0.5.2
+
+- `GrokBuilder::ascii_classes(false)` reads `\d`, `\w` and `\s` under `Dialect::Oniguruma` as Oniguruma's default syntax does, in VRL and the `grok` crate. The default stays ASCII, as joni and Onigmo read them.
+
 ## To 0.5.1
 
 - Python: `Program.eval`, `Program.matches`, `ValueProgram.eval` and `ProgramSet.matching` take a parsed `Mapping` as well as `bytes` and `str`. A record of any other type is still a `TypeError`, its message now naming `Mapping` too. `Refusal` has a `diags` list, which `grippo.expr.check` fills and every other refusal leaves empty ([python-cel.md](python-cel.md#syntax-trees)).

@@ -64,6 +64,25 @@ const MAX_EXPANDED: usize = 1 << 20;
 /// The names [`GrokBuilder::atomic_number`] reads as atomic groups.
 const ATOMIC: [&str; 2] = ["NUMBER", "BASE10NUM"];
 
+/// How Oniguruma's `\d`, `\w` and `\s` read: its Ruby syntax has them ASCII,
+/// and its default syntax Unicode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Classes {
+    #[default]
+    Ascii,
+    Unicode,
+}
+
+/// What [`expand_as`] reads in place of the stock definitions and the
+/// dialect's usual rewrites.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Reads {
+    /// Each reference to a name in [`ATOMIC`] is an atomic group.
+    pub(super) atomic: bool,
+    /// Oniguruma's classes. Another dialect reads none of this.
+    pub(super) classes: Classes,
+}
+
 /// Named grok definitions.
 #[derive(Debug, Clone)]
 pub struct Library {
@@ -345,7 +364,7 @@ pub fn expand(pattern: &str, library: &Library, dialect: Dialect) -> Result<Expa
         dialect,
         Span::Part,
         Possessive::Kept,
-        false,
+        Reads::default(),
         Render::Lookarounds,
     )
 }
@@ -365,21 +384,21 @@ pub(super) fn expand_linear(
         dialect,
         Span::Part,
         Possessive::Greedy,
-        false,
+        Reads::default(),
         Render::Groups,
     )
 }
 
 /// [`expand`] over `span`, with a PCRE pattern's possessive repeats written
-/// as asked, each reference to a name in [`ATOMIC`] an atomic group when
-/// `atomic`, and the fields' lookarounds written as `render` says.
+/// as asked, the readings in `reads`, and the fields' lookarounds written as
+/// `render` says.
 pub(super) fn expand_as(
     pattern: &str,
     library: &Library,
     dialect: Dialect,
     span: Span,
     possessive: Possessive,
-    atomic: bool,
+    reads: Reads,
     render: Render,
 ) -> Result<Expanded, GrokError> {
     if matches!(
@@ -397,7 +416,7 @@ pub(super) fn expand_as(
         render,
         stack: Vec::new(),
         onig: dialect == Dialect::Oniguruma,
-        atomic: if atomic { &ATOMIC } else { &[] },
+        atomic: if reads.atomic { &ATOMIC } else { &[] },
         names: Vec::new(),
         keep_groups,
         numbered: false,
@@ -415,7 +434,7 @@ pub(super) fn expand_as(
         Span::Whole => format!("(?s)\\A(?:{})\\z", e.out),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&out)?
+        oniguruma(&out, reads.classes)?
     } else {
         out
     };
@@ -748,7 +767,7 @@ impl Member {
 /// [`Dialect::Oniguruma`], `\h` as a hex digit and `\R` as a line break, or
 /// [`GrokError::CodePoints`] for a `\x{...}` or `\o{...}` that isn't a run of
 /// code points.
-fn oniguruma(expanded: &str) -> Result<String, GrokError> {
+fn oniguruma(expanded: &str, classes: Classes) -> Result<String, GrokError> {
     let mut out = String::with_capacity(expanded.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
@@ -775,18 +794,22 @@ fn oniguruma(expanded: &str) -> Result<String, GrokError> {
             '\\' => {
                 let next = rest[1..].chars().next();
                 len += next.map_or(0, char::len_utf8);
-                let ascii = next
+                let set = next
                     .and_then(|n| u8::try_from(n).ok())
-                    .and_then(|n| ascii_set(n, depth > 0));
-                match (next, ascii) {
+                    .and_then(|n| match classes {
+                        Classes::Ascii => ascii_set(n, depth > 0),
+                        Classes::Unicode => unicode_word(n, depth > 0),
+                    });
+                match (next, set) {
                     // Under `(?i)` a class of ASCII letters also takes U+017F and
                     // U+212A, which fold to them, so the case flag is off inside.
-                    (Some('w' | 'W'), Some(set)) if depth == 0 => {
+                    (Some('w' | 'W'), Some(set)) if classes == Classes::Ascii && depth == 0 => {
                         out.push_str("(?-i:");
                         out.push_str(set);
                         out.push(')');
                     }
-                    // `\d`, `\w` and `\s` and their negations are ASCII sets.
+                    // `\d`, `\w` and `\s` and their negations are ASCII sets, or
+                    // the Unicode `\w` and `\W` as Oniguruma has them.
                     (_, Some(set)) => out.push_str(set),
                     // Oniguruma has no word-boundary escape: the bracket itself.
                     (Some(angle @ ('<' | '>')), _) => out.push(angle),
@@ -901,6 +924,21 @@ fn oniguruma(expanded: &str) -> Result<String, GrokError> {
         out.replace_range(at..=at, r"(?:\r\n|\n|\r)?$");
     }
     Ok(out)
+}
+
+/// Oniguruma's Unicode `\w` or `\W`, as a class the regex crate reads. The zero
+/// width joiners U+200C and U+200D are no part of it, where Rust's `\w` has
+/// them. Outside a class it also has U+00B2, U+00B3, U+00B9 and U+00BC to
+/// U+00BE, which a class's `\w` leaves out. `\d` and `\s` are Rust's own sets,
+/// which match Oniguruma's.
+const fn unicode_word(letter: u8, in_class: bool) -> Option<&'static str> {
+    Some(match (letter, in_class) {
+        (b'w', false) => r"[\w\xB2\xB3\xB9\xBC-\xBE--\x{200C}\x{200D}]",
+        (b'W', false) => r"[^\w\xB2\xB3\xB9\xBC-\xBE--\x{200C}\x{200D}]",
+        (b'w', true) => r"[\w--\x{200C}\x{200D}]",
+        (b'W', true) => r"[^\w--\x{200C}\x{200D}]",
+        _ => return None,
+    })
 }
 
 /// Whether a `\x{...}` body is 1 to 8 hex digits naming one character, which
@@ -1336,6 +1374,8 @@ fn quoted_name(rest: &str) -> Option<&str> {
     Some(&tail[..end])
 }
 
+#[cfg(test)]
+mod classes_tests;
 #[cfg(test)]
 mod cover_tests;
 #[cfg(test)]

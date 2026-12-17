@@ -30,14 +30,17 @@ pub enum Dialect {
     /// terminator, an empty match may follow a match, and Java's own syntax
     /// reads as Java reads it. strmatch reads it, and grok doesn't yet.
     Java,
-    /// Oniguruma, as Oniguruma-based grok engines run it: `^` and `$` match
-    /// at lines, an `m` flag such as `(?m)` lets `.` cross a newline, `\<` and
-    /// `\>` are the brackets themselves, `\R` is one line break (`\r\n`, or
-    /// one of LF, VT, FF, CR, NEL, LS and PS), `\d`, `\w` and `\s` are ASCII
-    /// while `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode,
-    /// `\x{41 42}` and `\o{101 102}` are `A` then `B`, `(?x)` leaves a space
-    /// or `#` in a class as the character, and a final `$` allows one line
-    /// terminator. grok reads it, and strmatch doesn't yet.
+    /// Oniguruma's Ruby syntax, as joni and Onigmo run it (Elasticsearch,
+    /// Logstash, Fluent Bit): `^` and `$` match at lines, an `m` flag such as
+    /// `(?m)` lets `.` cross a newline, `\<` and `\>` are the brackets
+    /// themselves, `\R` is one line break (`\r\n`, or one of LF, VT, FF, CR,
+    /// NEL, LS and PS), `\d`, `\w` and `\s` are ASCII while `\b` and the POSIX
+    /// brackets such as `[[:alpha:]]` are Unicode, `\x{41 42}` and `\o{101 102}`
+    /// are `A` then `B`, `(?x)` leaves a space or `#` in a class as the
+    /// character, and a final `$` allows one line terminator.
+    /// `GrokBuilder::ascii_classes(false)` reads `\d`, `\w` and `\s` as
+    /// Oniguruma's default syntax does, in VRL and the `grok` crate. grok reads
+    /// it, and strmatch doesn't yet.
     Oniguruma,
     /// JavaScript's `RegExp`: `\d` and `\w` are ASCII, `\s` is JavaScript's own
     /// set, `.` stops at `\n`, `\r`, U+2028 and U+2029, `$` holds at the end

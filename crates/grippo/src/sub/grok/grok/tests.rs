@@ -11,12 +11,14 @@
     reason = "grok's %{NAME:field} reads as a format argument"
 )]
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::sub::grok::parse::{Fields, Parsed, Parser};
 #[cfg(feature = "backtracking")]
 use crate::sub::grok::{parse::ParseError, tier::Tier};
 
-type Written = Option<Vec<(String, String, Hint)>>;
+pub(super) type Written = Option<Vec<(String, String, Hint)>>;
 
 fn written(parsed: &Parsed, out: &Fields<'_>) -> Written {
     match parsed {
@@ -35,14 +37,14 @@ fn written(parsed: &Parsed, out: &Fields<'_>) -> Written {
     }
 }
 
-fn parse(g: &Grok, input: &str) -> Written {
+pub(super) fn parse(g: &Grok, input: &str) -> Written {
     let mut out = Fields::new();
     let parsed = g.parse(input.as_bytes(), &mut out).unwrap();
     written(&parsed, &out)
 }
 
 /// What the regex alone makes of `input`.
-fn parse_by_regex(g: &Grok, input: &str) -> Written {
+pub(super) fn parse_by_regex(g: &Grok, input: &str) -> Written {
     let mut out = Fields::new();
     let parsed = g.parse_regex(input.as_bytes(), &mut out).unwrap();
     written(&parsed, &out)
@@ -56,8 +58,27 @@ fn grok(patterns: &[&str]) -> Grok {
         .unwrap()
 }
 
+/// The fields of a parse, by name.
+pub(super) fn fields(written: &Written) -> Option<BTreeMap<String, String>> {
+    written
+        .as_ref()
+        .map(|all| all.iter().map(|(n, v, _)| (n.clone(), v.clone())).collect())
+}
+
+/// The fields the `grok` crate finds, by name.
+pub(super) fn crate_fields(
+    pattern: &grok_crate::Pattern,
+    line: &str,
+) -> Option<BTreeMap<String, String>> {
+    pattern.match_against(line).map(|m| {
+        m.iter()
+            .map(|(n, v)| (n.to_owned(), v.to_owned()))
+            .collect()
+    })
+}
+
 #[allow(clippy::unnecessary_wraps, reason = "compared with what parse returns")]
-fn text(fields: &[(&str, &str)]) -> Option<Vec<(String, String, Hint)>> {
+pub(super) fn text(fields: &[(&str, &str)]) -> Option<Vec<(String, String, Hint)>> {
     Some(
         fields
             .iter()

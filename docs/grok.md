@@ -386,7 +386,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | Dialect | Reads a pattern as |
 | --- | --- |
 | `Dialect::Rust` | As written. The default, and what every library definition builds in |
-| `Dialect::Oniguruma` | Oniguruma-based grok engines do: `^` and `$` match at lines, `(?m)` lets `.` cross a newline, `\<` and `\>` are the brackets, `\h` is a hex digit, `\R` is one line break, `\d`, `\w` and `\s` are ASCII, `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode, and a final `$` allows one line terminator |
+| `Dialect::Oniguruma` | Oniguruma's Ruby syntax, as joni and Onigmo run it (Elasticsearch, Logstash, Fluent Bit): `^` and `$` match at lines, `(?m)` lets `.` cross a newline, `\<` and `\>` are the brackets, `\h` is a hex digit, `\R` is one line break, `\d`, `\w` and `\s` are ASCII (`ascii_classes(false)` reads them as Oniguruma's default syntax does, in VRL and the `grok` crate), `\b` and the POSIX brackets such as `[[:alpha:]]` are Unicode, and a final `$` allows one line terminator |
 | `Dialect::Pcre` | A PCRE engine does: `\<` and `\>` are the brackets, a `[` inside a class is the bracket unless it opens `[:name:]`, and a branch-reset group `(?\|...)` is a plain group |
 
 `Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokError::Dialect`, as grok's native steps don't read their meanings yet. strmatch reads Java, PCRE2, JavaScript and Python: see [strmatch](strmatch.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
@@ -394,6 +394,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`.
 
 `INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number always converts. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
+
+Oniguruma has two readings of `\d`, `\w` and `\s`. Its Ruby syntax, which joni runs in Elasticsearch and Logstash and Onigmo in Fluent Bit, reads them ASCII, so `\w` leaves out U+00E9. Its default syntax, which VRL's `parse_groks` and the `grok` crate run, reads them Unicode, so `\w` takes it. `Dialect::Oniguruma` is the first. `GrokBuilder::ascii_classes(false)` is the second, with `\w` the set C Oniguruma has. Rust's lacks U+00B2, U+00B3, U+00B9 and U+00BC to U+00BE, which `\w` takes outside a class only, and has U+200C and U+200D, which neither takes. `\d` and `\s` are Rust's own sets, which match C Oniguruma's. The later of `dialect` and `ascii_classes` sets the reading, and the setter does nothing under another dialect. Native steps still answer an ASCII line only, so the option costs nothing on a line the steps take. `\b` is Rust's on the 8 code points where `\w` differs, so it differs from both engines there.
 
 Oniguruma's `\R` is `\r\n`, else one of LF, VT, FF, CR, NEL (U+0085), LS (U+2028) or PS (U+2029), so a pattern ending `%{DATA:msg}\R` reads Windows text as its LF twin: GREEDYDATA still takes the `\r`, as the upstream grok pattern library's does. `\R` runs on the regex, not the native steps, and a class like `[\R]` doesn't build. Oniguruma holds the pair whole once matched, and the regex can give back the `\n`, so `\R\n` finds `\r\n` here and not there.
 
@@ -427,6 +429,6 @@ grippo adds definitions for formats the usual grok names don't cover: `KLOG` and
 - Put every pattern for one source in one `Grok`, not one parser each, so the line is searched once.
 - Prefer a stock format (`syslog`, `cef`, access logs) to a grok pattern for the same line.
 - Start a pattern with `^` when the line starts there. An anchored pattern rejects a miss at its first step.
-- Porting a grok function that matches whole lines and tries its patterns in order: use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`.
+- Porting a grok function that matches whole lines and tries its patterns in order: use `Dialect::Oniguruma`, `Span::Whole`, `drop_empty(true)` and `aliases`, and read the winner from `parse_indexed`. From VRL, add `ascii_classes(false)`.
 - For a pattern fixed at build time, use `grippo_macros::grok!`. Its compile error names the part that keeps it on the run-time path.
 - Read `Grok::explain` after any change to a pattern. One that lands on the regex is one to rewrite, or to accept on purpose.
