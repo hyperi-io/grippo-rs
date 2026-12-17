@@ -409,9 +409,10 @@ fn pruned_tables_give_the_answers_of_the_full_ones() {
         let n = |v: usize| v as f64 / strings as f64;
         let l = load[domain as usize];
         println!(
-            "{domain}: signatures {} to {}, candidates a string {:.2} to {:.2}, regex runs {:.2} to {:.2}",
+            "{domain}: signatures {} to {}, automata {} bytes, candidates a string {:.2} to {:.2}, regex runs {:.2} to {:.2}",
             full.table(domain).set.len(),
             pruned.table(domain).set.len(),
+            pruned.table(domain).set.automaton_bytes(),
             n(l[0]),
             n(l[2]),
             n(l[1]),
@@ -963,7 +964,7 @@ fn by_hand_uap_core_test_files_agree() {
         );
     }
     let total: usize = totals.iter().map(|t| t.1).sum();
-    assert_eq!(total, 31_166, "uap-core's test files changed size");
+    assert_eq!(total, 31_327, "uap-core's test files changed size");
     let shown = &wrong[..wrong.len().min(20)];
     assert!(wrong.is_empty(), "{} of {total}: {shown:#?}", wrong.len());
 }

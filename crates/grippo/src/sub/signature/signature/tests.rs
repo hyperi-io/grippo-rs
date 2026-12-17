@@ -504,6 +504,33 @@ fn a_dfa_is_sized_before_it_is_built() {
             .is_some_and(|scan| scan.automaton_kind() != Some(AhoCorasickKind::DFA))
     );
     assert!(set.best(&long[1], &mut set.scratch()).is_some());
+    // Past DFA_LITERALS short literals, only a prefilter cap over DFA_BYTES buys a DFA.
+    let many: Vec<Signature> = (0..=DFA_LITERALS)
+        .map(|i| {
+            Signature::builder()
+                .any_of([format!("<{i}>")])
+                .build()
+                .unwrap()
+        })
+        .collect();
+    let kind = |set: &SignatureSet, k: usize| {
+        let scan = set.automata[k].as_ref()?;
+        scan.automaton_kind()
+    };
+    assert_ne!(
+        kind(&SignatureSet::new(&many).unwrap(), 0),
+        Some(AhoCorasickKind::DFA)
+    );
+    let capped = SignatureSet::prefilter(&many, DFA_BYTES).unwrap();
+    assert_ne!(kind(&capped, 1), Some(AhoCorasickKind::DFA));
+    let raised = SignatureSet::prefilter(&many, 4 * DFA_BYTES).unwrap();
+    assert_eq!(kind(&raised, 1), Some(AhoCorasickKind::DFA));
+    assert_eq!(
+        raised
+            .best(b"x <1024> y", &mut raised.scratch())
+            .map(|m| m.index),
+        Some(DFA_LITERALS)
+    );
 }
 
 #[test]
@@ -546,6 +573,43 @@ fn scratch_from_another_set_is_resized() {
         set.best(b"IN=a OUT=b SRC=c", &mut small).map(|m| m.index),
         Some(KEY_SET)
     );
+}
+
+#[test]
+fn a_set_reports_in_input_order_either_side_of_the_bitset_and_after_a_panic() {
+    for n in [3, BITSET_MAX, BITSET_MAX + 1] {
+        let tag = |i: usize| format!("<{i}>");
+        let sigs: Vec<Signature> = (0..n)
+            .map(|i| Signature::builder().any_of([tag(i)]).build().unwrap())
+            .collect();
+        let set = SignatureSet::new(&sigs).unwrap();
+        let picks = [n - 1, 2, 0, n / 2, 1];
+        let span: String = picks.iter().map(|&i| tag(i)).collect();
+        let mut want = picks.to_vec();
+        want.sort_unstable();
+        want.dedup();
+        let mut scratch = set.scratch();
+        let index =
+            |got: Vec<SignatureMatch>| -> Vec<usize> { got.iter().map(|m| m.index).collect() };
+        assert_eq!(
+            index(matches(&set, span.as_bytes(), &mut scratch)),
+            want,
+            "{n}"
+        );
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            set.for_each_match(span.as_bytes(), &mut scratch, |_| {
+                panic!("stop at the first")
+            });
+        }));
+        assert!(stopped.is_err(), "{n}");
+        // What the panic left unread is never reported by the next scan.
+        assert_eq!(index(matches(&set, b"<1>", &mut scratch)), [1], "{n}");
+        assert_eq!(
+            index(matches(&set, span.as_bytes(), &mut scratch)),
+            want,
+            "{n}"
+        );
+    }
 }
 
 #[test]
@@ -994,6 +1058,34 @@ proptest! {
             prop_assert_eq!(fired[i], want, "signature {}", i);
         }
         prop_assert!(set.could_fire(&span) || !fired.contains(&true));
+    }
+
+    #[test]
+    fn a_prefilter_set_fires_no_less_than_the_exact_set_and_no_more_than_a_folded_one(
+        specs in prop::collection::vec((spec_strategy(), any::<bool>()), 1..16),
+        spans in prop::collection::vec(mixed_span(), 1..4),
+    ) {
+        let sigs: Vec<Signature> = specs.iter().map(|(s, f)| build_spec(s, *f, false)).collect();
+        let folded: Vec<Signature> = specs.iter().map(|(s, _)| build_spec(s, true, false)).collect();
+        let (exact, wide) = (SignatureSet::new(&sigs).unwrap(), SignatureSet::new(&folded).unwrap());
+        // A cap of 0 keeps the automaton an NFA, and no cap makes it a DFA.
+        let pres = [0, usize::MAX].map(|cap| SignatureSet::prefilter(&sigs, cap).unwrap());
+        let fired = |set: &SignatureSet, spans: &[&[u8]], s: &mut SignatureScratch| -> Vec<usize> {
+            matches_spans(set, spans, s).iter().map(|m| m.index).collect()
+        };
+        let mut sets: Vec<Vec<&[u8]>> = spans.iter().map(|s| vec![s.as_slice()]).collect();
+        sets.push(spans.iter().map(Vec::as_slice).collect());
+        for (group, pre) in sets.iter().flat_map(|g| pres.iter().map(move |p| (g, p))) {
+            let got = fired(pre, group, &mut pre.scratch());
+            prop_assert!(got.is_sorted(), "{:?}", got);
+            for i in fired(&exact, group, &mut exact.scratch()) {
+                prop_assert!(got.contains(&i), "exact {} missing from {:?}", i, got);
+            }
+            let most = fired(&wide, group, &mut wide.scratch());
+            for i in &got {
+                prop_assert!(most.contains(i), "{} past the folded set's {:?}", i, most);
+            }
+        }
     }
 }
 

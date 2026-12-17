@@ -1,5 +1,9 @@
 # Upgrading
 
+## To 0.5.2
+
+- `IpSet::with_families(entries, Families::Apart)` builds a set that keeps IPv4 and IPv6 apart: `::/0` holds no IPv4 address, an IPv4 address is held by IPv4 entries only, and an IPv6 address, an IPv4-mapped one included, by IPv6 entries only. `IpSet::new` reads as before, with `Families::Mapped` ([field.md](field.md#sets-of-networks)).
+
 ## To 0.5.1
 
 - Python: `Program.eval`, `Program.matches`, `ValueProgram.eval` and `ProgramSet.matching` take a parsed `Mapping` as well as `bytes` and `str`. A record of any other type is still a `TypeError`, its message now naming `Mapping` too. `Refusal` has a `diags` list, which `grippo.expr.check` fills and every other refusal leaves empty ([python-cel.md](python-cel.md#syntax-trees)).

@@ -66,8 +66,9 @@ fn the_matchers_are_shared() {
 #[test]
 fn the_field_types_are_shared() {
     use crate::field::{Edge, Field, Scan};
-    use crate::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
+    use crate::ip::{Families, IpNetwork, IpNetworkError, IpSet, IpSetError};
     shared::<Edge>();
+    shared::<Families>();
     shared::<Field>();
     shared::<IpNetwork>();
     shared::<IpNetworkError>();

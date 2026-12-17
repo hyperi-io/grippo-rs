@@ -142,7 +142,7 @@ pub mod field {
 /// whether one holds an address.
 #[cfg(feature = "field")]
 pub mod ip {
-    pub use crate::sub::field::ip::{IpNetwork, IpNetworkError, IpSet, IpSetError};
+    pub use crate::sub::field::ip::{Families, IpNetwork, IpNetworkError, IpSet, IpSetError};
 }
 
 /// Turn a matched timestamp into an instant, and write an instant out.

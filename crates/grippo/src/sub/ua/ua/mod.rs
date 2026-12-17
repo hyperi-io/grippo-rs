@@ -361,6 +361,10 @@ fn index_u32(i: usize, domain: Domain) -> Result<u32, UaError> {
 /// a visit on every string that holds it.
 const MAX_FAN_OUT: usize = 9;
 
+/// The most a mixed-case table's literal DFA may take, built once a process.
+/// A larger one stays a contiguous NFA, which reads a string in more steps.
+const PREFILTER_DFA_BYTES: usize = 5 << 20;
+
 /// The literals `src` needs, as [`Table::build`] keys its rule on.
 fn required_of(src: &Source<'_>, domain: Domain) -> Required {
     let plain = literals::rewrite(src.regex);
@@ -419,6 +423,8 @@ impl Table {
         let mut owner = Vec::new();
         let mut always = Vec::new();
         let mut folded = Vec::new();
+        // Whether an exact signature, then a folded one, went into `sigs`.
+        let mut cases = [false; 2];
         for (index, (src, required)) in sources.iter().zip(&required).enumerate() {
             let rule = index_u32(index, domain)?;
             // ua-parser folds a flagged rule with the regex crate's Unicode
@@ -466,6 +472,7 @@ impl Table {
                     .map_err(|source| UaError::Signatures { domain, source })?;
                 sigs.push(sig);
                 owner.push(rule);
+                cases[usize::from(src.folded)] = true;
                 Ok(())
             };
             if src.folded && !matches!(required, Required::Nothing) {
@@ -482,8 +489,14 @@ impl Table {
             }
             rules.push(Rule { matcher, fields });
         }
-        let set =
-            SignatureSet::new(&sigs).map_err(|source| UaError::Signatures { domain, source })?;
+        // Every candidate's regex decides, so a folded scan's extra candidates
+        // change no answer, and a mix of cases then takes one pass.
+        let set = if cases == [true, true] {
+            SignatureSet::prefilter(&sigs, PREFILTER_DFA_BYTES)
+        } else {
+            SignatureSet::new(&sigs)
+        }
+        .map_err(|source| UaError::Signatures { domain, source })?;
         Ok(Self {
             rules,
             set,

@@ -22,9 +22,11 @@ The hand-written rows add the grammar, the array steps, each kind of `Mapping`
 and leaf, and every refusal.
 """
 
+import datetime
 import enum
 import json
 import math
+import sys
 import threading
 import types
 from collections import ChainMap, UserDict, defaultdict
@@ -77,7 +79,11 @@ def same(got: object, want: object, where: object = "") -> None:
     """Assert `got` is `want` in value and type, a number by what it spells."""
     assert type(got) is type(want), where
     if isinstance(want, NumberText):
-        assert float(str(got)) == float(str(want)), (where, got, want)
+        assert str(got) == str(want) or float(str(got)) == float(str(want)), (
+            where,
+            got,
+            want,
+        )
     else:
         assert got == want, where
 
@@ -692,8 +698,7 @@ def test_a_record_that_is_no_mapping_is_a_type_error(record: Any) -> None:
 def test_a_value_that_is_subscripted_and_no_mapping_is_no_parent() -> None:
     paths = PathSet(["a.b", "a[0]"])
     assert paths.read_mapping({"a": Indexable()}) == [MISSING, MISSING]
-    with pytest.raises(TypeError, match="can't be read as text"):
-        PathSet(["a"]).read_mapping({"a": Indexable()})
+    assert PathSet(["a"]).read_mapping({"a": Indexable()}) == [COMPOSITE]
 
 
 class Flag(enum.IntEnum):
@@ -716,10 +721,11 @@ class Flag(enum.IntEnum):
         (2**63 - 1, NumberText("9223372036854775807")),
         (2**63, NumberText("9223372036854775808")),
         (2**64 - 1, NumberText("18446744073709551615")),
-        (2**64, NumberText("18446744073709551616")),
+        (2**64, NumberText("1.8446744073709552e+19")),
+        (2**70, NumberText("1.1805916207174113e+21")),
         (-(2**63), NumberText("-9223372036854775808")),
-        (-(2**63) - 1, NumberText("-9223372036854775809")),
-        (10**30, NumberText("1" + "0" * 30)),
+        (-(2**63) - 1, NumberText("-9.223372036854776e+18")),
+        (10**30, NumberText("1e+30")),
         (Flag.ON, NumberText("3")),
         (1.5, NumberText("1.5")),
         (100.0, NumberText("100.0")),
@@ -727,6 +733,9 @@ class Flag(enum.IntEnum):
         (1e15, NumberText("1000000000000000.0")),
         (1e16, NumberText("1e+16")),
         (1e-7, NumberText("1e-7")),
+        (float("inf"), NumberText("inf")),
+        (-float("inf"), NumberText("-inf")),
+        (float("nan"), NumberText("nan")),
         (None, NULL),
         ([], COMPOSITE),
         ([1, [2]], COMPOSITE),
@@ -735,6 +744,14 @@ class Flag(enum.IntEnum):
         ({}, COMPOSITE),
         ({"k": 1}, COMPOSITE),
         (types.MappingProxyType({}), COMPOSITE),
+        (Decimal("1.5"), COMPOSITE),
+        (b"x", COMPOSITE),
+        (bytearray(b"x"), COMPOSITE),
+        ({1}, COMPOSITE),
+        (range(2), COMPOSITE),
+        (1j, COMPOSITE),
+        (datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC), COMPOSITE),
+        (object(), COMPOSITE),
     ],
 )
 def test_a_leaf_reads_by_its_python_type_bool_before_int(
@@ -754,21 +771,76 @@ def test_a_float_reads_as_the_json_text_of_it_does(value: float) -> None:
     assert paths.read_mapping({"v": value}) == paths.read(text)
 
 
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
-def test_a_float_that_is_no_number_is_a_value_error(value: float) -> None:
-    with pytest.raises(ValueError, match="finite"):
-        PathSet(["v"]).read_mapping({"v": value})
-    assert PathSet(["other"]).read_mapping({"v": value}) == [MISSING]
+@pytest.mark.parametrize(
+    "value",
+    [
+        2**70,
+        -(2**70),
+        2**64,
+        -(2**63) - 1,
+        2**1100,
+        2**63,
+        2**64 - 1,
+        -(2**63),
+        10**30,
+    ],
+)
+def test_an_int_reads_as_the_json_number_of_its_digits_does(value: int) -> None:
+    text = json.dumps({"v": value})
+    paths = PathSet(["v"])
+    (got,) = paths.read_mapping({"v": value})
+    assert type(got) is NumberText
+    assert got == read_path(text, ["v"])
+    assert [got] == paths.read(text)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [(float("inf"), "inf"), (-float("inf"), "-inf"), (math.nan, "nan")],
+)
+def test_a_float_that_is_no_number_reads_as_its_name(value: float, text: str) -> None:
+    paths = PathSet(["v"])
+    assert paths.read_mapping({"v": value}) == [NumberText(text)]
+    assert type(paths.read_mapping({"v": value})[0]) is NumberText
+    assert paths.read_mapping({"other": value}) == [MISSING]
+    # JSON has no spelling for it: `json.dumps` writes one grippo reads as malformed.
+    with pytest.raises(ValueError, match="malformed"):
+        read_path(json.dumps({"v": value}), ["v"])
 
 
 @pytest.mark.parametrize(
     "value",
-    [b"x", bytearray(b"x"), {1}, frozenset(), object(), Decimal(1), 1j, range(2)],
+    [
+        b"x",
+        bytearray(b"x"),
+        {1},
+        frozenset(),
+        object(),
+        Decimal(1),
+        1j,
+        range(2),
+        datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+    ],
 )
-def test_a_leaf_of_another_type_is_a_type_error(value: object) -> None:
-    with pytest.raises(TypeError, match="can't be read as text"):
-        PathSet(["v"]).read_mapping({"v": value})
-    assert PathSet(["w"]).read_mapping({"v": value, "w": 1}) == [NumberText("1")]
+def test_a_value_of_another_type_is_composite_and_fails_no_other_path(
+    value: object,
+) -> None:
+    paths = PathSet(["v", "w", "v.x"])
+    assert paths.read_mapping({"v": value, "w": 1}) == [
+        COMPOSITE,
+        NumberText("1"),
+        MISSING,
+    ]
+
+
+def test_an_int_past_the_digit_limit_is_a_value_error() -> None:
+    limit = sys.get_int_max_str_digits()
+    if limit == 0:
+        pytest.skip("this interpreter converts an int of any size")
+    big = 10 ** (limit + 1)
+    with pytest.raises(ValueError, match="digits"):
+        PathSet(["v"]).read_mapping({"v": big})
+    assert PathSet(["w"]).read_mapping({"v": big, "w": 1}) == [NumberText("1")]
 
 
 def test_json_text_keeps_what_a_decoded_record_loses() -> None:
@@ -776,8 +848,7 @@ def test_json_text_keeps_what_a_decoded_record_loses() -> None:
     assert paths.read('{"v":-0}') == [NumberText("-0.0")]
     assert paths.read_mapping(json.loads('{"v":-0}')) == [NumberText("0")]
     assert paths.read('{"v":1e400}') == [NumberText("1e400")]
-    with pytest.raises(ValueError, match="finite"):
-        paths.read_mapping(json.loads('{"v":1e400}'))
+    assert paths.read_mapping(json.loads('{"v":1e400}')) == [NumberText("inf")]
 
 
 @pytest.mark.parametrize(
@@ -810,6 +881,7 @@ RECORDS = [
     {"a": {"b": 2, "s": "y", "l": [], "f": 0.5, "t": False, "n": 1}},
     {"a": {"b": "1", "s": 5, "l": "abc", "f": "x", "t": None, "n": None}},
     {"a": {"big": 2**63, "b": 2**64}},
+    {"a": {"big": 2**70, "b": -(2**63) - 1, "f": 2**1100}},
     {"a": {"b": -0.0, "s": "é€", "l": [[1], {"k": 1}], "n": None}},
     {"a": None},
     {"b": 1},
@@ -903,12 +975,8 @@ def test_real_json_logs_run_a_program_set_alike_as_a_mapping_and_as_text() -> No
 @pytest.mark.parametrize(
     ("record", "error", "match"),
     [
-        ({"a": float("nan")}, ValueError, "finite"),
-        ({"a": float("inf")}, ValueError, "finite"),
         ({1: "x"}, TypeError, "keys are str"),
         ({"a": {2: "x"}}, TypeError, "keys are str"),
-        ({"a": b"x"}, TypeError, "can't be read as text"),
-        ({"a": object()}, TypeError, "can't be read as text"),
         ([1], TypeError, "bytes or str, or a Mapping"),
         (None, TypeError, "bytes or str, or a Mapping"),
         (1, TypeError, "bytes or str, or a Mapping"),
@@ -922,6 +990,59 @@ def test_a_record_a_program_cant_take_is_refused_by_type_or_value(
         program.eval(record)
     with pytest.raises(error, match=match):
         ProgramSet.compile(["has(a)"], root_presence=True).matching(record)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [(float("inf"), "inf"), (-float("inf"), "-inf"), (math.nan, "nan")],
+)
+def test_a_float_that_is_no_number_is_its_name_to_a_program(
+    value: float, text: str
+) -> None:
+    for record in ({"a": value, "b": 1}, {"b": 1, "a": value}):
+        written = json.dumps({"a": text, "b": 1})
+        for source in ("has(a)", "b == 1", f'a == "{text}"', "a > 1.0"):
+            program = Program.compile(source, root_presence=True)
+            assert program.eval(record) == program.eval(written), source
+        assert Program.compile("b == 1").matches(record) is True
+        assert Program.compile("has(a)", root_presence=True).matches(record) is True
+        assert Program.compile(f'a == "{text}"').matches(record) is True
+        assert Program.compile("a > 1.0").matches(record) is False
+        programs = ProgramSet.compile(
+            ["has(a)", "b == 1", "a > 1.0"], root_presence=True
+        )
+        assert programs.matching(record) == [0, 1]
+        assert ValueProgram.compile("b").eval(record) == 1
+        assert ValueProgram.compile("a").eval(record) == text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [b"x", Decimal("1.5"), {1}, object(), datetime.datetime(2026, 1, 1)],
+)
+def test_a_value_of_another_type_is_an_object_with_no_members_to_a_program(
+    value: object,
+) -> None:
+    record = {"a": value, "b": 1}
+    written = '{"a":{},"b":1}'
+    for text in ("has(a)", "b == 1", "a == 1", 'a == "x"', "has(a.k)", "size(a) == 0"):
+        program = Program.compile(text, root_presence=True, fallback=True)
+        assert program.eval(record) == program.eval(written), text
+    assert ProgramSet.compile(
+        ["has(a)", "b == 1", "a == 1"], root_presence=True
+    ).matching(record) == [0, 1]
+    assert ValueProgram.compile("a", fallback=True).eval(record) == {}
+
+
+def test_an_int_past_the_digit_limit_is_a_value_error_to_a_program() -> None:
+    limit = sys.get_int_max_str_digits()
+    if limit == 0:
+        pytest.skip("this interpreter converts an int of any size")
+    record = {"a": 10 ** (limit + 1), "b": 1}
+    with pytest.raises(ValueError, match="digits"):
+        Program.compile("b == 1").eval(record)
+    with pytest.raises(ValueError, match="digits"):
+        ProgramSet.compile(["b == 1"]).matching(record)
 
 
 def deep(levels: int) -> dict[str, Any]:
