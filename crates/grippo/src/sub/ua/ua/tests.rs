@@ -964,7 +964,7 @@ fn by_hand_uap_core_test_files_agree() {
         );
     }
     let total: usize = totals.iter().map(|t| t.1).sum();
-    assert_eq!(total, 31_166, "uap-core's test files changed size");
+    assert_eq!(total, 31_327, "uap-core's test files changed size");
     let shown = &wrong[..wrong.len().min(20)];
     assert!(wrong.is_empty(), "{} of {total}: {shown:#?}", wrong.len());
 }
