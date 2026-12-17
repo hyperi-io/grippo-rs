@@ -10,7 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use proptest::prelude::*;
 
-use super::{IpNetwork, IpNetworkError, IpSet, IpSetError};
+use super::{Families, IpNetwork, IpNetworkError, IpSet, IpSetError};
 use crate::sub::field::shared_tests::corpus::{MANIFEST, file_bytes, for_each_record_of};
 
 fn net(text: &str) -> IpNetwork {
@@ -607,6 +607,258 @@ proptest! {
                 None => Ipv6Addr::from_bits(noise).into(),
             };
             prop_assert_eq!(set.contains(addr), any_holds(&nets, addr), "{} in {:?}", addr, nets);
+        }
+    }
+}
+
+fn apart<S: AsRef<str>>(entries: impl IntoIterator<Item = S>) -> IpSet {
+    let entries: Vec<S> = entries.into_iter().collect();
+    IpSet::with_families(&entries, Families::Apart).unwrap_or_else(|e| {
+        let texts: Vec<&str> = entries.iter().map(AsRef::as_ref).collect();
+        panic!("{texts:?} should build apart: {e}")
+    })
+}
+
+/// The entries, an address, and whether the set holds it with the families
+/// mapped, as Elasticsearch reads them, and apart, as a trie of IPv4 networks
+/// beside a trie of IPv6 networks holds it: an address is looked up among the
+/// entries of its own family, an IPv4-mapped IPv6 address among the IPv6 ones.
+#[test]
+fn the_families_read_ipv4_and_ipv6_as_one_space_or_two() {
+    type Row = (&'static [&'static str], &'static str, bool, bool);
+    let rows: &[Row] = &[
+        (&["0.0.0.0/0"], "0.0.0.0", true, true),
+        (&["0.0.0.0/0"], "255.255.255.255", true, true),
+        (&["0.0.0.0/0"], "::ffff:10.1.2.3", true, false),
+        (&["0.0.0.0/0"], "::", false, false),
+        (&["0.0.0.0/0"], "2001:db8::1", false, false),
+        (&["::/0"], "10.1.2.3", true, false),
+        (&["::/0"], "0.0.0.0", true, false),
+        (&["::/0"], "::ffff:10.1.2.3", true, true),
+        (&["::/0"], "::", true, true),
+        (
+            &["::/0"],
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            true,
+            true,
+        ),
+        (&["::/0", "0.0.0.0/0"], "10.1.2.3", true, true),
+        (&["::/0", "0.0.0.0/0"], "::ffff:10.1.2.3", true, true),
+        (&["10.0.0.0/8"], "10.9.9.9", true, true),
+        (&["10.0.0.0/8"], "::ffff:10.9.9.9", true, false),
+        (&["10.0.0.0/8"], "11.0.0.0", false, false),
+        (&["10.1.2.3"], "10.1.2.3", true, true),
+        (&["10.1.2.3"], "::ffff:10.1.2.3", true, false),
+        (&["::ffff:10.1.2.3"], "10.1.2.3", true, false),
+        (&["::ffff:10.1.2.3"], "::ffff:10.1.2.3", true, true),
+        (&["::ffff:10.1.2.3"], "10.1.2.4", false, false),
+        (&["2001:db8::/32"], "2001:db8::1", true, true),
+        (&["2001:db8::/32"], "10.1.2.3", false, false),
+        (&["10.0.0.0/8", "fd00::/8"], "::ffff:10.1.1.1", true, false),
+        (&["10.0.0.0/8", "fd00::/8"], "fd00::1", true, true),
+        (&[], "10.0.0.1", false, false),
+        (&[], "::", false, false),
+        (&["private"], "10.1.2.3", true, true),
+        (&["private"], "::ffff:10.1.2.3", true, false),
+        (&["private"], "::ffff:192.168.1.1", true, false),
+        (&["private"], "fd00::1", true, true),
+        (&["private"], "fc00::1", false, false),
+        (&["private"], "11.0.0.1", false, false),
+        (&["loopback"], "127.0.0.1", true, true),
+        (&["loopback"], "::ffff:127.0.0.1", true, false),
+        (&["loopback"], "::1", true, true),
+        (&["unspecified"], "0.0.0.0", true, true),
+        (&["unspecified"], "::ffff:0.0.0.0", true, false),
+        (&["unspecified"], "::", true, true),
+        (&["multicast"], "224.0.0.1", true, true),
+        (&["multicast"], "::ffff:224.0.0.1", true, false),
+        (&["multicast"], "ff02::1", true, true),
+        (&["link_local_unicast"], "169.254.1.1", true, true),
+        (&["link_local_unicast"], "::ffff:169.254.1.1", true, false),
+        (&["link_local_unicast"], "fe80::1", true, true),
+        (&["link_local_multicast"], "224.0.0.251", true, true),
+        (&["link_local_multicast"], "::ffff:224.0.0.251", true, false),
+        (&["link_local_multicast"], "ff02::fb", true, true),
+        (&["link_local_multicast"], "ff05::fb", false, false),
+        (&["interface_local_multicast"], "ff01::1", true, true),
+        (&["interface_local_multicast"], "224.0.0.1", false, false),
+        (&["unicast"], "10.1.2.3", true, true),
+        (&["unicast"], "255.255.255.254", true, true),
+        (&["unicast"], "255.255.255.255", false, false),
+        (&["unicast"], "::ffff:255.255.255.255", false, true),
+        (&["unicast"], "224.0.0.1", false, false),
+        (&["unicast"], "::ffff:224.0.0.1", false, true),
+        (&["unicast"], "0.0.0.0", false, false),
+        (&["unicast"], "::ffff:0.0.0.0", false, true),
+        (&["unicast"], "127.0.0.1", false, false),
+        (&["unicast"], "::ffff:127.0.0.1", false, true),
+        (&["unicast"], "::1", false, false),
+        (&["unicast"], "::", false, false),
+        (&["unicast"], "fe80::1", false, false),
+        (&["unicast"], "2001:db8::1", true, true),
+        (&["global_unicast"], "::ffff:127.0.0.1", false, true),
+        (&["public"], "8.8.8.8", true, true),
+        (&["public"], "::ffff:8.8.8.8", true, true),
+        (&["public"], "239.1.1.1", true, true),
+        (&["public"], "224.0.0.1", false, false),
+        (&["public"], "10.1.2.3", false, false),
+        (&["public"], "::ffff:10.1.2.3", false, true),
+        (&["public"], "fd00::1", false, false),
+        (&["public"], "fc00::1", true, true),
+        (&["public"], "169.254.1.1", false, false),
+        (&["public"], "255.255.255.255", false, false),
+        (&["public"], "::ffff:255.255.255.255", false, true),
+        (&["public"], "2001:db8::1", true, true),
+    ];
+    for &(entries, addr, mapped, apart_want) in rows {
+        let (mapped_set, apart_set) = (set(entries), apart(entries));
+        assert_eq!(
+            mapped_set.contains(ip(addr)),
+            mapped,
+            "{entries:?} mapped, {addr}"
+        );
+        assert_eq!(
+            apart_set.contains(ip(addr)),
+            apart_want,
+            "{entries:?} apart, {addr}"
+        );
+    }
+    assert_eq!(Families::default(), Families::Mapped);
+    let entries = ["private", "10.1.0.0/16", "::1"];
+    assert_eq!(
+        IpSet::new(entries),
+        IpSet::with_families(entries, Families::Mapped)
+    );
+}
+
+/// A prefix length on an IPv4-mapped address is refused where the families
+/// are mapped, and is an IPv6 network where they are apart.
+#[test]
+fn a_mapped_network_is_ipv6_where_the_families_are_apart() {
+    let rows: &[(&[&str], &str, bool)] = &[
+        (&["::ffff:10.0.0.0/104"], "::ffff:10.1.2.3", true),
+        (&["::ffff:10.0.0.0/104"], "::ffff:10.255.255.255", true),
+        (&["::ffff:10.0.0.0/104"], "::ffff:9.255.255.255", false),
+        (&["::ffff:10.0.0.0/104"], "::ffff:11.0.0.0", false),
+        (&["::ffff:10.0.0.0/104"], "10.1.2.3", false),
+        (&["::ffff:10.0.0.0/104"], "::10.1.2.3", false),
+        (&["::ffff:0:0/96"], "::ffff:10.1.2.3", true),
+        (&["::ffff:0:0/96"], "10.1.2.3", false),
+        (&["::ffff:0:0/96"], "::fffe:ffff:ffff", false),
+        (&["loopback", "::ffff:a00:0/104"], "::ffff:10.1.2.3", true),
+        (&["loopback", "::ffff:a00:0/104"], "127.0.0.1", true),
+    ];
+    for &(entries, addr, want) in rows {
+        assert_eq!(
+            apart(entries).contains(ip(addr)),
+            want,
+            "{entries:?}, {addr}"
+        );
+    }
+    for (entries, index) in [
+        (&["::ffff:10.0.0.0/104"][..], 0),
+        (&["::ffff:0:0/96"], 0),
+        (&["loopback", "::ffff:a00:0/104"], 1),
+        (&["10.0.0.0/8", "::ffff:0:0/96"], 1),
+    ] {
+        assert_eq!(
+            IpSet::new(entries),
+            Err(IpSetError::MappedPrefix { index }),
+            "{entries:?}"
+        );
+    }
+}
+
+/// Each family joins its own ranges: the end of IPv4 and the start of IPv6 are
+/// two tables and never one range.
+#[test]
+fn an_apart_set_keeps_a_table_for_each_family() {
+    let both = apart(["10.0.0.0/8", "11.0.0.0/8", "0.0.0.0/0", "::/1", "8000::/1"]);
+    assert_eq!(both.v4.as_deref().map(<[_]>::len), Some(1));
+    assert_eq!(both.ranges.len(), 1);
+    assert_eq!(set(["0.0.0.0/0"]).v4, None);
+    let edge = apart(["255.255.255.255", "::"]);
+    assert_eq!(edge.v4.as_deref().map(<[_]>::len), Some(1));
+    assert_eq!(edge.ranges.len(), 1);
+    assert!(edge.contains(ip("255.255.255.255")) && edge.contains(ip("::")));
+    assert!(!edge.contains(ip("0.0.0.0")) && !edge.contains(ip("::1")));
+}
+
+/// An entry that fails does so alike with the families mapped and apart.
+#[test]
+fn bad_entries_are_refused_by_place_in_both_readings() {
+    let entry = |index, cause| Err(IpSetError::Entry { index, cause });
+    let shape = IpNetworkError::Shape;
+    for (entries, want) in [
+        (
+            &["private", "10.0.0.0/33"][..],
+            entry(1, IpNetworkError::Prefix { len: 33, max: 32 }),
+        ),
+        (
+            &["::/129"],
+            entry(0, IpNetworkError::Prefix { len: 129, max: 128 }),
+        ),
+        (
+            &["::ffff:0:0/129"],
+            entry(0, IpNetworkError::Prefix { len: 129, max: 128 }),
+        ),
+        (&["Private"], entry(0, shape)),
+        (&[""], entry(0, shape)),
+        (&["10.0.0.0/08"], entry(0, shape)),
+        (&["10.0.0.0/8/"], entry(0, shape)),
+        (&["fe80::1%eth0"], entry(0, shape)),
+        (&["::/0", "10.0.0"], entry(1, shape)),
+    ] {
+        assert_eq!(IpSet::new(entries), want, "{entries:?} mapped");
+        assert_eq!(
+            IpSet::with_families(entries, Families::Apart),
+            want,
+            "{entries:?} apart"
+        );
+    }
+}
+
+proptest! {
+    /// Apart, a set holds an address when a network of the same family does,
+    /// which is what `IpNetwork::contains` reads. IPv4-mapped IPv6 networks are
+    /// in the list, and the probes cross from one family to the other.
+    #[test]
+    fn an_apart_set_holds_what_each_family_alone_holds(
+        nets in prop::collection::vec((0_u8..3, any::<u128>(), 0_u8..=128), 0..12),
+        probes in prop::collection::vec(
+            (any::<prop::sample::Index>(), any::<u128>(), 0_u32..=128),
+            1..32,
+        ),
+    ) {
+        let v4_of = |bits: u128| Ipv4Addr::from_bits(u32::try_from(bits >> 96).unwrap_or_default());
+        let nets: Vec<IpNetwork> = nets
+            .into_iter()
+            .filter_map(|(kind, bits, prefix)| match kind {
+                0 => IpNetwork::new(v4_of(bits).into(), prefix % 33).ok(),
+                1 => IpNetwork::new(Ipv6Addr::from_bits(bits).into(), prefix).ok(),
+                _ => IpNetwork::new(v4_of(bits).to_ipv6_mapped().into(), 96 + prefix % 33).ok(),
+            })
+            .collect();
+        let set = apart(nets.iter().map(ToString::to_string));
+        for (pick, noise, keep) in probes {
+            let near = nets.get(pick.index(nets.len().max(1))).map(IpNetwork::addr);
+            let addr: IpAddr = match near {
+                Some(IpAddr::V4(a)) => {
+                    let noise = u32::try_from(noise >> 96).unwrap_or_default();
+                    let a = Ipv4Addr::from_bits(a.to_bits() ^ noise.checked_shr(keep).unwrap_or(0));
+                    if keep % 2 == 0 { a.into() } else { a.to_ipv6_mapped().into() }
+                }
+                Some(IpAddr::V6(a)) => {
+                    let a = Ipv6Addr::from_bits(a.to_bits() ^ noise.checked_shr(keep).unwrap_or(0));
+                    match a.to_ipv4_mapped() {
+                        Some(v4) if keep % 2 == 0 => v4.into(),
+                        _ => a.into(),
+                    }
+                }
+                None => Ipv6Addr::from_bits(noise).into(),
+            };
+            let want = nets.iter().any(|n| n.contains(addr));
+            prop_assert_eq!(set.contains(addr), want, "{} in {:?}", addr, nets);
         }
     }
 }

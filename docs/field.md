@@ -93,9 +93,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- An IPv4 address and its IPv4-mapped IPv6 form are one address, unlike in `IpNetwork::contains`.
+- An IPv4 address and its IPv4-mapped IPv6 form are one address, unlike in `IpNetwork::contains`. `IpSet::with_families(entries, Families::Apart)` reads them as two, as `IpNetwork::contains` does: `::/0` holds no IPv4 address, and `::ffff:10.0.0.0/104` is an IPv6 network.
 - The rustdoc lists each range name's blocks. IPv6 `private` is `fd00::/8`, so add `fc00::/7` for all of RFC 4193.
-- A bad entry fails the build with its place in the list, a prefix on an IPv4-mapped address included.
+- A bad entry fails the build with its place in the list, a prefix on an IPv4-mapped address included unless the families are apart.
 
 - `network_direction` drops a `%zone` suffix and `IpAddr` refuses one, so strip it before the lookup.
 
