@@ -43,7 +43,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          components: clippy
+          components: clippy, rustfmt
       # rlibphonenumber's build script compiles its metadata with protoc.
       - name: Install protoc
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends protobuf-compiler
@@ -59,3 +59,9 @@ jobs:
         run: cargo test -p grippo --doc --all-features
       - name: Doc tests, default features
         run: cargo test -p grippo --doc
+      # grippo-py is its own workspace, so the quality stage's fmt check never reaches it.
+      - name: grippo-py rustfmt
+        run: cargo fmt --manifest-path grippo-py/Cargo.toml --check
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: grippo-py ruff format
+        run: uvx ruff@0.17.7 format --check grippo-py

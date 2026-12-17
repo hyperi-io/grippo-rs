@@ -45,6 +45,11 @@ quality:
     # The scripts' Python helpers are tested, and no other gate runs them.
     - name: scripts tests
       command: ["python3", "-m", "pytest", "scripts"]
+    # grippo-py is its own workspace, so the quality stage's fmt check never reaches it.
+    - name: grippo-py rustfmt
+      command: ["cargo", "fmt", "--manifest-path", "grippo-py/Cargo.toml", "--check"]
+    - name: grippo-py ruff format
+      command: ["uvx", "ruff@0.17.7", "format", "--check", "grippo-py"]
 test:
   enabled: true
   coverage: false

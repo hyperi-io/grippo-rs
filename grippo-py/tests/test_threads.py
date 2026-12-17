@@ -302,7 +302,9 @@ def record(length: int) -> bytes:
 @pytest.mark.parametrize("length", [8, 64, CUTOFF - 1, CUTOFF, 4 * CUTOFF])
 @pytest.mark.parametrize("name", LOWERED_CALLS)
 def test_a_lowered_call_keeps_the_gil_below_the_cutoff(name: str, length: int) -> None:
-    assert released(lambda: LOWERED_CALLS[name](record(length))) == int(length >= CUTOFF)
+    assert released(lambda: LOWERED_CALLS[name](record(length))) == int(
+        length >= CUTOFF
+    )
 
 
 RULES = ScrubRules(layers=["field"])

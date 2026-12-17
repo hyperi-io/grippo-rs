@@ -196,5 +196,7 @@ def test_a_program_set_matches_what_each_program_does(
     body = json.dumps(record)
     chosen = ProgramSet.compile(texts)
     assert chosen.refused() == []
-    expected = [at for at, text in enumerate(texts) if Program.compile(text).matches(body)]
+    expected = [
+        at for at, text in enumerate(texts) if Program.compile(text).matches(body)
+    ]
     assert chosen.matching(body) == expected

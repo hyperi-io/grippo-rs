@@ -317,9 +317,7 @@ def mask_text(text: str, mask: str = ..., *, extra: Iterable[str] | None = None)
         ValueError: For an `extra` term with no letter or digit in it.
     """
 
-def mask_url_userinfo(
-    text: str, mask: str = ..., *, keep_user: bool = True
-) -> str:
+def mask_url_userinfo(text: str, mask: str = ..., *, keep_user: bool = True) -> str:
     """Return `text` with every URL password masked as `mask` (`MASK_VALUE` by default).
 
     The user is masked too unless `keep_user`.
