@@ -2,11 +2,11 @@ title: L3 Components -- How grippo's parts build on each other
 description: Strmatch and the field scanners are the primitives. Grok lowers its patterns onto both, and the formats read values with the scanners. Both parsers fill the record that CEL filters and scrub read.
 direction: LR
 nodes:
-  - {id: strmatch, label: Strmatch, subtitle: "primitive: literals and regex tiers"}
-  - {id: field, label: Field scanners, subtitle: "primitive: IPs, numbers, timestamps"}
+  - {id: strmatch, label: Strmatch, subtitle: primitive}
+  - {id: field, label: Field scanners, subtitle: primitive}
   - {id: grok, label: Grok and regex, subtitle: parser}
   - {id: format, label: Formats and nesting, subtitle: parser}
-  - {id: record, label: Record, subtitle: "fields, JSON, text or XML"}
+  - {id: record, label: Record, subtitle: what the parsers fill}
   - {id: expr, label: CEL filters}
   - {id: scrub, label: Scrub}
 edges:

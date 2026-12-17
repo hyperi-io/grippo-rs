@@ -49,11 +49,11 @@ config:
 flowchart LR
   accTitle: L3 Components -- How grippo's parts build on each other
   accDescr: Strmatch and the field scanners are the primitives. Grok lowers its patterns onto both, and the formats read values with the scanners. Both parsers fill the record that CEL filters and scrub read.
-  strmatch("<b>Strmatch</b><br/><span>primitive: literals and regex tiers</span>")
-  field("<b>Field scanners</b><br/><span>primitive: IPs, numbers, timestamps</span>")
+  strmatch("<b>Strmatch</b><br/><span>primitive</span>")
+  field("<b>Field scanners</b><br/><span>primitive</span>")
   grok("<b>Grok and regex</b><br/><span>parser</span>")
   format("<b>Formats and nesting</b><br/><span>parser</span>")
-  record("<b>Record</b><br/><span>fields, JSON, text or XML</span>")
+  record("<b>Record</b><br/><span>what the parsers fill</span>")
   expr("<b>CEL filters</b>")
   scrub("<b>Scrub</b>")
   strmatch --> grok

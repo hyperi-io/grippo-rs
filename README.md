@@ -49,7 +49,7 @@ grippo is built from optimised tuned typed primitives, one per sub-pattern: a li
 
 ## Grok and regex
 
-Your grok and regex rules run on grippo with no rewrite. Each runs on [the cheapest tier](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) that gives the same answer. On our rule corpus, [99% of grok patterns](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) run on primitives.
+Your grok and regex rules run on grippo with no rewrite. Each runs on [the cheapest tier](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) that gives the same answer. [99% of common grok patterns](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) run on primitives.
 
 ## Formats and nesting
 
