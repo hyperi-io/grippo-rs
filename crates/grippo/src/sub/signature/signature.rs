@@ -643,6 +643,10 @@ impl Signature {
 const DFA_LITERALS: usize = 1_024;
 const DFA_BYTES: usize = 1 << 20;
 
+/// The most signatures a scratch tracks as a bitset, whose words one `u64`
+/// indexes. A larger set sorts the signatures that fired instead.
+const BITSET_MAX: usize = 64 * 64;
+
 /// With this many searched literals or fewer still possible on a span, a set
 /// searches for each one itself: a few SIMD searches cost less than one pass
 /// of the automaton over the span.
@@ -772,8 +776,8 @@ pub struct SignatureScratch {
     marks: Vec<SpanMarks>,
     /// The epoch of the last span each literal was seen on.
     seen: Vec<u32>,
-    /// Signatures every searched rule holds for, in the order they got there.
-    ready: Vec<u32>,
+    /// Signatures every searched rule holds for.
+    ready: Ready,
     /// Signatures the span starts with an anchor of.
     anchored: Vec<u32>,
     /// Each firing `any_of` hit of a signature that reports every hit: the
@@ -820,6 +824,91 @@ impl SignatureScratch {
             self.span_epoch = 1;
         }
         self.span_epoch
+    }
+}
+
+/// The signatures a scan found ready, reported in input order with no sort in
+/// a set of at most [`BITSET_MAX`].
+#[derive(Debug, Clone, Default)]
+struct Ready {
+    /// A bit a signature, in a set of at most [`BITSET_MAX`], else empty.
+    bits: Vec<u64>,
+    /// The words of `bits` with a bit set, a bit each.
+    words: u64,
+    /// In the order they got there, in a set past [`BITSET_MAX`].
+    listed: Vec<u32>,
+    /// How many of `listed` [`Self::pop`] has given.
+    read: usize,
+}
+
+impl Ready {
+    /// Room for a set of `n` signatures.
+    fn new(n: usize) -> Self {
+        if n > BITSET_MAX {
+            Self {
+                listed: Vec::with_capacity(n),
+                ..Self::default()
+            }
+        } else {
+            Self {
+                bits: vec![0; n.div_ceil(64)],
+                ..Self::default()
+            }
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, sig: u32) {
+        let word = (sig >> 6) as usize;
+        match self.bits.get_mut(word) {
+            Some(bits) => {
+                *bits |= 1 << (sig & 63);
+                self.words |= 1 << word;
+            }
+            None => self.listed.push(sig),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.listed.clear();
+        self.read = 0;
+        while self.words != 0 {
+            self.bits[self.words.trailing_zeros() as usize] = 0;
+            self.words &= self.words - 1;
+        }
+    }
+
+    /// The next signature in input order, each taken out as it is given so
+    /// a scan that stops part way leaves [`Self::clear`] only the rest. A set
+    /// past [`BITSET_MAX`] sorts its list on the first call.
+    #[inline]
+    fn pop(&mut self) -> Option<u32> {
+        if self.words != 0 {
+            let word = self.words.trailing_zeros();
+            let bits = &mut self.bits[word as usize];
+            let sig = word << 6 | bits.trailing_zeros();
+            *bits &= *bits - 1;
+            if *bits == 0 {
+                self.words &= self.words - 1;
+            }
+            return Some(sig);
+        }
+        if self.listed.is_empty() {
+            return None;
+        }
+        self.pop_listed()
+    }
+
+    /// [`Self::pop`] for a set past [`BITSET_MAX`].
+    #[cold]
+    #[inline(never)]
+    fn pop_listed(&mut self) -> Option<u32> {
+        if self.read == 0 {
+            self.listed.sort_unstable();
+        }
+        let sig = self.listed.get(self.read).copied();
+        self.read += usize::from(sig.is_some());
+        sig
     }
 }
 
@@ -1153,7 +1242,7 @@ impl SignatureSet {
             all: vec![0; n],
             marks: vec![SpanMarks::default(); n],
             seen: vec![0; self.spans.len()],
-            ready: Vec::with_capacity(n),
+            ready: Ready::new(n),
             anchored: Vec::with_capacity(self.anchored),
             hits: Vec::new(),
             epoch: 0,
@@ -1281,12 +1370,11 @@ impl SignatureSet {
         every: bool,
         fired: impl Fn(&SignatureScratch, usize) -> Option<(usize, usize)>,
     ) {
-        scratch.ready.sort_unstable();
         if every {
             prepare_hits(&mut scratch.hits);
         }
         let mut hits = 0;
-        for &sig in &scratch.ready {
+        while let Some(sig) = scratch.ready.pop() {
             let i = sig as usize;
             if every && self.metas[i].every_hit {
                 report_hits(&scratch.hits, &mut hits, sig, f);

@@ -549,6 +549,43 @@ fn scratch_from_another_set_is_resized() {
 }
 
 #[test]
+fn a_set_reports_in_input_order_either_side_of_the_bitset_and_after_a_panic() {
+    for n in [3, BITSET_MAX, BITSET_MAX + 1] {
+        let tag = |i: usize| format!("<{i}>");
+        let sigs: Vec<Signature> = (0..n)
+            .map(|i| Signature::builder().any_of([tag(i)]).build().unwrap())
+            .collect();
+        let set = SignatureSet::new(&sigs).unwrap();
+        let picks = [n - 1, 2, 0, n / 2, 1];
+        let span: String = picks.iter().map(|&i| tag(i)).collect();
+        let mut want = picks.to_vec();
+        want.sort_unstable();
+        want.dedup();
+        let mut scratch = set.scratch();
+        let index =
+            |got: Vec<SignatureMatch>| -> Vec<usize> { got.iter().map(|m| m.index).collect() };
+        assert_eq!(
+            index(matches(&set, span.as_bytes(), &mut scratch)),
+            want,
+            "{n}"
+        );
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            set.for_each_match(span.as_bytes(), &mut scratch, |_| {
+                panic!("stop at the first")
+            });
+        }));
+        assert!(stopped.is_err(), "{n}");
+        // What the panic left unread is never reported by the next scan.
+        assert_eq!(index(matches(&set, b"<1>", &mut scratch)), [1], "{n}");
+        assert_eq!(
+            index(matches(&set, span.as_bytes(), &mut scratch)),
+            want,
+            "{n}"
+        );
+    }
+}
+
+#[test]
 fn within_bounds_where_a_searched_literal_may_sit() {
     let sig = Signature::builder()
         .any_of([" stdout F "])
