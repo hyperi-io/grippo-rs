@@ -8,12 +8,12 @@
 
 """Types for the compiled binding."""
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Literal, Self, TypeAlias, final
 
 from grippo._errors import Refusal
 from grippo._paths import Found
-from grippo._rows import Count, RuleId, Skipped, StandIn
+from grippo._rows import Count, RuleId, Skipped, StandIn, Stats
 
 __all__ = [
     "FIELD_NAMES",
@@ -27,7 +27,9 @@ __all__ = [
     "Field",
     "LiteralSet",
     "Names",
+    "Node",
     "Outcome",
+    "PathSet",
     "Program",
     "ProgramSet",
     "Report",
@@ -35,12 +37,14 @@ __all__ = [
     "Scrubber",
     "StrMatcher",
     "ValueProgram",
+    "check",
     "is_credential_name",
     "known_rules",
     "mask_text",
     "mask_url_userinfo",
     "names",
     "normalised_number",
+    "parse",
     "read_path",
     "rule_token",
     "url_passwords",
@@ -56,6 +60,7 @@ PII_RULES: tuple[str, ...]
 SENSITIVE_FIELDS: frozenset[str]
 
 _Json: TypeAlias = dict[str, _Json] | list[_Json] | str | int | float | bool | None
+_Record: TypeAlias = bytes | str | Mapping[str, object]
 _Allowlist: TypeAlias = Mapping[str, str | Sequence[str]]
 _Layer: TypeAlias = Literal["secret", "field", "text", "pii"]
 _LogFpName: TypeAlias = Literal[
@@ -317,9 +322,7 @@ def mask_text(text: str, mask: str = ..., *, extra: Iterable[str] | None = None)
         ValueError: For an `extra` term with no letter or digit in it.
     """
 
-def mask_url_userinfo(
-    text: str, mask: str = ..., *, keep_user: bool = True
-) -> str:
+def mask_url_userinfo(text: str, mask: str = ..., *, keep_user: bool = True) -> str:
     """Return `text` with every URL password masked as `mask` (`MASK_VALUE` by default).
 
     The user is masked too unless `keep_user`.
@@ -561,19 +564,25 @@ class Program:
         reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
         """
 
-    def eval(self, record: bytes | str) -> Outcome:
-        """Return the filter's `Outcome` on the JSON record.
+    def eval(self, record: _Record) -> Outcome:
+        """Return the filter's `Outcome` on the record.
+
+        The record is JSON as `bytes` or `str`, or a parsed `Mapping`. A
+        `Mapping` is read as `PathSet.read_mapping` reads it: a `str` key
+        and a value of a type that method converts, nested no deeper than 64
+        levels. The whole `Mapping` is written as JSON first, so a value no
+        field reads is still checked: a `float` that isn't finite, a key
+        that isn't a `str` and a value of another type raise.
 
         Raises:
-            TypeError: For a record that is neither `bytes` nor `str`.
+            TypeError: For a record that is none of those, a `Mapping` with a
+                key that isn't a `str`, or a value of another type.
+            ValueError: For a `Mapping` with a `float` that isn't finite, or
+                nested past 64 levels.
         """
 
-    def matches(self, record: bytes | str) -> bool:
-        """Return True only when the filter holds on the JSON record.
-
-        Raises:
-            TypeError: For a record that is neither `bytes` nor `str`.
-        """
+    def matches(self, record: _Record) -> bool:
+        """Return True only when the filter holds on the record, as `eval` takes it."""
 
     def explain(self) -> str:
         """Return one line naming each check the filter runs."""
@@ -614,8 +623,8 @@ class ValueProgram:
         reads `["a"]` and `["x"]`. Keys stay apart because a key can hold a dot.
         """
 
-    def eval(self, record: bytes | str) -> _Json:
-        """Return the expression's value on the JSON record.
+    def eval(self, record: _Record) -> _Json:
+        """Return the expression's value on the record, as `Program.eval` takes it.
 
         A string is a `str`, an int or uint an `int` (a uint past 2**63 too),
         a double a `float` (NaN and infinities included), a bool a `bool`,
@@ -630,7 +639,7 @@ class ValueProgram:
             ValueError: With the name of the error cel would raise, one of
                 the names `Outcome.error` gives, or a message naming a value
                 of a kind the binding can't convert.
-            TypeError: For a record that is neither `bytes` nor `str`.
+            TypeError: For a record `Program.eval` doesn't take.
         """
 
 @final
@@ -667,13 +676,16 @@ class ProgramSet:
     def refused(self) -> list[tuple[int, Refusal]]:
         """Return `(index, refusal)` for each text left out, by its place in the texts."""
 
-    def matching(self, record: bytes | str) -> list[int]:
-        """Return the place of every filter true on the JSON record, in order.
+    def matching(self, record: _Record) -> list[int]:
+        """Return the place of every filter true on the record, in order.
 
-        A refused filter is never listed, and an error counts as false.
+        The record is as `Program.eval` takes it. A refused filter is never
+        listed, and an error counts as false.
 
         Raises:
-            TypeError: For a record that is neither `bytes` nor `str`.
+            TypeError: For a record `Program.eval` doesn't take.
+            ValueError: For a `Mapping` with a `float` that isn't finite, or
+                nested past 64 levels.
         """
 
 @final
@@ -723,3 +735,185 @@ def names(text: str) -> Names:
         Refusal: For text cel's lexer can't read, which neither engine
             compiles.
     """
+
+@final
+class Node:
+    """One node of the syntax tree of a CEL text, frozen.
+
+    The tree is cel's after its macros expand, so `!!a` reads as `a` and
+    `xs.all(x, x > 0)` is one `comprehension`.
+    """
+
+    @property
+    def kind(self) -> str:
+        """Return the kind's name.
+
+        One of `ident`, `select`, `index`, `call`, `literal`, `list`, `map`,
+        `struct`, `unary`, `binary`, `ternary`, `comprehension` and `has`.
+        `struct` is `Type{field: v}`, which CEL has no other kind for. Its
+        children are each field's name as a `string` literal and then its
+        value, as a `map`'s are.
+        """
+
+    @property
+    def op(self) -> str | None:
+        """Return the operator of a `unary`, `binary` or `ternary` node, as CEL writes it.
+
+        One of `!`, `-`, `||`, `&&`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `+`,
+        `*`, `/`, `%`, `in` and `?:`. None for any other kind.
+        """
+
+    @property
+    def name(self) -> str | None:
+        """Return the name a node holds, None for a kind with none.
+
+        That is the ident, the selected field, the called function, the
+        struct's type or the loop variable. A backtick-quoted name is its text
+        without the backticks.
+        """
+
+    @property
+    def method(self) -> bool:
+        """Return True for a `call` written `target.fn(...)`."""
+
+    @property
+    def value(self) -> None | bool | int | float | str | bytes:
+        """Return the value of a `literal`, None for any other kind and for `null`."""
+
+    @property
+    def literal_type(self) -> str | None:
+        """Return `int`, `uint`, `double`, `string`, `bytes`, `bool` or `null` for a `literal`, else None."""
+
+    @property
+    def path_segments(self) -> tuple[str, ...] | None:
+        """Return the keys of the name an `ident` or a chain of `select`s on one spells.
+
+        ``a.`b.c` `` is `("a", "b.c")`. It is syntactic: a comprehension's
+        variable or a namespace reads as a path too, and the caller decides
+        what it binds. A leading dot is left out. None for any other node.
+        """
+
+    @property
+    def path(self) -> str | None:
+        """Return `path_segments` in grippo's path grammar, such as `a["b.c"]`, else None."""
+
+    @property
+    def children(self) -> tuple[Node, ...]:
+        """Return the operands, the target first for a `select`, `index` and method `call`.
+
+        A `map`'s entries are children in key, value order. A `comprehension`'s
+        are its range, the accumulator's start, the loop condition, the step
+        and the result, the last four being cel's own pieces of the loop. A
+        `has` has the `select` of `a.b` as its one child.
+        """
+
+    @property
+    def span(self) -> tuple[int, int]:
+        """Return `(start, end)` of the node in the text, as `str` indices.
+
+        A parenthesis that groups the node is outside the span. The nodes cel
+        makes for a macro's expansion span the whole call.
+        """
+
+    def walk(self) -> Iterator[Node]:
+        """Return this node and every node below it, each before its children."""
+
+def parse(
+    text: str,
+    *,
+    allow_regex: bool = False,
+    dotted_root_keys: bool = False,
+) -> Node:
+    """Return the syntax tree of the CEL `text`, read as the fallback reads it.
+
+    `allow_regex` and `dotted_root_keys` are as `Program.compile` takes them.
+    A form outside what grippo lowers has a tree all the same. A backtick-quoted
+    root that grippo rewrites to a temporary name for cel's parser is restored
+    in `name`, `path_segments` and `path`.
+
+    Raises:
+        Refusal: For text `Program.compile` refuses with `fallback`: text cel
+            doesn't parse, `matches()` without `allow_regex`, and text nested
+            past a limit.
+    """
+
+def check(
+    text: str,
+    *,
+    allow_regex: bool = False,
+    root_presence: bool = False,
+    missing_parent_false: bool = False,
+    dotted_root_keys: bool = False,
+    fallback: bool = False,
+) -> Stats:
+    """Return what cel's tree of `text` weighs when `Program.compile` takes it with the same keywords.
+
+    Raises:
+        Refusal: When it doesn't. `Refusal.diags` has a `Diag(span, line, col,
+            msg)` for each error cel made of the text, or one for the form
+            `Program.compile` refuses.
+    """
+
+@final
+class PathSet:
+    """Field paths parsed once, read from a record as `read_path` reads one.
+
+    A path is grippo's grammar: `a.b` steps through two keys, `a["b.c"]` is
+    one key holding a dot, and `a[0]` is the first element of the array at
+    `a`. Every read returns what `read_path` returns for the path: the text,
+    a `NumberText`, `NULL`, `COMPOSITE` or `MISSING`.
+    """
+
+    def __new__(cls, paths: Iterable[str], *, dots_only: bool = False) -> Self:
+        """Parse `paths`, in the order given and with repeats kept.
+
+        With `dots_only` a path is split at each `.` and an empty segment is
+        refused, exactly as `parse_path` does, so `c[0]` is one key.
+
+        Raises:
+            ValueError: For a path that doesn't parse.
+            TypeError: For one `str` in place of a sequence, or a path that
+                isn't a `str`.
+        """
+
+    def __len__(self) -> int:
+        """Return the number of paths."""
+
+    def steps(self, i: int) -> tuple[str | int, ...]:
+        """Return the steps of path `i`: a key as a `str`, a position in an array as an `int`.
+
+        Raises:
+            IndexError: For an `i` outside the paths.
+        """
+
+    def read(self, record: bytes | str) -> list[Found]:
+        """Return what the JSON `record` holds at each path, from one parse of it.
+
+        Raises:
+            TypeError: For a record that is neither `bytes` nor `str`.
+            ValueError: As `read_path` does: a record nested past 64 levels, one
+                malformed where a path was read, or a key on a path that its
+                object holds more than once.
+        """
+
+    def read_mapping(self, record: Mapping[str, object]) -> list[Found]:
+        """Return what the parsed `record` holds at each path, with no `json.dumps`.
+
+        Each level is looked up with the `get` of its `Mapping`, so a `dict`,
+        `MappingProxyType` and `ChainMap` read alike, a `defaultdict` gains no
+        key and no `__missing__` runs, and a `ChainMap` is read layer by layer.
+        What another `Mapping`'s own `get` does for an absent key is its own. A
+        key that is absent, a parent that isn't a `Mapping` or a list or tuple,
+        and a position past the end read as `MISSING`. A `str` is its text, a `bool` `true` or
+        `false`, an `int` its decimal digits at any size and a `float` its text
+        as `normalised_number` prints it, both as a `NumberText`. `None` is
+        `NULL`, and a list, tuple or `Mapping` is `COMPOSITE`.
+
+        Reading a JSON text keeps what this loses or changes: `-0` and `1e400`
+        decode to `0` and `inf` before grippo reads them.
+
+        Raises:
+            TypeError: For a record that isn't a `Mapping`, and a value of any
+                other type at a path.
+            ValueError: For a `float` that isn't finite.
+        """

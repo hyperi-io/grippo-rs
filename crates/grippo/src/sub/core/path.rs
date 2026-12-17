@@ -62,6 +62,16 @@ pub enum Step {
     Either(String, usize),
 }
 
+/// One step of a [`Path`], as [`Path::to_steps`] lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathStep<'a> {
+    /// A key of an object.
+    Key(&'a str),
+    /// An element of an array, by position.
+    Index(usize),
+}
+
 /// Why a path can't be built.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -221,6 +231,24 @@ impl Path {
         Ok(Self {
             reading: Reading::WholeKeyFirst(text.to_owned()),
         })
+    }
+
+    /// The steps of the path, in order. `None` for a path that has no one list
+    /// of steps: [`Path::whole_key_first`], and a pointer with a numeric
+    /// segment, which is a key or an index by what it finds.
+    #[must_use]
+    pub fn to_steps(&self) -> Option<Vec<PathStep<'_>>> {
+        let Reading::Steps(steps) = &self.reading else {
+            return None;
+        };
+        steps
+            .iter()
+            .map(|step| match step {
+                Step::Key(key) => Some(PathStep::Key(key)),
+                Step::Index(at) => Some(PathStep::Index(*at)),
+                Step::Either(..) => None,
+            })
+            .collect()
     }
 
     #[doc(hidden)]

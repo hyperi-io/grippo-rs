@@ -14,7 +14,7 @@ grippo is built from optimised tuned typed primitives, one per sub-pattern: a li
 
 ## Formats and nesting
 
-`read_path` reads a field from a raw JSON record, `str` or `bytes`, with no `json.loads` ([below](#field-paths)). The other formats and parser chains are in the Rust crate.
+`read_path` reads a field from a raw JSON record, `str` or `bytes`, with no `json.loads`, and `PathSet` reads many in one parse ([below](#field-paths)). The other formats and parser chains are in the Rust crate.
 
 ## CEL filters
 
@@ -100,6 +100,8 @@ The module functions need no `Scrubber`:
 
 - `read_path(record, segments)` gives what a JSON record, `str` or `bytes`, holds at a path of keys, one key a step, into objects only and never an array. A string is its decoded text, a bool `true` or `false`, and a number a `NumberText`, a `str` printed as `serde_json` prints it: `1.50` reads `1.5`, `1e2` reads `100.0` and `-0` reads `-0.0`.
 - A field with no text is a marker: `MISSING` for an absent key or a step into a value that isn't an object, `NULL`, and `COMPOSITE` for an object or an array. A marker comes back from `pickle` and `copy` as itself, so `is MISSING` still holds. A record nested past 64 levels, malformed where the path reads, or holding a key on the path twice in one object, is a `ValueError`, because `json.loads` keeps the last of two keys and grippo's lookups the first.
+- `PathSet(paths, *, dots_only=False)` parses many paths once and reads them all from one record: `read(record)` for JSON as `str` or `bytes` in one parse, and `read_mapping(record)` for a parsed `Mapping`, with no `json.dumps`. Each result is what `read_path` gives for that path, in the order given. A path is `a.b`, `a["b.c"]` for a key holding a dot, or `a[0]` for an array element, which `read_path` never reads. `dots_only=True` splits at each `.` as `parse_path` does, so `c[0]` is one key. `steps(i)` gives path `i` as a tuple of `str` keys and `int` positions.
+- `read_mapping` looks each key up with its `Mapping`'s `get`, so a `dict`, `MappingProxyType` and `ChainMap` read alike, a `defaultdict` gains no key and a `ChainMap` is read layer by layer. What another `Mapping`'s own `get` does for an absent key is its own. An absent key, a parent that isn't a `Mapping` or a list, and a position past the end are `MISSING`. A `str` is its text, a `bool` `true` or `false`, an `int` its digits at any size, a finite `float` a `NumberText`, `None` is `NULL` and a list, tuple or `Mapping` is `COMPOSITE`. A `float` that isn't finite raises `ValueError`, and a value of any other type `TypeError`. A decoded JSON text has lost what `read` keeps: `-0` is `0` and `1e400` is `inf`.
 - `parse_path("a.b")` gives `("a", "b")`, and `None` for empty text or an empty key. `present_text(found)` is the text when it is non-empty, else `None`. `normalised_number(text)` prints JSON number text as `read_path` does, and leaves text that is no JSON number as it is.
 
 ## Patterns and CEL filters
