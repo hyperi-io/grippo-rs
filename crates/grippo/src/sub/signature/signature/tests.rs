@@ -504,6 +504,33 @@ fn a_dfa_is_sized_before_it_is_built() {
             .is_some_and(|scan| scan.automaton_kind() != Some(AhoCorasickKind::DFA))
     );
     assert!(set.best(&long[1], &mut set.scratch()).is_some());
+    // Past DFA_LITERALS short literals, only a prefilter cap over DFA_BYTES buys a DFA.
+    let many: Vec<Signature> = (0..=DFA_LITERALS)
+        .map(|i| {
+            Signature::builder()
+                .any_of([format!("<{i}>")])
+                .build()
+                .unwrap()
+        })
+        .collect();
+    let kind = |set: &SignatureSet, k: usize| {
+        let scan = set.automata[k].as_ref()?;
+        scan.automaton_kind()
+    };
+    assert_ne!(
+        kind(&SignatureSet::new(&many).unwrap(), 0),
+        Some(AhoCorasickKind::DFA)
+    );
+    let capped = SignatureSet::prefilter(&many, DFA_BYTES).unwrap();
+    assert_ne!(kind(&capped, 1), Some(AhoCorasickKind::DFA));
+    let raised = SignatureSet::prefilter(&many, 4 * DFA_BYTES).unwrap();
+    assert_eq!(kind(&raised, 1), Some(AhoCorasickKind::DFA));
+    assert_eq!(
+        raised
+            .best(b"x <1024> y", &mut raised.scratch())
+            .map(|m| m.index),
+        Some(DFA_LITERALS)
+    );
 }
 
 #[test]
