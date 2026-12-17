@@ -974,13 +974,22 @@ enum Kept {
     /// No share and no user switch stand before it in its command, so net
     /// reads it as the device.
     Device,
-    /// A UNC straight after the user switch, with the word after it masked:
-    /// net reads the UNC as the share and that word as the password.
+    /// A plain `\\host\share` straight after the user switch, with the word
+    /// after it masked: net reads the UNC as the share and that word as the
+    /// password.
     Share,
 }
 
-/// Whether `password` is a UNC after a user switch with no share before it,
-/// and a word after it in its command is masked in its place.
+/// Whether `name` is ASCII letters, digits, `.`, `-` and `_`.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// Whether `password` is a plain `\\host\share` after a user switch with no
+/// share before it, and a word after it in its command is masked in its place.
 fn read_as_share(
     line: &str,
     starts: &[(usize, usize)],
@@ -997,14 +1006,15 @@ fn read_as_share(
         .find(|(p, _)| *p > password.start)
         .map_or(line.len(), |&(p, _)| p);
     let head = line[command..password.start].to_ascii_lowercase();
-    let text = &line[password.clone()];
-    let bare = text
-        .strip_prefix("\\\"")
-        .or_else(|| text.strip_prefix(['"', '\'']))
-        .unwrap_or(text);
+    let plain = line[password.clone()]
+        .strip_prefix(r"\\")
+        .and_then(|unc| unc.split_once('\\'))
+        .is_some_and(|(host, share)| {
+            is_name(host) && is_name(share.strip_suffix('$').unwrap_or(share))
+        });
     (head.contains("/user:") || head.contains("/u:"))
         && !head.contains(r"\\")
-        && bare.starts_with(r"\\")
+        && plain
         && is[password.end..next.max(password.end)].iter().any(|&m| m)
 }
 
@@ -2267,9 +2277,31 @@ const REVIEW: &[(&str, &str)] = &[
         r#"{"c":"net use /user:\"corp\\bob smith\" \\\\srv\\share S3cret"}"#,
         r#"{"c":"net use /user:\"corp\\bob smith\" \\\\srv\\share [M]"}"#,
     ),
-    // A share holding a `;` is the password with the next word glued on.
+    (
+        r"net use /user:bob \\srv\ipc$ S3cret",
+        r"net use /user:bob \\srv\ipc$ [M]",
+    ),
+    // A UNC after the switch that is no plain `\\host\share` may be the
+    // password, so it masks with the next word.
+    (
+        r"net use /user:bob \\P@ss\w0rd! extra",
+        r"net use /user:bob [M]",
+    ),
+    (r"net use /user:bob \\a\b%c extra", r"net use /user:bob [M]"),
+    (
+        r#"{"c":"net use /user:bob \\\\P@ss\\w0rd! extra"}"#,
+        r#"{"c":"net use /user:bob [M]"}"#,
+    ),
     (
         r"net use /user:bob \\sec\ret;echo hi",
+        r"net use /user:bob [M]",
+    ),
+    (
+        r"net use /user:bob \\sec\ret\necho hi",
+        r"net use /user:bob [M]",
+    ),
+    (
+        r"net use /user:bob \\srv\share\ extra",
         r"net use /user:bob [M]",
     ),
 ];

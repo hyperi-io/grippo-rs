@@ -1085,34 +1085,47 @@ fn is_url<S: Spelling>(text: &[u8], word: &Range<usize>) -> bool {
 enum Doubt {
     /// It came before the switch, or is a URL: a share.
     No,
-    /// It came after the switch: a share, or the password when nothing follows.
+    /// After the switch, a plain `\\host\share`: a share, or the password when
+    /// nothing follows.
     Last,
-    /// After the switch and holding a `;`, `&` or `|`, where a shell may end
-    /// the command: the password, with the word after it.
+    /// After the switch and no plain share: the password, with the word after it.
     Glued,
 }
 
-/// Whether `word`, read as `S` spells it, holds a `;`, `&` or `|`.
-fn holds_break<S: Spelling>(text: &[u8], word: &Range<usize>) -> bool {
-    let mut at = word.start;
+/// Whether `word`, read as `S` spells it, is `\\host\share`, each of ASCII
+/// letters, digits, `.`, `-` and `_`, with a `$` ending the share.
+fn is_plain_share<S: Spelling>(text: &[u8], word: &Range<usize>) -> bool {
+    // 0 and 1 are the two leading backslashes, 2 the host and 3 the share.
+    let (mut at, mut part, mut len, mut dollar) = (word.start, 0_u8, 0_usize, false);
     while at < word.end
         && let Some((b, next)) = S::next(text, at)
     {
-        if matches!(b, b';' | b'&' | b'|') {
-            return true;
-        }
         at = next;
+        match (part, b) {
+            (0, b'\\') => part = 1,
+            (1, b'\\') => (part, len) = (2, 0),
+            (2, b'\\') if len > 0 => (part, len) = (3, 0),
+            (2 | 3, b)
+                if !dollar && (b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) =>
+            {
+                len += 1;
+            }
+            (3, b'$') if len > 0 && !dollar => dollar = true,
+            _ => return false,
+        }
     }
-    false
+    part == 3 && len > 0
 }
 
 /// The secret after the first share, or after one of `names` with no share,
 /// and whether a switch held a closed quote with a blank in it.
 ///
-/// A share after the switch is skipped, and the password is the argument after
-/// it. A quoted switch value holding a blank masks from past the blank, with
-/// the password after it, unless a share follows it. A drive after the switch
-/// masks with the password, or alone when none follows.
+/// A plain share after the switch is skipped, and the password is the argument
+/// after it. Any other UNC after the switch may be the password, so it masks
+/// with the argument after it. A quoted switch value holding a blank masks
+/// from past the blank, with the password after it, unless a plain share
+/// follows it. A drive after the switch masks with the password, or alone when
+/// none follows.
 fn after_share<S: Spelling>(
     text: &[u8],
     words: &mut Words<'_, S>,
@@ -1156,10 +1169,10 @@ fn after_share<S: Spelling>(
                 }
                 let doubt = if !seen || !flags.contains(Flags::UNC) {
                     Doubt::No
-                } else if holds_break::<S>(text, &w.span) {
-                    Doubt::Glued
-                } else {
+                } else if is_plain_share::<S>(text, &w.span) {
                     Doubt::Last
+                } else {
+                    Doubt::Glued
                 };
                 if seen && doubt != Doubt::Glued {
                     // The password follows the share, so a quoted switch value before it is no password.
