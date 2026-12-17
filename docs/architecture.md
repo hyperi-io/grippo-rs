@@ -425,7 +425,7 @@ None can be swapped by config. [feature-flags.md](feature-flags.md) lists what e
   - [L4 Detail -- Scrub secret rule](scrub.md#how-a-find-is-confirmed)
   - [L4 Detail -- Strmatch classification](strmatch.md#classification)
   - [L4 Detail -- Strmatch tier gate](strmatch.md#quality-gates-and-fall-through)
-- [L3 Components -- How grippo's parts build on each other](../README.md#docs-help-and-licence)
+- [L3 Components -- How grippo's parts build on each other](../README.md#docs-and-help)
 
 ## What's next
 

@@ -83,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 A default build runs slower than our figures. Set `target-cpu=x86-64-v3` with PCLMULQDQ and fat LTO in YOUR workspace, then add PGO and BOLT: [docs/build-optimisation.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/build-optimisation.md) has the recipe.
 
-## Docs, help and licence
+## Docs and help
 
 Grok, the formats, CEL filters and scrub are all built from the same two primitives.
 
