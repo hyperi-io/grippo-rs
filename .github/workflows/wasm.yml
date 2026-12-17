@@ -28,7 +28,6 @@ jobs:
         fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
           ['linux-x64']['light']
-        || 'ubuntu-latest'
       }}
     timeout-minutes: 20
     steps:
