@@ -76,5 +76,15 @@ build:
     # 3.11 is the floor the abi3 wheel declares, 3.15 the newest, and 3.14t the
     # free-threaded build the module declares it supports.
     test_pythons: ["3.11", "3.14t", "3.15"]
+# The W1-W7 instruction bench `hyperi-ci bench table` builds and reads.
+bench:
+  version: 1
+  fixtures: tests/corpus
+  control_arm: control
+  sources:
+    - kind: gungraun
+      name: instr
+      package: grippo-bench
+      target: instr
 release:
   enabled: true
