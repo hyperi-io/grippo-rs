@@ -7,7 +7,7 @@ grippo is a consolidation and port of the parser optimisation code from several 
 The work started with the problem each rule needed to solve.
 
 1. What is a rule trying to do? Look at the outcome. Almost every grok or regex, whatever the data, pulls out an address, a timestamp, a number or a run of text between two delimiters.
-2. That's where the performance is. A small set of primitives lined up with those common patterns beats a general engine, because each primitive does one job and carries none of the engine's machinery.
+2. That's where the performance is. A small set of primitives lined up with those common patterns beats a general engine, because each primitive does one job and carries none of the engine's baggage.
 3. So we built those primitives in native Rust and optimised them hard.
 4. Then a regex and grok extractor that breaks a pattern down into those primitives, so existing rules run on them with no rewrite.
 5. The primitives sit at different levels of abstraction, combination and cost: a byte scan, a literal set, a field scanner, a composed parser, and the regex engine as the fallback.

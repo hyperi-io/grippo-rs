@@ -48,7 +48,7 @@ Counted on a bench host (an Intel Core i7-1355U, one core pinned), release build
 
 ## Optimised Primitives
 
-grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp, a run of non-space. Each matches one thing and nothing else, so it doesn't carry the cost of a general engine's machinery.
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp, a run of non-space. Each matches one thing and nothing else, so it doesn't carry a general engine's baggage.
 
 Rust's regex crate is already pretty good. But purpose-built code usually beats general-purpose code. So grippo breaks a pattern down level by level (the format, each field, each sub-pattern), rewrites each piece as a primitive and hands what's left (if anything) to the regex crate.
 
