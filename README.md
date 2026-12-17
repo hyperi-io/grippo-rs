@@ -43,25 +43,21 @@ See [the full benchmarks and how we ran them](https://github.com/hyperi-io/gripp
 
 ## Optimised Primitives
 
-grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Every matcher reports its tier and cost, and a build can reject a rule that would run slow, so it fails when it loads, not in production.
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Every matcher reports its tier and cost. Set a floor and any rule that would run slow fails when it loads.
 
-[Compose](https://github.com/hyperi-io/grippo-rs/blob/main/docs/compose.md) joins them into a parser with no pattern text. More on [the field scanners](https://github.com/hyperi-io/grippo-rs/blob/main/docs/field.md).
+[Compose](https://github.com/hyperi-io/grippo-rs/blob/main/docs/compose.md) joins the [field scanners](https://github.com/hyperi-io/grippo-rs/blob/main/docs/field.md) into a parser with no pattern text.
 
 ## Grok and regex
 
-Your grok and regex rules run on grippo with no rewrite. Each runs the cheapest way that gives the same answer. On our rule corpus, 99% of grok patterns run on primitives.
-
-More on [how grok patterns lower](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) and [the regex tiers](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md).
+Your grok and regex rules run on grippo with no rewrite. Each runs on [the cheapest tier](https://github.com/hyperi-io/grippo-rs/blob/main/docs/strmatch.md) that gives the same answer. On our rule corpus, [99% of grok patterns](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok.md) run on primitives.
 
 ## Formats and nesting
 
-grippo reads syslog, CEF, LEEF, NDJSON, XML, CSV, key=value, container, web access and AWS logs, each behind a `format-*` feature. Formats nest: `syslog > cef` hands the syslog message to the CEF parser without a copy.
-
-More on [chains and sinks](https://github.com/hyperi-io/grippo-rs/blob/main/docs/parse.md) and [every format](https://github.com/hyperi-io/grippo-rs/blob/main/docs/formats.md).
+grippo reads [syslog, CEF, LEEF, NDJSON, XML, CSV, key=value, container, web access and AWS logs](https://github.com/hyperi-io/grippo-rs/blob/main/docs/formats.md). Each sits behind its own `format-*` feature. Formats [nest](https://github.com/hyperi-io/grippo-rs/blob/main/docs/parse.md): `syslog > cef` hands the syslog message to the CEF parser without a copy.
 
 ## CEL filters
 
-`expr` runs CEL filters on your records. It gives the same answers as the cel crate and runs about 50 to 160 times as fast on small records.
+`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. It gives the same answers as the cel crate and runs about 50 to 160 times as fast on small records.
 
 ```rust
 use grippo::expr::{Outcome, Program};
@@ -73,30 +69,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-More on [the CEL subset and its figures](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md).
-
 ## Scrub
 
-`scrub` finds secrets, credentials and PII on any layer grippo reads (JSON or not) and masks or hashes each. It returns the record rewritten and a report of finds by rule that never holds a value. More on [the rules and what they cover](https://github.com/hyperi-io/grippo-rs/blob/main/docs/scrub.md).
+`scrub` finds [secrets, credentials and PII](https://github.com/hyperi-io/grippo-rs/blob/main/docs/scrub.md) on any layer grippo reads (JSON or not) and masks or hashes each. It returns the record rewritten and a report of finds by rule that never holds a value.
 
 ## Build it right or it runs slow
 
-A default build runs slower than our figures. Set `target-cpu=x86-64-v3` with PCLMULQDQ and fat LTO in YOUR workspace, then add PGO and BOLT. Every step is in [the build recipe](https://github.com/hyperi-io/grippo-rs/blob/main/docs/build-optimisation.md).
+A default build runs slower than our figures. Set `target-cpu=x86-64-v3` with PCLMULQDQ and fat LTO in YOUR workspace. Then add PGO and BOLT. Every step is in [the build recipe](https://github.com/hyperi-io/grippo-rs/blob/main/docs/build-optimisation.md).
 
 ## Docs and help
 
 Grok, the formats, CEL filters and scrub are all built from the same two primitives.
 
-![L3 Components -- How grippo's parts build on each other. The field scanners and strmatch are the primitives. Grok lowers its patterns onto them, and the formats read values with the scanners. CEL filters work on the records the parsers read, and scrub works through their layers.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/grippo-parts-light.svg)
+![L3 Components -- How grippo's parts build on each other. The field scanners and strmatch are the primitives. Grok lowers its patterns onto them. The formats read values with the scanners. CEL filters work on the records the parsers read. Scrub works through their layers.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/grippo-parts-light.svg)
 
-*Figure 1. L3 Components -- How grippo's parts build on each other. A grok parser can run as one hop of a format chain, and CEL filters and scrub call strmatch directly.* Up: top of grippo-rs.
+*Figure 1. L3 Components -- How grippo's parts build on each other. A grok parser can run as one hop of a format chain. CEL filters and scrub call strmatch directly.* Up: top of grippo-rs.
 
 - [The API reference](https://docs.rs/grippo).
-- [How the parts and crates fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md), and how a record moves through them.
+- [How the parts and crates fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md) and how a record moves through them.
 - [What changed between releases](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md).
 - [The record](https://github.com/hyperi-io/grippo-rs/blob/main/docs/record.md) a filter or scrub reads, from JSON, text, XML or parser fields.
-- [Threads and tokio](https://github.com/hyperi-io/grippo-rs/blob/main/docs/async.md): what to share, and `grippo::tokio` for a big record or a build.
-- [The real-world corpus](https://github.com/hyperi-io/grippo-rs/blob/main/docs/testing.md) every test runs over, and how to add a source.
+- What to share across [threads and tokio](https://github.com/hyperi-io/grippo-rs/blob/main/docs/async.md) and when to use `grippo::tokio`.
+- [The real-world corpus](https://github.com/hyperi-io/grippo-rs/blob/main/docs/testing.md) every test runs over and how to add a source.
 
 The default features are `strmatch` and `parse`. [Every feature](https://github.com/hyperi-io/grippo-rs/blob/main/docs/feature-flags.md) is listed with what it adds.
 
