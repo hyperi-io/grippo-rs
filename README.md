@@ -1,6 +1,6 @@
 # grippo
 
-Grok, regex, CEL and scrubbing on optimised tuned typed primitives. Up to 5 times faster than the stock Rust regex.
+Grok, regex, CEL and scrubbing on optimised tuned typed primitives. Up to 5x faster on 8x less CPU than the stock Rust regex.
 
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)

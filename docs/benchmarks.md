@@ -435,7 +435,7 @@ Instructions and malloc calls a record, anchored, tuned build, on the build host
 | firewall, late miss | 208 | 551 | 363 | 5,871 | 0.00 | 1.00 | 0.00 | 3.69 |
 | firewall, early miss | 194 | 523 | 335 | 6,349 | 0.00 | 1.00 | 0.00 | 3.00 |
 
-- On a hit grippo runs 2,338, 4,051 and 3,978 instructions, 8.3, 5.9 and 7.1 times fewer than `captures_read`. In the 6 Dec timings above it takes 237 to 732 ns, 2.1 to 5.4 times faster than the best other engine, on both builds. The headline says up to 5 times faster because elapsed time is what 'faster' means, while the instruction counts above reach 8.3 times.
+- On a hit grippo runs 2,338, 4,051 and 3,978 instructions, 8.3, 5.9 and 7.1 times fewer than `captures_read`. In the 6 Dec timings above it takes 237 to 732 ns, 2.1 to 5.4 times faster than the best other engine, on both builds. The headline's 5x faster is elapsed time. Its 8x less CPU is these instruction counts, which reach 8.3 times.
 - grippo makes no malloc on any anchored row. `captures` makes 1 and `grok` 3 to 4.
 - On a miss grippo runs 166 to 332 instructions where `captures_read` takes 335 to 481, 1.2 to 2.4 times fewer. After a run of misses the parser stops trying its steps first, and a line goes to the needs check and the anchored DFA. The ns miss rows above predate that and still show grippo behind. They haven't been re-timed.
 - `grok` refuses a line in 0.8 to 7.1 us, 24 to 180 times grippo's time.
