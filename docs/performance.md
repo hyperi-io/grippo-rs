@@ -1,10 +1,179 @@
 # Performance
 
-How grippo gets its speed, and the numbers behind it. There are three layers to the benches:
+How grippo gets its speed, and the numbers behind it. There are four layers to the benches:
 
 - The [README](../README.md#how-fast) has the headline: one row a job, against what you'd use without grippo.
 - This page has the hows and whys.
 - [benchmarks.md](benchmarks.md) has every row, how it was run, and the decision it drove. It's long on purpose.
+- [success-table.md](success-table.md) has every row of 0.5.0 against 0.4.0.
+
+## 0.5.0 against 0.4.0
+
+**0.5.0 is faster than 0.4.0 on 809 of 1,782 rows, within 2% on 902 and slower by more than 2% on 71. 52 rows still lose to the alternative a developer would use.**
+
+Both trees were built the same way in one directory on the bench host (release profile, `tcache_count=4096`, one fast core pinned) and read as `instructions:u` an iteration. W1 to W7 CPU time is a second, pinned pass after a 45 s warm-up. The 0.4.0 side is the v0.4.0 tree with the 0.5.0 bench sources ported onto it. [success-table.md](success-table.md) has every row with its tier and verdict. 406 rows have no 0.4.0 figure (new in 0.5.0, or the 0.4.0 arm can't run) and 115 `instr_time` arms have no 0.5.0 one because their crate versions changed. The d set bench isn't in the 0.5.0 tree, so it has no rows.
+
+### By source
+
+Before is 0.4.0 and after is 0.5.0. A row counts as moved past 2%. The `vs_crates` rows include the alternatives' own arms, and the seven `W*/control` rows are the harness with no work in it.
+
+| Source | Rows | Faster | Within 2% | Slower | Median delta |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| W1 | 13 | 8 | 4 | 1 | -3.3% |
+| W2 | 7 | 2 | 4 | 1 | -0.5% |
+| W3 | 6 | 5 | 0 | 1 | -7.3% |
+| W4 | 7 | 4 | 2 | 1 | -3.3% |
+| W5 | 6 | 4 | 1 | 1 | -4.4% |
+| W6 | 5 | 4 | 0 | 1 | -11.8% |
+| W7 | 34 | 19 | 13 | 2 | -2.7% |
+| instr_cel_parse | 4 | 2 | 1 | 1 | -20.0% |
+| instr_cel_time | 15 | 9 | 6 | 0 | -2.6% |
+| instr_csv | 2 | 1 | 1 | 0 | -28.0% |
+| instr_detect | 18 | 12 | 4 | 2 | -5.6% |
+| instr_find_agree | 389 | 271 | 118 | 0 | -6.6% |
+| instr_grok_list | 19 | 9 | 6 | 4 | -0.1% |
+| instr_hostile | 8 | 4 | 4 | 0 | -1.9% |
+| instr_http | 2 | 2 | 0 | 0 | -13.8% |
+| instr_ini | 2 | 0 | 2 | 0 | +0.0% |
+| instr_int | 12 | 12 | 0 | 0 | -9.6% |
+| instr_json_frame | 58 | 22 | 34 | 2 | -0.0% |
+| instr_line_end_d | 15 | 9 | 6 | 0 | -7.8% |
+| instr_lines | 14 | 0 | 14 | 0 | -0.6% |
+| instr_one | 12 | 1 | 11 | 0 | +0.0% |
+| instr_open | 6 | 1 | 5 | 0 | -0.2% |
+| instr_pairs | 14 | 7 | 7 | 0 | -6.2% |
+| instr_paths_small | 209 | 95 | 113 | 1 | -0.1% |
+| instr_scrub | 54 | 29 | 8 | 17 | -5.2% |
+| instr_set | 115 | 53 | 57 | 5 | -1.1% |
+| instr_strmatch | 474 | 140 | 326 | 8 | +0.0% |
+| instr_syslog | 8 | 1 | 2 | 5 | +2.0% |
+| instr_time | 115 | 62 | 52 | 1 | -45.9% |
+| instr_tokio | 4 | 4 | 0 | 0 | -6.0% |
+| instr_ua | 6 | 0 | 5 | 1 | +0.3% |
+| instr_w3c | 3 | 1 | 2 | 0 | +0.0% |
+| instr_xml_fields | 14 | 4 | 8 | 2 | -0.1% |
+| instr_xml_reads | 14 | 0 | 14 | 0 | -0.1% |
+| instr_xml_repeats | 14 | 7 | 6 | 1 | -10.3% |
+| vs_crates | 84 | 5 | 66 | 13 | +0.0% |
+| All | 1782 | 809 | 902 | 71 | - |
+
+### W1 to W7 CPU time
+
+Instructions and CPU time on the pinned core, median of each workload's rows without its control:
+
+| Workload | Rows | Instructions, median | CPU time, median | Rows slower in CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| W1 | 12 | -3.4% | -6.4% | 0 |
+| W2 | 6 | -0.8% | -3.5% | 2 |
+| W3 | 5 | -8.1% | -16.3% | 0 |
+| W4 | 6 | -3.9% | -2.2% | 1 |
+| W5 | 5 | -5.3% | -6.4% | 0 |
+| W6 | 4 | -12.6% | -11.2% | 0 |
+| W7 | 33 | -3.1% | -3.8% | 2 |
+
+CPU time moves the way instructions do, and W3 gains most. Five rows are slower in CPU time by more than 2%: W2/conditions +4.5%, W2/convert +2.3%, W4/copy +3.2%, W7/compile-routing +5.3% and W7/firstcall-fields +9.4%. Only W7/compile-routing (+4.4%) is slower in instructions as well.
+
+## Slower than 0.4.0
+
+71 rows are more than 2% slower in instructions. 14 are the harness control and the alternatives' own arms, the rest are grippo's.
+
+| Row | Before | After | Delta | Note |
+| --- | ---: | ---: | ---: | --- |
+| instr_cel_parse/refuse-span | 15,949,570 | 96,056,288 | +502.2% |  |
+| instr_json_frame/lf-ndjson-scanner-chunk | 82,576 | 162,195 | +96.4% |  |
+| instr_json_frame/lf-ndjson-chunk | 99,832 | 149,954 | +50.2% |  |
+| vs_crates/syslog_anchored.grippo.early_miss | 148.3 | 206.7 | +39.4% |  |
+| instr_grok_list/cold-5424-regex | 2,124,945 | 2,709,456 | +27.5% |  |
+| instr_grok_list/cold-5424-regex-first | 2,125,159 | 2,708,726 | +27.5% |  |
+| instr_set/first/absent | 753.0 | 897.1 | +19.1% |  |
+| instr_set/set/absent | 752.0 | 881.1 | +17.2% |  |
+| instr_scrub/text-url | 40,567 | 45,421 | +12.0% |  |
+| vs_crates/kv.grippo.late_miss | 381.6 | 415.8 | +9.0% |  |
+| instr_scrub/cold-scrub-clean-first | 485,966,616 | 527,456,462 | +8.5% |  |
+| instr_scrub/json1k-clean | 100,282 | 108,656 | +8.4% |  |
+| instr_scrub/cold-scrub-first | 487,421,810 | 527,445,264 | +8.2% |  |
+| instr_scrub/cold-scrub | 483,151,825 | 522,281,345 | +8.1% |  |
+| instr_strmatch/x-byte-count | 275.0 | 297.0 | +8.0% |  |
+| instr_xml_fields/docs-parse | 420,998 | 453,941 | +7.8% |  |
+| instr_scrub/cold-scrub-clean | 484,605,347 | 520,922,748 | +7.5% |  |
+| instr_paths_small/json-small-get1f-walk | 698.1 | 745.8 | +6.8% |  |
+| instr_scrub/cold-scrub-hand-first | 224,666,754 | 239,634,089 | +6.7% |  |
+| instr_scrub/cold-scrub-hand | 224,786,489 | 239,712,357 | +6.6% |  |
+| instr_detect/xml-auto | 435,720 | 464,323 | +6.6% |  |
+| instr_detect/xml-named | 434,984 | 463,281 | +6.5% |  |
+| instr_strmatch/s0-secret-sshd-window | 257.0 | 273.0 | +6.2% |  |
+| vs_crates/access_anchored.grippo.late_miss | 194.2 | 206.2 | +6.2% |  |
+| instr_scrub/net-user-regex047-cold | 81,988 | 86,502 | +5.5% |  |
+| instr_scrub/net-user-none-cold | 63,312 | 66,499 | +5.0% |  |
+| instr_strmatch/s0-password-sshd-window | 418.0 | 439.0 | +5.0% |  |
+| instr_scrub/net-user-regexmain-cold | 83,341 | 87,510 | +5.0% |  |
+| vs_crates/access.grippo.early_miss | 284.6 | 298.6 | +4.9% |  |
+| W7/compile-routing | 17,599,399 | 18,370,742 | +4.4% |  |
+| instr_grok_list/each | 2,096 | 2,187 | +4.3% |  |
+| vs_crates/firewall.grippo.hit | 9,399 | 9,799 | +4.3% |  |
+| instr_time/invalid_syslog/hand | 26,669 | 27,671 | +3.8% |  |
+| W1/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| W2/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| W3/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| W4/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| W5/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| W6/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| W7/control | 654.0 | 677.0 | +3.5% | harness control, no work in it |
+| instr_scrub/json200-clean | 24,630 | 25,486 | +3.5% |  |
+| instr_scrub/fields-clone | 663.0 | 686.0 | +3.5% |  |
+| instr_scrub/text-url-password | 41,081 | 42,467 | +3.4% |  |
+| instr_xml_fields/events-parse | 72,683 | 75,121 | +3.4% |  |
+| instr_scrub/net-user-regex047-warm | 45,415 | 46,887 | +3.2% |  |
+| instr_xml_repeats/events-parse | 71,311 | 73,595 | +3.2% |  |
+| instr_strmatch/s0-password-long-window | 502.0 | 518.0 | +3.2% |  |
+| instr_strmatch/s0-secret-long-window | 502.0 | 518.0 | +3.2% |  |
+| vs_crates/access.grippo.late_miss | 884.7 | 912.1 | +3.1% |  |
+| instr_scrub/net-user-regexmain-warm | 46,529 | 47,954 | +3.1% |  |
+| instr_ua/grippo/device | 47,984 | 49,358 | +2.9% |  |
+| vs_crates/kv.grok_crate.late_miss | 6,914 | 7,105 | +2.8% | the alternative's own arm |
+| instr_set/first/ecs_fault | 30,532 | 31,317 | +2.6% |  |
+| instr_scrub/text-many-tokens | 646,445 | 663,012 | +2.6% |  |
+| instr_set/set/ecs_fault | 30,525 | 31,300 | +2.5% |  |
+| instr_strmatch/s0-password-short-window | 238.0 | 244.0 | +2.5% |  |
+| instr_strmatch/s0-secret-short-window | 238.0 | 244.0 | +2.5% |  |
+| vs_crates/access_anchored.regex_reuse.hit | 22,149 | 22,703 | +2.5% | the alternative's own arm |
+| vs_crates/access_anchored.regex.hit | 22,335 | 22,888 | +2.5% | the alternative's own arm |
+| instr_syslog/nopri-lines | 2,329 | 2,385 | +2.4% |  |
+| vs_crates/access.grippo.hit | 9,496 | 9,720 | +2.4% |  |
+| vs_crates/access.regex_reuse.hit | 27,600 | 28,248 | +2.3% | the alternative's own arm |
+| vs_crates/access.regex.hit | 27,772 | 28,420 | +2.3% | the alternative's own arm |
+| instr_set/hand/swapped_miss | 2,222 | 2,271 | +2.2% |  |
+| vs_crates/kv.grok_crate.hit | 10,902 | 11,140 | +2.2% | the alternative's own arm |
+| instr_syslog/shaped-no-evidence | 3,356 | 3,426 | +2.1% |  |
+| instr_strmatch/x-once-start-for | 479.0 | 489.0 | +2.1% |  |
+| instr_syslog/no-timestamp | 3,328 | 3,397 | +2.1% |  |
+| instr_syslog/plain-through-nopri | 3,548 | 3,621 | +2.1% |  |
+| instr_syslog/plain3164 | 3,631 | 3,705 | +2.0% |  |
+| instr_grok_list/regex-5424-sd | 17,388 | 17,742 | +2.0% |  |
+
+- The `instr_scrub` rows move with their hand-written arms (cold-scrub-hand +6.6%, cold-scrub +8.1%), and the committed corpus differs between the two trees. Those rows move with the data as well as the code.
+- `instr_cel_parse/refuse-span` reads each refusal's span, which runs cel's parser for the diagnostic. It went from 15.9M to 96.1M instructions. The compile arms on that example fell: `grippo` 583.2M to 105.2M.
+- The two `instr_json_frame` `lf-ndjson` chunk rows and `vs_crates/syslog_anchored.grippo.early_miss` (148 to 207 instructions, the regex crate takes 335) are the largest moves in grippo's own rows after the span row.
+
+## Losses to the alternative
+
+52 rows are behind the alternative they're set against. The 9 `instr_strmatch` and `instr_ua` rows below show their gap on 0.4.0 too, and 8 of them lost then as well. `is-match` is the new one (0.4.0 was 0.16% ahead). Under 1% is inside the noise of the two arms.
+
+| Row | Behind the alternative, after | Before |
+| --- | ---: | ---: |
+| instr_strmatch/build-pcre-kv | +93.44% | +229.8% |
+| instr_strmatch/cold-pcre-kv | +72.48% | +184.2% |
+| instr_strmatch/x-empty-captures-fold | +2.06% | +2.0% |
+| instr_strmatch/x-captures-fold | +0.56% | +0.6% |
+| instr_strmatch/find-iter-set-32-regex-tier | +0.53% | +0.5% |
+| instr_strmatch/x-pcre-line-end-list-for | +0.35% | +1210.7% |
+| instr_strmatch/is-match | +0.16% | -0.2% |
+| instr_strmatch/find-iter-ci-set-2-miss | +0.13% | +557.9% |
+| instr_ua/grippo/device | +4.70% | +1.6% |
+
+- 43 `instr_time` rows are behind jiff 1.1.1, which has no 0.4.0 figure to compare (the arm carried jiff 1.0.3). 33 are epoch rows, 1.1% to 15.4% behind. 10 are the `held_int` rows, 17.5% to 34.6% behind. 0.4.0 took 743 instructions to parse an integer epoch with `parse_value`, 0.5.0 takes 75 and jiff 69.
+- `instr_cel_parse/grippo` and `instr_grok_list/grippo` are listed against arms that aren't alternatives (`refuse-span`, and the `other` case of a grok list), so they're left out of the 52.
+- logfmt has no 0.5.0 rows. `instr_logfmt` fails its own setup check at this revision, because the pairs, query and prometheus counts it holds moved.
 
 ## Method
 
@@ -1067,23 +1236,21 @@ With the `metrics` feature, `grippo_parse_tier_total{parser, tier}` counts each 
 - A default-on change needs 5% fewer on two of W2 to W4.
 - Between 2% and 5% it's a judgement call on what the change buys. Past 5% it's reworked or made opt-in.
 
-`scripts/how_fast.py` counts grippo against what a developer would otherwise use, job by job. [benchmarks.md](benchmarks.md#against-what-youd-otherwise-use-job-by-job) has every average. Counted on the bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 13 Dec 2026. Every row below is a job where the alternative takes fewer instructions or less time than grippo.
+`scripts/how_fast.py` counts grippo against what a developer would otherwise use, job by job. [benchmarks.md](benchmarks.md#against-what-youd-otherwise-use-job-by-job) has every average. Counted on a bench host (an Intel Core i7-1355U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. Rows dated earlier weren't run again. Every row below is a job where the alternative takes fewer instructions or less time than grippo.
 
 | Job | What does better | The gap | Measured |
 | --- | --- | --- | --- |
-| Stream splits through `frame`: LF, NUL, octet-counted and RS-framed JSON | a hand-written `memchr` or digit loop | 1.9 to 7.6 times, but the loops fill no `Vec`, skip grippo's checks, and the RS loop finds no value's end. Matched for work, grippo wins in chunks and takes 1.3 times a record a call | how fast, 17 Dec 2026 |
-| MessagePack split | a hand-written marker walk on rmp | 1.7 times the instructions a record a call through `frame_each`. In chunks grippo takes fewer | how fast, 17 Dec 2026 |
-| W3C against a hand split | a hand-written split | grippo 1% more cycles | how fast, 13 Dec 2026 |
-| Protobuf (OTLP logs) | prost-reflect | grippo 1% more cycles | how fast, 13 Dec 2026 |
+| Stream splits through `frame`: LF, NUL, octet-counted and RS-framed JSON | a hand-written `memchr` or digit loop | 1.9 to 7.6 times, but the loops fill no `Vec`, skip grippo's checks, and the RS loop finds no value's end. Matched for work, grippo wins in chunks and takes 1.3 to 1.4 times a record a call (LF 0.733, NUL 0.786, counted 0.724) | how fast, 17 Dec 2026 |
+| MessagePack split | a hand-written marker walk on rmp | 1.7 times the instructions a record a call through `frame_each` (0.577). In chunks grippo takes fewer | how fast, 17 Dec 2026 |
+| W3C against a hand split | a hand-written split | grippo 5% more cycles (0.95), 4% fewer instructions | how fast, 17 Dec 2026 |
+| Protobuf (OTLP logs) | prost-reflect | grippo 4% more cycles (0.96), 1% fewer instructions | how fast, 17 Dec 2026 |
 | Epoch times | jiff | 9% more instructions on an integer and 4% on a float. `parse_value` reads a `Value` under a format chosen at run time, which jiff's arm doesn't | how fast, 17 Dec 2026 |
+| Epoch times through a held or typed reader | jiff | `held_int` rows 17.5% to 34.6% more instructions, `reader_typed` rows 1.2% to 5.8% more. 0.4.0 took 743 instructions for an integer epoch through `parse_value`, 0.5.0 takes 75 and jiff 69 | success table, 17 Dec 2026 |
 | Timestamps by elapsed time | jiff, `time`, `speedate` | an alternative is quicker on 8 of 18 sets, `invalid_ymd_hms` 34 against 10 ns, `epoch_ms` 22 against 13, `invalid_http_date` 33 against 25. `iso_offset` and `iso_z` trail `time` by 2 and 3 ns | timestamps, 12 Dec 2026, bench host |
-| A device read | ua-parser | grippo 3% more (0.971) | how fast, 13 Dec 2026 |
-| A lowered CEL `in` filter | hand-written sonic-rs reads | grippo 3% more (0.970) | how fast, 13 Dec 2026 |
-| A miss on the 986-rule set with the two fields swapped | a hand-written loop | grippo 3% more (0.968) | how fast, 13 Dec 2026 |
-| 32 words then `=\d+` | a regex alternation | grippo 0.4% more (0.996) | how fast, 13 Dec 2026 |
+| A device read | ua-parser | grippo 5% more (0.951) | how fast, 17 Dec 2026 |
+| 32 words then `=\d+`, and a 2-word case-insensitive miss | a regex alternation | grippo 0.5% and 0.1% more (0.995 and 0.999) | how fast, 17 Dec 2026 |
 | A lowered CEL `==` | a hand-written sonic-rs read and compare | 1.34 times the instructions (1,134 against 849 on a 64-byte record) and 1.1 to 1.2 times the time | first match and one `==`, 11 Dec 2026 and 6 Dec 2026 |
-| A cold PCRE kv regex on one firewall line | the regex crate | 1.72 times the instructions (760K against 442K) | building on demand, 13 Dec 2026 |
-| Building a 256-word set | aho-corasick | 2.8 times the instructions (4.49M against 1.60M) | a literal set in any order, 12 Dec 2026 |
+| A cold PCRE kv regex on one firewall line | the regex crate | 1.72 times the instructions (763K against 443K). Building it alone is 1.93 times (661K against 342K) | building on demand, 17 Dec 2026 |
 | A grok miss | the regex crate's `captures_read` | `captures_read` takes 3 to 40% less time and 3 to 28% fewer instructions unanchored, and 4 to 31% less time anchored. Anchored instruction counts show grippo ahead (166 to 332 against 335 to 481), so the time rows are due a re-time | the crates tables, 6 Dec 2026 |
 | A firewall grok hit on the portable build | the grok crate | grippo 1.5% more (1,390 against 1,369 ns) | the crates tables, 6 Dec 2026 |
 | A flow pair grok hit | DFA plus PCRE2-JIT | grippo 1.22 times (371 against 303 ns) | grok against PCRE2-JIT |

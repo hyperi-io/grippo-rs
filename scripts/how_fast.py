@@ -914,6 +914,7 @@ def namespace(
         warmup=warmup,
         tcache=bench_optimised.TCACHE,
         elapsed=False,
+        callgrind=False,
     )
 
 
@@ -995,7 +996,12 @@ def run_group(
     cache: dict[tuple[str, str], Figures],
 ) -> list[Row]:
     """Measure every pair of a group whose arms exist and give one result."""
-    listed = bench_optimised.arms(exe, "")
+    try:
+        listed = bench_optimised.arms(exe, "")
+    except subprocess.CalledProcessError as err:
+        # An example's setup assertion fails before it lists its arms.
+        why = f"{group.target} list exited {err.returncode}"
+        return [Row(p, None, None, False, "-", why) for p in group.pairs]
     pairs = list(group.pairs) + (group.discover(listed) if group.discover else [])
     if opts.pairs:
         pairs = pairs[: opts.pairs]
@@ -1411,10 +1417,14 @@ def main() -> None:
             ]
         else:
             if not warmed:
-                first = bench_optimised.arms(exe, "")[0]
-                warm = namespace(group.n, 1, opts.pin, 0, opts.warmup)
-                bench_optimised.warm(exe, first, warm)
-                warmed = True
+                try:
+                    first = bench_optimised.arms(exe, "")[0]
+                except subprocess.CalledProcessError:
+                    first = ""
+                if first:
+                    warm = namespace(group.n, 1, opts.pin, 0, opts.warmup)
+                    bench_optimised.warm(exe, first, warm)
+                    warmed = True
             found = run_group(group, exe, opts, cache)
         rows += found
         for row in found:

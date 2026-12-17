@@ -67,15 +67,21 @@ def test_gungraun_rows_reads_a_perf_summary() -> None:
 
 
 @pytest.mark.parametrize(
-    ("unit", "value", "want_ns"),
-    [("ms", 331.297581, 331.297581e6 / 200_000), ("s", 2.5, 2.5e9 / 200_000)],
+    ("event", "unit", "value", "want_ns"),
+    [
+        ("task-clock:u", "ms", 331.297581, 331.297581e6 / 200_000),
+        ("task-clock:u", "s", 2.5, 2.5e9 / 200_000),
+        ("task-clock", "ms", 331.297581, 331.297581e6 / 200_000),
+    ],
 )
 def test_gungraun_rows_reads_elapsed_in_the_unit_it_is_given(
-    unit: str, value: float, want_ns: float
+    event: str, unit: str, value: float, want_ns: float
 ) -> None:
     summary = json.loads(GUNGRAUN_LINE)
-    clock = summary["profiles"][0]["data"]["parts"][0]["metrics"]["task-clock:u"]
+    metrics = summary["profiles"][0]["data"]["parts"][0]["metrics"]
+    clock = metrics.pop("task-clock:u")
     clock["values"]["new"].update(unit=unit, value=value)
+    metrics[event] = clock
 
     got = st.gungraun_rows([json.dumps(summary)], {KEY: 200_000}, "app", clock=True)
 
