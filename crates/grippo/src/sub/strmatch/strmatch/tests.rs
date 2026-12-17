@@ -5740,14 +5740,71 @@ mod pcre2_dialect {
     /// character.
     #[test]
     fn refuses_a_pattern_that_pcre2_retries_after_an_empty_match() {
-        for pattern in ["a*?", "|b", "(?:|b)x?", "x??"] {
-            assert!(
-                matches!(pcre2(pattern), Err(BuildError::Dialect { .. })),
-                "{pattern:?}"
-            );
+        // (fold, ASCII classes, line end): each reading the check runs on.
+        let readings = [
+            (false, false, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+            (true, false, false),
+        ];
+        let build = |pattern: &str, (fold, ascii, end): (bool, bool, bool)| {
+            StrMatcher::builder()
+                .dialect(Dialect::Pcre)
+                .ascii_case_insensitive(fold)
+                .ascii_classes(ascii)
+                .java_line_end(end)
+                .build(pattern)
+        };
+        for reading in readings {
+            for pattern in ["a*?", "|b", "(?:|b)x?", "x??", "(?:|b)$", r"\d*?$"] {
+                assert!(
+                    matches!(build(pattern, reading), Err(BuildError::Dialect { hint, .. }) if hint == dialect::EMPTY_RETRY),
+                    "{pattern:?} {reading:?}"
+                );
+            }
+            for pattern in ["a*", "(?:b|)", "a*?b", "x?", "(?:b|)$", r"\d*$"] {
+                assert!(build(pattern, reading).is_ok(), "{pattern:?} {reading:?}");
+            }
         }
-        for pattern in ["a*", "(?:b|)", "a*?b", "x?"] {
-            assert!(pcre2(pattern).is_ok(), "{pattern:?}");
+    }
+
+    /// The tree a `$` reading leaves once its marks are taken out is the
+    /// one the plain reading parses.
+    #[test]
+    fn a_marked_read_unmarked_is_the_plain_read() {
+        use super::dialect::{Reading, Terminators};
+        for terminators in [Terminators::Lf, Terminators::Java] {
+            for (fold, java_dot) in [(false, false), (true, false), (false, true)] {
+                let reading = Reading {
+                    fold,
+                    java_dot,
+                    terminators,
+                    crlf: false,
+                };
+                for pattern in [
+                    r"([^=]+)=([^;]+)(;|$)",
+                    "a$",
+                    "$",
+                    "(?:a|$)",
+                    "x(?:$)",
+                    "(a)(?:b$|c$)",
+                    r"[^,]+(?:,[^,]+)*$",
+                    "(?m)a$",
+                    "a.$",
+                    "(?i)k$",
+                    "no end",
+                ] {
+                    let Ok(marked) = dialect::parse_marked(pattern, reading) else {
+                        panic!("{pattern:?}");
+                    };
+                    let Ok((plain, _)) = dialect::java_line_ends(marked, terminators) else {
+                        continue;
+                    };
+                    let want = dialect::parse(pattern, reading).unwrap();
+                    assert_eq!(plain, want, "{pattern:?} {fold} {java_dot} {terminators:?}");
+                }
+            }
         }
     }
 

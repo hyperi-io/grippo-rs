@@ -116,6 +116,10 @@ pub struct Options {
     /// An empty match falls between characters alone, never inside one.
     pub char_boundaries: bool,
     pub crlf: bool,
+    /// The pattern is refused, with [`dialect::EMPTY_RETRY`], where its
+    /// parse fails or [`dialect::empty_retry`] holds on an empty-matching
+    /// tree: the dialect left that check to this parse.
+    pub empty_retry: bool,
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     pub backtracking: bool,
     /// The pattern runs on the backtracking tier alone, as the linear parser
@@ -186,39 +190,80 @@ pub fn classify(pattern: &str, text: &str, opts: Options) -> Result<Classified, 
         terminators: opts.terminators,
         crlf: opts.crlf,
     };
-    let hir = match dialect::parse(&text, base) {
-        Ok(hir) => hir,
-        Err(e) => return refused(pattern, &text, *e, opts),
-    };
     let reading = Reading {
         fold: opts.case_insensitive,
         ..base
     };
-    let engine: Cow<'_, Hir> = if opts.case_insensitive {
-        match dialect::parse(&text, reading) {
-            Ok(folded) => Cow::Owned(folded),
-            Err(e) => return refused(pattern, &text, *e, opts),
+    // The first read of the plain tree, which the empty-retry check reads.
+    // `Err` holds what `classify` returns.
+    let first = |reading: Reading, marked: bool| -> Result<Hir, Result<Classified, BuildError>> {
+        let read = if marked {
+            dialect::parse_marked(&text, reading)
+        } else {
+            dialect::parse(&text, reading)
+        };
+        match read {
+            Ok(hir) if opts.empty_retry && dialect::retries_empty(&hir) => {
+                Err(Err(dialect_error(pattern, dialect::EMPTY_RETRY)))
+            }
+            Ok(hir) => Ok(hir),
+            Err(_) if opts.empty_retry => Err(Err(dialect_error(pattern, dialect::EMPTY_RETRY))),
+            Err(e) => Err(refused(pattern, &text, *e, opts)),
         }
-    } else {
-        Cow::Borrowed(&hir)
     };
-    let ends = if opts.java_line_end {
-        match dialect::java_line_ends(&text, reading) {
-            Ok(ends) => ends,
-            Err(EndRefusal::Syntax(e)) => return refused(pattern, &text, *e, opts),
+    // With `$` read as Java's the pattern parses once, marked, and its tree
+    // unmarked is the plain one. Folding reads a second tree for the engines.
+    let (hir, folded, ends) = if opts.java_line_end {
+        let plain = if opts.case_insensitive {
+            match first(base, false) {
+                Ok(hir) => Some(hir),
+                Err(exit) => return exit,
+            }
+        } else {
+            None
+        };
+        let marked = match plain {
+            Some(_) => match dialect::parse_marked(&text, reading) {
+                Ok(marked) => marked,
+                Err(e) => return refused(pattern, &text, *e, opts),
+            },
+            None => match first(reading, true) {
+                Ok(marked) => marked,
+                Err(exit) => return exit,
+            },
+        };
+        let (read, ends) = match dialect::java_line_ends(marked, reading.terminators) {
+            Ok(read) => read,
             Err(EndRefusal::Multiline) => {
                 return Err(dialect_error(pattern, dialect::MULTILINE_END_REFUSED));
             }
             Err(EndRefusal::NotLast) => return not_last(pattern, &text, opts),
+        };
+        match plain {
+            Some(hir) => (hir, Some(read), ends),
+            None => (read, None, ends),
         }
     } else {
-        None
+        let hir = match first(base, false) {
+            Ok(hir) => hir,
+            Err(exit) => return exit,
+        };
+        let folded = if opts.case_insensitive {
+            match dialect::parse(&text, reading) {
+                Ok(folded) => Some(folded),
+                Err(e) => return refused(pattern, &text, *e, opts),
+            }
+        } else {
+            None
+        };
+        (hir, folded, None)
     };
+    let engine: &Hir = folded.as_ref().unwrap_or(&hir);
     let chars = opts.char_boundaries;
-    let (plan, descriptor, end_set) = choose(pattern, &hir, &engine, opts.case_insensitive, chars)?;
+    let (plan, descriptor, end_set) = choose(pattern, &hir, engine, opts.case_insensitive, chars)?;
     // Java's `$` finds an end-anchored set's hits by its literals.
     let literal_hits = end_set.is_some() && ends.is_some();
-    let groups = groups(pattern, &plan, literal_hits, &hir, &engine, chars)?;
+    let groups = groups(pattern, &plan, literal_hits, &hir, engine, chars)?;
     let non_empty = hir.properties().minimum_len().is_some_and(|len| len > 0);
     let plan = match ends {
         Some(ends) => {

@@ -429,25 +429,36 @@ pub(super) fn syntax(pattern: &str, crlf: bool) -> Result<Read, &'static str> {
         boundary: seen.boundary && (fancy || caret),
         caret,
     };
-    let read = if looks.boundary || looks.caret {
+    let mut read = if looks.boundary || looks.caret {
         read(pattern, looks, crlf)?.0
     } else {
         first
     };
-    check_empty_retry(&read.text)?;
+    check_empty_retry(&mut read)?;
     Ok(read)
 }
 
 /// Refuse a pattern that can match empty where PCRE2's search would try
-/// again for a non-empty match at the place it found an empty one.
-pub(super) fn check_empty_retry(text: &str) -> Result<(), &'static str> {
-    let proxy = proxy_of(text);
+/// again for a non-empty match at the place it found an empty one. A pattern
+/// that is its own proxy and runs on the linear tiers is left to the
+/// engine's parse, marked in `read`.
+pub(super) fn check_empty_retry(read: &mut Read) -> Result<(), &'static str> {
+    let proxy = proxy_of(&read.text);
+    if read.backtrack.is_none() && proxy == read.text {
+        read.empty_retry = true;
+        return Ok(());
+    }
+    refuse_empty_retry(&proxy)
+}
+
+/// [`check_empty_retry`] on `proxy` now.
+pub(super) fn refuse_empty_retry(proxy: &str) -> Result<(), &'static str> {
     let hir = regex_syntax::ParserBuilder::new()
         .utf8(false)
         .build()
-        .parse(&proxy)
+        .parse(proxy)
         .map_err(|_| dialect::EMPTY_RETRY)?;
-    if hir.properties().minimum_len() == Some(0) && dialect::empty_retry(&hir) {
+    if dialect::retries_empty(&hir) {
         return Err(dialect::EMPTY_RETRY);
     }
     Ok(())
@@ -615,6 +626,7 @@ fn read(pattern: &str, looks: Asserts, crlf: bool) -> Result<(Read, Asserts), &'
         Read {
             text: p.out,
             backtrack: p.backtrack,
+            empty_retry: false,
         },
         p.seen,
     ))
