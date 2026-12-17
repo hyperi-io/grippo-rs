@@ -1,6 +1,6 @@
 # Grok
 
-Grok is regex with named sub-patterns: `%{IPV4:client} %{WORD:verb}`. grippo runs each sub-pattern on a typed scanner where it can, and keeps the regex as the exact fallback. It is the Grok box in [grippo architecture](architecture.md).
+Grok is regex with named sub-patterns: `%{IPV4:client} %{WORD:verb}`. grippo runs each sub-pattern on a typed scanner where it can, and keeps the regex as the exact fallback. A pattern with no `%{...}` is a regex, and its named groups are the fields. `%{IPV4}`, `%{TIMESTAMP_ISO8601}`, `\d+`, `[^ ]+` and the rest each run on a scanner exact to the regex. It is the Grok box in [grippo architecture](architecture.md).
 
 | Module | Features | Source | Reports |
 | --- | --- | --- | --- |
@@ -341,6 +341,89 @@ A pattern lowers when it holds these and nothing else:
 - the flags `(?i)` and dotall, inline or as a `(?i:...)` group
 
 A list lowers when every pattern does, anchored or not. The lazy DFA picks the pattern and where it starts, and that pattern's steps read the fields from there. A lowered parser reports `Tier::Field`.
+
+```mermaid
+---
+config:
+  theme: base
+  look: neo
+  fontFamily: Inter, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif
+  flowchart:
+    curve: linear
+    nodeSpacing: 40
+    rankSpacing: 64
+    padding: 18
+    wrappingWidth: 280
+    htmlLabels: true
+  elk:
+    preset: modelOrder
+  themeVariables:
+    fontSize: 15px
+    lineColor: "#64748B"
+    primaryTextColor: "#0F172A"
+    nodeBorder: "#334155"
+    clusterBorder: "#0072B2"
+    edgeLabelBackground: "#FFFFFF"
+  themeCSS: >-
+    p{margin:0}
+    .node[data-look] rect,.node[data-look] path,.node[data-look] polygon,.node[data-look] .outer-path{filter:drop-shadow(0 1px 2px rgba(15,23,42,.10)) drop-shadow(0 6px 14px rgba(15,23,42,.10))}
+    .node rect{rx:10px;ry:10px}
+    .cluster rect{rx:16px;ry:16px}
+    .node .label div{min-width:150px}
+    .node.decision .label div{min-width:0}
+    .cluster[data-look] rect{filter:none}
+    .nodeLabel{line-height:1.35}
+    .nodeLabel b{font-weight:600;font-size:15px;letter-spacing:-0.01em}
+    .nodeLabel span{font-size:12.5px;font-weight:400;color:#334155}
+    .cluster-label span.nodeLabel{display:inline-block;background:#FFFFFF;color:#0B2A3F;border:1.5px solid #0072B2;border-radius:999px;padding:2px 12px;font-size:11.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}
+    .flowchart-link{stroke-width:1.75px}
+    .labelBkg{background:transparent!important}
+    span.edgeLabel{display:inline-block;background:#FFFFFF!important;color:#1E293B;border:1px solid #94A3B8;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:500}
+    span.edgeLabel p{background:transparent!important}
+    .label-icon{width:20px;height:20px;vertical-align:-4px;margin-right:6px}
+    .icon-shape path[stroke-width="0"][fill="none"]{fill:#FFFFFF;stroke:#FFFFFF;stroke-width:12px;stroke-linejoin:round}
+    .icon-shape p{background:transparent!important;color:#0F172A}
+    .ingest .label-icon{color:#0E8A7D}
+    .xform .label-icon{color:#7B4FB0}
+    .load .label-icon{color:#0072B2}
+    .bus .label-icon{color:#A8517F}
+    .store .label-icon{color:#00785A}
+    .ui .label-icon{color:#D9480F}
+    .ext .label-icon{color:#64748B}
+---
+flowchart LR
+  accTitle: L4 Detail -- Where a pattern runs
+  accDescr: A pattern runs on the first tier that can answer it. One byte or a set of literals is a scan, with no engine. A grok or regex pattern that lowers runs on the field scanners, as native steps or generated code. Only a pattern neither can take falls back to the regex engine, and backtracking runs only when a build turns it on.
+  lit{"<b>Byte or literals?</b>"}
+  scan("<b>Byte or literal scan</b><br/><span>memchr, aho-corasick</span>")
+  lowers{"<b>Lowers?</b>"}
+  steps("<b>Field scanners</b><br/><span>native steps or generated code</span>")
+  regex("<b>Regex engine, fallback</b><br/><span>regex-automata</span>")
+  back("<b>Backtracking</b><br/><span>fancy-regex, opt-in</span>")
+  lit -->|"yes"| scan
+  lit -->|"no"| lowers
+  lowers -->|"yes"| steps
+  lowers -->|"no"| regex
+  regex -.->|"lookaround, backrefs"| back
+  class regex,back ext
+  class lit,lowers decision
+  class scan,steps part
+  %% merrow:begin
+  classDef ingest fill:#FFFFFF,stroke:#0E8A7D,stroke-width:3px,color:#0F172A
+  classDef xform fill:#FFFFFF,stroke:#7B4FB0,stroke-width:3px,color:#0F172A
+  classDef load fill:#FFFFFF,stroke:#0072B2,stroke-width:3px,color:#0F172A
+  classDef bus fill:#FFFFFF,stroke:#A8517F,stroke-width:3px,color:#0F172A
+  classDef store fill:#FFFFFF,stroke:#00785A,stroke-width:3px,color:#0F172A
+  classDef ui fill:#FFFFFF,stroke:#D9480F,stroke-width:3px,color:#0F172A
+  classDef ext fill:#F4F6F8,stroke:#94A3B8,stroke-width:1.5px,stroke-dasharray:5 4,color:#0F172A
+  classDef decision fill:#FFFFFF,stroke:#9A6700,stroke-width:3px,color:#0F172A
+  classDef error fill:#FFFFFF,stroke:#C2410C,stroke-width:3px,color:#0F172A
+  classDef control fill:#FFFFFF,stroke:#334155,stroke-width:3px,color:#0F172A
+  classDef part fill:#FFFFFF,stroke:#94A3B8,stroke-width:1.5px,color:#0F172A
+  %% merrow:end
+```
+
+*Figure 4. L4 Detail -- Where a pattern runs. A pattern runs on the first tier that can answer it. One byte or a set of literals is a scan, a pattern that lowers runs on the field scanners, and only a pattern neither can take falls back to the regex engine.* Up: [L3 Components -- grippo](architecture.md).
 
 Two things keep a pattern on the regex, and `Grok::blocked()` names which: syntax outside that list, such as a repeated group that holds a capture, and an unanchored pattern that starts with a run of more than 16 characters. `GrokBuilder::strict(true)` fails the build on one instead. A pattern expands to at most 1 MiB and definitions nest 64 deep, each a `Limit` error. Each pattern in a list builds its own compiled regex, so building costs memory in step with the list's length: `%{WORD:a} %{INT:b}` peaks at about 500 KB a pattern, 630 MB for 1,000 of them. A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex. A repeated group runs 128 passes on the steps and leaves a longer record to the regex, unless nothing after it can start where a pass starts and each pass has one end. Then its passes run in turn with no limit, as RFC 5424's structured data does.
 

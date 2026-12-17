@@ -2,10 +2,43 @@
 
 How grippo gets its speed, and the numbers behind it. There are four layers to the benches:
 
-- The [README](../README.md#how-fast) has the headline: one row a job, against what you'd use without grippo.
-- This page has the hows and whys.
+- The [README](../README.md#how-fast) has the headline: five rows, each a job against what you'd use without grippo.
+- This page has [one row a job](#how-fast), then the hows and whys.
 - [benchmarks.md](benchmarks.md) has every row, how it was run, and the decision it drove. It's long on purpose.
 - [success-table.md](success-table.md) has every row of 0.5.0 against 0.4.0.
+
+## How fast
+
+Used to run this on regex, grok or a format crate? grippo does the same job on less CPU. Averages, against what you'd otherwise use:
+
+| Job | What you'd use | grippo, N times fewer instructions on average |
+| --- | --- | --- |
+| Run a grok pattern | regex `captures` | 2.60 |
+| Run a stock grok pattern (`^%{NAME}$`) | regex `captures` | 3.67 |
+| Run a grok pattern | the `grok` crate | 20.3 |
+| Run a stock grok pattern (`^%{NAME}$`) | the `grok` crate | 38.3 |
+| Run a list of grok patterns | one regex a pattern | 2.29 |
+| Match a regex | the regex crate | 1.75 |
+| Find any of a word list | a regex alternation | 2.28 |
+| Find any of a word list | aho-corasick | 1.90 |
+| Parse a timestamp | jiff | 2.33 |
+| Parse a timestamp | chrono | 3.49 |
+| Read CSV | the csv crate | 5.26 |
+| Read W3C log lines | the csv crate | 14.4 |
+| Read an HTTP message | httparse | 1.18 |
+| Read a user agent | ua-parser | 1.19 |
+| Write parsed fields as JSON | serde_json `Value` built by hand | 3.51 |
+| Split a stream into records | serde_json | 5.99 |
+| Split a stream into records | rmp-serde | 2.83 |
+| Filter JSON records with a CEL expression | hand-written sonic-rs reads | 1.96 |
+| Pick the first of 986 CEL rules that matches | hand-written sonic-rs reads and a `HashMap` | 1.68 |
+| Test an address against a list of networks | a hand-written matcher | 12.0 |
+| Read a decimal number | `str::parse` | 1.73 |
+| Read INI, TOML, MessagePack or protobuf | the crate grippo wraps for each | 1.00 to 1.03 |
+
+N is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows.
+
+Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. [Gates, and where grippo still loses](#gates-and-where-grippo-still-loses) has where grippo still loses, the how and why are below, and [benchmarks.md](benchmarks.md#against-what-youd-otherwise-use-job-by-job) has the method and every row.
 
 ## 0.5.0 against 0.4.0
 
@@ -1286,7 +1319,7 @@ With the `metrics` feature, `grippo_parse_tier_total{parser, tier}` counts each 
 - A default-on change needs 5% fewer on two of W2 to W4.
 - Between 2% and 5% it's a judgement call on what the change buys. Past 5% it's reworked or made opt-in.
 
-`scripts/how_fast.py` counts grippo against what a developer would otherwise use, job by job. [benchmarks.md](benchmarks.md#against-what-youd-otherwise-use-job-by-job) has every average. Counted on a bench host (an Intel Core i7-1355U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. Rows dated earlier weren't run again. Every row below is a job where the alternative takes fewer instructions or less time than grippo.
+`scripts/how_fast.py` counts grippo against what a developer would otherwise use, job by job. [benchmarks.md](benchmarks.md#against-what-youd-otherwise-use-job-by-job) has every average. Counted on a bench host (an Intel Core i7-1255U, one core pinned), release build with fat LTO, `x86-64-v3` and PCLMULQDQ, no PGO or BOLT, 5 repeats, 17 Dec 2026, revision 937ba5777. Rows dated earlier weren't run again. Every row below is a job where the alternative takes fewer instructions or less time than grippo.
 
 | Job | What does better | The gap | Measured |
 | --- | --- | --- | --- |

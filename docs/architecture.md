@@ -95,7 +95,7 @@ flowchart TB
   %% merrow:end
 ```
 
-*Figure 1. L3 Components -- grippo. Caller and Sink belong to the application, and the regex engine is the regex-automata crate.* Up: top of grippo-rs. Down: [L4 Detail -- Where a pattern runs](../README.md#grok-and-regex), [L4 Detail -- Module dependencies](#components), [L4 Detail -- Regex engine callers](#how-data-flows), [L4 Detail -- Chain parse](parse.md#the-driver), [L4 Detail -- Hop fallback](parse.md#misses-and-bounds), [L4 Detail -- Grok routes](grok.md), [L4 Detail -- Grok match, one pattern](grok.md#how-a-line-is-matched), [L4 Detail -- Grok match, regex path](grok.md#the-regex-path), [L4 Detail -- Scrub layers](scrub.md#layers), [L4 Detail -- Scrub secret rule](scrub.md#how-a-find-is-confirmed), [L4 Detail -- Strmatch classification](strmatch.md#classification), [L4 Detail -- Strmatch tier gate](strmatch.md#quality-gates-and-fall-through).
+*Figure 1. L3 Components -- grippo. Caller and Sink belong to the application, and the regex engine is the regex-automata crate.* Up: top of grippo-rs. Down: [L4 Detail -- Where a pattern runs](grok.md#what-lowers-to-native-steps), [L4 Detail -- Module dependencies](#components), [L4 Detail -- Regex engine callers](#how-data-flows), [L4 Detail -- Chain parse](parse.md#the-driver), [L4 Detail -- Hop fallback](parse.md#misses-and-bounds), [L4 Detail -- Grok routes](grok.md), [L4 Detail -- Grok match, one pattern](grok.md#how-a-line-is-matched), [L4 Detail -- Grok match, regex path](grok.md#the-regex-path), [L4 Detail -- Scrub layers](scrub.md#layers), [L4 Detail -- Scrub secret rule](scrub.md#how-a-find-is-confirmed), [L4 Detail -- Strmatch classification](strmatch.md#classification), [L4 Detail -- Strmatch tier gate](strmatch.md#quality-gates-and-fall-through).
 
 Field scanners and Strmatch are the primitives, and everything above them is built from the two and the regex engine. One use isn't drawn: every parser's signature is a `Signature`, which `grippo::strmatch` re-exports from the signature module. Formats and the Parse driver read it from that module, and Formats uses Strmatch only with the `format-kv-patterns` feature. The `patterns` arrow is three separate callers, drawn in Figure 2.
 
@@ -413,7 +413,7 @@ None can be swapped by config. [feature-flags.md](feature-flags.md) lists what e
 ## Diagram map
 
 - [L3 Components -- grippo](architecture.md)
-  - [L4 Detail -- Where a pattern runs](../README.md#grok-and-regex)
+  - [L4 Detail -- Where a pattern runs](grok.md#what-lowers-to-native-steps)
   - [L4 Detail -- Module dependencies](#components)
   - [L4 Detail -- Regex engine callers](#how-data-flows)
   - [L4 Detail -- Chain parse](parse.md#the-driver)

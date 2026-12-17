@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Tiers
 
-strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/tier.rs) variants, a fifth, `Backtracking`, with the `backtracking` feature, and `Fixed` for the glob `*`. `Tier::class()` groups all seven by worst case, and `rank()` orders them for a `min_tier` gate.
+strmatch uses four of the crate's seven [`Tier`](../crates/grippo/src/sub/core/tier.rs) variants, a fifth, `Backtracking`, with the `backtracking` feature, and `Fixed` for the glob `*`. `Tier::class()` groups all seven by worst case, and `rank()` orders them for a `min_tier` gate. Cheapest first they are `Fixed`, `Byte`, `Literal`, `LiteralSet`, `Field`, `Regex` and `Backtracking`.
 
 | Tier | Engine | Budget (ns) | What lands here |
 | --- | --- | --- | --- |

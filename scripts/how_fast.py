@@ -19,7 +19,7 @@ cross-check and never set against instructions.
     hyperi-ai remote run --quiet -- python3 scripts/how_fast.py \\
         --out how_fast.tsv --revision "$(git rev-parse --short=9 HEAD)"
     scripts/how_fast.py --dry        # build, list arms and check equality only
-    scripts/how_fast.py --readme how_fast.tsv   # the README table, from a run's TSV
+    scripts/how_fast.py --readme how_fast.tsv   # the How fast table in docs/performance.md, from a run's TSV
     scripts/how_fast.py --table how_fast.tsv    # every average, with its rows and losses
 
 A pair counts only when both arms give the same result: the example asserts it
@@ -1262,7 +1262,7 @@ def unversioned(alternative: str) -> str:
 
 
 def readme_table(rows: list[Row]) -> list[str]:
-    """The README table: a row a job, against what a developer would use."""
+    """The How fast table in docs/performance.md: a row a job, against what a developer would use."""
     means: dict[tuple[str, str], float] = {}
     for (job, alternative), found in grouped(rows).items():
         key = (job, unversioned(alternative))
@@ -1384,7 +1384,7 @@ def main() -> None:
         help="build, list arms and check equality, measure nothing",
     )
     parser.add_argument(
-        "--readme", type=Path, metavar="TSV", help="print the README table from a TSV"
+        "--readme", type=Path, metavar="TSV", help="print the How fast table (docs/performance.md) from a TSV"
     )
     parser.add_argument(
         "--table",
