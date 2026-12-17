@@ -464,7 +464,7 @@ impl Scrubber {
                     max_strings,
                     max_nodes,
                 };
-                let (mut record, mut stand_ins) = walk::to_json(
+                let (mut record, mut stand_ins, settled) = walk::to_json(
                     value,
                     limits,
                     self.credentials.as_ref(),
@@ -472,9 +472,10 @@ impl Scrubber {
                     scratch,
                     report,
                 )?;
-                stand_ins.locate(&record);
+                stand_ins.locate(&record, &settled);
                 gil::detached(py, || {
-                    self.inner.scrub_value_with(&mut record, scratch, report)
+                    self.inner.scrub_value_with(&mut record, scratch, report);
+                    settled.restore(&mut record);
                 });
                 let stand_ins = stand_ins.rows(&record);
                 let out = walk::to_python(py, record)?;

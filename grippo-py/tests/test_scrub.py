@@ -1265,6 +1265,13 @@ def test_stand_ins_counts_placeholders_where_the_walk_wrote_them(
     assert report.stand_ins() == rows
 
 
+def test_an_observed_pair_counts_the_placeholders_its_value_holds() -> None:
+    record = cyclic(lambda r: {"p": ("password", {"x": r})})
+    out, report = grippo.Scrubber(redaction="observe").scrub_value(record)
+    assert out == {"a": {"p": ["password", {"x": "<cycle>"}]}}
+    assert report.stand_ins() == [("cycle", 1)]
+
+
 def test_placeholders_under_one_long_deep_path_share_it() -> None:
     # Copied or walked once per placeholder, the path would take 10,000 x 100 KB.
     record = cyclic(lambda r: {"k" * 100_000: nested(20, [r] * 10_000)})
@@ -1570,10 +1577,6 @@ def test_a_pair_hashes_as_the_field_it_names() -> None:
     assert field == {"login": {"password": token}}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="0.5.x: a bare pair's text is counted twice under observe",
-)
 def test_observe_counts_a_pair_as_it_counts_a_dict_entry() -> None:
     observe = grippo.Scrubber(redaction="observe")
     _, pair = observe.scrub_value({"login": ("password", "bob@example.com")})
@@ -1590,10 +1593,6 @@ def test_observe_counts_a_pair_as_it_counts_a_dict_entry() -> None:
         {"redaction": "hash", "hash_key": b"fleet-key-sixteen"},
     ],
     ids=["mask", "observe", "hash"],
-)
-@pytest.mark.xfail(
-    strict=True,
-    reason="0.5.x: an except_fields name masks a bare pair too much, or counts it twice",
 )
 def test_an_excepted_bare_pair_keeps_its_value_as_its_dict_entry_does(
     options: dict[str, Any],

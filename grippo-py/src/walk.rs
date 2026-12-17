@@ -102,7 +102,7 @@ impl StandIns {
     }
 
     /// Finds each placeholder in `record`, the record before the scrub.
-    pub fn locate(&mut self, record: &Value) {
+    pub fn locate(&mut self, record: &Value, settled: &Settled) {
         let Self {
             wrote,
             edges,
@@ -141,7 +141,10 @@ impl StandIns {
             path.extend(step);
             match node {
                 Value::String(text) => {
-                    if let Some((at, kind)) = found(text) {
+                    if let Some(value) = settled.get(text.as_ptr().addr()) {
+                        // Restored before the rows are read, so the value is found here.
+                        todo.push((path.len(), None, value));
+                    } else if let Some((at, kind)) = found(text) {
                         let edge = copy_path(edges, &mut path);
                         spots.push(Spot { edge, at, kind });
                     }
@@ -330,7 +333,7 @@ pub fn to_json<'py>(
     scrubber: &Scrubber,
     scratch: &mut ScrubScratch,
     report: &mut Report,
-) -> PyResult<(Value, StandIns)> {
+) -> PyResult<(Value, StandIns, Settled)> {
     let mut walk = Walk {
         default: limits.default,
         max_depth: limits.max_depth,
@@ -359,8 +362,8 @@ pub fn to_json<'py>(
     if let Some(fatal) = walk.fatal.take() {
         return Err(fatal);
     }
-    walk.settle(&mut json);
-    Ok((json, walk.stand_ins))
+    let settled = walk.settle(&mut json);
+    Ok((json, walk.stand_ins, settled))
 }
 
 impl<'py> Walk<'_, 'py> {
@@ -802,12 +805,15 @@ impl<'py> Walk<'_, 'py> {
     }
 
     /// Scrubs each value [`Walk::token`] read, with `json`, the record now
-    /// whole, as the unit, and puts its result in the value's place.
-    fn settle(&mut self, json: &mut Value) {
+    /// whole, as the unit. The value's place holds a placeholder the record
+    /// scrub finds nothing in, so a value the field scrub kept isn't found
+    /// again, and [`Settled::restore`] puts the result there after it.
+    fn settle(&mut self, json: &mut Value) -> Settled {
         if self.tokens.is_empty() {
-            return;
+            return Settled::default();
         }
         let mut done: Vec<(usize, Option<Value>)> = Vec::with_capacity(self.tokens.len());
+        let mut settled = Settled::default();
         for token in std::mem::take(&mut self.tokens) {
             let path: Vec<&str> = token.path.iter().map(String::as_str).collect();
             let out = self.scrubber.scrub_record_field_with(
@@ -820,27 +826,68 @@ impl<'py> Walk<'_, 'py> {
             let value = out.map_or(token.held, |out| {
                 Value::String(String::from_utf8_lossy_owned(out))
             });
-            done.push((token.at, Some(value)));
+            let placeholder = PLACEHOLDER.to_owned();
+            settled
+                .held
+                .push((placeholder.as_ptr().addr(), Some(value)));
+            done.push((token.at, Some(Value::String(placeholder))));
         }
-        // Stable, so of two tokens at one freed address the later is last.
-        done.sort_by_key(|&(at, _)| at);
-        let mut todo = vec![json];
-        while let Some(node) = todo.pop() {
-            match node {
-                Value::String(s) => {
-                    let at = s.as_ptr().addr();
-                    let end = done.partition_point(|&(token, _)| token <= at);
-                    if let Some((token, value)) = end.checked_sub(1).and_then(|i| done.get_mut(i))
-                        && *token == at
-                        && let Some(value) = value.take()
-                    {
-                        *node = value;
-                    }
+        put_back(json, done);
+        settled.held.sort_by_key(|&(at, _)| at);
+        settled
+    }
+}
+
+/// A placeholder the record scrub finds nothing in. Each is its own
+/// allocation, so its address names it.
+const PLACEHOLDER: &str = "-";
+
+/// The values [`Walk::settle`] scrubbed, by their placeholder's address.
+#[derive(Default)]
+pub struct Settled {
+    held: Vec<(usize, Option<Value>)>,
+}
+
+impl Settled {
+    /// The scrubbed value the placeholder at `at` stands for.
+    fn get(&self, at: usize) -> Option<&Value> {
+        let i = self
+            .held
+            .binary_search_by_key(&at, |&(held, _)| held)
+            .ok()?;
+        self.held.get(i)?.1.as_ref()
+    }
+
+    /// Put each scrubbed value in its placeholder's place. A placeholder the
+    /// record scrub replaced, or removed with a value holding it, keeps what
+    /// the record scrub wrote.
+    pub fn restore(self, json: &mut Value) {
+        if !self.held.is_empty() {
+            put_back(json, self.held);
+        }
+    }
+}
+
+/// Replace each string of `json` at an address `done` names with its value.
+fn put_back(json: &mut Value, mut done: Vec<(usize, Option<Value>)>) {
+    // Stable, so of two tokens at one freed address the later is last.
+    done.sort_by_key(|&(at, _)| at);
+    let mut todo = vec![json];
+    while let Some(node) = todo.pop() {
+        match node {
+            Value::String(s) => {
+                let at = s.as_ptr().addr();
+                let end = done.partition_point(|&(token, _)| token <= at);
+                if let Some((token, value)) = end.checked_sub(1).and_then(|i| done.get_mut(i))
+                    && *token == at
+                    && let Some(value) = value.take()
+                {
+                    *node = value;
                 }
-                Value::Array(items) => todo.extend(items.iter_mut()),
-                Value::Object(map) => todo.extend(map.values_mut()),
-                _ => {}
             }
+            Value::Array(items) => todo.extend(items.iter_mut()),
+            Value::Object(map) => todo.extend(map.values_mut()),
+            _ => {}
         }
     }
 }
