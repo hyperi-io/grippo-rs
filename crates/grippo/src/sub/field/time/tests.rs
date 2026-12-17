@@ -3507,6 +3507,10 @@ fn an_integer_count_reads_as_general_does() {
         1_000_000_000_000_000,
         100_000_000_000_000_000,
         1_000_000_000_000_000_000,
+        // The windows the seconds, milliseconds and microseconds kernels test first.
+        1 << 37,
+        1 << 47,
+        1 << 57,
     ] {
         counts.extend([edge - 1, edge, edge + 1, -edge, 1 - edge, -edge - 1]);
     }
