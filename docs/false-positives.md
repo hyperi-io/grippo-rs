@@ -46,46 +46,46 @@ Field scanners:
 <!-- fp:field:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `field.GREEDYDATA` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
-| `field.NOTSPACE` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
-| `field.SPACE` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
-| `field.WORD` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
-| `field.INT` | 12 | labelled | format | 18 of 59,068 | t1@d55e72d9 | 2026-12-15 | point 1, most wrong on `string` values |
-| `field.NUMBER` | 12 | labelled | format | 31 of 59,129 | t1@d55e72d9 | 2026-12-15 | point 2, most wrong on `string` values |
-| `field.POSINT` | 12 | labelled | format | 14 of 57,625 | t1@d55e72d9 | 2026-12-15 | point 1, most wrong on `string` values |
-| `field.NONNEGINT` | 12 | labelled | format | 18 of 59,068 | t1@d55e72d9 | 2026-12-15 | point 1, most wrong on `string` values |
-| `field.PORT` | 74 | labelled | format | 58,724 of 59,068 | t1@d55e72d9 | 2026-12-15 | point 69, most wrong on `status` values |
-| `field.USERNAME` | 90 | judged | format | | | 2026-12-15 | a run of letters, digits, `.`, `_` and `-` |
-| `field.IPV4` | 30 | labelled | format | 2 of 2,931 | t1@d55e72d9 | 2026-12-15 | point 0, most wrong on `string` values |
-| `field.IPV6` | 26 | labelled | format | 0 of 42 | t1@d55e72d9 | 2026-12-15 | point 0 |
-| `field.IP` | 14 | labelled | format | 2 of 2,973 | t1@d55e72d9 | 2026-12-15 | point 0, most wrong on `string` values |
-| `field.HOSTNAME` | 96 | labelled | format | 86,857 of 104,586 | t1@d55e72d9 | 2026-12-15 | point 95, most wrong on `addr4` values |
-| `field.IPORHOST` | 79 | labelled | format | 83,928 of 104,628 | t1@d55e72d9 | 2026-12-15 | point 78, most wrong on `bool` values |
-| `field.URIPROTO` | 90 | judged | format | | | 2026-12-15 | a letter, then one or more letters, digits, `+`, `-` or `.` |
-| `field.MAC` | 1 | judged | format | | | 2026-12-15 | six hex pairs joined by `:` or `-`, or three hex quads joined by dots, a form little else takes |
-| `field.UUID` | 1 | judged | format | | | 2026-12-15 | five hex groups of 8, 4, 4, 4 and 12, a form little else takes |
-| `field.QUOTEDSTRING` | 100 | judged | | | | 2026-12-15 | names a character class, so a match says nothing of what the value is |
-| `field.LOGLEVEL` | 20 | judged | format | | | 2026-12-15 | a word starting with a level name in any case, as `ERROR`, `Warn` or `errorless` |
-| `field.MONTH` | 10 | judged | format | | | 2026-12-15 | a capitalised month name or its first 3 letters, so `Mar` in `Mark` |
-| `field.MONTHDAY` | 95 | judged | format | | | 2026-12-15 | any 1 or 2 digits |
-| `field.YEAR` | 90 | judged | format | | | 2026-12-15 | any 4 digits, else any 2 |
-| `field.HOUR` | 95 | judged | format | | | 2026-12-15 | 1 or 2 digits up to 23 at the front of any number, so `2` from `24` and `12` from `123` |
-| `field.MINUTE` | 90 | judged | format | | | 2026-12-15 | 2 digits from 00 to 59 |
-| `field.SECOND` | 90 | judged | format | | | 2026-12-15 | 1 or 2 digits up to 59 and an optional fraction after `:`, `.` or `,`, so `6` from `60` |
-| `field.TIME` | 10 | judged | format | | | 2026-12-15 | 1 or 2 digits, a colon and 2 digits, then optional seconds and a fraction, with no range check |
-| `field.ISO8601_TIMEZONE` | 30 | judged | format | | | 2026-12-15 | `Z`, or a sign, an hour of 1 or 2 digits up to 23, an optional colon and minutes from 00 to 59 |
-| `field.TIMESTAMP_ISO8601` | 1 | judged | format | | | 2026-12-15 | a date, `T` or a space, and a clock |
-| `field.SYSLOGTIMESTAMP` | 1 | judged | format | | | 2026-12-15 | a month name, a day and a clock |
-| `field.HTTPDATE` | 45 | labelled | format | 0 of 20,327 | t1@d55e72d9 | 2026-12-15 | point 0 |
-| `field.BASE10NUM` | 12 | labelled | format | 31 of 59,129 | t1@d55e72d9 | 2026-12-15 | point 2, most wrong on `string` values |
-| `field.BASE16NUM` | 90 | judged | format | | | 2026-12-15 | a run of hex digits, so every decimal integer, words such as `face`, and `3` from `3.14`, after an optional sign, and an optional `0x` |
-| `field.URIPATH` | 30 | labelled | format | 0 of 20,260 | t1@d55e72d9 | 2026-12-15 | point 0 |
-| `field.URIPARAM` | 10 | judged | format | | | 2026-12-15 | a `?` then URI characters |
-| `field.UNIXPATH` | 30 | judged | format | | | 2026-12-15 | slash-led segments of letters, digits and `_%!$@:.,+~-`, ending at `?`, `#`, `=` or a space, and left to the regex at a byte past ASCII |
-| `field.WINPATH` | 20 | judged | format | | | 2026-12-15 | letters and a colon, or a backslash, then segments, each a backslash and any characters but `\`, `?` and `*` |
-| `field.JAVACLASS` | 95 | judged | format | | | 2026-12-15 | dotted identifiers of ASCII letters, digits, `$` and `_`, not led by a digit |
-| `field.EMAILLOCALPART` | 95 | judged | format | | | 2026-12-15 | dot-separated runs of letters, digits and the 19 symbols of RFC 5322 `atext`, the first at most 64 long, each after at most 62, any number of runs |
-| `field.EMAILADDRESS` | 5 | judged | format | | | 2026-12-15 | an EMAILLOCALPART, an at sign and a HOSTNAME |
+| `field.GREEDYDATA` | 100 | judged | | | | 2026-12-17 | names a character class, so a match says nothing of what the value is |
+| `field.NOTSPACE` | 100 | judged | | | | 2026-12-17 | names a character class, so a match says nothing of what the value is |
+| `field.SPACE` | 100 | judged | | | | 2026-12-17 | names a character class, so a match says nothing of what the value is |
+| `field.WORD` | 100 | judged | | | | 2026-12-17 | names a character class, so a match says nothing of what the value is |
+| `field.INT` | 12 | labelled | format | 18 of 59,068 | t1@768336f6 | 2026-12-17 | point 1, most wrong on `string` values |
+| `field.NUMBER` | 12 | labelled | format | 31 of 59,129 | t1@768336f6 | 2026-12-17 | point 2, most wrong on `string` values |
+| `field.POSINT` | 12 | labelled | format | 14 of 57,625 | t1@768336f6 | 2026-12-17 | point 1, most wrong on `string` values |
+| `field.NONNEGINT` | 12 | labelled | format | 18 of 59,068 | t1@768336f6 | 2026-12-17 | point 1, most wrong on `string` values |
+| `field.PORT` | 74 | labelled | format | 58,724 of 59,068 | t1@768336f6 | 2026-12-17 | point 69, most wrong on `status` values |
+| `field.USERNAME` | 90 | judged | format | | | 2026-12-17 | a run of letters, digits, `.`, `_` and `-` |
+| `field.IPV4` | 30 | labelled | format | 2 of 2,931 | t1@768336f6 | 2026-12-17 | point 0, most wrong on `string` values |
+| `field.IPV6` | 26 | labelled | format | 0 of 42 | t1@768336f6 | 2026-12-17 | point 0 |
+| `field.IP` | 14 | labelled | format | 2 of 2,973 | t1@768336f6 | 2026-12-17 | point 0, most wrong on `string` values |
+| `field.HOSTNAME` | 96 | labelled | format | 86,857 of 104,586 | t1@768336f6 | 2026-12-17 | point 95, most wrong on `addr4` values |
+| `field.IPORHOST` | 79 | labelled | format | 83,928 of 104,628 | t1@768336f6 | 2026-12-17 | point 78, most wrong on `bool` values |
+| `field.URIPROTO` | 90 | judged | format | | | 2026-12-17 | a letter, then one or more letters, digits, `+`, `-` or `.` |
+| `field.MAC` | 1 | judged | format | | | 2026-12-17 | six hex pairs joined by `:` or `-`, or three hex quads joined by dots, a form little else takes |
+| `field.UUID` | 1 | judged | format | | | 2026-12-17 | five hex groups of 8, 4, 4, 4 and 12, a form little else takes |
+| `field.QUOTEDSTRING` | 100 | judged | | | | 2026-12-17 | names a character class, so a match says nothing of what the value is |
+| `field.LOGLEVEL` | 20 | judged | format | | | 2026-12-17 | a word starting with a level name in any case, as `ERROR`, `Warn` or `errorless` |
+| `field.MONTH` | 10 | judged | format | | | 2026-12-17 | a capitalised month name or its first 3 letters, so `Mar` in `Mark` |
+| `field.MONTHDAY` | 95 | judged | format | | | 2026-12-17 | any 1 or 2 digits |
+| `field.YEAR` | 90 | judged | format | | | 2026-12-17 | any 4 digits, else any 2 |
+| `field.HOUR` | 95 | judged | format | | | 2026-12-17 | 1 or 2 digits up to 23 at the front of any number, so `2` from `24` and `12` from `123` |
+| `field.MINUTE` | 90 | judged | format | | | 2026-12-17 | 2 digits from 00 to 59 |
+| `field.SECOND` | 90 | judged | format | | | 2026-12-17 | 1 or 2 digits up to 59 and an optional fraction after `:`, `.` or `,`, so `6` from `60` |
+| `field.TIME` | 10 | judged | format | | | 2026-12-17 | 1 or 2 digits, a colon and 2 digits, then optional seconds and a fraction, with no range check |
+| `field.ISO8601_TIMEZONE` | 30 | judged | format | | | 2026-12-17 | `Z`, or a sign, an hour of 1 or 2 digits up to 23, an optional colon and minutes from 00 to 59 |
+| `field.TIMESTAMP_ISO8601` | 1 | judged | format | | | 2026-12-17 | a date, `T` or a space, and a clock |
+| `field.SYSLOGTIMESTAMP` | 1 | judged | format | | | 2026-12-17 | a month name, a day and a clock |
+| `field.HTTPDATE` | 45 | labelled | format | 0 of 20,327 | t1@768336f6 | 2026-12-17 | point 0 |
+| `field.BASE10NUM` | 12 | labelled | format | 31 of 59,129 | t1@768336f6 | 2026-12-17 | point 2, most wrong on `string` values |
+| `field.BASE16NUM` | 90 | judged | format | | | 2026-12-17 | a run of hex digits, so every decimal integer, words such as `face`, and `3` from `3.14`, after an optional sign, and an optional `0x` |
+| `field.URIPATH` | 30 | labelled | format | 0 of 20,260 | t1@768336f6 | 2026-12-17 | point 0 |
+| `field.URIPARAM` | 10 | judged | format | | | 2026-12-17 | a `?` then URI characters |
+| `field.UNIXPATH` | 30 | judged | format | | | 2026-12-17 | slash-led segments of letters, digits and `_%!$@:.,+~-`, ending at `?`, `#`, `=` or a space, and left to the regex at a byte past ASCII |
+| `field.WINPATH` | 20 | judged | format | | | 2026-12-17 | letters and a colon, or a backslash, then segments, each a backslash and any characters but `\`, `?` and `*` |
+| `field.JAVACLASS` | 95 | judged | format | | | 2026-12-17 | dotted identifiers of ASCII letters, digits, `$` and `_`, not led by a digit |
+| `field.EMAILLOCALPART` | 95 | judged | format | | | 2026-12-17 | dot-separated runs of letters, digits and the 19 symbols of RFC 5322 `atext`, the first at most 64 long, each after at most 62, any number of runs |
+| `field.EMAILADDRESS` | 5 | judged | format | | | 2026-12-17 | an EMAILLOCALPART, an at sign and a HOSTNAME |
 <!-- fp:field:end -->
 
 Parsers:
@@ -93,30 +93,30 @@ Parsers:
 <!-- fp:parser:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `parser.beats` | 33 | labelled | format | 0 of 932 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `parser.cef` | 35 | labelled | format | 0 of 41 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `parser.cri` | 86 | labelled | format | 0 of 17 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `parser.gelf` | 5 | judged | format | | | 2026-12-11 | any JSON object with `version`, `short_message` and a `host` string with something in it |
-| `parser.hec` | 33 | labelled | format | 0 of 770 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `parser.kv` | 86 | labelled | format | 11,613 of 11,716 | t1@d55e72d9 | 2026-12-11 | point 83, most wrong on `xml` lines |
-| `parser.leef` | 1 | judged | format | | | 2026-12-11 | a line starting `LEEF:` with five `\|`-ended header fields, and at version 2.0, attributes or a separator field after them |
-| `parser.ndjson` | 13 | labelled | format | 0 of 1,806 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `parser.syslog` | 38 | labelled | format | 2 of 1,125 | t1@d55e72d9 | 2026-12-11 | point 4, most wrong on `cef` lines |
-| `parser.syslog_nopri` | 50 | labelled | format | 35 of 1,182 | t1@d55e72d9 | 2026-12-11 | point 24, most wrong on `cri` lines |
-| `parser.xml` | 34 | labelled | format | 0 of 4,022 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `parser.base64` | 100 | judged | format | | | 2026-12-11 | decodes the base64 alphabet, so a match says nothing of what the bytes were, with padding optional or partial, but not a lone trailing symbol, or bits left over in the last symbol |
-| `parser.base64url` | 100 | judged | format | | | 2026-12-11 | decodes the URL-safe base64 alphabet |
-| `parser.hex` | 100 | judged | format | | | 2026-12-11 | decodes any even run of hex digits |
-| `parser.gzip` | 1 | judged | format | | | 2026-12-11 | one or more gzip members, each opening with the 3-byte magic, each a deflate stream that decodes whole, with nothing after the last, and a CRC-32 and length that must match |
-| `parser.zlib` | 5 | judged | format | | | 2026-12-11 | a 2-byte header whose check bits hold, a deflate stream that decodes whole with nothing after it, and an Adler-32 that must match |
-| `parser.zstd` | 1 | judged | format | | | 2026-12-11 | the 4-byte magic, frames that decode whole with nothing after them, and the content checksum checked where a frame carries one |
-| `parser.snappy` | 1 | judged | format | | | 2026-12-11 | the 10-byte stream identifier, which alone is a whole stream, data chunks whose CRC-32C must match, padding and skippable chunks with their payload unchecked, and every chunk as long as its length says |
-| `parser.snappy_raw` | 50 | judged | format | | | 2026-12-11 | a length then raw blocks that must decode to exactly that length, with no magic number or checksum, so a changed literal still decodes |
-| `parser.utf8` | 100 | judged | format | | | 2026-12-11 | takes any bytes, invalid UTF-8 included, up to a cap on the decoded output |
-| `parser.utf16le` | 100 | judged | format | | | 2026-12-11 | takes any run of bytes, an odd one included, up to a cap on the decoded output |
-| `parser.utf16be` | 100 | judged | format | | | 2026-12-11 | takes any run of bytes, an odd one included, up to a cap on the decoded output |
-| `parser.charset:windows-1252` | 100 | judged | format | | | 2026-12-11 | takes any bytes of the code page up to a cap on the decoded output |
-| `parser.rsyslog` | 100 | judged | format | | | 2026-12-11 | unescapes any text up to a cap on the decoded output |
+| `parser.beats` | 33 | labelled | format | 0 of 932 | t1@768336f6 | 2026-12-17 | point 0 |
+| `parser.cef` | 35 | labelled | format | 0 of 41 | t1@768336f6 | 2026-12-17 | point 0 |
+| `parser.cri` | 86 | labelled | format | 0 of 17 | t1@768336f6 | 2026-12-17 | point 0 |
+| `parser.gelf` | 5 | judged | format | | | 2026-12-17 | any JSON object with `version`, `short_message` and a `host` string with something in it |
+| `parser.hec` | 33 | labelled | format | 0 of 770 | t1@768336f6 | 2026-12-17 | point 0 |
+| `parser.kv` | 86 | labelled | format | 11,613 of 11,716 | t1@768336f6 | 2026-12-17 | point 83, most wrong on `xml` lines |
+| `parser.leef` | 1 | judged | format | | | 2026-12-17 | a line starting `LEEF:` with five `\|`-ended header fields, and at version 2.0, attributes or a separator field after them |
+| `parser.ndjson` | 13 | labelled | format | 0 of 1,806 | t1@768336f6 | 2026-12-17 | point 0 |
+| `parser.syslog` | 38 | labelled | format | 2 of 1,125 | t1@768336f6 | 2026-12-17 | point 4, most wrong on `cef` lines |
+| `parser.syslog_nopri` | 50 | labelled | format | 35 of 1,182 | t1@768336f6 | 2026-12-17 | point 24, most wrong on `cri` lines |
+| `parser.xml` | 34 | labelled | format | 0 of 4,022 | t1@768336f6 | 2026-12-17 | point 0 |
+| `parser.base64` | 100 | judged | format | | | 2026-12-17 | decodes the base64 alphabet, so a match says nothing of what the bytes were, with padding optional or partial, but not a lone trailing symbol, or bits left over in the last symbol |
+| `parser.base64url` | 100 | judged | format | | | 2026-12-17 | decodes the URL-safe base64 alphabet |
+| `parser.hex` | 100 | judged | format | | | 2026-12-17 | decodes any even run of hex digits |
+| `parser.gzip` | 1 | judged | format | | | 2026-12-17 | one or more gzip members, each opening with the 3-byte magic, each a deflate stream that decodes whole, with nothing after the last, and a CRC-32 and length that must match |
+| `parser.zlib` | 5 | judged | format | | | 2026-12-17 | a 2-byte header whose check bits hold, a deflate stream that decodes whole with nothing after it, and an Adler-32 that must match |
+| `parser.zstd` | 1 | judged | format | | | 2026-12-17 | the 4-byte magic, frames that decode whole with nothing after them, and the content checksum checked where a frame carries one |
+| `parser.snappy` | 1 | judged | format | | | 2026-12-17 | the 10-byte stream identifier, which alone is a whole stream, data chunks whose CRC-32C must match, padding and skippable chunks with their payload unchecked, and every chunk as long as its length says |
+| `parser.snappy_raw` | 50 | judged | format | | | 2026-12-17 | a length then raw blocks that must decode to exactly that length, with no magic number or checksum, so a changed literal still decodes |
+| `parser.utf8` | 100 | judged | format | | | 2026-12-17 | takes any bytes, invalid UTF-8 included, up to a cap on the decoded output |
+| `parser.utf16le` | 100 | judged | format | | | 2026-12-17 | takes any run of bytes, an odd one included, up to a cap on the decoded output |
+| `parser.utf16be` | 100 | judged | format | | | 2026-12-17 | takes any run of bytes, an odd one included, up to a cap on the decoded output |
+| `parser.charset:windows-1252` | 100 | judged | format | | | 2026-12-17 | takes any bytes of the code page up to a cap on the decoded output |
+| `parser.rsyslog` | 100 | judged | format | | | 2026-12-17 | unescapes any text up to a cap on the decoded output |
 <!-- fp:parser:end -->
 
 What `auto` picks, counted whole:
@@ -124,11 +124,11 @@ What `auto` picks, counted whole:
 <!-- fp:auto:begin -->
 | Check | Estimate | Method | Basis | Wrong of counted | Corpus | Date | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `auto.cef` | 35 | labelled | format | 0 of 41 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `auto.cri` | 86 | labelled | format | 0 of 17 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `auto.ndjson` | 13 | labelled | format | 0 of 1,806 | t1@d55e72d9 | 2026-12-11 | point 0 |
-| `auto.syslog` | 38 | labelled | format | 2 of 1,125 | t1@d55e72d9 | 2026-12-11 | point 4, most wrong on `cef` lines |
-| `auto.xml` | 34 | labelled | format | 0 of 4,022 | t1@d55e72d9 | 2026-12-11 | point 0 |
+| `auto.cef` | 35 | labelled | format | 0 of 41 | t1@768336f6 | 2026-12-17 | point 0 |
+| `auto.cri` | 86 | labelled | format | 0 of 17 | t1@768336f6 | 2026-12-17 | point 0 |
+| `auto.ndjson` | 13 | labelled | format | 0 of 1,806 | t1@768336f6 | 2026-12-17 | point 0 |
+| `auto.syslog` | 38 | labelled | format | 2 of 1,125 | t1@768336f6 | 2026-12-17 | point 4, most wrong on `cef` lines |
+| `auto.xml` | 34 | labelled | format | 0 of 4,022 | t1@768336f6 | 2026-12-17 | point 0 |
 <!-- fp:auto:end -->
 
 What each stock parser accepts of each labelled format, as a share of that format's lines, with its signature's claim in brackets:
@@ -161,5 +161,5 @@ The corpora the counts ran on. An id is the tiers counted and the sha256 of ever
 <!-- fp:corpora:begin -->
 | Corpus | Records | Note |
 | --- | --- | --- |
-| `t1@d55e72d9e4aed6c36b29d54ab728aeba0bb8d72412eeb628090db6e44f37fe16` | 90,378 | the committed tier |
+| `t1@768336f66948c779b3dc91a2bf40861d137217c5b26c26308019be79312b1d93` | 90,385 | the committed tier |
 <!-- fp:corpora:end -->

@@ -68,6 +68,9 @@ pub(super) struct Read {
     pub(super) text: String,
     /// Why the pattern runs only on the backtracking tier, when it does.
     pub(super) backtrack: Option<&'static str>,
+    /// The empty-retry refusal is left to the engine's parse of `text`, which
+    /// reads the tree the check would.
+    pub(super) empty_retry: bool,
 }
 
 /// The line terminators a `$` stands before at the end of a haystack.
@@ -597,8 +600,6 @@ const DOT_MARK: u32 = u32::MAX - 1;
 
 /// What stops [`java_line_ends`] reading a pattern.
 pub(super) enum EndRefusal {
-    /// The pattern doesn't parse.
-    Syntax(Box<regex_syntax::Error>),
     /// A `$` has more pattern after it that matches text or tests a position.
     NotLast,
     /// A `$` is multi-line.
@@ -615,8 +616,16 @@ pub(super) struct JavaEnds {
     pub(super) count: usize,
 }
 
-/// The `$` of `pattern`, read the ways `reading` asks. `None` when it has
-/// none.
+/// [`parse`] with each `$` marked, for [`java_line_ends`].
+pub(super) fn parse_marked(
+    pattern: &str,
+    reading: Reading,
+) -> Result<Hir, Box<regex_syntax::Error>> {
+    read(pattern, reading, true)
+}
+
+/// `marked`, from [`parse_marked`], as [`parse`] reads it, and its `$`.
+/// `None` when it has none.
 ///
 /// Java's `$` holds at the end and before a line terminator that ends the
 /// haystack. With nothing after it that reads the haystack, it reads as an
@@ -627,11 +636,11 @@ pub(super) struct JavaEnds {
 /// [`Terminators::Lf`], as the regex crate's is PCRE2's, or with `crlf` the
 /// reading that option names.
 pub(super) fn java_line_ends(
-    pattern: &str,
-    reading: Reading,
-) -> Result<Option<JavaEnds>, EndRefusal> {
-    let mut hir = read(pattern, reading, true).map_err(EndRefusal::Syntax)?;
-    if reading.terminators == Terminators::Lf {
+    marked: Hir,
+    terminators: Terminators,
+) -> Result<(Hir, Option<JavaEnds>), EndRefusal> {
+    let mut hir = marked;
+    if terminators == Terminators::Lf {
         hir = rebuild(&hir, &|c, sub| {
             if c.index == MARK && matches!(sub.kind(), HirKind::Look(Look::EndLF | Look::EndCRLF)) {
                 return sub;
@@ -645,11 +654,29 @@ pub(super) fn java_line_ends(
     }
     let mut count = 0;
     check_ends(&hir, false, &mut count)?;
-    Ok((count > 0).then_some(JavaEnds {
-        hir,
-        terminators: reading.terminators,
-        count,
-    }))
+    if count == 0 {
+        // No mark is left, so the tree is the unmarked one.
+        return Ok((hir, None));
+    }
+    let plain = rebuild(&hir, &|c, sub| {
+        if c.index == MARK {
+            sub
+        } else {
+            Hir::capture(Capture {
+                index: c.index,
+                name: c.name.clone(),
+                sub: Box::new(sub),
+            })
+        }
+    });
+    Ok((
+        plain,
+        Some(JavaEnds {
+            hir,
+            terminators,
+            count,
+        }),
+    ))
 }
 
 impl JavaEnds {
@@ -1378,6 +1405,12 @@ pub(super) const EMPTY_RETRY: &str = "a pattern that can match empty and has a l
      an alternation with an empty branch before another, where PCRE2 and Python look for a \
      non-empty match at the place an empty one was found: make the pattern need at least one \
      character";
+
+/// Whether `hir` can match empty and [`empty_retry`] holds: PCRE2 and Python
+/// would look past an empty match for a longer one at the same place.
+pub(super) fn retries_empty(hir: &Hir) -> bool {
+    hir.properties().minimum_len() == Some(0) && empty_retry(hir)
+}
 
 /// Whether `hir` has a lazy repeat that may match nothing before text, or an
 /// alternation with an empty-capable branch before one that reads text, where

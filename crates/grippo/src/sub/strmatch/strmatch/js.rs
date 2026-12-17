@@ -197,6 +197,7 @@ fn read(
         Read {
             text: p.out,
             backtrack: p.backtrack,
+            empty_retry: false,
         },
         p.boundary,
     ))

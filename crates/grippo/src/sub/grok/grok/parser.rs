@@ -30,8 +30,8 @@ use super::plan::{First, Outcome, Plan, Tail, Terms};
 use super::shadow::{Clock, Shadow, agree};
 use super::spec::{Steps, Undecided, run_steps};
 use super::{
-    Capture, Dialect, GrokError, Library, Possessive, Render, Span, define_unknown, expand_as,
-    has_possessive, inline_definitions, layer_aliases, unmark,
+    Capture, Classes, Dialect, GrokError, Library, Possessive, Reads, Render, Span, define_unknown,
+    expand_as, has_possessive, inline_definitions, layer_aliases, unmark,
 };
 use crate::sub::grok::cost::{Cost, Linear, REFERENCE_BYTES};
 use crate::sub::grok::field::Edge;
@@ -428,6 +428,27 @@ impl GrokBuilder {
         self
     }
 
+    /// Read Oniguruma's `\d`, `\w` and `\s` as ASCII sets, or as the Unicode ones.
+    /// [`Dialect::Oniguruma`] reads them ASCII, as Oniguruma's Ruby syntax does
+    /// in Elasticsearch, Logstash and Fluent Bit. `ascii_classes(false)` reads
+    /// them as Oniguruma's default syntax does, which VRL's `parse_groks` and
+    /// the `grok` crate run: `\w` takes U+00E9 and `\d` takes U+0663. `\b` and the
+    /// POSIX brackets are Unicode either way.
+    ///
+    /// The later of this and [`GrokBuilder::dialect`] wins: `dialect` sets
+    /// Oniguruma's reading back to ASCII. Under any other dialect this changes
+    /// nothing. The native steps answer a line of ASCII alone under either
+    /// reading, and the regex answers the rest.
+    #[must_use]
+    pub const fn ascii_classes(mut self, ascii: bool) -> Self {
+        self.readings.classes = if ascii {
+            Classes::Ascii
+        } else {
+            Classes::Unicode
+        };
+        self
+    }
+
     /// Every `every`th line also runs on the regex. A disagreement counts in
     /// `grippo_parse_shadow_disagree_total`, and while the steps take more than twice
     /// the regex's time the parser runs the regex first. Off by default.
@@ -441,6 +462,9 @@ impl GrokBuilder {
     #[must_use]
     pub const fn dialect(mut self, dialect: Dialect) -> Self {
         self.dialect = dialect;
+        if matches!(dialect, Dialect::Oniguruma) {
+            self.readings.classes = Classes::Ascii;
+        }
         self
     }
 
@@ -515,13 +539,7 @@ impl GrokBuilder {
             .iter()
             .map(|p| Plan::lower_with(p, &library, self.dialect, span, self.readings.atomic_number))
             .collect();
-        let atomic = reads_atomic(
-            self.readings.atomic_number,
-            self.dialect,
-            &patterns,
-            &library,
-            span,
-        )?;
+        let atomic = reads_atomic(self.readings, self.dialect, &patterns, &library, span)?;
         // A possessive repeat or an atomic number is the greedy one only
         // where the steps proved it. Elsewhere the backtracking engine alone
         // reads it as the original does.
@@ -536,6 +554,7 @@ impl GrokBuilder {
             span,
             atomic: &atomic,
             unproven: &unproven,
+            readings: self.readings,
         };
         #[cfg(feature = "backtracking")]
         let opted = |i: usize| self.backtrack.contains(&i);
@@ -662,12 +681,24 @@ struct Readings {
     wide_zone: bool,
     /// Read `NUMBER` as an atomic group.
     atomic_number: bool,
+    /// How Oniguruma reads `\d`, `\w` and `\s`.
+    classes: Classes,
 }
 
 impl Readings {
-    /// Whether any option is on.
+    /// Whether any option that changes a definition is on. `classes` reads
+    /// under Oniguruma only, where no stock steps are generated.
     const fn any(self) -> bool {
         self.validate || self.wide_zone || self.atomic_number
+    }
+
+    /// What `expand_as` reads for these options, `atomic` for a pattern that
+    /// holds an atomic number.
+    const fn reads(self, atomic: bool) -> Reads {
+        Reads {
+            atomic,
+            classes: self.classes,
+        }
     }
 }
 
@@ -700,6 +731,7 @@ struct Expansion<'e> {
     /// Whether the steps didn't prove pattern `i`'s possessive repeat or
     /// atomic number the greedy one.
     unproven: &'e dyn Fn(usize) -> bool,
+    readings: Readings,
 }
 
 impl Expansion<'_> {
@@ -740,7 +772,7 @@ impl Expansion<'_> {
             self.dialect,
             self.span,
             possessive,
-            kept,
+            self.readings.reads(kept),
             render,
         )
         .map_err(|source| GrokBuildError::Expand {
@@ -753,13 +785,13 @@ impl Expansion<'_> {
 /// Whether each pattern holds a reference [`GrokBuilder::atomic_number`] reads
 /// as an atomic group, when `on`.
 fn reads_atomic(
-    on: bool,
+    readings: Readings,
     dialect: Dialect,
     patterns: &[String],
     library: &Library,
     span: Span,
 ) -> Result<Vec<bool>, GrokBuildError> {
-    if !on {
+    if !readings.atomic_number {
         return Ok(vec![false; patterns.len()]);
     }
     patterns
@@ -773,7 +805,7 @@ fn reads_atomic(
                     dialect,
                     span,
                     Possessive::Greedy,
-                    atomic,
+                    readings.reads(atomic),
                     Render::Groups,
                 )
                 .map_err(|source| GrokBuildError::Expand {
