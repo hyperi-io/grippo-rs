@@ -141,7 +141,7 @@ impl StandIns {
             path.extend(step);
             match node {
                 Value::String(text) => {
-                    if let Some(value) = settled.get(text.as_ptr().addr()) {
+                    if let Some(value) = settled.get(text) {
                         // Restored before the rows are read, so the value is found here.
                         todo.push((path.len(), None, value));
                     } else if let Some((at, kind)) = found(text) {
@@ -826,50 +826,58 @@ impl<'py> Walk<'_, 'py> {
             let value = out.map_or(token.held, |out| {
                 Value::String(String::from_utf8_lossy_owned(out))
             });
-            let placeholder = PLACEHOLDER.to_owned();
-            settled
-                .held
-                .push((placeholder.as_ptr().addr(), Some(value)));
+            // Text of its own, so a mask the record scrub writes at a freed
+            // placeholder's address never reads as the placeholder.
+            let placeholder = format!("<settled {}>", settled.held.len());
+            let at = placeholder.as_ptr().addr();
+            settled.held.push((at, (placeholder.clone(), Some(value))));
             done.push((token.at, Some(Value::String(placeholder))));
         }
-        put_back(json, done);
+        put_back(&mut done, json, |_, value| value.take());
         settled.held.sort_by_key(|&(at, _)| at);
         settled
     }
 }
 
-/// A placeholder the record scrub finds nothing in. Each is its own
-/// allocation, so its address names it.
-const PLACEHOLDER: &str = "-";
-
-/// The values [`Walk::settle`] scrubbed, by their placeholder's address.
+/// The values [`Walk::settle`] scrubbed, by their placeholder's address and
+/// text. Each placeholder is its own allocation, and the record scrub finds
+/// nothing in it.
 #[derive(Default)]
 pub struct Settled {
-    held: Vec<(usize, Option<Value>)>,
+    held: Vec<(usize, (String, Option<Value>))>,
 }
 
 impl Settled {
-    /// The scrubbed value the placeholder at `at` stands for.
-    fn get(&self, at: usize) -> Option<&Value> {
+    /// The scrubbed value the placeholder `text` stands for.
+    fn get(&self, text: &str) -> Option<&Value> {
+        let at = text.as_ptr().addr();
         let i = self
             .held
             .binary_search_by_key(&at, |&(held, _)| held)
             .ok()?;
-        self.held.get(i)?.1.as_ref()
+        let (placeholder, value) = &self.held.get(i)?.1;
+        (placeholder == text).then_some(value.as_ref()).flatten()
     }
 
     /// Put each scrubbed value in its placeholder's place. A placeholder the
     /// record scrub replaced, or removed with a value holding it, keeps what
     /// the record scrub wrote.
-    pub fn restore(self, json: &mut Value) {
+    pub fn restore(mut self, json: &mut Value) {
         if !self.held.is_empty() {
-            put_back(json, self.held);
+            put_back(&mut self.held, json, |text, (placeholder, value)| {
+                (text == placeholder).then(|| value.take()).flatten()
+            });
         }
     }
 }
 
-/// Replace each string of `json` at an address `done` names with its value.
-fn put_back(json: &mut Value, mut done: Vec<(usize, Option<Value>)>) {
+/// Replace each string of `json` at an address `done` names with what `take`
+/// gives for it.
+fn put_back<T>(
+    done: &mut [(usize, T)],
+    json: &mut Value,
+    mut take: impl FnMut(&str, &mut T) -> Option<Value>,
+) {
     // Stable, so of two tokens at one freed address the later is last.
     done.sort_by_key(|&(at, _)| at);
     let mut todo = vec![json];
@@ -878,9 +886,9 @@ fn put_back(json: &mut Value, mut done: Vec<(usize, Option<Value>)>) {
             Value::String(s) => {
                 let at = s.as_ptr().addr();
                 let end = done.partition_point(|&(token, _)| token <= at);
-                if let Some((token, value)) = end.checked_sub(1).and_then(|i| done.get_mut(i))
+                if let Some((token, entry)) = end.checked_sub(1).and_then(|i| done.get_mut(i))
                     && *token == at
-                    && let Some(value) = value.take()
+                    && let Some(value) = take(s, entry)
                 {
                     *node = value;
                 }

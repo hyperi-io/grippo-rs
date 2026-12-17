@@ -1644,12 +1644,24 @@ def test_a_hash_of_a_pair_in_a_container_replaced_whole_is_deterministic() -> No
     assert scrub() == first
 
 
-def test_a_redaction_after_a_replaced_container_is_not_overwritten() -> None:
+@pytest.mark.parametrize(
+    "creds",
+    [
+        [("password", "allowed-value"), ["x", "bob@example.com"]],
+        {"p": ("password", "allowed-value"), "x": "bob@example.com"},
+        {"x": "bob@example.com", "p": ("password", "allowed-value")},
+    ],
+    ids=["list-pair", "bare-pair-first", "bare-pair-last"],
+)
+def test_a_redaction_after_a_replaced_container_is_not_overwritten(
+    creds: object,
+) -> None:
     # The allowed pair sits in the Secret member a sibling's email makes
-    # `creds` replace whole, then 300 redactions follow it.
+    # `creds` replace whole, then 300 redactions follow it and may reuse the
+    # addresses its strings had.
     record = {
         "kind": "Secret",
-        "data": {"creds": [("password", "allowed-value"), ["x", "bob@example.com"]]},
+        "data": {"creds": creds},
         "tail": ["bob@example.com"] * 300,
     }
     scrubber = grippo.Scrubber(allow=[{"regexes": ["^allowed-value$"]}])
