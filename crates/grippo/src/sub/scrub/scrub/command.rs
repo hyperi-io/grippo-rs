@@ -1080,21 +1080,46 @@ fn is_url<S: Spelling>(text: &[u8], word: &Range<usize>) -> bool {
     })
 }
 
+/// Whether a share may be the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doubt {
+    /// It came before the switch, or is a URL: a share.
+    No,
+    /// It came after the switch: a share, or the password when nothing follows.
+    Last,
+    /// After the switch and holding a `;`, `&` or `|`, where a shell may end
+    /// the command: the password, with the word after it.
+    Glued,
+}
+
+/// Whether `word`, read as `S` spells it, holds a `;`, `&` or `|`.
+fn holds_break<S: Spelling>(text: &[u8], word: &Range<usize>) -> bool {
+    let mut at = word.start;
+    while at < word.end
+        && let Some((b, next)) = S::next(text, at)
+    {
+        if matches!(b, b';' | b'&' | b'|') {
+            return true;
+        }
+        at = next;
+    }
+    false
+}
+
 /// The secret after the first share, or after one of `names` with no share,
 /// and whether a switch held a closed quote with a blank in it.
 ///
-/// A share after the switch may be a password a JSON string doubled the
-/// backslash of, so it masks with what follows. A quoted switch value holding
-/// a blank masks from past the blank, with the password after it. A drive
-/// after the switch masks with the password, or alone when none follows.
+/// A share after the switch is skipped, and the password is the argument after
+/// it. A quoted switch value holding a blank masks from past the blank, with
+/// the password after it, unless a share follows it. A drive after the switch
+/// masks with the password, or alone when none follows.
 fn after_share<S: Spelling>(
     text: &[u8],
     words: &mut Words<'_, S>,
     names: &[Box<[u8]>],
 ) -> (Option<Range<usize>>, bool) {
     let (mut seen, mut doubtful) = (false, false);
-    // The share, and whether it came after the switch.
-    let mut share: Option<(Range<usize>, bool)> = None;
+    let mut share: Option<(Range<usize>, Doubt)> = None;
     let mut pending: Option<Range<usize>> = None;
     let mut drive: Option<Range<usize>> = None;
     // A `*` or `""` after the share, read past for a switch and its value.
@@ -1104,7 +1129,7 @@ fn after_share<S: Spelling>(
     let found = loop {
         let Some(w) = words.next_word() else {
             break match (share, drive) {
-                (Some((share, true)), _) => Some(share),
+                (Some((share, Doubt::Last | Doubt::Glued)), _) => Some(share),
                 (None, Some(drive)) => Some(drive),
                 _ => pending.clone(),
             };
@@ -1129,8 +1154,18 @@ fn after_share<S: Spelling>(
                 if let Some(tail) = w.open_tail() {
                     break Some(w.secret_from(if seen { w.span.start } else { tail }));
                 }
-                let unsure = seen && flags.contains(Flags::UNC);
-                share = Some((w.secret_from(w.span.start), unsure));
+                let doubt = if !seen || !flags.contains(Flags::UNC) {
+                    Doubt::No
+                } else if holds_break::<S>(text, &w.span) {
+                    Doubt::Glued
+                } else {
+                    Doubt::Last
+                };
+                if seen && doubt != Doubt::Glued {
+                    // The password follows the share, so a quoted switch value before it is no password.
+                    (pending, doubtful) = (None, false);
+                }
+                share = Some((w.secret_from(w.span.start), doubt));
             }
             None => {
                 if seen && drive.is_none() && flags.contains(Flags::DRIVE) {
@@ -1145,17 +1180,21 @@ fn after_share<S: Spelling>(
                     break Some(w.secret_from(tail));
                 }
             }
-            Some((share, unsure)) if prompted => {
+            Some((share, doubt)) if prompted => {
                 if !none && (seen || !ran_on) {
-                    let start = if *unsure { share.start } else { w.span.start };
+                    let start = if *doubt == Doubt::Glued {
+                        share.start
+                    } else {
+                        w.span.start
+                    };
                     break Some(w.secret_from(start));
                 }
                 if let Some(tail) = w.open_tail() {
                     break Some(w.secret_from(tail));
                 }
             }
-            Some((share, unsure)) => {
-                break match (*unsure, none) {
+            Some((share, doubt)) => {
+                break match (*doubt == Doubt::Glued, none) {
                     (_, true) => {
                         prompted = true;
                         ran_on = flags.contains(Flags::PROMPT) && w.span.len() > 1;
