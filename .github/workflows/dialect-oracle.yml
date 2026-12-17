@@ -43,18 +43,13 @@ concurrency:
 
 jobs:
   java:
-    # Namespace runners have docker. The runner image's tools are not assumed.
-    # Same runner pick as wasm.yml.
+    # Hosted runners have docker. The runner image's tools are not assumed.
+    # The org map's light slot, as wasm.yml: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 30
     steps:
@@ -82,17 +77,12 @@ jobs:
           GRIPPO_DIALECT_JAVA_FIXTURE: ${{ runner.temp }}/java-random.jsonl
 
   pcre2:
-    # Same runner pick as wasm.yml.
+    # The org map's light slot, as wasm.yml: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 30
     env:
@@ -139,17 +129,12 @@ jobs:
           GRIPPO_DIALECT_PCRE2_FIXTURE: ${{ runner.temp }}/pcre2-random.jsonl
 
   javascript:
-    # Same runner pick as wasm.yml.
+    # The org map's light slot, as wasm.yml: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 30
     steps:
@@ -176,17 +161,12 @@ jobs:
           GRIPPO_DIALECT_JS_FIXTURE: ${{ runner.temp }}/js-random.jsonl
 
   python:
-    # Same runner pick as wasm.yml.
+    # The org map's light slot, as wasm.yml: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 30
     steps:
@@ -217,17 +197,12 @@ jobs:
           GRIPPO_DIALECT_PYTHON_FIXTURE: ${{ runner.temp }}/python-random.jsonl
 
   replace:
-    # Same runner pick as wasm.yml.
+    # The org map's light slot, as wasm.yml: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 30
     steps:
