@@ -22,18 +22,12 @@ permissions:
 
 jobs:
   wasm32-wasip2:
-    # The runner hyperi-ci's rust-ci gives a Rust test job: the org map HYPERCI_RUNNERS, under the repo's HYPERCI_RUNNERS_OVERRIDE,
-    # sized by jobs.rust.test, else jobs.default.
+    # A hosted runner from the org map's light slot: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 20
     steps:

@@ -16,6 +16,8 @@
 //! the `grippo` facade the same items are at `grippo::grok::`.
 //!
 //! ```
+//! # #[cfg(feature = "compose")]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use grippo::compose::{field, literal, until};
 //! use grippo::parse::{Fields, Parsed, Parser};
 //!
@@ -28,7 +30,10 @@
 //! let mut out = Fields::new();
 //! assert_eq!(parser.parse(b"<34>web01 disk full", &mut out)?, Parsed::Done);
 //! assert_eq!(out.len(), 3);
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "compose"))]
+//! # fn main() {}
 //! ```
 
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};

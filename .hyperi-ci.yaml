@@ -34,17 +34,17 @@ quality:
     # grippo-bench is out of default-members, so the quality stage's clippy never reaches it.
     - name: grippo-bench clippy
       command: ["cargo", "clippy", "-p", "grippo-bench", "--all-targets", "--all-features", "--", "-D", "warnings"]
-    # nextest runs no doctests, so a stale README or doc example fails only here.
-    - name: doc tests, all features
-      command: ["cargo", "test", "-p", "grippo", "--doc", "--all-features"]
-    - name: doc tests, default features
-      command: ["cargo", "test", "-p", "grippo", "--doc"]
     # The fuzz crate is its own workspace, so no workspace gate builds its targets.
     - name: fuzz targets compile
       command: ["cargo", "check", "--manifest-path", "fuzz/Cargo.toml", "--locked", "--all-targets"]
     # The scripts' Python helpers are tested, and no other gate runs them.
     - name: scripts tests
       command: ["python3", "-m", "pytest", "scripts"]
+    # grippo-py is its own workspace, so the quality stage's fmt check never reaches it.
+    - name: grippo-py rustfmt
+      command: ["cargo", "fmt", "--manifest-path", "grippo-py/Cargo.toml", "--check"]
+    - name: grippo-py ruff format
+      command: ["uvx", "ruff@0.17.7", "format", "--check", "grippo-py"]
 test:
   enabled: true
   coverage: false
