@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.5.1](https://github.com/hyperi-io/grippo-rs/compare/v0.5.0...v0.5.1) (2026-12-17)
+
+### Bug Fixes
+
+* grippo 0.5.1 ([5dc75c2](https://github.com/hyperi-io/grippo-rs/commit/5dc75c22034b5497c88210396a7baecb6ae0121a))
+* **py:** scrub a bare credential pair once ([11416df](https://github.com/hyperi-io/grippo-rs/commit/11416df1c987e6c151f47c2ca7b60802ec6e75fe))
+
 ## [0.4.8](https://github.com/hyperi-io/grippo-rs/compare/v0.4.7...v0.4.8) (2026-12-12)
 
 ### Bug Fixes
