@@ -31,8 +31,10 @@
 //! which tier was chosen and (if Meta) why.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use regex_automata::meta;
+use regex_automata::nfa::thompson;
 use regex_automata::util::captures::GroupInfo;
 use regex_automata::util::primitives::PatternID;
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
@@ -1487,15 +1489,24 @@ fn build_meta(pattern: &str, hir: &Hir, chars: bool) -> Result<CachedRegex, Buil
     };
     dense::lazy_first(
         &config,
-        |nfa| nfa.build_from_hir(hir).ok(),
+        dense::Floor::Nfa,
+        dense::fewest_states(hir),
         |config| meta(hir, config),
         || {
-            let owned = hir.clone();
-            move |config| meta(&owned, config)
+            let owned = Arc::new(hir.clone());
+            let nfa = Arc::clone(&owned);
+            (
+                move |config| meta(&owned, config),
+                move |compiler: &mut thompson::Compiler| compiler.build_from_hir(&nfa).ok(),
+            )
         },
-        move |regex| CachedRegex::new(regex).shortest(shortest).once(once),
+        move |regex, next| {
+            CachedRegex::new(regex)
+                .shortest(shortest)
+                .once(once)
+                .next(next)
+        },
     )
-    .map(|(regex, dense)| regex.dense(dense))
     .map_err(|e| BuildError::Compile {
         pattern: pattern.to_string(),
         source: e,

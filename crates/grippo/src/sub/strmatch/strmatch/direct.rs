@@ -96,9 +96,15 @@ impl Direct {
         config: meta::Config,
     ) -> Result<(Deferred, Option<DirectPlan>), Box<meta::BuildError>> {
         assert_eq!(regexes.len(), hirs.len(), "one parsed pattern a regex");
-        let (regex, dense) = dense::lazy_first(
+        // meta's search strategy, which the plan reads, needs the lazy DFA.
+        let states = hirs
+            .iter()
+            .map(|hir| dense::fewest_states(hir.borrow()))
+            .fold(0, usize::saturating_add);
+        let regex = dense::lazy_first(
             &config,
-            |nfa| nfa.build_many_from_hir(hirs).ok(),
+            dense::Floor::Lazy,
+            states,
             |config| {
                 meta::Builder::new()
                     .configure(config)
@@ -107,11 +113,17 @@ impl Direct {
             },
             || {
                 let owned: Box<[Box<str>]> = regexes.iter().map(|&r| r.into()).collect();
-                move |config| meta(&owned, syntax, config)
+                let parsed: Box<[Hir]> = hirs.iter().map(|hir| hir.borrow().clone()).collect();
+                (
+                    move |config| meta(&owned, syntax, config),
+                    move |compiler: &mut thompson::Compiler| {
+                        compiler.build_many_from_hir(&parsed).ok()
+                    },
+                )
             },
-            |regex| regex,
+            Deferred::new,
         )?;
-        let plan = (!regex.is_accelerated()
+        let plan = (!regex.lazy().is_accelerated()
             && config.get_match_kind() == MatchKind::LeftmostFirst
             && !matches!(config.get_which_captures(), WhichCaptures::None)
             && config.get_hybrid())
@@ -120,7 +132,7 @@ impl Direct {
             syntax,
             config,
         });
-        Ok((Deferred::new(regex, dense), plan))
+        Ok((regex, plan))
     }
 
     /// The leftmost match in `h` as (pattern, start, end), the one

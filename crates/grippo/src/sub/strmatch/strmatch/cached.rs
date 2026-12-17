@@ -16,18 +16,18 @@
 //! a run of searches takes a [`Lease`] for the run. The pool's owner cache
 //! goes to the next thread once its owner exits.
 
-use super::dense::Upgrade;
+use super::dense::{Found, Upgrade};
 use crate::sub::kernel::kernel::pool::{Guard, Pool};
 use regex_automata::meta::{self, Cache};
 use regex_automata::util::captures::{Captures, GroupInfo};
 use regex_automata::util::primitives::{NonMaxUsize, PatternID};
-use regex_automata::{Input, Match, Span};
+use regex_automata::{Input, Match};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// [`CachedRegex::pick`]: search this regex, the bought dense one, or count
-/// towards the purchase.
-const DENSE: u8 = 0;
+/// [`CachedRegex::pick`]: search the top rung bought, this regex, or count
+/// towards the rungs above.
+const TOP: u8 = 0;
 const OWN: u8 = 1;
 const WAIT: u8 = 2;
 
@@ -42,13 +42,14 @@ pub struct CachedRegex {
     shortest: usize,
     /// Every match starts the haystack or ends it, so a run finds one at most.
     once: bool,
-    /// Which regex a search runs on, written once the upgrade settles.
+    /// Which regex a search runs on, written once no rung above can be
+    /// bought.
     pick: AtomicU8,
-    /// The bought dense regex, read with one check where the upgrade's own
-    /// copy takes three.
+    /// The top rung bought, read with one check where reaching it through
+    /// the rungs takes several.
     bought: OnceLock<Box<Self>>,
-    /// This regex with its dense DFA, where it was built without one.
-    dense: Option<Box<Upgrade<Self>>>,
+    /// The rung above this one, where there is one.
+    next: Option<Box<Upgrade<Self>>>,
 }
 
 /// A cache from a regex's pool, for one search or one iterator's run, given
@@ -101,79 +102,126 @@ impl CachedRegex {
             once: false,
             pick: AtomicU8::new(OWN),
             bought: OnceLock::new(),
-            dense: None,
+            next: None,
         }
     }
 
-    /// `self`, searching with `dense` once it is bought.
+    /// `self`, searching with the rung `next` once it is bought.
     #[must_use]
-    pub(super) fn dense(mut self, dense: Option<Box<Upgrade<Self>>>) -> Self {
-        self.pick = AtomicU8::new(if dense.is_some() { WAIT } else { OWN });
-        self.dense = dense;
+    pub(super) fn next(mut self, next: Option<Box<Upgrade<Self>>>) -> Self {
+        self.pick = AtomicU8::new(if next.is_some() { WAIT } else { OWN });
+        self.next = next;
         self
     }
 
-    /// The dense upgrade, where there is one.
+    /// The rung above, where there is one.
     #[cfg(test)]
     pub(super) fn upgrade(&self) -> Option<&Upgrade<Self>> {
-        self.dense.as_deref()
+        self.next.as_deref()
     }
 
-    /// The regex a search of `bytes` runs on: the dense one once bought.
+    /// The regex a search of `bytes` runs on: the top rung bought.
     #[inline(always)]
     #[allow(
         clippy::inline_always,
-        reason = "one byte read before the search, which must inline as it did with no upgrade"
+        reason = "one read before the search, which must inline as it did with no upgrade"
     )]
     pub(super) fn engine(&self, bytes: usize) -> &Self {
-        self.settled().unwrap_or_else(|| self.picked(bytes))
+        self.settled().unwrap_or_else(|| self.picked_unknown(bytes))
     }
 
-    /// The regex a search runs on once the upgrade settles, `None` while it
-    /// waits.
+    /// [`Self::picked`] for a search counted before it runs.
+    #[cold]
+    #[inline(never)]
+    fn picked_unknown(&self, bytes: usize) -> &Self {
+        self.picked(bytes, Found::Unknown)
+    }
+
+    /// The regex a search runs on once no rung above can be bought, `None`
+    /// while one waits.
     #[inline(always)]
     #[allow(
         clippy::inline_always,
-        reason = "one byte read before the search, which must inline as it did with no upgrade"
+        reason = "one read before the search, which must inline as it did with no upgrade"
     )]
     fn settled(&self) -> Option<&Self> {
-        // The bought regex is a test for zero, made first.
-        let pick = self.pick.load(Ordering::Relaxed);
-        if pick == DENSE {
-            return Some(self.bought.get().map_or(self, |bought| bought));
+        // Set once the ladder settles on a rung above this one, and read
+        // first because most regexes settle there.
+        if let Some(bought) = self.bought.get() {
+            return Some(bought);
         }
-        (pick == OWN).then_some(self)
+        (self.pick.load(Ordering::Relaxed) == OWN).then_some(self)
     }
 
-    /// [`Self::engine`] while the upgrade waits: a search counted towards it,
-    /// and `pick` written once it settles.
+    /// The top rung bought, counting nothing.
+    fn current(&self) -> &Self {
+        if let Some(this) = self.settled() {
+            return this;
+        }
+        self.next
+            .as_deref()
+            .and_then(Upgrade::get)
+            .map_or(self, Self::current)
+    }
+
+    /// Whether a rung above may still be bought.
+    fn waiting(&self) -> bool {
+        self.pick.load(Ordering::Relaxed) == WAIT
+    }
+
+    /// The top rung once no rung above can be bought and this thread sees
+    /// it, `None` before.
+    fn top(&self) -> Option<&Self> {
+        match self.pick.load(Ordering::Relaxed) {
+            TOP => self.bought.get().map(|bought| &**bought),
+            OWN => Some(self),
+            _ => None,
+        }
+    }
+
+    /// [`Self::engine`] while a rung above waits: a search of `bytes` that
+    /// `found` what it says counted towards it, and `pick` written once the
+    /// ladder settles.
     #[cold]
     #[inline(never)]
-    fn picked(&self, bytes: usize) -> &Self {
-        let Some(dense) = self.dense.as_deref() else {
+    fn picked(&self, bytes: usize, found: Found) -> &Self {
+        let Some(next) = self.next.as_deref() else {
             return self;
         };
-        self.settle_pick(dense.engine(bytes))
+        self.settle_pick(next.engine_found(bytes, found), bytes, found)
     }
 
-    /// The regex to search with, given the dense regex a search `found`, and
-    /// `pick` written once the purchase is decided. `OWN` is written only for
-    /// a declined purchase, so a build another thread finished after `found`
-    /// was read still gets picked.
-    pub(super) fn settle_pick<'a>(&'a self, found: Option<&'a Self>) -> &'a Self {
-        if let Some(dense) = found {
-            // The copy shares the dense regex and starts its own pool.
+    /// The regex to search with, given the rung `above` once built, and
+    /// `pick` written once no rung above it can be bought. `OWN` is written
+    /// only for a declined purchase, so a build another thread finished
+    /// after `found` was read still gets picked.
+    pub(super) fn settle_pick<'a>(
+        &'a self,
+        above: Option<&'a Self>,
+        bytes: usize,
+        found: Found,
+    ) -> &'a Self {
+        if let Some(up) = above {
+            let search = if up.waiting() {
+                up.picked(bytes, found)
+            } else {
+                up.current()
+            };
+            let Some(top) = up.top() else {
+                return search;
+            };
+            // The copy shares the top rung's regex and starts its own pool.
             let bought = self.bought.get_or_init(|| {
                 Box::new(
-                    Self::new(dense.regex.clone())
-                        .shortest(dense.shortest)
-                        .once(dense.once),
+                    Self::new(top.regex.clone())
+                        .shortest(top.shortest)
+                        .once(top.once),
                 )
             });
-            self.pick.store(DENSE, Ordering::Relaxed);
+            self.pick.store(TOP, Ordering::Relaxed);
             return bought;
         }
-        if self.dense.as_deref().is_some_and(Upgrade::declined) {
+        if self.next.as_deref().is_some_and(Upgrade::declined) {
             self.pick.store(OWN, Ordering::Relaxed);
         }
         self
@@ -212,7 +260,7 @@ impl CachedRegex {
             once: false,
             pick: AtomicU8::new(OWN),
             bought: OnceLock::new(),
-            dense: None,
+            next: None,
         }
     }
 
@@ -288,22 +336,20 @@ impl CachedRegex {
         this.with(|regex, cache| regex.search_with(cache, input))
     }
 
-    /// [`Self::search`] while the upgrade waits, counting the bytes it read:
-    /// to the match's end, else the whole span.
+    /// [`Self::search`] while a rung above waits, counting the bytes it
+    /// read: to the match's end, else the whole span at a miss's saving.
     #[cold]
     #[inline(never)]
     fn search_waiting(&self, input: &Input<'_>) -> Option<Match> {
-        let found = self.with(|regex, cache| regex.search_with(cache, input));
-        self.count(input.get_span(), found.map(|m| m.end()));
+        let found = self
+            .current()
+            .with(|regex, cache| regex.search_with(cache, input));
+        let span = input.get_span();
+        let _ = found.map_or_else(
+            || self.picked(span.len(), Found::Nothing),
+            |m| self.picked(m.end().saturating_sub(span.start), Found::Match),
+        );
         found
-    }
-
-    /// Counts a search of `span` towards the upgrade: to the match's `end`,
-    /// else the whole span.
-    #[cold]
-    #[inline(never)]
-    fn count(&self, span: Span, end: Option<usize>) {
-        let _ = self.picked(end.unwrap_or(span.end).saturating_sub(span.start));
     }
 
     /// [`meta::Regex::find`] on this regex as it stands, its pool take kept
