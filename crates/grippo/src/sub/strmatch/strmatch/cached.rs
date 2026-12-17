@@ -172,7 +172,7 @@ impl CachedRegex {
     /// The top rung once no rung above can be bought and this thread sees
     /// it, `None` before.
     fn top(&self) -> Option<&Self> {
-        match self.pick.load(Ordering::Relaxed) {
+        match self.pick.load(Ordering::Acquire) {
             TOP => self.bought.get().map(|bought| &**bought),
             OWN => Some(self),
             _ => None,
@@ -218,7 +218,8 @@ impl CachedRegex {
                         .once(top.once),
                 )
             });
-            self.pick.store(TOP, Ordering::Relaxed);
+            // Release, so a thread that reads `TOP` in `top` sees `bought`.
+            self.pick.store(TOP, Ordering::Release);
             return bought;
         }
         if self.next.as_deref().is_some_and(Upgrade::declined) {

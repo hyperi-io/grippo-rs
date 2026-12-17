@@ -31,6 +31,7 @@ use regex_automata::{Anchored, Input, MatchKind, hybrid, meta};
 use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
 use regex_syntax::hir::{Hir, HirKind, Look, Properties};
 use std::borrow::Borrow;
+use std::sync::Arc;
 
 /// A regex's lazy DFA pair, with a cache a pool slot.
 #[derive(Debug)]
@@ -112,12 +113,17 @@ impl Direct {
                     .map_err(Box::new)
             },
             || {
-                let owned: Box<[Box<str>]> = regexes.iter().map(|&r| r.into()).collect();
-                let parsed: Box<[Hir]> = hirs.iter().map(|hir| hir.borrow().clone()).collect();
+                let parsed: Arc<[Hir]> = hirs.iter().map(|hir| hir.borrow().clone()).collect();
+                let nfa = Arc::clone(&parsed);
                 (
-                    move |config| meta(&owned, syntax, config),
+                    move |config| {
+                        meta::Builder::new()
+                            .configure(config)
+                            .build_many_from_hir(&parsed)
+                            .map_err(Box::new)
+                    },
                     move |compiler: &mut thompson::Compiler| {
-                        compiler.build_many_from_hir(&parsed).ok()
+                        compiler.build_many_from_hir(&nfa).ok()
                     },
                 )
             },
