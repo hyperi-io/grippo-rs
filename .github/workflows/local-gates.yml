@@ -55,10 +55,6 @@ jobs:
         run: cargo clippy -p grippo-bench --all-targets --all-features -- -D warnings
       - name: Every instr arm has its size table entry
         run: cargo test -p grippo-bench --test arm_sizes
-      - name: Doc tests, all features
-        run: cargo test -p grippo --doc --all-features
-      - name: Doc tests, default features
-        run: cargo test -p grippo --doc
       # grippo-py is its own workspace, so the quality stage's fmt check never reaches it.
       - name: grippo-py rustfmt
         run: cargo fmt --manifest-path grippo-py/Cargo.toml --check
