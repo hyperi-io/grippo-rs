@@ -39,6 +39,8 @@ fn find_iter_and_split_allocate_nothing_on_real_lines() {
         ("action=|sshd|GET ", Tier::LiteralSet),
         (r"\d+", Tier::Regex),
         ("a*", Tier::Regex),
+        // Its NFA is past the dense state limit, so it upgrades to the lazy DFA.
+        (r"\p{L}+", Tier::Regex),
     ];
     let files: Vec<Vec<u8>> = [
         ("logtriage", "samples/fortigate/benign/fortigate_normal.log"),

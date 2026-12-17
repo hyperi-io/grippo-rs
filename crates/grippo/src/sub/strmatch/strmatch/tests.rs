@@ -8759,6 +8759,7 @@ mod dense_upgrade {
             (r"[a-z]+@[a-z]+\.com", true),
             (KV, true),
             (r"\p{L}+=\p{N}+", false),
+            (r"\p{L}+", false),
         ] {
             let m = pcre(pattern);
             let Plan::Meta(regex) = &m.plan else { continue };
