@@ -311,24 +311,42 @@ pub(super) fn compile(re: &str) -> Result<Deferred, Box<regex_automata::meta::Bu
     let pattern = from_re2(re);
     let syntax = syntax::Config::new().unicode(false).utf8(false);
     let config = Regex::config().hybrid_cache_capacity(DFA_CACHE);
-    let regex = move |pattern: &str, config: regex_automata::meta::Config| {
-        Regex::builder()
+    let Ok(hir) = syntax::parse_with(&pattern, &syntax) else {
+        // meta's own build names the pattern and the error.
+        return Err(Regex::builder()
             .configure(config)
             .syntax(syntax)
-            .build(pattern)
+            .build(&pattern)
+            .err()
+            .map_or_else(
+                || unreachable!("invariant: meta parses as parse_with"),
+                Box::new,
+            ));
+    };
+    let regex = |hir: &regex_syntax::hir::Hir, config: regex_automata::meta::Config| {
+        Regex::builder()
+            .configure(config)
+            .build_from_hir(hir)
             .map_err(Box::new)
     };
-    let (lazy, dense) = dense::lazy_first(
+    // A field's searches are short and many, and run slower on the NFA floor.
+    dense::lazy_first(
         &config,
-        |nfa| nfa.syntax(syntax).build(&pattern).ok(),
-        |config| regex(&pattern, config),
+        dense::Floor::Lazy,
+        dense::fewest_states(&hir),
+        |config| regex(&hir, config),
         || {
-            let pattern = pattern.clone();
-            move |config| regex(&pattern, config)
+            let hir = std::sync::Arc::new(hir.clone());
+            let nfa = std::sync::Arc::clone(&hir);
+            (
+                move |config| regex(&hir, config),
+                move |compiler: &mut regex_automata::nfa::thompson::Compiler| {
+                    compiler.build_from_hir(&nfa).ok()
+                },
+            )
         },
-        |regex| regex,
-    )?;
-    Ok(Deferred::new(lazy, dense))
+        Deferred::new,
+    )
 }
 
 /// `cfg` compiled, or the failure's class and text.

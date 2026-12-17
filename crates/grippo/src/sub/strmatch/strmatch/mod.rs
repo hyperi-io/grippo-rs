@@ -929,23 +929,23 @@ impl StrMatcherBuilder {
         };
         let java;
         let read;
-        let (text, fold, backtrack) = match self.dialect {
-            Dialect::Rust => (pattern, false, None),
+        let (text, fold, backtrack, empty_retry) = match self.dialect {
+            Dialect::Rust => (pattern, false, None, false),
             Dialect::Java => {
                 java = dialect::java_syntax(pattern).map_err(refuse)?;
-                (java.text.as_str(), java.fold, java.backtrack)
+                (java.text.as_str(), java.fold, java.backtrack, false)
             }
             Dialect::Pcre => {
                 read = pcre::syntax(pattern, self.crlf).map_err(refuse)?;
-                (read.text.as_str(), false, read.backtrack)
+                (read.text.as_str(), false, read.backtrack, read.empty_retry)
             }
             Dialect::JavaScript => {
                 read = js::syntax(pattern).map_err(refuse)?;
-                (read.text.as_str(), false, read.backtrack)
+                (read.text.as_str(), false, read.backtrack, false)
             }
             Dialect::Python => {
                 read = py::syntax(pattern).map_err(refuse)?;
-                (read.text.as_str(), false, read.backtrack)
+                (read.text.as_str(), false, read.backtrack, read.empty_retry)
             }
             _ => {
                 return Err(refuse(
@@ -962,8 +962,14 @@ impl StrMatcherBuilder {
         if let Some(why) = backtrack {
             return Err(refuse(why));
         }
+        // An ASCII class rewrite comes ahead of the engine's parse, so the
+        // empty-retry refusal can't wait for it.
+        if empty_retry && self.ascii_classes {
+            pcre::refuse_empty_retry(text).map_err(refuse)?;
+        }
         let folds = self.ascii_case_insensitive || fold;
         let opts = Options {
+            empty_retry: empty_retry && !self.ascii_classes,
             case_insensitive: folds,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             ascii_fold_only: self.dialect == Dialect::Java,

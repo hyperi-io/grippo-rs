@@ -74,12 +74,12 @@ enum Member {
 /// `pattern`, a Python `re` str pattern, in the regex crate's syntax.
 pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
     let first = read(pattern, false)?;
-    let read = if first.0.backtrack.is_some() && first.1 {
+    let mut read = if first.0.backtrack.is_some() && first.1 {
         read(pattern, true)?.0
     } else {
         first.0
     };
-    check_empty_retry(&read.text)?;
+    check_empty_retry(&mut read)?;
     Ok(read)
 }
 
@@ -108,6 +108,7 @@ fn read(pattern: &str, lookaround_boundary: bool) -> Result<(Read, bool), &'stat
         Read {
             text: p.out,
             backtrack: p.backtrack,
+            empty_retry: false,
         },
         p.boundary,
     ))
