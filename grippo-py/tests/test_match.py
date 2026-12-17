@@ -333,16 +333,19 @@ def test_an_error_outcome_is_false_in_an_if() -> None:
     assert error.__eq__("missing_root") is NotImplemented
 
 
-def test_a_record_is_bytes_or_str() -> None:
+def test_a_record_is_bytes_or_str_or_a_mapping() -> None:
     program = Program.compile("a == 1")
     found = ProgramSet.compile(["a == 1"])
-    for record in (1, None, bytearray(b'{"a":1}'), {"a": 1}):
-        with pytest.raises(TypeError, match="bytes or str"):
+    for record in (1, None, bytearray(b'{"a":1}'), [("a", 1)]):
+        with pytest.raises(TypeError, match="bytes or str, or a Mapping"):
             program.eval(record)
-        with pytest.raises(TypeError, match="bytes or str"):
+        with pytest.raises(TypeError, match="bytes or str, or a Mapping"):
             program.matches(record)
-        with pytest.raises(TypeError, match="bytes or str"):
+        with pytest.raises(TypeError, match="bytes or str, or a Mapping"):
             found.matching(record)
+    assert program.eval({"a": 1}) == program.eval(b'{"a":1}')
+    assert program.matches({"a": 1}) is True
+    assert found.matching({"a": 1}) == [0]
 
 
 def test_programs_and_outcomes_come_only_from_their_methods() -> None:

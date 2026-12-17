@@ -21,7 +21,7 @@ use grippo::expr::{
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat, PyList,
-    PyListMethods, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyListMethods, PyMapping, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods,
@@ -32,6 +32,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use crate::errors::{Refusal, guarded};
 use crate::fields::readable;
 use crate::gil::{detached, detached_over};
+use crate::mapping::mapping_json;
 
 /// Add `Program`, `ValueProgram`, `ProgramSet` and `Outcome` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -104,7 +105,11 @@ impl From<RustOutcome> for Outcome {
 type RefusalParts = (String, (usize, usize), &'static str, Option<usize>);
 
 /// The parts of `refusal`, a refusal of `text`, the text at `index` of a set.
-fn refusal_parts(text: &str, refusal: &RustRefusal, index: Option<usize>) -> RefusalParts {
+pub(crate) fn refusal_parts(
+    text: &str,
+    refusal: &RustRefusal,
+    index: Option<usize>,
+) -> RefusalParts {
     (
         refusal.why().to_owned(),
         char_span(text, &refusal.span()),
@@ -114,12 +119,12 @@ fn refusal_parts(text: &str, refusal: &RustRefusal, index: Option<usize>) -> Ref
 }
 
 /// `refusal`, a refusal of `text`, raised as Python's `Refusal`.
-fn refusal_error(text: &str, refusal: &RustRefusal, index: Option<usize>) -> PyErr {
+pub(crate) fn refusal_error(text: &str, refusal: &RustRefusal, index: Option<usize>) -> PyErr {
     Refusal::new_err(refusal_parts(text, refusal, index))
 }
 
 /// The compile keywords every program type takes.
-fn options(
+pub(crate) fn options(
     allow_regex: bool,
     root_presence: bool,
     missing_parent_false: bool,
@@ -246,10 +251,12 @@ impl Program {
         })
     }
 
-    /// The filter's `Outcome` on the JSON record.
+    /// The filter's `Outcome` on the record: JSON as `bytes` or `str`, or a
+    /// parsed `Mapping`, written as JSON the way `PathSet.read_mapping` reads
+    /// it.
     fn eval(&self, record: &Bound<'_, PyAny>) -> PyResult<Outcome> {
         guarded(|| {
-            let bytes = json_bytes(record)?;
+            let bytes = record_bytes(record)?;
             let unbounded = self.inner.engine() != Engine::Lowered;
             Ok(released(record.py(), unbounded, bytes.len(), || {
                 self.inner.eval(&bytes)
@@ -258,10 +265,11 @@ impl Program {
         })
     }
 
-    /// `True` only when the filter holds on the JSON record. An error counts as false.
+    /// `True` only when the filter holds on the record, as `eval` takes it. An
+    /// error counts as false.
     fn matches(&self, record: &Bound<'_, PyAny>) -> PyResult<bool> {
         guarded(|| {
-            let bytes = json_bytes(record)?;
+            let bytes = record_bytes(record)?;
             let unbounded = self.inner.engine() != Engine::Lowered;
             Ok(released(record.py(), unbounded, bytes.len(), || {
                 self.inner.matches(&bytes)
@@ -324,16 +332,17 @@ impl ValueProgram {
         })
     }
 
-    /// The expression's value on the JSON record: `str`, `int`, `float`,
+    /// The expression's value on the record, JSON as `bytes` or `str` or a
+    /// parsed `Mapping` as `Program.eval` takes it: `str`, `int`, `float`,
     /// `bool`, `None`, or a `list` or `dict` for an array or object.
     ///
     /// Raises `ValueError` with the name of the error cel would raise, the
     /// names `Outcome.error` gives, and `TypeError` for a record that is
-    /// neither `bytes` nor `str`.
+    /// none of those.
     fn eval<'py>(&self, record: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         guarded(|| {
             let py = record.py();
-            let bytes = json_bytes(record)?;
+            let bytes = record_bytes(record)?;
             let unbounded = self.inner.engine() != Engine::Lowered;
             match released(py, unbounded, bytes.len(), || self.inner.eval(&bytes)) {
                 Ok(value) => to_python(py, value),
@@ -413,11 +422,11 @@ impl ProgramSet {
         })
     }
 
-    /// The place of every filter true on the JSON record, in order. A
-    /// refused filter is never listed.
+    /// The place of every filter true on the record, in order, as
+    /// `Program.eval` takes it. A refused filter is never listed.
     fn matching(&self, record: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
         guarded(|| {
-            let bytes = json_bytes(record)?;
+            let bytes = record_bytes(record)?;
             let mut out = Vec::new();
             released(record.py(), self.unbounded, bytes.len(), || {
                 self.inner.matching(&bytes, &mut out);
@@ -541,21 +550,44 @@ impl<'de, 'py> Visitor<'de> for PyJson<'py> {
     }
 }
 
-/// The record's bytes: `bytes` as given, a `str` as UTF-8.
-pub fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+/// `bytes` as given and a `str` as UTF-8, `None` for any other type.
+fn text_record<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Option<Cow<'a, [u8]>>> {
     if let Ok(bytes) = record.cast::<PyBytes>() {
-        return Ok(Cow::Borrowed(bytes.as_bytes()));
+        return Ok(Some(Cow::Borrowed(bytes.as_bytes())));
     }
     if let Ok(text) = record.cast::<PyString>() {
-        return Ok(match readable(text)? {
+        return Ok(Some(match readable(text)? {
             Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
             Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-        });
+        }));
     }
-    Err(PyTypeError::new_err(format!(
-        "a record is bytes or str, not {}",
-        record.get_type().name()?
-    )))
+    Ok(None)
+}
+
+/// The `TypeError` for a record of a type that isn't one of `accepts`.
+fn wrong_record(record: &Bound<'_, PyAny>, accepts: &str) -> PyErr {
+    let name = record
+        .get_type()
+        .name()
+        .map_or_else(|_| "?".to_owned(), |name| name.to_string());
+    PyTypeError::new_err(format!("a record is {accepts}, not {name}"))
+}
+
+/// The record's bytes: `bytes` as given, a `str` as UTF-8.
+pub fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+    text_record(record)?.ok_or_else(|| wrong_record(record, "bytes or str"))
+}
+
+/// The record's bytes as [`json_bytes`] reads them, or a `Mapping` written as
+/// JSON by [`mapping_json`].
+fn record_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
+    if let Some(bytes) = text_record(record)? {
+        return Ok(bytes);
+    }
+    if record.cast::<PyMapping>().is_ok() {
+        return mapping_json(record);
+    }
+    Err(wrong_record(record, "bytes or str, or a Mapping"))
 }
 
 /// Each error a filter can give, by the name Python sees, in the order the docs list them.

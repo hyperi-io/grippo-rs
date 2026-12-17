@@ -532,7 +532,7 @@ pub fn parse_value(
     })
 }
 
-/// [`parse_value`], where `read` reads the text a value is read as. The value's kind is tested first
+/// [`parse_value`], where `read` reads the text a value is read as. An integer is tested for first,
 /// and a number under an epoch format is read here by a test and jiff's constructor where its unit
 /// is one of three (seconds, milliseconds or microseconds for a count, seconds or milliseconds for
 /// a float). Every other number leaves by a call that takes the number itself, so a caller that
@@ -548,16 +548,18 @@ fn read_value(
     defaults: &TimeDefaults,
     read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
 ) -> Result<Stamp, TimeError> {
-    match *value {
-        Value::Int(n) => {
-            if let TimeFormat::Epoch(unit) = format {
-                if let Some(at) = kernel::whole_int(*unit, n) {
-                    return Ok(Stamp::counted(at));
-                }
-                return int_slow(*unit, n, defaults);
+    if let Value::Int(n) = *value {
+        if let TimeFormat::Epoch(unit) = format {
+            if let Some(at) = kernel::whole_int(*unit, n) {
+                return Ok(Stamp::counted(at));
             }
-            int_general(format, n, defaults, read)
+            return int_slow(*unit, n, defaults);
         }
+        return int_general(format, n, defaults, read);
+    }
+    // Without the hint the kinds become one jump table, which costs an integer eight instructions.
+    std::hint::cold_path();
+    match *value {
         Value::UInt(n) => {
             if let TimeFormat::Epoch(unit) = format {
                 if let Some(at) = kernel::whole_uint(*unit, n) {
@@ -568,13 +570,12 @@ fn read_value(
             uint_general(format, n, defaults, read)
         }
         Value::Float(f) => {
-            if let TimeFormat::Epoch(unit) = format {
-                if let Some(at) = kernel::whole_float(*unit, f) {
-                    return Ok(Stamp::counted(at));
-                }
-                return float_slow(format, f, defaults);
+            if let TimeFormat::Epoch(unit) = format
+                && let Some(at) = kernel::whole_float(*unit, f)
+            {
+                return Ok(Stamp::counted(at));
             }
-            float_general(format, f, defaults, read)
+            float_miss(format, f, defaults, read)
         }
         Value::Str(ref text) => {
             if let TimeFormat::Epoch(unit) = format
@@ -586,6 +587,21 @@ fn read_value(
         }
         _ => value_general(format, value, defaults, read),
     }
+}
+
+/// [`read_value`] of a float its kernel leaves, under any format: one call site where two would
+/// each set up their own arguments.
+#[inline(never)]
+fn float_miss(
+    format: &TimeFormat,
+    f: f64,
+    defaults: &TimeDefaults,
+    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
+) -> Result<Stamp, TimeError> {
+    if matches!(format, TimeFormat::Epoch(_)) {
+        return float_slow(format, f, defaults);
+    }
+    float_general(format, f, defaults, read)
 }
 
 /// [`value_general`] of an integer under a format that isn't a count.

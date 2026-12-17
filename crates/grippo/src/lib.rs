@@ -367,12 +367,15 @@ pub mod number {
 ))]
 pub mod path {
     pub use crate::sub::core::path::{
-        MAX_DOTTED_PARTS, Path, PathError, after_key, below, canonical, first_key, key_part, keys,
-        needs_quotes, push_key,
+        MAX_DOTTED_PARTS, Path, PathError, PathStep, after_key, below, canonical, first_key,
+        key_part, keys, needs_quotes, push_key,
     };
 }
 /// CEL filter expressions lowered to prefix, suffix, substring, exact and
 /// number checks over a [`crate::record::Record`], with no interpreter.
+///
+/// With `expr-cel`, [`parse`](expr::parse) reads a text's syntax tree as
+/// read-only [`Node`](expr::Node)s that hold no cel type.
 #[cfg(feature = "expr")]
 pub mod expr {
     pub use crate::sub::expr::expr::{
@@ -380,7 +383,9 @@ pub mod expr {
         Program, ProgramSet, RefusalError, SetError, Value, ValueProgram, names,
     };
     #[cfg(feature = "expr-cel")]
-    pub use crate::sub::expr::expr::{Diag, Stats, check};
+    pub use crate::sub::expr::expr::{
+        Diag, Literal, Node, NodeKind, Operator, Stats, check, parse,
+    };
 }
 /// Raw JSON bytes read with no value tree: many field paths in one pass,
 /// top-level key edits, a literal index and a depth guard for untrusted JSON.

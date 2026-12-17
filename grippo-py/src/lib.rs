@@ -12,8 +12,11 @@ mod errors;
 mod expr;
 mod fields;
 mod gil;
+mod mapping;
 mod paths;
+mod pathset;
 mod strmatch;
+mod tree;
 mod walk;
 
 use std::borrow::Cow;
@@ -822,8 +825,10 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Report>()?;
     fields::register(m)?;
     paths::register(m)?;
+    pathset::register(m)?;
     strmatch::register(m)?;
     expr::register(m)?;
+    tree::register(m)?;
     #[cfg(debug_assertions)]
     errors::register(m)?;
     m.add_function(wrap_pyfunction!(gil::detached_calls, m)?)?;

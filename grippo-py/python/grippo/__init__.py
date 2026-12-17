@@ -10,18 +10,8 @@
 
 import importlib.metadata as _metadata
 
+from grippo import expr
 from grippo._errors import GrippoError, PanicError, Refusal
-from grippo._paths import (
-    COMPOSITE,
-    MISSING,
-    NULL,
-    Found,
-    Marker,
-    NumberText,
-    parse_path,
-    present_text,
-)
-from grippo._rows import Count, RuleId, Skipped, StandIn
 from grippo._grippo import (
     FIELD_NAMES,
     FIELD_RULE,
@@ -35,6 +25,7 @@ from grippo._grippo import (
     LiteralSet,
     Names,
     Outcome,
+    PathSet,
     Program,
     ProgramSet,
     Report,
@@ -54,6 +45,17 @@ from grippo._grippo import (
     url_passwords,
     url_userinfos,
 )
+from grippo._paths import (
+    COMPOSITE,
+    MISSING,
+    NULL,
+    Found,
+    Marker,
+    NumberText,
+    parse_path,
+    present_text,
+)
+from grippo._rows import Count, RuleId, Skipped, StandIn
 
 # Left out of `__all__`, so `from grippo import *` doesn't replace the
 # importer's own.
@@ -81,6 +83,7 @@ __all__ = [
     "NumberText",
     "Outcome",
     "PanicError",
+    "PathSet",
     "Program",
     "ProgramSet",
     "Refusal",
@@ -92,6 +95,7 @@ __all__ = [
     "StandIn",
     "StrMatcher",
     "ValueProgram",
+    "expr",
     "is_credential_name",
     "known_rules",
     "mask_text",

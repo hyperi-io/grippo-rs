@@ -50,6 +50,18 @@ A refusal's `class()` is `Limit` past the nesting limit or the field paths a pro
 
 `expr::names(text)` gives the field paths CEL text reads and each call with its byte span, or a `Malformed` refusal where the compilers' lexer rejects the text. A caller uses it to bind fields and allow calls. With `expr-cel`, text cel parses is read from the fallback's tree, and a call's `function` is the name cel resolves, `optional.of` for `optional.of(1)`. Other text is read from its tokens. A method's receiver is a field (`msg.contains("x")` reads `msg`), so is `.a`, a comprehension's variable isn't (`t` in `tags.exists(t, t == "x")`), and nothing in a literal or a comment counts.
 
+## Syntax tree
+
+With `expr-cel`, `expr::parse(text, &options)` gives the tree of a text as `Node`s that hold no cel type, for a caller that lowers CEL to something else, such as SQL. `options.fallback` is ignored: a form the lowering refuses has a tree all the same, and a text `Program::compile_with` refuses with `Fallback::Cel` is refused here the same way.
+
+- A `Node` has a `kind` (`Ident`, `Select`, `Index`, `Call`, `Literal`, `List`, `Map`, `Struct`, `Unary`, `Binary`, `Ternary`, `Comprehension` or `Has`), a byte `span` of the text, and `children`. Every enum is `#[non_exhaustive]`.
+- The tree is cel's after its macros expand: `xs.all(x, x > 0)` is one `Comprehension` with the range, the accumulator's start, the loop condition, the step and the result as children, the last four spanning the whole call. `!!a` and `--a` read as `a`, as cel's parser reads them.
+- `Struct` is the one kind CEL has no other form for, `Type{field: v}`. Each field's name is a string `Literal` child, then its value, as a `Map`'s entries are.
+- `Node::path_segments()` gives the keys of an ident or a chain of selects on one, and `path()` the same in grippo's path grammar. A backtick-quoted root is restored to the name as written, so ``a.`b.c` `` is `["a", "b.c"]` and `a["b.c"]`. A path is syntactic: a comprehension's variable reads as one too.
+- `Node::walk()` visits each node before its children. `expr::check(text, &options)` weighs the same tree and lists every parse error cel made of a text it doesn't take.
+
+`path::Path::to_steps()` lists a path's steps as `PathStep::Key` and `PathStep::Index`.
+
 ## Size and int
 
 `size()` and `int()` give what cel 0.16.1 gives. They read the field through the same one-pass read as every other leaf.

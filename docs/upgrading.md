@@ -1,5 +1,9 @@
 # Upgrading
 
+## To 0.5.1
+
+- Python: `Program.eval`, `Program.matches`, `ValueProgram.eval` and `ProgramSet.matching` take a parsed `Mapping` as well as `bytes` and `str`. A record of any other type is still a `TypeError`, its message now naming `Mapping` too. `Refusal` has a `diags` list, which `grippo.expr.check` fills and every other refusal leaves empty ([python-cel.md](python-cel.md#syntax-trees)).
+
 ## To 0.5
 
 - `RefusalError`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.

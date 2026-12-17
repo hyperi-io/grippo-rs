@@ -974,6 +974,48 @@ enum Kept {
     /// No share and no user switch stand before it in its command, so net
     /// reads it as the device.
     Device,
+    /// A plain `\\host\share` straight after the user switch, with the word
+    /// after it masked: net reads the UNC as the share and that word as the
+    /// password.
+    Share,
+}
+
+/// Whether `name` is ASCII letters, digits, `.`, `-` and `_`.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// Whether `password` is a plain `\\host\share` after a user switch with no
+/// share before it, and a word after it in its command is masked in its place.
+fn read_as_share(
+    line: &str,
+    starts: &[(usize, usize)],
+    password: &Range<usize>,
+    is: &[bool],
+) -> bool {
+    let command = starts
+        .iter()
+        .rev()
+        .find(|(p, _)| *p <= password.start)
+        .map_or(0, |&(_, q)| q);
+    let next = starts
+        .iter()
+        .find(|(p, _)| *p > password.start)
+        .map_or(line.len(), |&(p, _)| p);
+    let head = line[command..password.start].to_ascii_lowercase();
+    let plain = line[password.clone()]
+        .strip_prefix(r"\\")
+        .and_then(|unc| unc.split_once('\\'))
+        .is_some_and(|(host, share)| {
+            is_name(host) && is_name(share.strip_suffix('$').unwrap_or(share))
+        });
+    (head.contains("/user:") || head.contains("/u:"))
+        && !head.contains(r"\\")
+        && plain
+        && is[password.end..next.max(password.end)].iter().any(|&m| m)
 }
 
 /// Why each of `bytes` of `password` in `line` isn't a leak, or `None` when one is.
@@ -982,6 +1024,7 @@ fn kept(
     starts: &[(usize, usize)],
     password: &Range<usize>,
     bytes: &[usize],
+    is: &[bool],
 ) -> Option<Kept> {
     let before = |i: usize, set: &[u8]| {
         line.as_bytes()[password.start..=i]
@@ -1021,6 +1064,8 @@ fn kept(
         Some(Kept::Redirect)
     } else if bytes.iter().all(|&i| quote(i)) {
         Some(Kept::Quote)
+    } else if read_as_share(line, starts, password, is) {
+        Some(Kept::Share)
     } else if device {
         Some(Kept::Device)
     } else {
@@ -1030,7 +1075,8 @@ fn kept(
 
 /// `count` generated lines a seed, raw and inside a JSON string. On the raw
 /// line every password byte main's rule masks the rule masks, but those
-/// [`Kept`] names, and every byte 0.4.7's rule masks short of a line break.
+/// [`Kept`] names, and every byte 0.4.7's rule masks short of a line break or
+/// a UNC the rule reads as the share ([`Kept::Share`]).
 /// The JSON line's finds are the raw line's moved through the escaping.
 fn assert_net_use_never_leaks_where_main_masks(seeds: RangeInclusive<u64>, count: usize) {
     let (main, floor) = (
@@ -1064,7 +1110,7 @@ fn assert_net_use_never_leaks_where_main_masks(seeds: RangeInclusive<u64>, count
                 passwords += 1;
                 let lost: Vec<usize> = password.clone().filter(|&i| was[i] && !is[i]).collect();
                 if !lost.is_empty() {
-                    match kept(&line, &starts, &password, &lost) {
+                    match kept(&line, &starts, &password, &lost, &is) {
                         Some(why) => *kept_by.entry(why).or_insert(0_usize) += 1,
                         None => leaks.push(format!("main: {line:?}")),
                     }
@@ -1073,13 +1119,18 @@ fn assert_net_use_never_leaks_where_main_masks(seeds: RangeInclusive<u64>, count
                     .clone()
                     .filter(|&i| floor_was[i] && !is[i])
                     .collect();
-                if !below
-                    .iter()
-                    .all(|&i| line.as_bytes()[password.start..i].contains(&b'\n'))
+                if !read_as_share(&line, &starts, &password, &is)
+                    && !below
+                        .iter()
+                        .all(|&i| line.as_bytes()[password.start..i].contains(&b'\n'))
                 {
                     leaks.push(format!("0.4.7: {line:?}"));
                 }
             }
+            let shared: Vec<bool> = at
+                .iter()
+                .map(|p| read_as_share(&line, &starts, p, &is))
+                .collect();
             let text = serde_json::json!({ "c": line, "k": "hello" }).to_string();
             let moved = |at: usize| {
                 r#"{"c":""#.len() + serde_json::to_string(&line[..at]).unwrap().len() - 2
@@ -1087,7 +1138,7 @@ fn assert_net_use_never_leaks_where_main_masks(seeds: RangeInclusive<u64>, count
             // A literal `\N` JSON-encoded is `\\N`, which no log holds.
             if ![r"\N", r"\R", r"x\t"].iter().any(|p| line.contains(p)) {
                 let (floor_was, is) = (regex_masks(&floor, &text), rule_masks(&s, &text));
-                for password in &at {
+                for (password, _) in at.iter().zip(&shared).filter(|(_, shared)| !**shared) {
                     let start = moved(password.start);
                     for i in start..moved(password.end) {
                         if floor_was[i] && !is[i] {
@@ -2195,6 +2246,63 @@ const REVIEW: &[(&str, &str)] = &[
     (
         "net use x: /user:bob&echo hi",
         "net use x: /user:bob&echo [M]",
+    ),
+    // The password is the argument after the share, whichever comes first.
+    (
+        r"net use \\srv\share S3cret /user:corp\bob",
+        r"net use \\srv\share [M] /user:corp\bob",
+    ),
+    (
+        r"net use Z: \\srv\share /user:corp\bob S3cret /persistent:no",
+        r"net use Z: \\srv\share /user:corp\bob [M] /persistent:no",
+    ),
+    (
+        r"net use /user:corp\bob \\srv\share S3cret",
+        r"net use /user:corp\bob \\srv\share [M]",
+    ),
+    (
+        r"net use /user:corp\bob Z: \\srv\share S3cret",
+        r"net use /user:corp\bob Z: \\srv\share [M]",
+    ),
+    (
+        r"net use Z: /user:corp\bob \\srv\share S3cret",
+        r"net use Z: /user:corp\bob \\srv\share [M]",
+    ),
+    // A quoted user name is one value, so its blank splits no password off it.
+    (
+        r#"net use /user:"corp\bob smith" \\srv\share S3cret"#,
+        r#"net use /user:"corp\bob smith" \\srv\share [M]"#,
+    ),
+    (
+        r#"{"c":"net use /user:\"corp\\bob smith\" \\\\srv\\share S3cret"}"#,
+        r#"{"c":"net use /user:\"corp\\bob smith\" \\\\srv\\share [M]"}"#,
+    ),
+    (
+        r"net use /user:bob \\srv\ipc$ S3cret",
+        r"net use /user:bob \\srv\ipc$ [M]",
+    ),
+    // A UNC after the switch that is no plain `\\host\share` may be the
+    // password, so it masks with the next word.
+    (
+        r"net use /user:bob \\P@ss\w0rd! extra",
+        r"net use /user:bob [M]",
+    ),
+    (r"net use /user:bob \\a\b%c extra", r"net use /user:bob [M]"),
+    (
+        r#"{"c":"net use /user:bob \\\\P@ss\\w0rd! extra"}"#,
+        r#"{"c":"net use /user:bob [M]"}"#,
+    ),
+    (
+        r"net use /user:bob \\sec\ret;echo hi",
+        r"net use /user:bob [M]",
+    ),
+    (
+        r"net use /user:bob \\sec\ret\necho hi",
+        r"net use /user:bob [M]",
+    ),
+    (
+        r"net use /user:bob \\srv\share\ extra",
+        r"net use /user:bob [M]",
     ),
 ];
 
