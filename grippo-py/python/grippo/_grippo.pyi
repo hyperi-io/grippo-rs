@@ -568,17 +568,21 @@ class Program:
         """Return the filter's `Outcome` on the record.
 
         The record is JSON as `bytes` or `str`, or a parsed `Mapping`. A
-        `Mapping` is read as `PathSet.read_mapping` reads it: a `str` key
-        and a value of a type that method converts, nested no deeper than 64
-        levels. The whole `Mapping` is written as JSON first, so a value no
-        field reads is still checked: a `float` that isn't finite, a key
-        that isn't a `str` and a value of another type raise.
+        `Mapping` is written as JSON with each value read as
+        `PathSet.read_mapping` reads it, nested no deeper than 64 levels: an
+        `int` past 64 bits is the number `read_path` gives for its digits,
+        and a value of a type that is no JSON is an object with no members. A
+        `float` that isn't finite is the string `PathSet.read_mapping` gives
+        for it (`"inf"`, `"-inf"`, `"nan"`), so a filter that compares that
+        field errors or is false and every other field still reads. The whole
+        `Mapping` is written first, so a key that isn't a `str` raises where no
+        field reads it.
 
         Raises:
-            TypeError: For a record that is none of those, a `Mapping` with a
-                key that isn't a `str`, or a value of another type.
-            ValueError: For a `Mapping` with a `float` that isn't finite, or
-                nested past 64 levels.
+            TypeError: For a record that is none of those, or a `Mapping` with
+                a key that isn't a `str`.
+            ValueError: For a `Mapping` nested past 64 levels, or holding an
+                `int` of more digits than Python converts.
         """
 
     def matches(self, record: _Record) -> bool:
@@ -684,8 +688,7 @@ class ProgramSet:
 
         Raises:
             TypeError: For a record `Program.eval` doesn't take.
-            ValueError: For a `Mapping` with a `float` that isn't finite, or
-                nested past 64 levels.
+            ValueError: For a `Mapping` `Program.eval` raises it for.
         """
 
 @final
@@ -904,16 +907,18 @@ class PathSet:
         key and no `__missing__` runs, and a `ChainMap` is read layer by layer.
         What another `Mapping`'s own `get` does for an absent key is its own. A
         key that is absent, a parent that isn't a `Mapping` or a list or tuple,
-        and a position past the end read as `MISSING`. A `str` is its text, a `bool` `true` or
-        `false`, an `int` its decimal digits at any size and a `float` its text
-        as `normalised_number` prints it, both as a `NumberText`. `None` is
-        `NULL`, and a list, tuple or `Mapping` is `COMPOSITE`.
+        and a position past the end read as `MISSING`. A `str` is its text and
+        a `bool` `true` or `false`. An `int` or `float` is the `NumberText`
+        that `read` gives for its JSON number: an `int` is its decimal digits
+        to 64 bits and `normalised_number`'s text past that, so `2**70` is
+        `1.1805916207174113e+21`. A `float` that isn't finite is `inf`, `-inf`
+        or `nan`. `None` is `NULL`, and a list, tuple, `Mapping` or value of
+        any other type is `COMPOSITE`.
 
         Reading a JSON text keeps what this loses or changes: `-0` and `1e400`
         decode to `0` and `inf` before grippo reads them.
 
         Raises:
-            TypeError: For a record that isn't a `Mapping`, and a value of any
-                other type at a path.
-            ValueError: For a `float` that isn't finite.
+            TypeError: For a record that isn't a `Mapping`.
+            ValueError: For an `int` of more digits than Python converts.
         """
