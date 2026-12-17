@@ -11,6 +11,7 @@
 //! A [`SignatureSet`] runs many of them in one overlapping aho-corasick pass and
 //! calls each signature's verify function only at its own literal hits.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -649,12 +650,13 @@ const DIRECT_LITERALS: usize = 8;
 
 /// The bytes a DFA over `literals` takes: a state for each node of their
 /// trie, a transition of four bytes for each class of bytes they tell apart.
-fn dfa_estimate(literals: &[&[u8]], folded: bool) -> usize {
+fn dfa_estimate(literals: &[impl AsRef<[u8]>], folded: bool) -> usize {
     let mut seen = [false; 256];
     let mut sorted: Vec<Vec<u8>> = literals
         .iter()
         .map(|l| {
-            l.iter()
+            l.as_ref()
+                .iter()
                 .map(|&b| if folded { b.to_ascii_lowercase() } else { b })
                 .inspect(|&b| seen[usize::from(b)] = true)
                 .collect()
@@ -725,6 +727,8 @@ struct Meta {
     /// How far a scan must read for this signature once it is live: 0 with
     /// no searched literal.
     reach: usize,
+    /// Which of [`SignatureSet::automata`] holds its searched literals.
+    scan: usize,
 }
 
 /// One signature's progress through the span a scan is on. Any other
@@ -848,8 +852,8 @@ pub struct SignatureMatch {
 /// searched for on its own instead.
 #[derive(Debug, Clone)]
 pub struct SignatureSet {
-    /// The searched literals of exact signatures, then of folded ones.
-    /// Anchored ones are tested by `anchors`.
+    /// The searched literals of exact signatures, then of folded ones, or of
+    /// every one in a [`Self::prefilter`] set. Anchored ones are tested by `anchors`.
     automata: [Option<LiteralScan>; 2],
     /// The folded automaton's literal 0 is this one in `spans`.
     folded_base: usize,
@@ -878,27 +882,48 @@ pub struct SignatureSet {
     every_hit: bool,
 }
 
+/// Where a set's searched literals go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    /// An exact signature's into the exact automaton, a folded one's into the
+    /// folded automaton.
+    AsBuilt,
+    /// Every one into the folded automaton.
+    All,
+}
+
 /// Each literal's uses as the build collects them, per automaton.
 #[derive(Default)]
 struct Literals<'a> {
-    ids: HashMap<&'a [u8], usize>,
-    bytes: Vec<&'a [u8]>,
+    ids: HashMap<Cow<'a, [u8]>, usize>,
+    bytes: Vec<Cow<'a, [u8]>>,
     once: Vec<Vec<Use>>,
     every: Vec<Vec<Use>>,
 }
 
 impl<'a> Literals<'a> {
-    fn add(&mut self, literal: &'a [u8], each_hit: bool, u: Use) {
-        let id = *self.ids.entry(literal).or_insert_with(|| {
+    fn add(&mut self, literal: Cow<'a, [u8]>, each_hit: bool, u: Use) {
+        let id = if let Some(&id) = self.ids.get(literal.as_ref()) {
+            id
+        } else {
+            let id = self.bytes.len();
+            self.ids.insert(literal.clone(), id);
             self.bytes.push(literal);
             self.once.push(Vec::new());
             self.every.push(Vec::new());
-            self.bytes.len() - 1
-        });
-        if each_hit {
-            self.every[id].push(u);
+            id
+        };
+        let uses = if each_hit {
+            &mut self.every[id]
         } else {
-            self.once[id].push(u);
+            &mut self.once[id]
+        };
+        // Two `any_of` literals of one signature that fold to one are one
+        // literal, as the builder makes them, so a hit asks `verify` once.
+        // A signature's uses go in together, so a repeat is the last one.
+        let repeat = |last: &Use| last.sig == u.sig && last.slot == ANY_OF && u.slot == ANY_OF;
+        if !uses.last().is_some_and(repeat) {
+            uses.push(u);
         }
     }
 
@@ -932,6 +957,26 @@ impl SignatureSet {
     ///
     /// [`SignatureError::Automaton`] when the automaton refuses the literals.
     pub fn new<'a, I>(signatures: I) -> Result<Self, SignatureError>
+    where
+        I: IntoIterator<Item = &'a Signature>,
+    {
+        Self::build(signatures, Fold::AsBuilt)
+    }
+
+    /// A set that searches every signature's `all_of` and `any_of` literals
+    /// with ASCII case folded, in one automaton pass where a mix of exact and
+    /// folded signatures takes two. It may fire an exact signature on a span
+    /// whose literals match only in another case, and never misses one that
+    /// fires in [`Self::new`]'s set, so only a caller that re-checks every
+    /// signature it fires may use it. Anchors keep their own case.
+    pub(crate) fn prefilter<'a, I>(signatures: I) -> Result<Self, SignatureError>
+    where
+        I: IntoIterator<Item = &'a Signature>,
+    {
+        Self::build(signatures, Fold::All)
+    }
+
+    fn build<'a, I>(signatures: I, fold: Fold) -> Result<Self, SignatureError>
     where
         I: IntoIterator<Item = &'a Signature>,
     {
@@ -974,18 +1019,27 @@ impl SignatureSet {
                 bounded: sig.within.is_some(),
                 anchored: !sig.anchored.is_empty(),
             };
-            let lits = &mut literals[usize::from(sig.folded)];
+            let scan = usize::from(sig.folded || fold == Fold::All);
+            // A folded literal is held in lower case, so an exact one joins it there.
+            let key = |l: &'a [u8]| -> Cow<'a, [u8]> {
+                if scan == 1 && !sig.folded && l.iter().any(u8::is_ascii_uppercase) {
+                    Cow::Owned(l.to_ascii_lowercase())
+                } else {
+                    Cow::Borrowed(l)
+                }
+            };
+            let lits = &mut literals[scan];
             // `build` holds all_of to MAX_ALL_OF, so each index fits a u64 bit.
             for (slot, f) in (0_u8..).zip(&sig.all_of) {
-                lits.add(f.bytes(), false, use_(slot));
+                lits.add(key(f.bytes()), false, use_(slot));
             }
             for literal in escape_literals(sig.escapes) {
-                lits.add(literal, false, use_(ESCAPE));
+                lits.add(key(literal), false, use_(ESCAPE));
             }
             let every = sig.every_hit && !sig.any_of.is_empty();
             every_hit |= every;
             for f in &sig.any_of {
-                lits.add(f.bytes(), sig.verify.is_some() || every, use_(ANY_OF));
+                lits.add(key(f.bytes()), sig.verify.is_some() || every, use_(ANY_OF));
             }
             let within = sig.within.unwrap_or(usize::MAX);
             let searched = sig.searched_len() > 0;
@@ -996,8 +1050,7 @@ impl SignatureSet {
                 (true, _) => usize::MAX,
             };
             if sig.anchored.is_empty() {
-                let k = usize::from(sig.folded);
-                free_reach[k] = free_reach[k].max(reach);
+                free_reach[scan] = free_reach[scan].max(reach);
                 if searched {
                     free.push(index);
                     free_literals += sig.searched_len();
@@ -1023,6 +1076,7 @@ impl SignatureSet {
                 need,
                 within,
                 reach,
+                scan,
             });
         }
         let automata = [literals[0].automaton(false)?, literals[1].automaton(true)?];
@@ -1172,7 +1226,7 @@ impl SignatureSet {
                 scratch.anchored.push(*sig);
                 literals += self.sigs[i].searched_len();
                 let m = &self.metas[i];
-                let k = usize::from(m.folded);
+                let k = m.scan;
                 reach[k] = reach[k].max(m.reach);
             }
         }
@@ -1286,7 +1340,7 @@ impl SignatureSet {
                     }
                     marks.anchored = span_epoch;
                     let m = &self.metas[i];
-                    let k = usize::from(m.folded);
+                    let k = m.scan;
                     reach[k] = reach[k].max(m.reach);
                     let live = &mut scratch.live[i];
                     if live.epoch != epoch {

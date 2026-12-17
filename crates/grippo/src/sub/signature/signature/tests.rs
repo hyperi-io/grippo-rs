@@ -995,6 +995,34 @@ proptest! {
         }
         prop_assert!(set.could_fire(&span) || !fired.contains(&true));
     }
+
+    #[test]
+    fn a_prefilter_set_fires_no_less_than_the_exact_set_and_no_more_than_a_folded_one(
+        specs in prop::collection::vec((spec_strategy(), any::<bool>()), 1..16),
+        spans in prop::collection::vec(mixed_span(), 1..4),
+    ) {
+        let sigs: Vec<Signature> = specs.iter().map(|(s, f)| build_spec(s, *f, false)).collect();
+        let folded: Vec<Signature> = specs.iter().map(|(s, _)| build_spec(s, true, false)).collect();
+        let (exact, wide) = (SignatureSet::new(&sigs).unwrap(), SignatureSet::new(&folded).unwrap());
+        let pre = SignatureSet::prefilter(&sigs).unwrap();
+        let mut scratch = pre.scratch();
+        let fired = |set: &SignatureSet, spans: &[&[u8]], s: &mut SignatureScratch| -> Vec<usize> {
+            matches_spans(set, spans, s).iter().map(|m| m.index).collect()
+        };
+        let mut sets: Vec<Vec<&[u8]>> = spans.iter().map(|s| vec![s.as_slice()]).collect();
+        sets.push(spans.iter().map(Vec::as_slice).collect());
+        for group in &sets {
+            let got = fired(&pre, group, &mut scratch);
+            prop_assert!(got.is_sorted(), "{:?}", got);
+            for i in fired(&exact, group, &mut exact.scratch()) {
+                prop_assert!(got.contains(&i), "exact {} missing from {:?}", i, got);
+            }
+            let most = fired(&wide, group, &mut wide.scratch());
+            for i in &got {
+                prop_assert!(most.contains(i), "{} past the folded set's {:?}", i, most);
+            }
+        }
+    }
 }
 
 proptest! {

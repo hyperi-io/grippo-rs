@@ -419,6 +419,8 @@ impl Table {
         let mut owner = Vec::new();
         let mut always = Vec::new();
         let mut folded = Vec::new();
+        // Whether an exact signature, then a folded one, went into `sigs`.
+        let mut cases = [false; 2];
         for (index, (src, required)) in sources.iter().zip(&required).enumerate() {
             let rule = index_u32(index, domain)?;
             // ua-parser folds a flagged rule with the regex crate's Unicode
@@ -466,6 +468,7 @@ impl Table {
                     .map_err(|source| UaError::Signatures { domain, source })?;
                 sigs.push(sig);
                 owner.push(rule);
+                cases[usize::from(src.folded)] = true;
                 Ok(())
             };
             if src.folded && !matches!(required, Required::Nothing) {
@@ -482,8 +485,14 @@ impl Table {
             }
             rules.push(Rule { matcher, fields });
         }
-        let set =
-            SignatureSet::new(&sigs).map_err(|source| UaError::Signatures { domain, source })?;
+        // Every candidate's regex decides, so a folded scan's extra candidates
+        // change no answer, and a mix of cases then takes one pass.
+        let set = if cases == [true, true] {
+            SignatureSet::prefilter(&sigs)
+        } else {
+            SignatureSet::new(&sigs)
+        }
+        .map_err(|source| UaError::Signatures { domain, source })?;
         Ok(Self {
             rules,
             set,
