@@ -262,6 +262,44 @@ def test_alternatives_picks_the_cheapest_other_engine() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("source", "arms", "same", "apart"),
+    [
+        (
+            "instr_ua",
+            ["grippo/device", "ua_parser/device", "grippo/os", "ua_parser/os"],
+            [("grippo/device", "ua_parser/device"), ("grippo/os", "ua_parser/os")],
+            [("grippo/device", "grippo/os")],
+        ),
+        (
+            "instr_time",
+            ["clf/grippo-clf", "clf/hand", "clf/chrono-0.4.45-items", "epoch/hand"],
+            [("clf/grippo-clf", "clf/hand"), ("clf/hand", "clf/chrono-0.4.45-items")],
+            [("clf/hand", "epoch/hand")],
+        ),
+        (
+            "vs_crates",
+            ["syslog.grippo.hit", "syslog.regex.hit", "syslog.grippo.late_miss"],
+            [("syslog.grippo.hit", "syslog.regex.hit")],
+            [("syslog.grippo.hit", "syslog.grippo.late_miss")],
+        ),
+    ],
+    ids=["engine-kind", "kind-impl", "vs-crates"],
+)
+def test_an_arm_and_its_alternatives_are_sized_alike(
+    source: str,
+    arms: list[str],
+    same: list[tuple[str, str]],
+    apart: list[tuple[str, str]],
+) -> None:
+    ours = {k for a in arms if (k := st.ours_key(source, a)) is not None}
+    key = {a: st.size_key(source, a, ours) for a in arms}
+    for a, b in same:
+        assert key[a] == key[b]
+    for a, b in apart:
+        assert key[a] != key[b]
+
+
 def test_alternatives_pairs_arms_by_the_path_they_share() -> None:
     def rows(figures: dict[str, float]) -> dict[str, st.Reading]:
         return {k: st.Reading(warm=v) for k, v in figures.items()}
