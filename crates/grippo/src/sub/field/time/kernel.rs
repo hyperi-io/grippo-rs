@@ -1056,7 +1056,8 @@ fn float_millis(f: f64) -> Option<Timestamp> {
 }
 
 /// What a reader whose first format is a count reads a number by, worked out when the reader is
-/// built. Every variant has an arm in each gate, so the jump on it tests no range.
+/// built. Every variant has an arm in [`gate_int`] and [`gate_uint`], so the jump on it tests no
+/// range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Count {
     None,

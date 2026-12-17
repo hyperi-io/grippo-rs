@@ -110,6 +110,8 @@ pub mod name {
     pub const HELD_INT_US: &str = "held_int_us";
     pub const HELD_INT_NS: &str = "held_int_ns";
     pub const HELD_INT_AUTO: &str = "held_int_auto";
+    pub const HELD_FLOAT: &str = "held_float";
+    pub const HELD_MIXED: &str = "held_mixed";
     pub const EPOCH_TEXT_AUTO: &str = "epoch_text_auto";
 }
 
@@ -999,37 +1001,125 @@ fn int_arms(nums: &'static [i64], unit: EpochUnit, unsigned: bool) -> Vec<ArmDef
     arms
 }
 
-/// The arms that read a `Value` the record holds, in a slice, so the kind of the value isn't known
-/// where the call is made: grippo's `parse_value` and reader, and each alternative given the count
-/// the same value holds.
-fn held_arms(nums: &'static [i64], unit: EpochUnit) -> Vec<ArmDef> {
-    let values: &'static [Value<'static>] = leak(nums.iter().map(|&n| Value::Int(n)).collect());
-    let held: &'static [&'static Value<'static>] = leak(values.iter().collect());
-    let mut arms = vec![
-        ArmDef::new("grippo-parse_value".to_owned(), Prec::Nanos, move || {
+/// The values a record holds, each by reference, as every held arm reads them.
+fn held_values(values: Vec<Value<'static>>) -> &'static [&'static Value<'static>] {
+    let values: &'static [Value<'static>] = leak(values);
+    leak(values.iter().collect())
+}
+
+/// grippo's `parse_value` and reader of the `Value` a record holds, so the kind of the value isn't
+/// known where the call is made.
+fn held_grippo(
+    held: &'static [&'static Value<'static>],
+    unit: EpochUnit,
+    prec: Prec,
+) -> [ArmDef; 2] {
+    [
+        ArmDef::new("grippo-parse_value".to_owned(), prec, move || {
             let format = TimeFormat::Epoch(unit);
             let defaults = TimeDefaults::default();
             let call: Call = Box::new(move |_, k| {
-                parse_value(&format, &values[k], &defaults)
+                parse_value(&format, held[k], &defaults)
                     .ok()
                     .map(|stamp| at(stamp.timestamp))
             });
             call
         }),
-        ArmDef::new("grippo-reader_value".to_owned(), Prec::Nanos, move || {
+        ArmDef::new("grippo-reader_value".to_owned(), prec, move || {
             let reader =
                 TimeReader::new([TimeFormat::Epoch(unit)], ReadOptions::default()).unwrap();
             let record = RecordContext::default();
             let call: Call = Box::new(move |_, k| {
                 reader
-                    .read_value(&values[k], &record)
+                    .read_value(held[k], &record)
                     .ok()
                     .map(|stamp| at(stamp.timestamp))
             });
             call
         }),
-    ];
+    ]
+}
+
+/// The arms that read an integer a record holds: grippo's, and each alternative given the count
+/// the same value holds.
+fn held_arms(nums: &'static [i64], unit: EpochUnit) -> Vec<ArmDef> {
+    let held = held_values(nums.iter().map(|&n| Value::Int(n)).collect());
+    let mut arms = Vec::from(held_grippo(held, unit, Prec::Nanos));
     arms.extend(alternatives_of(held, unit, int_of));
+    arms
+}
+
+/// The float a `Value` holds.
+const fn float_of(value: &'static Value<'static>) -> Option<f64> {
+    match *value {
+        Value::Float(f) => Some(f),
+        _ => None,
+    }
+}
+
+/// The arms that read a float of seconds a record holds.
+fn held_float_arms(floats: &'static [f64]) -> Vec<ArmDef> {
+    let held = held_values(floats.iter().map(|&f| Value::Float(f)).collect());
+    let mut arms = Vec::from(held_grippo(held, EpochUnit::Seconds, Prec::Micros));
+    arms.extend(float_alternatives(held, EpochUnit::Seconds, float_of));
+    arms
+}
+
+/// The arms that read a column of seconds whose values change kind, an integer then a float in
+/// turn. Each alternative reads an integer by its constructor for seconds and a float by its
+/// constructor for microseconds, as a developer reading such a column writes it.
+fn held_mixed_arms(values: Vec<Value<'static>>) -> Vec<ArmDef> {
+    let held = held_values(values);
+    let unit = EpochUnit::Seconds;
+    let mut arms = Vec::from(held_grippo(held, unit, Prec::Micros));
+    arms.extend([
+        by_count(
+            unit,
+            held,
+            Prec::Micros,
+            named("jiff", "epoch"),
+            |unit, value| {
+                match *value {
+                    Value::Int(n) => Timestamp::from_second(n),
+                    Value::Float(f) => Timestamp::from_microsecond(micros_of(unit, f)),
+                    _ => return None,
+                }
+                .ok()
+                .map(at)
+            },
+        ),
+        by_count(
+            unit,
+            held,
+            Prec::Micros,
+            named("chrono", "from_timestamp"),
+            |unit, value| {
+                match *value {
+                    Value::Int(n) => DateTime::from_timestamp(n, 0),
+                    Value::Float(f) => DateTime::from_timestamp_micros(micros_of(unit, f)),
+                    _ => None,
+                }
+                .map(chrono_at)
+            },
+        ),
+        by_count(
+            unit,
+            held,
+            Prec::Micros,
+            named("time", "epoch"),
+            |unit, value| {
+                match *value {
+                    Value::Int(n) => OffsetDateTime::from_unix_timestamp(n),
+                    Value::Float(f) => OffsetDateTime::from_unix_timestamp_nanos(
+                        i128::from(micros_of(unit, f)) * 1_000,
+                    ),
+                    _ => return None,
+                }
+                .ok()
+                .map(time_at)
+            },
+        ),
+    ]);
     arms
 }
 
@@ -1087,28 +1177,45 @@ fn float_arms(floats: &'static [f64], unit: EpochUnit) -> Vec<ArmDef> {
         Value::Float,
         |reader, f, record| reader.read_number(Number::Float(f), record),
     );
-    arms.extend([
+    arms.extend(float_alternatives(floats, unit, Some));
+    arms
+}
+
+/// The alternatives to grippo's float arms. `float` reads the float out of what `counts` holds for
+/// a sample, which is the float itself or the `Value` a record holds.
+fn float_alternatives<T: Copy + 'static>(
+    counts: &'static [T],
+    unit: EpochUnit,
+    float: impl Fn(T) -> Option<f64> + Copy + 'static,
+) -> [ArmDef; 4] {
+    [
         by_count(
             unit,
-            floats,
+            counts,
             Prec::Micros,
             named("jiff", "epoch"),
-            |unit, f| Timestamp::from_microsecond(micros_of(unit, f)).ok().map(at),
+            move |unit, c| {
+                Timestamp::from_microsecond(micros_of(unit, float(c)?))
+                    .ok()
+                    .map(at)
+            },
         ),
         by_count(
             unit,
-            floats,
+            counts,
             Prec::Micros,
             named("chrono", "from_timestamp"),
-            |unit, f| DateTime::from_timestamp_micros(micros_of(unit, f)).map(chrono_at),
+            move |unit, c| {
+                DateTime::from_timestamp_micros(micros_of(unit, float(c)?)).map(chrono_at)
+            },
         ),
         by_count(
             unit,
-            floats,
+            counts,
             Prec::Micros,
             named("time", "epoch"),
-            |unit, f| {
-                let nanos = i128::from(micros_of(unit, f)) * 1_000;
+            move |unit, c| {
+                let nanos = i128::from(micros_of(unit, float(c)?)) * 1_000;
                 OffsetDateTime::from_unix_timestamp_nanos(nanos)
                     .ok()
                     .map(time_at)
@@ -1116,11 +1223,11 @@ fn float_arms(floats: &'static [f64], unit: EpochUnit) -> Vec<ArmDef> {
         ),
         by_count(
             unit,
-            floats,
+            counts,
             Prec::Micros,
             named("speedate", ""),
-            |unit, f| {
-                let micros = micros_of(unit, f);
+            move |unit, c| {
+                let micros = micros_of(unit, float(c)?);
                 SpeedDate::from_timestamp(
                     micros.div_euclid(1_000_000),
                     u32::try_from(micros.rem_euclid(1_000_000)).ok()?,
@@ -1130,8 +1237,7 @@ fn float_arms(floats: &'static [f64], unit: EpochUnit) -> Vec<ArmDef> {
                 .map(speedate_at)
             },
         ),
-    ]);
-    arms
+    ]
 }
 
 // ---- The references: jiff's answer for each sample.
@@ -1843,7 +1949,10 @@ fn unit_rows(want: Want, rows: &mut Vec<Row>) {
 /// The rows that read the same counts as a `Value` a record holds in a slice, so the call can't see
 /// its kind, and the digits of a count as text under `Auto`.
 fn held_rows(want: Want, rows: &mut Vec<Row>) {
-    use name::{EPOCH_TEXT_AUTO, HELD_INT, HELD_INT_AUTO, HELD_INT_MS, HELD_INT_NS, HELD_INT_US};
+    use name::{
+        EPOCH_TEXT_AUTO, HELD_FLOAT, HELD_INT, HELD_INT_AUTO, HELD_INT_MS, HELD_INT_NS,
+        HELD_INT_US, HELD_MIXED,
+    };
     let held = [
         (
             HELD_INT,
@@ -1881,6 +1990,45 @@ fn held_rows(want: Want, rows: &mut Vec<Row>) {
             let (texts, counts) = unit_counts(unit);
             rows.push(row(name, reader, texts, reference, held_arms(counts, unit)));
         }
+    }
+    let seconds = |ms: &str| ms.parse::<f64>().map_or(0.0, |ms| ms / 1000.0);
+    if want.has(HELD_FLOAT) {
+        let floats = leak(samples::EPOCH_MS.iter().map(|s| seconds(s)).collect());
+        rows.push(row(
+            HELD_FLOAT,
+            "parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Float a record holds",
+            derived(samples::EPOCH_MS, |_, s| format!("{}", seconds(s))),
+            ref_epoch_float,
+            held_float_arms(floats),
+        ));
+    }
+    if want.has(HELD_MIXED) {
+        // Whole seconds as an integer and seconds with a fraction as a float, in turn.
+        let value = |k: usize, s: &str| {
+            let ms = s.parse::<i64>().unwrap_or_default();
+            if k.is_multiple_of(2) {
+                Value::Int(ms.div_euclid(1000))
+            } else {
+                Value::Float(seconds(s))
+            }
+        };
+        let values = samples::EPOCH_MS
+            .iter()
+            .enumerate()
+            .map(|(k, s)| value(k, s))
+            .collect();
+        let texts = derived(samples::EPOCH_MS, |k, s| match value(k, s) {
+            Value::Int(n) => format!("{n}"),
+            Value::Float(f) => format!("{f}"),
+            _ => String::new(),
+        });
+        rows.push(row(
+            HELD_MIXED,
+            "parse_value, TimeFormat::Epoch(EpochUnit::Seconds) on a Value::Int and a Value::Float in turn a record holds",
+            texts,
+            ref_epoch_float,
+            held_mixed_arms(values),
+        ));
     }
     if want.has(EPOCH_TEXT_AUTO) {
         let (texts, _) = unit_counts(EpochUnit::Auto);

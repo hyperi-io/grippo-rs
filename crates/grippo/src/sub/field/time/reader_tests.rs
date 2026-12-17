@@ -639,6 +639,8 @@ fn a_count_reader_reads_as_the_free_functions_read() {
         Value::Str("2026-12-09T12:00:00Z".into()),
         Value::Bool(true),
         Value::Null,
+        // Each reader reads the list in turn, so a count after every other kind.
+        Value::Int(1_700_000_001),
     ];
     let record = RecordContext::default().with_zone(b"Nowhere/Atlantis");
     let batch = BatchContext::default().with_zone(TimeZone::fixed(jiff::tz::offset(9)));
