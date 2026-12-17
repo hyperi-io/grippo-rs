@@ -75,6 +75,16 @@ env CRITERION_HOME=crit GRIPPO_COSTS_OUT=crates/grippo/src/sub/core/cost/x86_64.
 
 To compare grippo against your own code, put both in one bench binary and alternate them. Identical source compiled into two builds has moved up to 11.5% in instructions per call on a small function, and up to 13% in time, so two binaries can't settle a gap under about 12%. Count `instructions:u` with `perf stat` over two run lengths and take the slope, so start-up drops out.
 
+## Gates
+
+A change has to clear these before it lands.
+
+- grippo has to be at least as fast as what you'd otherwise use, on every job. A row where the alternative wins is a grippo problem to fix.
+- An always-on change adds at most 2% instructions on W1 and W5.
+- A default-on change needs 5% fewer instructions on two of W2 to W4.
+
+Under 2% slower, it ships. From 2% to 5%, it has to pay for itself. Over 5%, rework it or make it opt-in.
+
 ## Against what you'd otherwise use, job by job
 
 `scripts/how_fast.py` runs each job on grippo and on what a developer would otherwise write or pull in, as `instructions:u` an iteration. A row is one rule, format or input run both ways and it counts when both return the same result. The figure is the geometric mean, the fair average for ratios, of the other code's instructions over grippo's across a job's rows. A ratio over 1 means grippo takes fewer instructions.
@@ -374,6 +384,7 @@ ns a record. Best other is the quickest of the other three engines over grippo, 
 - On a hit `regex` takes 1.7 to 3.1 times grippo's time and 2.4 to 3.3 times its instructions, in both forms. `grok` takes 1.2 to 1.8 times on syslog, the access log and key=value, and 1.0 to 1.1 times on the firewall rule.
 - On a miss grippo takes from 6% more to 25% less time than `captures`. `captures_read` takes 3 to 40% less time than grippo and 3 to 28% fewer instructions. `captures` makes 1 malloc a call and `captures_read` none. These are the rows grippo loses.
 - `grok` refuses a line 3.7 to 1,173 times slower than grippo, at 153 ns to 41 us. A late miss on the access log costs it 30 us and 352,626 instructions.
+- The anchored time rows are due a re-time. Anchored instruction counts show grippo ahead (166 to 332 against 335 to 481).
 - Portable and tuned land on the same side of 1 on 11 of the 12 rows. The firewall hit is 1.10 on tuned and 0.99 on portable. A second timing session, 7 repeats with the host busier, agrees on the side of 1 for 20 of 24 rows. It differs on the syslog early miss, the key=value late miss and the firewall hit on tuned, and the firewall hit on portable.
 - `Grok::explain` prices the four hits at 269, 396, 294 and 323 ns at 256 B on native steps. The portable build took 2.4 to 4.7 times that on these lines, 127 to 348 B.
 
@@ -1247,7 +1258,11 @@ So the secret rules take about 3.1 us, the text layer 2.5 and the PII checks 4.4
 
 ## Whole workloads, in instructions
 
-The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench (ported from Derek's Gungraun bench automation framework) and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_FIXTURES` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
+The benches above time one primitive. The `instr` bench in `crates/grippo-bench` counts the instructions of a whole application step on corpus data, so a change that moves cost between stages shows. Each workload is a Gungraun bench and each arm a named id that runs one iteration `N` times under `perf stat -e instructions:u`. Only the bench call counts, so reading, building and freeing the setup drop out. The config sets `GLIBC_TUNABLES=glibc.malloc.tcache_count=4096`, because glibc's malloc cache moves a run's counts by about 3%. A bench reads the committed corpus from the directory `BENCH_FIXTURES` names, else the `corpus` bundle beside its executable, else the repo's `tests/corpus` when cargo started the bench. A run with none of these stops, and never reads the working directory. `GRIPPO_CORPUS` adds the local tier, and a run that sets it stops naming any file of the tier that the bench reads and is missing. Each row carries a fingerprint of the records its setup picked, in order, and a setup that picks none stops the run.
+
+The W benches run on [bench-harness](https://github.com/hyperi-io/bench-harness-rs), our public bench harness for Rust on Gungraun. It grew out of Derek's own benches over the years into a generic harness any Rust project can use. A run fails unless every iteration did its work, setup stayed out of the count and the CPU stayed pinned and quiet.
+
+Gungraun (iai-callgrind before its rename) has been Derek's go-to bench tool for years. A big thank you to [its maintainers](https://github.com/gungraun/gungraun).
 
 ```sh
 hyperi-ci bench install-runner
