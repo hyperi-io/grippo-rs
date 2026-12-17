@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [0.5.2](https://github.com/hyperi-io/grippo-rs/compare/v0.5.1...v0.5.2) (2026-12-17)
+
+### Bug Fixes
+
+* grippo 0.5.2 ([55e4980](https://github.com/hyperi-io/grippo-rs/commit/55e49804ef30ca050bde313a474792a1d2aceb9c))
+
 ## [0.5.1](https://github.com/hyperi-io/grippo-rs/compare/v0.5.0...v0.5.1) (2026-12-17)
 
 ### Bug Fixes
