@@ -43,7 +43,7 @@ See [the full benchmarks and how we ran them](https://github.com/hyperi-io/gripp
 
 ## Optimised Primitives
 
-grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Every matcher reports its tier and cost. Set a floor and any rule that would run slow fails when it loads.
+grippo is built from optimised tuned typed primitives, one per sub-pattern: a literal, an IPv4 address, a timestamp. Each does one job and carries none of a general engine's baggage. Every matcher reports its tier and cost. You can set a floor so a rule below it warns or fails when it loads.
 
 [Compose](https://github.com/hyperi-io/grippo-rs/blob/main/docs/compose.md) joins the [field scanners](https://github.com/hyperi-io/grippo-rs/blob/main/docs/field.md) into a parser with no pattern text.
 
