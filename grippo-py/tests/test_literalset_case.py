@@ -47,9 +47,15 @@ def corpus_lines() -> list[str]:
     lines = []
     for name in LOGS:
         path = CORPUS / name
-        files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        files = (
+            sorted(p for p in path.rglob("*") if p.is_file())
+            if path.is_dir()
+            else [path]
+        )
         for file in files:
-            lines.extend(file.read_text(encoding="utf-8", errors="replace").splitlines())
+            lines.extend(
+                file.read_text(encoding="utf-8", errors="replace").splitlines()
+            )
     return lines
 
 
@@ -80,16 +86,33 @@ def test_case_variants_fold_and_the_default_does_not() -> None:
     text = "ERROR error Error eRrOr erro errors"
     assert LiteralSet(["error"]).find_all(text) == [(6, 11, 0), (29, 34, 0)]
     folded = LiteralSet(["error"], ascii_case_insensitive=True)
-    assert folded.find_all(text) == [(0, 5, 0), (6, 11, 0), (12, 17, 0), (18, 23, 0), (29, 34, 0)]
+    assert folded.find_all(text) == [
+        (0, 5, 0),
+        (6, 11, 0),
+        (12, 17, 0),
+        (18, 23, 0),
+        (29, 34, 0),
+    ]
     with_boundary = LiteralSet(["error"], boundary=True, ascii_case_insensitive=True)
-    assert with_boundary.find_all(text) == [(0, 5, 0), (6, 11, 0), (12, 17, 0), (18, 23, 0)]
+    assert with_boundary.find_all(text) == [
+        (0, 5, 0),
+        (6, 11, 0),
+        (12, 17, 0),
+        (18, 23, 0),
+    ]
 
 
 def test_only_ascii_folds() -> None:
-    folded = LiteralSet(["kelvin", "\u00e9t\u00e9", "strasse"], ascii_case_insensitive=True)
+    folded = LiteralSet(
+        ["kelvin", "\u00e9t\u00e9", "strasse"], ascii_case_insensitive=True
+    )
     # KELVIN SIGN, upper-case E acute and a sharp s fold under full Unicode rules.
     assert folded.find_all("\u212aelvin \u00c9T\u00c9 stra\u00dfe") == []
-    assert folded.find_all("KELVIN \u00e9T\u00e9 STRASSE") == [(0, 6, 0), (7, 10, 1), (11, 18, 2)]
+    assert folded.find_all("KELVIN \u00e9T\u00e9 STRASSE") == [
+        (0, 6, 0),
+        (7, 10, 1),
+        (11, 18, 2),
+    ]
 
 
 def test_literals_that_fold_alike_report_the_first() -> None:

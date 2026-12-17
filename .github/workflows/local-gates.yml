@@ -23,17 +23,12 @@ concurrency:
 
 jobs:
   gates:
-    # Same runner pick as wasm.yml.
+    # A hosted runner from the org map's light slot: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
       }}
     timeout-minutes: 60
     steps:
@@ -43,7 +38,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          components: clippy
+          components: clippy, rustfmt
       # rlibphonenumber's build script compiles its metadata with protoc.
       - name: Install protoc
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends protobuf-compiler
@@ -55,7 +50,9 @@ jobs:
         run: cargo clippy -p grippo-bench --all-targets --all-features -- -D warnings
       - name: Every instr arm has its size table entry
         run: cargo test -p grippo-bench --test arm_sizes
-      - name: Doc tests, all features
-        run: cargo test -p grippo --doc --all-features
-      - name: Doc tests, default features
-        run: cargo test -p grippo --doc
+      # grippo-py is its own workspace, so the quality stage's fmt check never reaches it.
+      - name: grippo-py rustfmt
+        run: cargo fmt --manifest-path grippo-py/Cargo.toml --check
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: grippo-py ruff format
+        run: uvx ruff@0.17.7 format --check grippo-py
