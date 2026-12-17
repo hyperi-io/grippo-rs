@@ -141,20 +141,19 @@ impl StandIns {
             path.extend(step);
             match node {
                 Value::String(text) => {
-                    if let Some(value) = settled.get(text) {
-                        // Restored before the rows are read, so the value is found here.
-                        todo.push((path.len(), None, value));
-                    } else if let Some((at, kind)) = found(text) {
+                    if let Some((at, kind)) = found(text) {
                         let edge = copy_path(edges, &mut path);
                         spots.push(Spot { edge, at, kind });
                     }
                 }
-                Value::Array(items) => todo.extend(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| (path.len(), Some((StepIn::Index(i), None)), item)),
-                ),
+                Value::Array(items) => {
+                    // Restored before the rows are read, so a held-out value is found here.
+                    let held = settled.get(items);
+                    todo.extend(items.iter().enumerate().map(|(i, item)| {
+                        let item = if i == 1 { held.unwrap_or(item) } else { item };
+                        (path.len(), Some((StepIn::Index(i), None)), item)
+                    }));
+                }
                 Value::Object(map) => {
                     for (key, item) in map {
                         let mut step: PathStep<'_> = (StepIn::Key(key), None);
@@ -805,15 +804,14 @@ impl<'py> Walk<'_, 'py> {
     }
 
     /// Scrubs each value [`Walk::token`] read, with `json`, the record now
-    /// whole, as the unit. The value's place holds a placeholder the record
-    /// scrub finds nothing in, so a value the field scrub kept isn't found
-    /// again, and [`Settled::restore`] puts the result there after it.
+    /// whole, as the unit. The value's place in its pair is null, which no
+    /// rule of the record scrub reads, and [`Settled::restore`] puts the
+    /// result there after it.
     fn settle(&mut self, json: &mut Value) -> Settled {
         if self.tokens.is_empty() {
             return Settled::default();
         }
         let mut done: Vec<(usize, Option<Value>)> = Vec::with_capacity(self.tokens.len());
-        let mut settled = Settled::default();
         for token in std::mem::take(&mut self.tokens) {
             let path: Vec<&str> = token.path.iter().map(String::as_str).collect();
             let out = self.scrubber.scrub_record_field_with(
@@ -826,76 +824,88 @@ impl<'py> Walk<'_, 'py> {
             let value = out.map_or(token.held, |out| {
                 Value::String(String::from_utf8_lossy_owned(out))
             });
-            // Text of its own, so a mask the record scrub writes at a freed
-            // placeholder's address never reads as the placeholder.
-            let placeholder = format!("<settled {}>", settled.held.len());
-            let at = placeholder.as_ptr().addr();
-            settled.held.push((at, (placeholder.clone(), Some(value))));
-            done.push((token.at, Some(Value::String(placeholder))));
+            done.push((token.at, Some(value)));
         }
-        put_back(&mut done, json, |_, value| value.take());
-        settled.held.sort_by_key(|&(at, _)| at);
-        settled
+        // Stable, so of two tokens at one freed address the later is last.
+        done.sort_by_key(|&(at, _)| at);
+        let mut held = Vec::with_capacity(done.len());
+        let mut todo = vec![json];
+        while let Some(node) = todo.pop() {
+            match node {
+                Value::Array(items) => {
+                    // A token is always the second of its pair's two items.
+                    let at = match items.as_slice() {
+                        [_, Value::String(s)] => Some(s.as_ptr().addr()),
+                        _ => None,
+                    };
+                    if let Some(value) = at.and_then(|at| take_at(&mut done, at)) {
+                        items[1] = Value::Null;
+                        held.push((items.as_ptr().addr(), Some(value)));
+                    }
+                    todo.extend(items.iter_mut());
+                }
+                Value::Object(map) => todo.extend(map.values_mut()),
+                _ => {}
+            }
+        }
+        held.sort_by_key(|&(at, _)| at);
+        Settled { held }
     }
 }
 
-/// The values [`Walk::settle`] scrubbed, by their placeholder's address and
-/// text. Each placeholder is its own allocation, and the record scrub finds
-/// nothing in it.
+/// The value `done` holds for a token at `at`, taken.
+fn take_at(done: &mut [(usize, Option<Value>)], at: usize) -> Option<Value> {
+    let end = done.partition_point(|&(token, _)| token <= at);
+    let (token, value) = done.get_mut(end.checked_sub(1)?)?;
+    (*token == at).then(|| value.take()).flatten()
+}
+
+/// The values [`Walk::settle`] scrubbed, by the address of the pair array
+/// each belongs in. The record scrub writes strings, never an array, so an
+/// address it frees and takes again never reads as a pair.
 #[derive(Default)]
 pub struct Settled {
-    held: Vec<(usize, (String, Option<Value>))>,
+    held: Vec<(usize, Option<Value>)>,
 }
 
 impl Settled {
-    /// The scrubbed value the placeholder `text` stands for.
-    fn get(&self, text: &str) -> Option<&Value> {
-        let at = text.as_ptr().addr();
-        let i = self
-            .held
-            .binary_search_by_key(&at, |&(held, _)| held)
-            .ok()?;
-        let (placeholder, value) = &self.held.get(i)?.1;
-        (placeholder == text).then_some(value.as_ref()).flatten()
+    /// Where `items`, a pair whose value is held out, is in `held`.
+    fn index(&self, items: &[Value]) -> Option<usize> {
+        let [_, Value::Null] = items else {
+            return None;
+        };
+        let at = items.as_ptr().addr();
+        self.held.binary_search_by_key(&at, |&(held, _)| held).ok()
     }
 
-    /// Put each scrubbed value in its placeholder's place. A placeholder the
-    /// record scrub replaced, or removed with a value holding it, keeps what
-    /// the record scrub wrote.
+    /// The scrubbed value of the pair `items`.
+    fn get(&self, items: &[Value]) -> Option<&Value> {
+        self.held.get(self.index(items)?)?.1.as_ref()
+    }
+
+    /// Put each scrubbed value back in its pair. A pair the record scrub
+    /// replaced, or removed with a value holding it, keeps what the record
+    /// scrub wrote.
     pub fn restore(mut self, json: &mut Value) {
-        if !self.held.is_empty() {
-            put_back(&mut self.held, json, |text, (placeholder, value)| {
-                (text == placeholder).then(|| value.take()).flatten()
-            });
+        if self.held.is_empty() {
+            return;
         }
-    }
-}
-
-/// Replace each string of `json` at an address `done` names with what `take`
-/// gives for it.
-fn put_back<T>(
-    done: &mut [(usize, T)],
-    json: &mut Value,
-    mut take: impl FnMut(&str, &mut T) -> Option<Value>,
-) {
-    // Stable, so of two tokens at one freed address the later is last.
-    done.sort_by_key(|&(at, _)| at);
-    let mut todo = vec![json];
-    while let Some(node) = todo.pop() {
-        match node {
-            Value::String(s) => {
-                let at = s.as_ptr().addr();
-                let end = done.partition_point(|&(token, _)| token <= at);
-                if let Some((token, entry)) = end.checked_sub(1).and_then(|i| done.get_mut(i))
-                    && *token == at
-                    && let Some(value) = take(s, entry)
-                {
-                    *node = value;
+        let mut todo = vec![json];
+        while let Some(node) = todo.pop() {
+            match node {
+                Value::Array(items) => {
+                    if let Some(i) = self.index(items)
+                        && let Some((_, value)) = self.held.get_mut(i)
+                        && let Some(value) = value.take()
+                    {
+                        items[1] = value;
+                    } else {
+                        todo.extend(items.iter_mut());
+                    }
                 }
+                Value::Object(map) => todo.extend(map.values_mut()),
+                _ => {}
             }
-            Value::Array(items) => todo.extend(items.iter_mut()),
-            Value::Object(map) => todo.extend(map.values_mut()),
-            _ => {}
         }
     }
 }

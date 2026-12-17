@@ -1591,8 +1591,9 @@ def test_observe_counts_a_pair_as_it_counts_a_dict_entry() -> None:
         {},
         {"redaction": "observe"},
         {"redaction": "hash", "hash_key": b"fleet-key-sixteen"},
+        {"config": '[[rules]]\nid = "bob"\nregex = "bob"\n'},
     ],
-    ids=["mask", "observe", "hash"],
+    ids=["mask", "observe", "hash", "own-rule"],
 )
 def test_an_excepted_bare_pair_keeps_its_value_as_its_dict_entry_does(
     options: dict[str, Any],
