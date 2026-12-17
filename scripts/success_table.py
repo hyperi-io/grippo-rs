@@ -250,8 +250,8 @@ def read_arm(
 ) -> Reading:
     """Read one arm: the setup count, then N less a warm N, then N less 0.
 
-    `sizes` holds the N each row was sized to, so the second revision runs the
-    iterations the first did.
+    `sizes` holds the N each comparison was sized to, so an arm and its
+    alternatives, and the second revision, run the iterations the first did.
     """
     zero = counted(exe, arm, 0, args)
     if key not in sizes:
@@ -490,7 +490,9 @@ def measure(
     """
     readings: dict[tuple[str, str], Reading] = {}
     for source in sorted({s for side in sides for s in side.exes}):
-        for arm in sorted({a for side in sides for a in side.arms.get(source, [])}):
+        arms = sorted({a for side in sides for a in side.arms.get(source, [])})
+        ours = {key for arm in arms if (key := ours_key(source, arm)) is not None}
+        for arm in arms:
             row = f"{source}/{arm}"
             for side in sides:
                 exe = side.exes.get(source)
@@ -500,12 +502,27 @@ def measure(
                     readings[side.name, row] = Reading(why=f"no arm {arm}")
                     continue
                 try:
-                    got = read_arm(exe, arm, sizes, row, args)
+                    got = read_arm(exe, arm, sizes, size_key(source, arm, ours), args)
                 except Unreadable as stop:
                     got = Reading(why=str(stop))
                 got.tier = side.tiers.get(row, "")
                 readings[side.name, row] = got
     return readings
+
+
+def size_key(source: str, arm: str, ours: set[str]) -> str:
+    """Return the key an arm's N is sized under: one per comparison.
+
+    A grippo arm and its alternatives share an N, so a reader that warms up over
+    many calls is held against the alternative at the same point on both curves.
+    """
+    if source == "vs_crates":
+        rule, _, kind = arm.rsplit(".", 2)
+        return f"{source}/{rule}.{kind}"
+    key = ours_key(source, arm)
+    if key is None:
+        key = next((k for k in theirs_keys(source, arm) if k in ours), arm)
+    return f"{source}/{key}"
 
 
 def figure(got: Reading | None, field: str) -> float | None:
