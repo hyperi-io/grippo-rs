@@ -967,7 +967,7 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 - The stamps come from `tests/corpus` and the Elastic integration samples: 24 a set, or 20 for `http_date`. Twelve of the `java_z` stamps are corpus stamps with the zone swapped for `AEST`, `CEST` or `GMT`, and `epoch_float` is a corpus millisecond epoch over 1,000.
 - The `invalid_` sets are corpus stamps with a day no month has, such as 29 Feb 2026 and 31 Nov. Every arm refuses every one, and the figure is the cost of refusing.
 - `epoch_int`, `epoch_float` and the sets named for a unit give each arm the number a record already holds, and every arm holds the unit as data, as grippo holds it in its format. `parse_value` tests the format and the unit and builds the instant with jiff's constructor for seconds, milliseconds and microseconds. A float of seconds below 2^33 that is a decimal of up to 6 places is a count of microseconds, and a float of milliseconds with 3 places is a count of thousandths: one multiply, one `cvtsd2si` and one divide, and the divide is also the test that the double is that decimal. The size test on the rounded count is the constructor's range test, so jiff's own folds away. Nanoseconds and `Auto` are read by the count kernel in a call that takes the number itself, and any other float is printed into a 32-byte buffer or split by the count kernel. The `value_` sets give `parse_value` the text of the stamp as a `Value::Str`. `grippo-reader_value` gives `TimeReader::read_value` the same number: the reader reads its first format once, when it is built, so a count reaches the count kernel with no format to test and no list to walk. `grippo-reader_typed` gives the number itself to the reader's typed entry, `read_number`.
-- The `held_` sets give every arm the same `&Value` out of one `&[&Value]` slice, so no arm's call can see the value's kind. `held_mixed` alternates an integer and a float, and each crate's arm reads an integer by its constructor for seconds and a float by its constructor for microseconds.
+- The `held_` sets give every arm the same `&Value` out of one `&[&Value]` slice, so no arm's call can see the value's kind. `held_mixed` alternates an integer and a float, and each crate's arm reads an integer as its integer arms do and a float as its float arms do.
 - `epoch_s_frac` gives each arm the text of a count of seconds with a fraction. The crates parse it to an `f64` and round to the microsecond. grippo reads the whole part and the fraction as digit words, which is exact to the nanosecond.
 - A typed count arm tests the unit in grippo's order: seconds, then milliseconds, then microseconds. The `epoch_int_auto` arms of every crate size the count as `Auto` does and then read it in the unit its size implies, so no arm of a row does less than another.
 - Every `epoch_float` arm rounds the float to the microsecond, as a developer writes it. grippo reads the exact decimal the float prints and tests that the double is that decimal, which no other arm does.
@@ -1095,7 +1095,7 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 | | jiff-1.1.1-epoch | 91.0 | - | - | yes |
 | | chrono-0.4.46-from_timestamp | 200 | - | - | |
 | | time-0.3.55-epoch | 240 | - | - | |
-| | speedate-0.19.0 | 344 | - | - | |
+| | speedate-0.19.0 | 341 | - | - | |
 | epoch_s_frac | grippo-epoch | 249 | - | - | yes |
 | | jiff-1.1.1-epoch | 257 | - | - | |
 | | chrono-0.4.46-from_timestamp | 365 | - | - | |
@@ -1141,13 +1141,13 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 | | jiff-1.1.1-epoch | 94.0 | - | - | |
 | | chrono-0.4.46-from_timestamp | 203 | - | - | |
 | | time-0.3.55-epoch | 243 | - | - | |
-| | speedate-0.19.0 | 347 | - | - | |
+| | speedate-0.19.0 | 344 | - | - | |
 | epoch_float_neg | grippo-parse_value | 92.0 | - | - | |
 | | grippo-reader_value | 91.0 | - | - | yes |
 | | jiff-1.1.1-epoch | 91.0 | - | - | yes |
 | | chrono-0.4.46-from_timestamp | 202 | - | - | |
 | | time-0.3.55-epoch | 248 | - | - | |
-| | speedate-0.19.0 | 354 | - | - | |
+| | speedate-0.19.0 | 351 | - | - | |
 | value_iso | grippo-parse_value | 384 | - | - | yes |
 | | jiff-1.1.1-timestamp | 753 | - | - | |
 | | chrono-0.4.46-rfc3339 | 544 | - | - | |
@@ -1194,12 +1194,13 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 | | jiff-1.1.1-epoch | 94.0 | - | - | yes |
 | | chrono-0.4.46-from_timestamp | 203 | - | - | |
 | | time-0.3.55-epoch | 242 | - | - | |
-| | speedate-0.19.0 | 348 | - | - | |
+| | speedate-0.19.0 | 346 | - | - | |
 | held_mixed | grippo-parse_value | 97.0 | - | - | |
 | | grippo-reader_value | 94.5 | - | - | |
-| | jiff-1.1.1-epoch | 83.5 | - | - | yes |
-| | chrono-0.4.46-from_timestamp | 191 | - | - | |
-| | time-0.3.55-epoch | 230 | - | - | |
+| | jiff-1.1.1-epoch | 85.5 | - | - | yes |
+| | chrono-0.4.46-from_timestamp | 195 | - | - | |
+| | time-0.3.55-epoch | 220 | - | - | |
+| | speedate-0.19.0 | 330 | - | - | |
 | invalid_iso | grippo-iso-grok | 134 | 15 | 15 | yes |
 | | jiff-1.1.1-timestamp | 505 | 59 | 60 | |
 | | chrono-0.4.46-rfc3339 | 180 | 8 | 8 | |
@@ -1294,7 +1295,7 @@ With the `metrics` feature, `grippo_parse_tier_total{parser, tier}` counts each 
 | W3C against a hand split | a hand-written split | grippo 5% more cycles (0.95), 4% fewer instructions | how fast, 17 Dec 2026 |
 | Protobuf (OTLP logs) | prost-reflect | grippo 4% more cycles (0.96), 1% fewer instructions | how fast, 17 Dec 2026 |
 | Epoch times | jiff | 9% more instructions on an integer and 4% on a float. `parse_value` reads a `Value` under a format chosen at run time, which jiff's arm doesn't | how fast, 17 Dec 2026 |
-| Epoch counts through `parse_value`, a held value or the typed reader | jiff | `parse_value` 2 to 12 more instructions on the count rows, the held rows 7 to 12 more (`held_int` 84 against 72), `reader_typed` 2 more on `epoch_int` and `epoch_uint_s`. The cause is the format test, the two stores of a `Value` the call can unwind past, and the 5 registers the string path makes every kind save | instr_time, 17 Dec 2026 |
+| Epoch counts through `parse_value`, a held value or the typed reader | jiff | `parse_value` up to 12 more instructions on the count rows, the held rows 7 to 12 more (`held_int` 84 against 72), `reader_typed` 2 more on `epoch_int` and `epoch_uint_s`. The cause is the format test, the two stores of a `Value` the call can unwind past, and the 5 registers the string path makes every kind save | instr_time, 17 Dec 2026 |
 | Timestamps by elapsed time | jiff, `time`, `speedate` | an alternative is quicker on 8 of 18 sets, `invalid_ymd_hms` 34 against 10 ns, `epoch_ms` 22 against 13, `invalid_http_date` 33 against 25. `iso_offset` and `iso_z` trail `time` by 2 and 3 ns | timestamps, 12 Dec 2026, bench host |
 | A device read | ua-parser | grippo 5% more (0.951) | how fast, 17 Dec 2026 |
 | 32 words then `=\d+`, and a 2-word case-insensitive miss | a regex alternation | grippo 0.5% and 0.1% more (0.995 and 0.999) | how fast, 17 Dec 2026 |

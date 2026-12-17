@@ -957,6 +957,120 @@ fn alternatives<const AUTO: bool, T: Copy + 'static>(
     ]
 }
 
+// Each crate's reading of a count in a unit and of a count of microseconds, for `held_mixed`.
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn jiff_count(unit: EpochUnit, n: i64) -> Option<Out> {
+    match unit {
+        EpochUnit::Seconds => Timestamp::from_second(n),
+        EpochUnit::Millis => Timestamp::from_millisecond(n),
+        EpochUnit::Micros => Timestamp::from_microsecond(n),
+        _ => Timestamp::from_nanosecond(i128::from(n)),
+    }
+    .ok()
+    .map(at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn chrono_count(unit: EpochUnit, n: i64) -> Option<Out> {
+    match unit {
+        EpochUnit::Seconds => DateTime::from_timestamp(n, 0),
+        EpochUnit::Millis => DateTime::from_timestamp_millis(n),
+        EpochUnit::Micros => DateTime::from_timestamp_micros(n),
+        _ => Some(DateTime::from_timestamp_nanos(n)),
+    }
+    .map(chrono_at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn time_count(unit: EpochUnit, n: i64) -> Option<Out> {
+    match unit {
+        EpochUnit::Seconds => OffsetDateTime::from_unix_timestamp(n),
+        EpochUnit::Millis => OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000),
+        EpochUnit::Micros => OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000),
+        _ => OffsetDateTime::from_unix_timestamp_nanos(i128::from(n)),
+    }
+    .ok()
+    .map(time_at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn speedate_count(unit: EpochUnit, n: i64) -> Option<Out> {
+    let (second, micros) = match unit {
+        EpochUnit::Seconds => (n, 0),
+        EpochUnit::Millis => (n.div_euclid(1_000), n.rem_euclid(1_000) * 1_000),
+        EpochUnit::Micros => (n.div_euclid(1_000_000), n.rem_euclid(1_000_000)),
+        _ => (
+            n.div_euclid(1_000_000_000),
+            n.rem_euclid(1_000_000_000) / 1_000,
+        ),
+    };
+    SpeedDate::from_timestamp(second, u32::try_from(micros).ok()?)
+        .ok()
+        .as_ref()
+        .map(speedate_at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn jiff_micros(m: i64) -> Option<Out> {
+    Timestamp::from_microsecond(m).ok().map(at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn chrono_micros(m: i64) -> Option<Out> {
+    DateTime::from_timestamp_micros(m).map(chrono_at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn time_micros(m: i64) -> Option<Out> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(m) * 1_000)
+        .ok()
+        .map(time_at)
+}
+
+#[allow(
+    clippy::inline_always,
+    reason = "an arm's body, so the arm makes no call for it"
+)]
+#[inline(always)]
+fn speedate_micros(m: i64) -> Option<Out> {
+    SpeedDate::from_timestamp(
+        m.div_euclid(1_000_000),
+        u32::try_from(m.rem_euclid(1_000_000)).ok()?,
+    )
+    .ok()
+    .as_ref()
+    .map(speedate_at)
+}
+
 /// [`alternatives`] for the unit of a row: only an `Auto` row sizes its counts.
 fn alternatives_of<T: Copy + 'static>(
     counts: &'static [T],
@@ -1066,61 +1180,45 @@ fn held_float_arms(floats: &'static [f64]) -> Vec<ArmDef> {
 }
 
 /// The arms that read a column of seconds whose values change kind, an integer then a float in
-/// turn. Each alternative reads an integer by its constructor for seconds and a float by its
-/// constructor for microseconds, as a developer reading such a column writes it.
+/// turn. Each alternative reads an integer as its integer arms do, testing the unit, and a float
+/// as its float arms do, as a developer reading such a column writes it.
 fn held_mixed_arms(values: Vec<Value<'static>>) -> Vec<ArmDef> {
     let held = held_values(values);
     let unit = EpochUnit::Seconds;
     let mut arms = Vec::from(held_grippo(held, unit, Prec::Micros));
     arms.extend([
-        by_count(
-            unit,
+        mixed_arm(held, named("jiff", "epoch"), jiff_count, jiff_micros),
+        mixed_arm(
             held,
-            Prec::Micros,
-            named("jiff", "epoch"),
-            |unit, value| {
-                match *value {
-                    Value::Int(n) => Timestamp::from_second(n),
-                    Value::Float(f) => Timestamp::from_microsecond(micros_of(unit, f)),
-                    _ => return None,
-                }
-                .ok()
-                .map(at)
-            },
-        ),
-        by_count(
-            unit,
-            held,
-            Prec::Micros,
             named("chrono", "from_timestamp"),
-            |unit, value| {
-                match *value {
-                    Value::Int(n) => DateTime::from_timestamp(n, 0),
-                    Value::Float(f) => DateTime::from_timestamp_micros(micros_of(unit, f)),
-                    _ => None,
-                }
-                .map(chrono_at)
-            },
+            chrono_count,
+            chrono_micros,
         ),
-        by_count(
-            unit,
-            held,
-            Prec::Micros,
-            named("time", "epoch"),
-            |unit, value| {
-                match *value {
-                    Value::Int(n) => OffsetDateTime::from_unix_timestamp(n),
-                    Value::Float(f) => OffsetDateTime::from_unix_timestamp_nanos(
-                        i128::from(micros_of(unit, f)) * 1_000,
-                    ),
-                    _ => return None,
-                }
-                .ok()
-                .map(time_at)
-            },
-        ),
+        mixed_arm(held, named("time", "epoch"), time_count, time_micros),
+        mixed_arm(held, named("speedate", ""), speedate_count, speedate_micros),
     ]);
     arms
+}
+
+/// One crate's arm of [`held_mixed_arms`]: `count` reads an integer and `micros` a float's count of
+/// microseconds. Each is a function of its own type, so the arm calls it directly.
+fn mixed_arm(
+    held: &'static [&'static Value<'static>],
+    name: String,
+    count: impl Fn(EpochUnit, i64) -> Option<Out> + Copy + 'static,
+    micros: impl Fn(i64) -> Option<Out> + Copy + 'static,
+) -> ArmDef {
+    by_count(
+        EpochUnit::Seconds,
+        held,
+        Prec::Micros,
+        name,
+        move |unit, value| match *value {
+            Value::Int(n) => count(unit, n),
+            Value::Float(f) => micros(micros_of(unit, f)),
+            _ => None,
+        },
+    )
 }
 
 /// The arms that read the digits of a count of milliseconds as text under `Auto`, as a consumer's
