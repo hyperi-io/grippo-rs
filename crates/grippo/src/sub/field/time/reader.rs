@@ -315,12 +315,14 @@ fn numbered<R: Walk>(
             reader.walk_int(n, record)
         }
         Number::UInt(n) => {
+            std::hint::cold_path();
             if let Some(at) = gate_uint(count, n) {
                 return Ok(Stamp::counted(at));
             }
             reader.walk_uint(n, record)
         }
         Number::Float(f) => {
+            std::hint::cold_path();
             if let Some(at) = gate_float(count, f) {
                 return Ok(Stamp::counted(at));
             }
@@ -330,7 +332,7 @@ fn numbered<R: Walk>(
 }
 
 /// A value read under `count`: a number or the digits of one are settled here by a test and a
-/// constructor, and anything else is one call.
+/// constructor, and anything else is one call. An integer is tested for first.
 #[allow(
     clippy::inline_always,
     reason = "a count is a test and a constructor, and a call that stays costs more than both"
@@ -342,8 +344,12 @@ fn gated<R: Walk>(
     value: &Value<'_>,
     record: &RecordContext<'_>,
 ) -> Result<Stamp, TimeError> {
+    if let Value::Int(n) = *value {
+        return numbered(count, reader, Number::Int(n), record);
+    }
+    // Without the hint the kinds become one jump table, which costs an integer eight instructions.
+    std::hint::cold_path();
     match *value {
-        Value::Int(n) => numbered(count, reader, Number::Int(n), record),
         Value::UInt(n) => numbered(count, reader, Number::UInt(n), record),
         Value::Float(f) => numbered(count, reader, Number::Float(f), record),
         Value::Str(ref text) => {

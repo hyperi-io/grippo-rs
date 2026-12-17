@@ -779,46 +779,92 @@ fn whole(
     from(n).ok()
 }
 
+/// Whether `n` is inside `-2^K..2^K`, by an add and a shift where a range test takes two constants.
+#[inline(always)]
+const fn within<const K: u32>(n: i64) -> bool {
+    n.cast_unsigned().wrapping_add(1 << K) >> (K + 1) == 0
+}
+
+/// Whether `-2^K..2^K` lies inside `range`.
+const fn window_inside<const K: u32>(range: (i64, i64)) -> bool {
+    range.0 <= -(1 << K) && (1 << K) <= range.1
+}
+
+/// `n` in a unit whose range holds `-2^K..2^K`: a count inside that window by its constructor
+/// alone, and any other by [`whole`]'s exact test of `range`.
+#[inline(always)]
+fn windowed<const K: u32>(
+    n: i64,
+    range: (i64, i64),
+    from: fn(i64) -> Result<Timestamp, jiff::Error>,
+) -> Option<Timestamp> {
+    debug_assert!(window_inside::<K>(range));
+    if within::<K>(n) {
+        return from(n).ok();
+    }
+    std::hint::cold_path();
+    whole(n, range, from)
+}
+
+/// jiff's range in seconds, milliseconds and microseconds.
+#[inline(always)]
+fn second_range() -> (i64, i64) {
+    (Timestamp::MIN.as_second(), Timestamp::MAX.as_second())
+}
+
+#[inline(always)]
+fn milli_range() -> (i64, i64) {
+    (
+        Timestamp::MIN.as_millisecond(),
+        Timestamp::MAX.as_millisecond(),
+    )
+}
+
+#[inline(always)]
+fn micro_range() -> (i64, i64) {
+    (
+        Timestamp::MIN.as_microsecond(),
+        Timestamp::MAX.as_microsecond(),
+    )
+}
+
 /// `n` seconds, milliseconds or microseconds since 1970-01-01, by jiff's constructor for the unit.
 /// Each needs none of `Timestamp::new`'s balancing of the signs of its two parts.
 #[inline(always)]
 fn seconds(n: i64) -> Option<Timestamp> {
-    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
-    whole(
-        n,
-        (min.as_second(), max.as_second()),
-        Timestamp::from_second,
-    )
+    windowed::<37>(n, second_range(), Timestamp::from_second)
 }
 
 #[inline(always)]
 fn millis(n: i64) -> Option<Timestamp> {
-    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
-    whole(
-        n,
-        (min.as_millisecond(), max.as_millisecond()),
-        Timestamp::from_millisecond,
-    )
+    windowed::<47>(n, milli_range(), Timestamp::from_millisecond)
 }
 
 #[inline(always)]
 fn micros(n: i64) -> Option<Timestamp> {
-    let (min, max) = (Timestamp::MIN, Timestamp::MAX);
-    whole(
-        n,
-        (min.as_microsecond(), max.as_microsecond()),
-        Timestamp::from_microsecond,
-    )
+    windowed::<57>(n, micro_range(), Timestamp::from_microsecond)
 }
 
 /// [`at_scale`] for a positive `mag` of units with no fraction, by jiff's constructor for the unit
-/// where it has one.
+/// where it has one. `mag` is never negative, so the exact range test is one compare already.
 #[inline(always)]
 fn at_whole(mag: u64, digits: usize) -> Option<Timestamp> {
     match digits {
-        0 => seconds(i64::try_from(mag).ok()?),
-        3 => millis(i64::try_from(mag).ok()?),
-        6 => micros(i64::try_from(mag).ok()?),
+        0 => whole(
+            i64::try_from(mag).ok()?,
+            second_range(),
+            Timestamp::from_second,
+        ),
+        3 => whole(
+            i64::try_from(mag).ok()?,
+            milli_range(),
+            Timestamp::from_millisecond,
+        ),
+        6 => whole(
+            i64::try_from(mag).ok()?,
+            micro_range(),
+            Timestamp::from_microsecond,
+        ),
         _ => at_scale(false, mag, digits, 0),
     }
 }
@@ -914,22 +960,22 @@ pub(super) fn whole_int(unit: EpochUnit, n: i64) -> Option<Timestamp> {
     }
 }
 
-/// [`whole_int`] for an unsigned integer. The conversion to a signed count follows the unit test,
-/// so a count in another unit doesn't pay for it.
+/// [`whole_int`] for an unsigned integer, by [`at_whole`]'s one compare. The conversion to a signed
+/// count follows the unit test, so a count in another unit doesn't pay for it.
 #[inline(always)]
 pub(super) fn whole_uint(unit: EpochUnit, n: u64) -> Option<Timestamp> {
     if !on() {
         return None;
     }
     match unit {
-        EpochUnit::Seconds => seconds(i64::try_from(n).ok()?),
+        EpochUnit::Seconds => at_whole(n, 0),
         EpochUnit::Millis => {
             std::hint::cold_path();
-            millis(i64::try_from(n).ok()?)
+            at_whole(n, 3)
         }
         EpochUnit::Micros => {
             std::hint::cold_path();
-            micros(i64::try_from(n).ok()?)
+            at_whole(n, 6)
         }
         _ => {
             std::hint::cold_path();
@@ -1010,7 +1056,8 @@ fn float_millis(f: f64) -> Option<Timestamp> {
 }
 
 /// What a reader whose first format is a count reads a number by, worked out when the reader is
-/// built. Every variant has an arm in each gate, so the jump on it tests no range.
+/// built. Every variant has an arm in [`gate_int`] and [`gate_uint`], so the jump on it tests no
+/// range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Count {
     None,
@@ -1036,6 +1083,9 @@ impl Count {
 
 /// An integer a reader holds under `count`, as the instant [`count_int`] reads. None leaves it to
 /// the reader's walk.
+///
+/// A jump on `count` costs every count five instructions. A chain of tests with seconds first saves
+/// seconds two and costs nanoseconds and `Auto` six to ten more.
 #[inline(always)]
 pub(super) fn gate_int(count: Count, n: i64) -> Option<Timestamp> {
     if !on() {
@@ -1051,7 +1101,7 @@ pub(super) fn gate_int(count: Count, n: i64) -> Option<Timestamp> {
     }
 }
 
-/// [`gate_int`] for an unsigned integer.
+/// [`gate_int`] for an unsigned integer, by [`at_whole`]'s one compare.
 #[inline(always)]
 pub(super) fn gate_uint(count: Count, n: u64) -> Option<Timestamp> {
     if !on() {
@@ -1059,16 +1109,17 @@ pub(super) fn gate_uint(count: Count, n: u64) -> Option<Timestamp> {
     }
     match count {
         Count::None => None,
-        Count::Seconds => seconds(i64::try_from(n).ok()?),
-        Count::Millis => millis(i64::try_from(n).ok()?),
-        Count::Micros => micros(i64::try_from(n).ok()?),
+        Count::Seconds => at_whole(n, 0),
+        Count::Millis => at_whole(n, 3),
+        Count::Micros => at_whole(n, 6),
         Count::Nanos => nanos_whole(i64::try_from(n).ok()?),
         Count::Auto => sized(i64::try_from(n).ok()?),
     }
 }
 
 /// [`gate_int`] for a float, which the gate takes where it is a short decimal of seconds below
-/// 2^33 or of milliseconds below 2^43.
+/// 2^33 or of milliseconds below 2^43. Seconds are tested first, as a float of seconds is the
+/// commoner count.
 #[inline(always)]
 pub(super) fn gate_float(count: Count, f: f64) -> Option<Timestamp> {
     if !on() {
@@ -1076,8 +1127,14 @@ pub(super) fn gate_float(count: Count, f: f64) -> Option<Timestamp> {
     }
     match count {
         Count::Seconds => float_seconds(f),
-        Count::Millis => float_millis(f),
-        Count::None | Count::Micros | Count::Nanos | Count::Auto => None,
+        Count::Millis => {
+            std::hint::cold_path();
+            float_millis(f)
+        }
+        _ => {
+            std::hint::cold_path();
+            None
+        }
     }
 }
 
