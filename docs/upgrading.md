@@ -1,5 +1,10 @@
 # Upgrading
 
+## To 0.5.3
+
+- `GrokBuilder::atomic_number(true)` builds a pattern that ends the number in `.*` on a whole line, or follows it with `%{SPACE}%{WORD}` or another rest that can't start on the digits and point a shorter number leaves. Each failed with `GrokBuildError::Atomic` before.
+- `GrokBuilder::ascii_classes(false)` reads `\d`, `\w` and `\s` under `Dialect::Oniguruma` as Oniguruma's default syntax does, in VRL and the `grok` crate. The default stays ASCII, as joni and Onigmo read them.
+
 ## To 0.5.2
 
 - `IpSet::with_families(entries, Families::Apart)` builds a set that keeps IPv4 and IPv6 apart: `::/0` holds no IPv4 address, an IPv4 address is held by IPv4 entries only, and an IPv6 address, an IPv4-mapped one included, by IPv6 entries only. `IpSet::new` reads as before, with `Families::Mapped` ([field.md](field.md#sets-of-networks)).

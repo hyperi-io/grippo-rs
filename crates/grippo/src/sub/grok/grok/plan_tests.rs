@@ -1654,7 +1654,7 @@ fn first_listed(list: &[&str], aliases: &Library) -> Listed {
                 Dialect::Oniguruma,
                 Span::Whole,
                 Possessive::Greedy,
-                false,
+                Reads::default(),
                 Render::Lookarounds,
             )
             .unwrap();
