@@ -11,6 +11,7 @@
 //! A [`SignatureSet`] runs many of them in one overlapping aho-corasick pass and
 //! calls each signature's verify function only at its own literal hits.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -642,6 +643,10 @@ impl Signature {
 const DFA_LITERALS: usize = 1_024;
 const DFA_BYTES: usize = 1 << 20;
 
+/// The most signatures a scratch tracks as a bitset, whose words one `u64`
+/// indexes. A larger set sorts the signatures that fired instead.
+const BITSET_MAX: usize = 64 * 64;
+
 /// With this many searched literals or fewer still possible on a span, a set
 /// searches for each one itself: a few SIMD searches cost less than one pass
 /// of the automaton over the span.
@@ -649,12 +654,13 @@ const DIRECT_LITERALS: usize = 8;
 
 /// The bytes a DFA over `literals` takes: a state for each node of their
 /// trie, a transition of four bytes for each class of bytes they tell apart.
-fn dfa_estimate(literals: &[&[u8]], folded: bool) -> usize {
+fn dfa_estimate(literals: &[impl AsRef<[u8]>], folded: bool) -> usize {
     let mut seen = [false; 256];
     let mut sorted: Vec<Vec<u8>> = literals
         .iter()
         .map(|l| {
-            l.iter()
+            l.as_ref()
+                .iter()
                 .map(|&b| if folded { b.to_ascii_lowercase() } else { b })
                 .inspect(|&b| seen[usize::from(b)] = true)
                 .collect()
@@ -725,6 +731,8 @@ struct Meta {
     /// How far a scan must read for this signature once it is live: 0 with
     /// no searched literal.
     reach: usize,
+    /// Which of [`SignatureSet::automata`] holds its searched literals.
+    scan: usize,
 }
 
 /// One signature's progress through the span a scan is on. Any other
@@ -768,8 +776,8 @@ pub struct SignatureScratch {
     marks: Vec<SpanMarks>,
     /// The epoch of the last span each literal was seen on.
     seen: Vec<u32>,
-    /// Signatures every searched rule holds for, in the order they got there.
-    ready: Vec<u32>,
+    /// Signatures every searched rule holds for.
+    ready: Ready,
     /// Signatures the span starts with an anchor of.
     anchored: Vec<u32>,
     /// Each firing `any_of` hit of a signature that reports every hit: the
@@ -819,6 +827,91 @@ impl SignatureScratch {
     }
 }
 
+/// The signatures a scan found ready, reported in input order with no sort in
+/// a set of at most [`BITSET_MAX`].
+#[derive(Debug, Clone, Default)]
+struct Ready {
+    /// A bit a signature, in a set of at most [`BITSET_MAX`], else empty.
+    bits: Vec<u64>,
+    /// The words of `bits` with a bit set, a bit each.
+    words: u64,
+    /// In the order they got there, in a set past [`BITSET_MAX`].
+    listed: Vec<u32>,
+    /// How many of `listed` [`Self::pop`] has given.
+    read: usize,
+}
+
+impl Ready {
+    /// Room for a set of `n` signatures.
+    fn new(n: usize) -> Self {
+        if n > BITSET_MAX {
+            Self {
+                listed: Vec::with_capacity(n),
+                ..Self::default()
+            }
+        } else {
+            Self {
+                bits: vec![0; n.div_ceil(64)],
+                ..Self::default()
+            }
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, sig: u32) {
+        let word = (sig >> 6) as usize;
+        match self.bits.get_mut(word) {
+            Some(bits) => {
+                *bits |= 1 << (sig & 63);
+                self.words |= 1 << word;
+            }
+            None => self.listed.push(sig),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.listed.clear();
+        self.read = 0;
+        while self.words != 0 {
+            self.bits[self.words.trailing_zeros() as usize] = 0;
+            self.words &= self.words - 1;
+        }
+    }
+
+    /// The next signature in input order, each taken out as it is given so
+    /// a scan that stops part way leaves [`Self::clear`] only the rest. A set
+    /// past [`BITSET_MAX`] sorts its list on the first call.
+    #[inline]
+    fn pop(&mut self) -> Option<u32> {
+        if self.words != 0 {
+            let word = self.words.trailing_zeros();
+            let bits = &mut self.bits[word as usize];
+            let sig = word << 6 | bits.trailing_zeros();
+            *bits &= *bits - 1;
+            if *bits == 0 {
+                self.words &= self.words - 1;
+            }
+            return Some(sig);
+        }
+        if self.listed.is_empty() {
+            return None;
+        }
+        self.pop_listed()
+    }
+
+    /// [`Self::pop`] for a set past [`BITSET_MAX`].
+    #[cold]
+    #[inline(never)]
+    fn pop_listed(&mut self) -> Option<u32> {
+        if self.read == 0 {
+            self.listed.sort_unstable();
+        }
+        let sig = self.listed.get(self.read).copied();
+        self.read += usize::from(sig.is_some());
+        sig
+    }
+}
+
 /// A signature that fired: its index in the set's input order, and where its
 /// triggering `any_of` literal starts (0 when it has none).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -848,8 +941,8 @@ pub struct SignatureMatch {
 /// searched for on its own instead.
 #[derive(Debug, Clone)]
 pub struct SignatureSet {
-    /// The searched literals of exact signatures, then of folded ones.
-    /// Anchored ones are tested by `anchors`.
+    /// The searched literals of exact signatures, then of folded ones, or of
+    /// every one in a [`Self::prefilter`] set. Anchored ones are tested by `anchors`.
     automata: [Option<LiteralScan>; 2],
     /// The folded automaton's literal 0 is this one in `spans`.
     folded_base: usize,
@@ -878,31 +971,59 @@ pub struct SignatureSet {
     every_hit: bool,
 }
 
+/// Where a set's searched literals go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    /// An exact signature's into the exact automaton, a folded one's into the
+    /// folded automaton.
+    AsBuilt,
+    /// Every one into the folded automaton, a DFA when its table takes at
+    /// most `dfa_bytes`.
+    All { dfa_bytes: usize },
+}
+
 /// Each literal's uses as the build collects them, per automaton.
 #[derive(Default)]
 struct Literals<'a> {
-    ids: HashMap<&'a [u8], usize>,
-    bytes: Vec<&'a [u8]>,
+    ids: HashMap<Cow<'a, [u8]>, usize>,
+    bytes: Vec<Cow<'a, [u8]>>,
     once: Vec<Vec<Use>>,
     every: Vec<Vec<Use>>,
 }
 
 impl<'a> Literals<'a> {
-    fn add(&mut self, literal: &'a [u8], each_hit: bool, u: Use) {
-        let id = *self.ids.entry(literal).or_insert_with(|| {
+    fn add(&mut self, literal: Cow<'a, [u8]>, each_hit: bool, u: Use) {
+        let id = if let Some(&id) = self.ids.get(literal.as_ref()) {
+            id
+        } else {
+            let id = self.bytes.len();
+            self.ids.insert(literal.clone(), id);
             self.bytes.push(literal);
             self.once.push(Vec::new());
             self.every.push(Vec::new());
-            self.bytes.len() - 1
-        });
-        if each_hit {
-            self.every[id].push(u);
+            id
+        };
+        let uses = if each_hit {
+            &mut self.every[id]
         } else {
-            self.once[id].push(u);
+            &mut self.once[id]
+        };
+        // Two `any_of` literals of one signature that fold to one are one
+        // literal, as the builder makes them, so a hit asks `verify` once.
+        // A signature's uses go in together, so a repeat is the last one.
+        let repeat = |last: &Use| last.sig == u.sig && last.slot == ANY_OF && u.slot == ANY_OF;
+        if !uses.last().is_some_and(repeat) {
+            uses.push(u);
         }
     }
 
-    fn automaton(&self, folded: bool) -> Result<Option<LiteralScan>, SignatureError> {
+    /// The automaton over the literals: a DFA when its table takes at most
+    /// `dfa_bytes`, past [`DFA_LITERALS`] only for a cap over [`DFA_BYTES`].
+    fn automaton(
+        &self,
+        folded: bool,
+        dfa_bytes: usize,
+    ) -> Result<Option<LiteralScan>, SignatureError> {
         if self.bytes.is_empty() {
             return Ok(None);
         }
@@ -911,12 +1032,12 @@ impl<'a> Literals<'a> {
                 .map_err(automaton_error)
         };
         // The DFA has no size limit to set, so its table is bounded first.
-        let small =
-            self.bytes.len() <= DFA_LITERALS && dfa_estimate(&self.bytes, folded) <= DFA_BYTES;
+        let counted = self.bytes.len() <= DFA_LITERALS || dfa_bytes > DFA_BYTES;
+        let small = counted && dfa_estimate(&self.bytes, folded) <= dfa_bytes;
         let dfa = small
             .then(|| build(Some(AhoCorasickKind::DFA)))
             .and_then(Result::ok)
-            .filter(|ac| ac.memory_usage() <= DFA_BYTES);
+            .filter(|ac| ac.memory_usage() <= dfa_bytes);
         // The default picks a DFA for 100 literals or fewer, whatever its size.
         Ok(Some(match dfa {
             Some(ac) => ac,
@@ -932,6 +1053,37 @@ impl SignatureSet {
     ///
     /// [`SignatureError::Automaton`] when the automaton refuses the literals.
     pub fn new<'a, I>(signatures: I) -> Result<Self, SignatureError>
+    where
+        I: IntoIterator<Item = &'a Signature>,
+    {
+        Self::build(signatures, Fold::AsBuilt)
+    }
+
+    /// A set that searches every signature's `all_of` and `any_of` literals
+    /// with ASCII case folded, in one automaton pass where a mix of exact and
+    /// folded signatures takes two. It may fire an exact signature on a span
+    /// whose literals match only in another case, and never misses one that
+    /// fires in [`Self::new`]'s set, so only a caller that re-checks every
+    /// signature it fires may use it. Anchors keep their own case. The
+    /// automaton is a DFA when its table takes at most `dfa_bytes`.
+    pub(crate) fn prefilter<'a, I>(signatures: I, dfa_bytes: usize) -> Result<Self, SignatureError>
+    where
+        I: IntoIterator<Item = &'a Signature>,
+    {
+        Self::build(signatures, Fold::All { dfa_bytes })
+    }
+
+    /// The bytes the literal automata take.
+    #[cfg(test)]
+    pub(crate) fn automaton_bytes(&self) -> usize {
+        self.automata
+            .iter()
+            .flatten()
+            .map(LiteralScan::memory_usage)
+            .sum()
+    }
+
+    fn build<'a, I>(signatures: I, fold: Fold) -> Result<Self, SignatureError>
     where
         I: IntoIterator<Item = &'a Signature>,
     {
@@ -974,18 +1126,27 @@ impl SignatureSet {
                 bounded: sig.within.is_some(),
                 anchored: !sig.anchored.is_empty(),
             };
-            let lits = &mut literals[usize::from(sig.folded)];
+            let scan = usize::from(sig.folded || fold != Fold::AsBuilt);
+            // A folded literal is held in lower case, so an exact one joins it there.
+            let key = |l: &'a [u8]| -> Cow<'a, [u8]> {
+                if scan == 1 && !sig.folded && l.iter().any(u8::is_ascii_uppercase) {
+                    Cow::Owned(l.to_ascii_lowercase())
+                } else {
+                    Cow::Borrowed(l)
+                }
+            };
+            let lits = &mut literals[scan];
             // `build` holds all_of to MAX_ALL_OF, so each index fits a u64 bit.
             for (slot, f) in (0_u8..).zip(&sig.all_of) {
-                lits.add(f.bytes(), false, use_(slot));
+                lits.add(key(f.bytes()), false, use_(slot));
             }
             for literal in escape_literals(sig.escapes) {
-                lits.add(literal, false, use_(ESCAPE));
+                lits.add(key(literal), false, use_(ESCAPE));
             }
             let every = sig.every_hit && !sig.any_of.is_empty();
             every_hit |= every;
             for f in &sig.any_of {
-                lits.add(f.bytes(), sig.verify.is_some() || every, use_(ANY_OF));
+                lits.add(key(f.bytes()), sig.verify.is_some() || every, use_(ANY_OF));
             }
             let within = sig.within.unwrap_or(usize::MAX);
             let searched = sig.searched_len() > 0;
@@ -996,8 +1157,7 @@ impl SignatureSet {
                 (true, _) => usize::MAX,
             };
             if sig.anchored.is_empty() {
-                let k = usize::from(sig.folded);
-                free_reach[k] = free_reach[k].max(reach);
+                free_reach[scan] = free_reach[scan].max(reach);
                 if searched {
                     free.push(index);
                     free_literals += sig.searched_len();
@@ -1023,9 +1183,17 @@ impl SignatureSet {
                 need,
                 within,
                 reach,
+                scan,
             });
         }
-        let automata = [literals[0].automaton(false)?, literals[1].automaton(true)?];
+        let folded_dfa = match fold {
+            Fold::AsBuilt => DFA_BYTES,
+            Fold::All { dfa_bytes } => dfa_bytes,
+        };
+        let automata = [
+            literals[0].automaton(false, DFA_BYTES)?,
+            literals[1].automaton(true, folded_dfa)?,
+        ];
         let folded_base = literals[0].bytes.len();
         let mut uses = Vec::new();
         let mut spans = Vec::new();
@@ -1099,7 +1267,7 @@ impl SignatureSet {
             all: vec![0; n],
             marks: vec![SpanMarks::default(); n],
             seen: vec![0; self.spans.len()],
-            ready: Vec::with_capacity(n),
+            ready: Ready::new(n),
             anchored: Vec::with_capacity(self.anchored),
             hits: Vec::new(),
             epoch: 0,
@@ -1172,7 +1340,7 @@ impl SignatureSet {
                 scratch.anchored.push(*sig);
                 literals += self.sigs[i].searched_len();
                 let m = &self.metas[i];
-                let k = usize::from(m.folded);
+                let k = m.scan;
                 reach[k] = reach[k].max(m.reach);
             }
         }
@@ -1227,12 +1395,11 @@ impl SignatureSet {
         every: bool,
         fired: impl Fn(&SignatureScratch, usize) -> Option<(usize, usize)>,
     ) {
-        scratch.ready.sort_unstable();
         if every {
             prepare_hits(&mut scratch.hits);
         }
         let mut hits = 0;
-        for &sig in &scratch.ready {
+        while let Some(sig) = scratch.ready.pop() {
             let i = sig as usize;
             if every && self.metas[i].every_hit {
                 report_hits(&scratch.hits, &mut hits, sig, f);
@@ -1286,7 +1453,7 @@ impl SignatureSet {
                     }
                     marks.anchored = span_epoch;
                     let m = &self.metas[i];
-                    let k = usize::from(m.folded);
+                    let k = m.scan;
                     reach[k] = reach[k].max(m.reach);
                     let live = &mut scratch.live[i];
                     if live.epoch != epoch {
