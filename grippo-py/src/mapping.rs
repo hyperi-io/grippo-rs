@@ -136,7 +136,8 @@ pub fn mapping_root<'a, 'py>(root: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<
     }
 }
 
-/// What the value at a path reads as: text, a number's text, or a marker.
+/// What the value at a path reads as: text, a number's text, or a marker. A value of a type
+/// that is none of the scalars is composite, a list, tuple and `Mapping` among them.
 pub fn read_leaf(value: &Bound<'_, PyAny>) -> PyResult<Read> {
     if value.is_none() {
         return Ok(Read::Null);
@@ -149,18 +150,12 @@ pub fn read_leaf(value: &Bound<'_, PyAny>) -> PyResult<Read> {
         return Ok(Read::Text(readable(text)?.into_owned()));
     }
     if value.cast::<PyInt>().is_ok() {
-        return Ok(Read::Number(int_digits(value)?));
+        return Ok(Read::Number(int_text(value)?));
     }
     if let Ok(float) = value.cast::<PyFloat>() {
-        return Ok(Read::Number(float_text(float.value())?));
+        return Ok(Read::Number(float_text(float.value())));
     }
-    if value.cast::<PyList>().is_ok() || value.cast::<PyTuple>().is_ok() || is_mapping(value) {
-        return Ok(Read::Composite);
-    }
-    Err(PyTypeError::new_err(format!(
-        "a value of type {} can't be read as text",
-        value.get_type().name()?
-    )))
+    Ok(Read::Composite)
 }
 
 /// What a read of `value` is as Python holds it: `MISSING` for none.
@@ -177,22 +172,41 @@ pub fn found_leaf<'py>(
     )
 }
 
-/// The decimal digits of an int of any size.
-fn int_digits(value: &Bound<'_, PyAny>) -> PyResult<String> {
+/// An int's text as `normalised_number` prints the JSON number of its digits: the digits
+/// to 64 bits, past that the `f64` text, and the digits again past what an `f64` holds.
+///
+/// # Errors
+///
+/// `ValueError` for an int of more digits than `sys.get_int_max_str_digits()` allows.
+fn int_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(n) = value.extract::<i64>() {
         return Ok(n.to_string());
     }
     if let Ok(n) = value.extract::<u64>() {
         return Ok(n.to_string());
     }
-    value.call_method1("__format__", ("d",))?.extract()
+    let digits: String = value.call_method1("__format__", ("d",))?.extract()?;
+    Ok(number_form(&digits).into_owned())
 }
 
-/// A finite float's text as `normalised_number` prints the JSON text of it.
-fn float_text(value: f64) -> PyResult<String> {
-    serde_json::Number::from_f64(value)
-        .map(|n| number_form(&n.to_string()).into_owned())
-        .ok_or_else(|| PyValueError::new_err("a float that isn't finite has no JSON text"))
+/// A float's text as `normalised_number` prints the JSON text of it, and `nan`, `inf` or `-inf`
+/// for one that has none.
+fn float_text(value: f64) -> String {
+    match serde_json::Number::from_f64(value) {
+        Some(number) => number_form(&number.to_string()).into_owned(),
+        None => non_finite(value).to_owned(),
+    }
+}
+
+/// The text a float that isn't finite reads as.
+const fn non_finite(value: f64) -> &'static str {
+    if value.is_nan() {
+        "nan"
+    } else if value.is_sign_positive() {
+        "inf"
+    } else {
+        "-inf"
+    }
 }
 
 /// `text` written into `out` as a JSON string.
@@ -202,10 +216,19 @@ fn write_string(out: &mut Vec<u8>, text: &Bound<'_, PyString>) -> PyResult<()> {
 }
 
 /// `value` written as JSON into `out`, read as a path reads it, `depth`
-/// containers down.
+/// containers down. A float that isn't finite is written as the string it reads as, since JSON
+/// has no number for it and a bare `NaN` or `Infinity` would make the whole record malformed.
 fn write_json(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
     if let Ok(string) = value.cast::<PyString>() {
         return write_string(out, string);
+    }
+    if let Ok(float) = value.cast::<PyFloat>()
+        && !float.value().is_finite()
+    {
+        out.push(b'"');
+        out.extend_from_slice(non_finite(float.value()).as_bytes());
+        out.push(b'"');
+        return Ok(());
     }
     match read_leaf(value)? {
         Read::Null | Read::Missing => out.extend_from_slice(b"null"),
@@ -271,6 +294,11 @@ fn write_composite(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) ->
         out.push(b'}');
         return Ok(());
     }
+    // A value of a type no JSON holds has no members to write.
+    if value.cast::<PyList>().is_err() && value.cast::<PyTuple>().is_err() {
+        out.extend_from_slice(b"{}");
+        return Ok(());
+    }
     out.push(b'[');
     for (i, member) in value.try_iter()?.enumerate() {
         if i > 0 {
@@ -283,14 +311,19 @@ fn write_composite(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) ->
 }
 
 /// The JSON bytes of a `Mapping` record, each value converted as a path reads
-/// it: a `str` as text, a `bool`, an `int` of any size by its digits, a finite
-/// `float`, `None` as null, and a list, tuple or `Mapping` below.
+/// it: a `str` as text, a `bool`, an `int` and a `float` as the number a path
+/// reads, `None` as null, a list or tuple as an array, a `Mapping` as an
+/// object, and a value of any other type as an object with no members.
+///
+/// A float that isn't finite is written as the string `"nan"`, `"inf"` or
+/// `"-inf"`, as `read_mapping` reads it, so a comparison on that field fails for
+/// its own expression and every other field still reads.
 ///
 /// # Errors
 ///
-/// `TypeError` for a root that isn't a `Mapping`, a key that isn't a `str` and
-/// a value of another type. `ValueError` for a float that isn't finite and a
-/// record nested past the depth `read_path` reads.
+/// `TypeError` for a root that isn't a `Mapping` and a key that isn't a `str`.
+/// `ValueError` for a record nested past the depth `read_path` reads and an
+/// int of more digits than Python converts.
 pub fn mapping_json(root: &Bound<'_, PyAny>) -> PyResult<Cow<'static, [u8]>> {
     let mut out = Vec::new();
     write_json(&mut out, mapping_root(root)?, 0)?;

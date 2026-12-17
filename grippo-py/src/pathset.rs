@@ -329,15 +329,18 @@ impl PathSet {
     /// and no `__missing__` runs, and a `ChainMap` is read layer by layer. What
     /// another `Mapping`'s own `get` does for an absent key is its own. A key
     /// absent, a parent that isn't a `Mapping` or list, and an index past the
-    /// end of a list read as `MISSING`. A `str` is its text, a `bool` `true` or `false`, an `int`
-    /// its decimal digits and a `float` its text as `normalised_number` prints
-    /// it, both as `NumberText`, `None` is `NULL`, and a list, tuple or
-    /// `Mapping` is `COMPOSITE`.
+    /// end of a list read as `MISSING`. A `str` is its text and a `bool` `true`
+    /// or `false`. An `int` or `float` is the `NumberText` that `read` gives
+    /// for its JSON number: an `int` its decimal digits to 64 bits and
+    /// `normalised_number`'s text past that, so `2**70` is
+    /// `1.1805916207174113e+21`. A `float` that isn't finite is `inf`, `-inf`
+    /// or `nan`. `None` is `NULL`, and a list, tuple, `Mapping` or value of any
+    /// other type is `COMPOSITE`.
     ///
-    /// Raises `TypeError` for a record that isn't a `Mapping` and for a value
-    /// of another type at a path, `ValueError` for a `float` that isn't
-    /// finite, and whatever a lookup itself raises. Decoding JSON text first
-    /// reads `-0` as `0` and `1e400` as `inf`, which `read` keeps.
+    /// Raises `TypeError` for a record that isn't a `Mapping`, `ValueError` for
+    /// an `int` of more digits than Python converts, and whatever a lookup
+    /// itself raises. Decoding JSON text first reads `-0` as `0` and `1e400` as
+    /// `inf`, which `read` keeps.
     fn read_mapping<'py>(&self, record: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         guarded(|| {
             let root = mapping_root(record)?;
