@@ -23,17 +23,13 @@ concurrency:
 
 jobs:
   gates:
-    # Same runner pick as wasm.yml.
+    # A hosted runner from the org map's light slot: the self-hosted sets run only hyperi-ci's reusable workflows.
     runs-on: >-
       ${{
-        fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}')
+        fromJSON(vars.HYPERCI_RUNNERS || '{}')
           [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
-        || fromJSON(vars.HYPERCI_RUNNERS || '{}')
-          [(github.event.pull_request.head.repo.fork || github.event.repository.visibility == 'public') && 'public' || 'private']
-          ['linux-x64']
-          [fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.rust.test || fromJSON(vars.HYPERCI_RUNNERS_OVERRIDE || '{}').jobs.default || fromJSON(vars.HYPERCI_RUNNERS || '{}').jobs.default]
+          ['linux-x64']['light']
+        || 'ubuntu-latest'
       }}
     timeout-minutes: 60
     steps:
