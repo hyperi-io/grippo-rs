@@ -670,25 +670,58 @@ fn validate_and_wide_ipv6_zone_take_the_address_whole_with_a_wide_zone() {
 #[test]
 fn atomic_number_builds_where_no_digit_can_be_given_back() {
     for dialect in [Dialect::Rust, Dialect::Oniguruma] {
-        let build = |p: &str, atomic: bool| {
+        let build = |p: &str, span: Span, atomic: bool| {
             Grok::builder("grok:a")
                 .pattern(p)
                 .dialect(dialect)
+                .span(span)
                 .atomic_number(atomic)
                 .strict(true)
                 .build()
         };
-        for (pattern, line, want) in [
-            ("^%{NUMBER:x} %{WORD:w}$", "12.5 up", Some("12.5")),
-            ("^%{NUMBER:x}%{GREEDYDATA:g}", "12.5.7", Some("12.5")),
-            ("^%{BASE10NUM:x}$", "-.5", Some("-.5")),
-            ("^%{NUMBER:x}-3$", "12-3", Some("12")),
-            ("%{NUMBER:x}ms", "took 15ms", Some("15")),
-            ("^%{NUMBER:x}$", "1.", None),
+        for (pattern, span, line, want) in [
+            (
+                "^%{NUMBER:x} %{WORD:w}$",
+                Span::Part,
+                "12.5 up",
+                Some("12.5"),
+            ),
+            (
+                "^%{NUMBER:x}%{GREEDYDATA:g}",
+                Span::Part,
+                "12.5.7",
+                Some("12.5"),
+            ),
+            ("^%{BASE10NUM:x}$", Span::Part, "-.5", Some("-.5")),
+            ("^%{NUMBER:x}-3$", Span::Part, "12-3", Some("12")),
+            ("%{NUMBER:x}ms", Span::Part, "took 15ms", Some("15")),
+            ("^%{NUMBER:x}$", Span::Part, "1.", None),
+            // A whole-line pattern ends in the end of the input, and a run that
+            // may be empty takes whatever a shorter number would leave it.
+            ("%{NUMBER:x}.*", Span::Whole, "1.5a", Some("1.5")),
+            (
+                "%{NUMBER:x}[a-z0-9.]{0,3}",
+                Span::Whole,
+                "12abc",
+                Some("12"),
+            ),
+            ("%{NUMBER:x}[a-z0-9.]{0,3}", Span::Whole, "12abcd", None),
+            // A word starts with a word character, which a boundary after a
+            // digit never lets through.
+            (
+                "%{NUMBER:x}%{SPACE}%{WORD:w}",
+                Span::Whole,
+                "1.5 up",
+                Some("1.5"),
+            ),
+            ("%{NUMBER:x}\\b\\w+", Span::Whole, "1.5.up", None),
+            // The boundary is at the end, where only the longest number is.
+            ("%{NUMBER:x}\\b", Span::Whole, "1.5", Some("1.5")),
+            ("%{NUMBER:x}\\b", Span::Whole, "1.5a", None),
         ] {
             for atomic in [true, false] {
-                let g = build(pattern, atomic).unwrap();
-                let at = format!("{dialect:?} {pattern} on {line:?}, atomic {atomic}");
+                let g = build(pattern, span, atomic).unwrap();
+                let at = format!("{dialect:?} {pattern} {span:?} on {line:?}, atomic {atomic}");
                 assert_eq!(x_of(&g, line).as_deref(), want, "{at}");
                 assert_eq!(
                     parse_by_regex(&g, line),
@@ -699,14 +732,34 @@ fn atomic_number_builds_where_no_digit_can_be_given_back() {
         }
         // The default number takes 1234 and leaves the INT its 5.
         let gives_back = "^%{NUMBER:a}%{INT:b}$";
-        let plain = build(gives_back, false).unwrap();
+        let plain = build(gives_back, Span::Part, false).unwrap();
         assert_eq!(parse(&plain, "12345"), text(&[("a", "1234"), ("b", "5")]));
+        // Each of these could take a digit or a point the number gave up: a
+        // run of at least one, a literal or a class a digit can be, a rest
+        // that starts with a boundary a point passes, a field a digit starts.
+        for pattern in [
+            gives_back,
+            "%{NUMBER:a}.+",
+            "%{NUMBER:a}.*0",
+            "%{NUMBER:a}\\s*\\w+",
+            "%{NUMBER:a}%{INT:b}",
+            "%{NUMBER:a}\\.?\\b\\w+",
+            "%{NUMBER:a}(?:%{WORD}|%{INT})",
+        ] {
+            for span in [Span::Part, Span::Whole] {
+                let result = build(pattern, span, true);
+                assert!(
+                    matches!(result, Err(GrokBuildError::Atomic { index: 0, .. })),
+                    "{dialect:?} {pattern} {span:?}: {result:?}"
+                );
+            }
+        }
+        // A boundary after the number holds before a point, so a shorter end
+        // could take it, unless the line ends there.
+        let result = build("%{NUMBER:a}\\b", Span::Part, true);
         assert!(
-            matches!(
-                build(gives_back, true),
-                Err(GrokBuildError::Atomic { index: 0, .. })
-            ),
-            "{dialect:?}"
+            matches!(result, Err(GrokBuildError::Atomic { index: 0, .. })),
+            "{dialect:?}: {result:?}"
         );
     }
 }

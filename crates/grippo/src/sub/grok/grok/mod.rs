@@ -1375,6 +1375,8 @@ fn quoted_name(rest: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
+mod atomic_tests;
+#[cfg(test)]
 mod classes_tests;
 #[cfg(test)]
 mod cover_tests;

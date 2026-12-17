@@ -2,6 +2,7 @@
 
 ## To 0.5.2
 
+- `GrokBuilder::atomic_number(true)` builds a pattern that ends the number in `.*` on a whole line, or follows it with `%{SPACE}%{WORD}` or another rest that can't start on the digits and point a shorter number leaves. Each failed with `GrokBuildError::Atomic` before.
 - `GrokBuilder::ascii_classes(false)` reads `\d`, `\w` and `\s` under `Dialect::Oniguruma` as Oniguruma's default syntax does, in VRL and the `grok` crate. The default stays ASCII, as joni and Onigmo read them.
 
 ## To 0.5.1

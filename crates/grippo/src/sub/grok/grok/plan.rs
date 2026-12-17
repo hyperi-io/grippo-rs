@@ -470,7 +470,8 @@ impl Plan {
             return Err("an unanchored pattern that starts with a run");
         }
         let mut work = Budget::new(MAX_CHECK_STEPS);
-        check(&mut steps, &Follow::nothing(), &mut work)?;
+        let track = reads_atomic(&steps);
+        check(&mut steps, &Follow::nothing(track), &mut work, track)?;
         // Only a group step reads a slot, so a pattern without one needs none.
         let slots = if opens(&steps) { l.captures } else { 0 };
         let mut size = 0;
@@ -1341,37 +1342,82 @@ struct Follow {
     /// `nullable` holds on some passes of a loop only: short of the loop's
     /// minimum, another pass has to follow.
     partly: bool,
+    /// What it can start with when a word character comes just before it.
+    /// Filled in only for a pattern with an atomic number, else empty.
+    first_w: Set,
+    /// The characters `w` may hold so that the rest matching `w` then `s`
+    /// means it matches `s` alone. Filled in only for a pattern with an
+    /// atomic number, else empty.
+    sheds: Set,
+}
+
+/// What an atomic number reads of a step: [`Follow::first_w`] and
+/// [`Follow::sheds`] for the step and what follows it.
+struct Reach {
+    first_w: Set,
+    sheds: Set,
 }
 
 impl Follow {
-    fn nothing() -> Self {
+    /// Nothing follows. `track` fills the sets an atomic number reads: the
+    /// empty rest sheds every character.
+    fn nothing(track: bool) -> Self {
         Self {
             first: Set::empty(),
             nullable: true,
             end: false,
             eoi: true,
             partly: false,
+            first_w: Set::empty(),
+            sheds: if track { anything() } else { Set::empty() },
         }
     }
 
-    /// `first` and `nullable` of a step, then `self` when it can match nothing.
-    fn after(&self, mut first: Set, nullable: bool) -> Self {
+    /// `first` and `nullable` of a step, then `self` when it can match nothing,
+    /// with what the step makes of the sets an atomic number reads.
+    fn after(&self, mut first: Set, nullable: bool, reach: Option<Reach>) -> Self {
         if nullable {
             first.union(&self.first);
         }
+        let (first_w, sheds) =
+            reach.map_or_else(|| (Set::empty(), Set::empty()), |r| (r.first_w, r.sheds));
         Self {
             first,
             nullable: nullable && self.nullable,
             end: false,
             eoi: nullable && self.eoi,
             partly: nullable && self.partly,
+            first_w,
+            sheds,
         }
+    }
+
+    /// What a step that starts with `first`, and matches nothing if
+    /// `nullable`, makes of the sets an atomic number reads. A nullable step
+    /// also starts with what `self` does, and sheds what `self` sheds apart
+    /// from its own first characters.
+    fn reach(&self, first: &Set, nullable: bool) -> Reach {
+        let mut first_w = first.clone();
+        let mut sheds = first.clone();
+        sheds.negate();
+        if nullable {
+            first_w.union(&self.first_w);
+            sheds.intersect(&self.sheds);
+        }
+        Reach { first_w, sheds }
     }
 }
 
 /// Settle each step against what follows it, back to front, and refuse a
 /// boundary the steps can't decide. Returns what the steps can start with.
-fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow, &'static str> {
+/// `track` is set for a pattern with an atomic number, which reads the two
+/// sets of [`Follow`] that no other pattern needs.
+fn check(
+    steps: &mut [Step],
+    after: &Follow,
+    work: &mut Budget,
+    track: bool,
+) -> Result<Follow, &'static str> {
     let mut f = after.clone();
     for step in steps.iter_mut().rev() {
         spend(work)?;
@@ -1379,30 +1425,35 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
             Step::Open(_) | Step::Close(_) => f,
             // A check can hold inside a field's characters, so every end of
             // what comes before it stays open.
-            Step::Look(_) => Follow {
+            Step::Look(look) => Follow {
                 first: anything(),
                 nullable: false,
                 end: false,
                 eoi: true,
                 partly: false,
+                first_w: if track {
+                    look_first_w(*look, &f)
+                } else {
+                    Set::empty()
+                },
+                sheds: Set::empty(),
             },
             Step::Literal(l) => {
                 let mut first = Set::empty();
                 if let Some(c) = std::str::from_utf8(l).ok().and_then(|t| t.chars().next()) {
                     first.push(regex_syntax::hir::ClassUnicodeRange::new(c, c));
                 }
-                f.after(first, false)
+                let reach = track.then(|| f.reach(&first, false));
+                f.after(first, false, reach)
             }
             Step::LineEnd => {
                 let mut first = Set::empty();
                 first.push(regex_syntax::hir::ClassUnicodeRange::new('\n', '\n'));
                 first.push(regex_syntax::hir::ClassUnicodeRange::new('\r', '\r'));
+                let reach = track.then(|| f.reach(&first, false));
                 Follow {
-                    first,
-                    nullable: false,
-                    end: false,
                     eoi: true,
-                    partly: false,
+                    ..f.after(first, false, reach)
                 }
             }
             Step::End => Follow {
@@ -1411,6 +1462,8 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                 end: true,
                 eoi: true,
                 partly: false,
+                first_w: Set::empty(),
+                sheds: if track { anything() } else { Set::empty() },
             },
             Step::Field {
                 field,
@@ -1426,18 +1479,8 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                 let mut overlap = alphabet.set.clone();
                 overlap.intersect(&f.first);
                 let moves = !f.nullable || f.partly;
-                // An atomic number is its longest end only where the regex
-                // could never have used a shorter one. A shorter end leaves a
-                // digit or a point next, never a sign.
-                if *atomic && moves {
-                    let mut inside = Set::new([
-                        regex_syntax::hir::ClassUnicodeRange::new('.', '.'),
-                        regex_syntax::hir::ClassUnicodeRange::new('0', '9'),
-                    ]);
-                    inside.intersect(&f.first);
-                    if !inside.ranges().is_empty() {
-                        return Err("a number the next step could make give back digits");
-                    }
+                if *atomic && moves && !keeps_longest(field, &f) {
+                    return Err("a number the next step could make give back digits");
                 }
                 *ambiguous = if moves && !overlap.ranges().is_empty() {
                     let ends =
@@ -1459,7 +1502,8 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                     .map_err(|_| "a field regex that doesn't parse")?;
                 let mut first = Set::empty();
                 let nullable = add_first(&hir, &mut first);
-                f.after(first, nullable)
+                let reach = track.then(|| field_reach(&hir, &first, nullable, &f));
+                f.after(first, nullable, reach)
             }
             Step::Run {
                 class,
@@ -1489,7 +1533,8 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                     .then(|| Box::new(ByteClass::new(class.ascii & !next.ascii)));
                 *next_nullable = f.nullable;
                 *next_eoi = f.eoi;
-                f.after(class.set.clone(), *min == 0)
+                let reach = track.then(|| run_reach(&class.set, *min, *possessive, &f));
+                f.after(class.set.clone(), *min == 0, reach)
             }
             Step::Choice(branches) => {
                 let mut union = Follow {
@@ -1498,25 +1543,36 @@ fn check(steps: &mut [Step], after: &Follow, work: &mut Budget) -> Result<Follow
                     end: true,
                     eoi: false,
                     partly: false,
+                    first_w: Set::empty(),
+                    sheds: if track { anything() } else { Set::empty() },
                 };
                 for b in branches.iter_mut() {
-                    let bf = check(b, &f, work)?;
+                    let bf = check(b, &f, work, track)?;
                     union.first.union(&bf.first);
                     union.nullable |= bf.nullable;
                     union.end &= bf.end;
                     union.eoi |= bf.eoi;
                     union.partly |= bf.partly;
+                    union.first_w.union(&bf.first_w);
+                    if track {
+                        union.sheds.intersect(&bf.sheds);
+                    }
                 }
                 union
             }
-            Step::Loop { .. } => check_loop(step, &f, work)?,
+            Step::Loop { .. } => check_loop(step, &f, work, track)?,
         };
     }
     Ok(f)
 }
 
 /// [`check`] for a loop step, with `f` what follows it.
-fn check_loop(step: &mut Step, f: &Follow, work: &mut Budget) -> Result<Follow, &'static str> {
+fn check_loop(
+    step: &mut Step,
+    f: &Follow,
+    work: &mut Budget,
+    track: bool,
+) -> Result<Follow, &'static str> {
     let Step::Loop {
         body,
         min,
@@ -1545,9 +1601,102 @@ fn check_loop(step: &mut Step, f: &Follow, work: &mut Budget) -> Result<Follow, 
     inside.first.union(&own_first);
     inside.end = false;
     inside.partly |= f.nullable && *min >= 2;
-    check(body, &inside, work)?;
+    // Inside a loop an atomic number reads every first character as one
+    // that may follow a word character, and sheds nothing.
+    inside.first_w = if track {
+        inside.first.clone()
+    } else {
+        Set::empty()
+    };
+    inside.sheds = Set::empty();
+    check(body, &inside, work, track)?;
     *straight = *held && one_end_steps(body, work)?;
-    Ok(f.after(own_first, *min == 0))
+    let reach = track.then(|| {
+        let mut reach = f.reach(&own_first, *min == 0);
+        reach.first_w = own_first.clone();
+        if *min == 0 {
+            reach.first_w.union(&f.first);
+        }
+        reach
+    });
+    Ok(f.after(own_first, *min == 0, reach))
+}
+
+/// What a run of `class`, at least `min` long, makes of the sets an atomic
+/// number reads. A run that may be empty gives up a suffix of its own share,
+/// so it sheds what the rest does. A possessive run gives up none, and takes
+/// some of the rest's.
+fn run_reach(class: &Set, min: usize, possessive: bool, f: &Follow) -> Reach {
+    let mut reach = f.reach(class, min == 0);
+    if min == 0 {
+        reach.sheds = if possessive {
+            Set::empty()
+        } else {
+            f.sheds.clone()
+        };
+    }
+    reach
+}
+
+/// What a field's step makes of the sets an atomic number reads: the
+/// characters it starts with after a word character, which `hir`'s looks
+/// narrow, and what it sheds.
+fn field_reach(hir: &Hir, first: &Set, nullable: bool, f: &Follow) -> Reach {
+    let mut reach = f.reach(first, nullable);
+    let mut first_w = Set::empty();
+    let (_, gate) = add_first_after_word(hir, &anything(), &mut first_w);
+    if nullable {
+        let mut tail = f.first_w.clone();
+        tail.intersect(&gate);
+        first_w.union(&tail);
+        // Its empty match may rest on a look, so it sheds nothing.
+        reach.sheds = Set::empty();
+    }
+    reach.first_w = first_w;
+    reach
+}
+
+/// Whether the regex could use no end of the atomic number `field` but its
+/// longest, given what `f` follows it with.
+///
+/// A shorter end leaves digits and points, with a word character just before
+/// them. It is no use when the rest can't start on one of them, or when the
+/// rest matching from there means it matches from the longest end, which is
+/// what `f.sheds` says.
+fn keeps_longest(field: &Field, f: &Follow) -> bool {
+    use regex_syntax::hir::ClassUnicodeRange as R;
+    let mut left = Set::new([R::new('.', '.'), R::new('0', '9')]);
+    let mut starts = left.clone();
+    starts.intersect(if last_is_word(field) {
+        &f.first_w
+    } else {
+        &f.first
+    });
+    if starts.ranges().is_empty() {
+        return true;
+    }
+    left.difference(&f.sheds);
+    left.ranges().is_empty()
+}
+
+/// What `look`, then the rest `f`, can start with when a word character comes
+/// just before: a boundary lets a non-word character through, and a rest that
+/// can match nothing lets in any character the boundary does.
+fn look_first_w(look: Look, f: &Follow) -> Set {
+    match look {
+        Look::Word => {
+            let mut first = if f.nullable {
+                anything()
+            } else {
+                f.first_w.clone()
+            };
+            first.intersect(non_word());
+            first
+        }
+        // Neither holds after a word character.
+        Look::Start | Look::StartLine => Set::empty(),
+        Look::End | Look::EndLine | Look::Edge(_) => anything(),
+    }
 }
 
 /// `true` when settled `steps` can end in one place only from a given start.
@@ -1672,6 +1821,22 @@ fn start_of(steps: &[Step], work: &mut Budget) -> Result<(Set, bool), &'static s
         }
     }
     Ok((first, true))
+}
+
+/// `true` when any step is a number read as an atomic group.
+fn reads_atomic(steps: &[Step]) -> bool {
+    steps.iter().any(|s| match s {
+        Step::Field { atomic, .. } => *atomic,
+        Step::Choice(bs) => bs.iter().any(|b| reads_atomic(b)),
+        Step::Loop { body, .. } => reads_atomic(body),
+        Step::Literal(_)
+        | Step::Look(_)
+        | Step::Run { .. }
+        | Step::Open(_)
+        | Step::Close(_)
+        | Step::End
+        | Step::LineEnd => false,
+    })
 }
 
 /// `true` when any step writes a field.
@@ -2515,11 +2680,6 @@ fn anything() -> Set {
 
 /// Whether `look` holds at `i`, as the regex reads it.
 fn holds(look: Look, h: &[u8], i: usize) -> bool {
-    static WORD: std::sync::LazyLock<Chars> =
-        std::sync::LazyLock::new(|| match regex_syntax::parse(r"\w").map(Hir::into_kind) {
-            Ok(HirKind::Class(Class::Unicode(c))) => Chars::new(c),
-            _ => unreachable!("invariant: \\w is a Unicode class"),
-        });
     let word = |c: Option<(char, usize)>| c.is_some_and(|(c, _)| WORD.has(c));
     match look {
         Look::Word => word(char_before(h, i)) != word(char_at(h, i)),
@@ -2529,6 +2689,23 @@ fn holds(look: Look, h: &[u8], i: usize) -> bool {
         Look::EndLine => i == h.len() || h[i] == b'\n',
         Look::Edge(edge) => edge.holds(h, i),
     }
+}
+
+/// The characters of Rust's `\w`, which `\b` reads.
+static WORD: std::sync::LazyLock<Chars> =
+    std::sync::LazyLock::new(|| match regex_syntax::parse(r"\w").map(Hir::into_kind) {
+        Ok(HirKind::Class(Class::Unicode(c))) => Chars::new(c),
+        _ => unreachable!("invariant: \\w is a Unicode class"),
+    });
+
+/// Every character that isn't one of [`WORD`].
+fn non_word() -> &'static Set {
+    static NON_WORD: std::sync::LazyLock<Set> = std::sync::LazyLock::new(|| {
+        let mut set = WORD.set.clone();
+        set.negate();
+        set
+    });
+    &NON_WORD
 }
 
 /// The character that ends just before `i`.
@@ -2576,6 +2753,148 @@ fn add_first(hir: &Hir, out: &mut Set) -> bool {
             let mut nullable = false;
             for h in hs {
                 nullable |= add_first(h, out);
+            }
+            nullable
+        }
+    }
+}
+
+/// [`add_first`] for a match that comes just after a word character: only the
+/// characters that `gate` and the looks `hir` passes allow are added. Returns
+/// whether `hir` can match nothing, and the characters that may come next when
+/// it does.
+fn add_first_after_word(hir: &Hir, gate: &Set, out: &mut Set) -> (bool, Set) {
+    match hir.kind() {
+        HirKind::Empty => (true, gate.clone()),
+        HirKind::Look(look) => (true, narrowed(*look, gate)),
+        HirKind::Literal(l) => {
+            let mut first = Set::empty();
+            add_literal(&l.0, &mut first, true);
+            first.intersect(gate);
+            out.union(&first);
+            (l.0.is_empty(), gate.clone())
+        }
+        HirKind::Class(c) => {
+            let mut first = Set::empty();
+            add_class(c, &mut first);
+            first.intersect(gate);
+            out.union(&first);
+            (false, Set::empty())
+        }
+        HirKind::Repetition(r) => {
+            let (nullable, after) = add_first_after_word(&r.sub, gate, out);
+            if r.min == 0 {
+                (true, gate.clone())
+            } else {
+                (nullable, after)
+            }
+        }
+        HirKind::Capture(c) => add_first_after_word(&c.sub, gate, out),
+        HirKind::Concat(hs) => {
+            let mut gate = gate.clone();
+            for h in hs {
+                let (nullable, after) = add_first_after_word(h, &gate, out);
+                if !nullable {
+                    return (false, Set::empty());
+                }
+                gate = after;
+            }
+            (true, gate)
+        }
+        HirKind::Alternation(hs) => {
+            let mut nullable = false;
+            let mut after = Set::empty();
+            for h in hs {
+                let (empty, next) = add_first_after_word(h, gate, out);
+                if empty {
+                    nullable = true;
+                    after.union(&next);
+                }
+            }
+            (nullable, after)
+        }
+    }
+}
+
+/// `gate` narrowed to the characters `look` lets come next after a word
+/// character.
+fn narrowed(look: regex_syntax::hir::Look, gate: &Set) -> Set {
+    use regex_syntax::hir::Look as L;
+    let ascii = || {
+        use regex_syntax::hir::ClassUnicodeRange as R;
+        Set::new([
+            R::new('0', '9'),
+            R::new('A', 'Z'),
+            R::new('_', '_'),
+            R::new('a', 'z'),
+        ])
+    };
+    let allowed = match look {
+        L::WordUnicode | L::WordEndUnicode | L::WordEndHalfUnicode => non_word().clone(),
+        L::WordAscii | L::WordEndAscii | L::WordEndHalfAscii => {
+            let mut set = ascii();
+            set.negate();
+            set
+        }
+        L::WordUnicodeNegate => WORD.set.clone(),
+        L::WordAsciiNegate => ascii(),
+        // A start holds after a line end or at the input's start, never after a
+        // word character, and a word's start after a non-word character only.
+        L::Start
+        | L::StartLF
+        | L::StartCRLF
+        | L::WordStartAscii
+        | L::WordStartUnicode
+        | L::WordStartHalfAscii
+        | L::WordStartHalfUnicode => Set::empty(),
+        L::End | L::EndLF | L::EndCRLF => anything(),
+    };
+    let mut gate = gate.clone();
+    gate.intersect(&allowed);
+    gate
+}
+
+/// Whether every match of the field `field` ends in a word character.
+fn last_is_word(field: &Field) -> bool {
+    let Ok(hir) = regex_syntax::parse(&Edge::relaxed(field.regex)) else {
+        return false;
+    };
+    let mut last = Set::empty();
+    if add_last(&hir, &mut last) {
+        return false;
+    }
+    last.difference(&WORD.set);
+    last.ranges().is_empty()
+}
+
+/// Add the characters a match of `hir` can end with: [`add_first`] from the
+/// back. `true` when it can match nothing.
+fn add_last(hir: &Hir, out: &mut Set) -> bool {
+    use regex_syntax::hir::ClassUnicodeRange as R;
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => true,
+        HirKind::Literal(l) => {
+            match std::str::from_utf8(&l.0) {
+                Ok(t) => {
+                    if let Some(c) = t.chars().next_back() {
+                        out.push(R::new(c, c));
+                    }
+                }
+                Err(_) => out.push(R::new('\u{80}', char::MAX)),
+            }
+            l.0.is_empty()
+        }
+        HirKind::Class(c) => {
+            add_class(c, out);
+            false
+        }
+        HirKind::Repetition(r) => add_last(&r.sub, out) || r.min == 0,
+        HirKind::Capture(c) => add_last(&c.sub, out),
+        HirKind::Concat(hs) => hs.iter().rev().all(|h| add_last(h, out)),
+        HirKind::Alternation(hs) => {
+            let mut nullable = false;
+            for h in hs {
+                nullable |= add_last(h, out);
             }
             nullable
         }
