@@ -1,6 +1,6 @@
 # 0.5.0 against 0.4.0, row by row
 
-Every row of the success table that has a figure on both trees. [performance.md](performance.md#050-against-040) has the verdict and the rows that lost.
+Every row of the success table that has a figure on both 0.5.0 (the Gunrain grind) and 0.4.0. [performance.md](performance.md#050-against-040) has the verdict and the rows that lost.
 
 Both trees were built the same way in one directory on the bench host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, glibc malloc with `tcache_count=4096`, one fast core pinned. A figure is `instructions:u` an iteration, the count at N less the count at a warm N a fifth the size, so a one-time lazy build drops out. The 0.4.0 side is the `v0.4.0` tag with the 0.5.0 bench sources ported onto it. A tier is the engine a row ran on, where the bench reports one.
 

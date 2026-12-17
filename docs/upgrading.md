@@ -10,6 +10,8 @@
 
 ## To 0.5
 
+0.5.0 (the Gunrain grind, after how Gungraun is said) ground the hot paths down on Gungraun's instruction counts. These API changes came with it.
+
 - `RefusalError`'s `span`, `why` and `class` are methods: `span()` returns a `Range<usize>`, `why()` a `&str` and `class()` an `ErrorClass`.
 - `ParseOutcome`'s `layers`, `rest`, `status` and `error` are methods: `layers()` returns a `usize`, `rest()` an `Option<Range<usize>>`, `status()` a `ParseStatus` and `error()` an `Option<&ParseError>`. `instance(&plan)` is `None` for a plan that didn't parse the record, where it gave the name at the same index in another plan.
 - `Scrubber::gitleaks()` and `ScrubRules::gitleaks()` are now `bundled()`, which adds grippo's own rules to gitleaks' defaults. Python's default config is the bundled rules too. `GITLEAKS` still holds gitleaks' rules alone, so code building from it doesn't get grippo's. Build from `BUNDLED` or `RuleConfig::bundled()` instead.
