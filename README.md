@@ -9,7 +9,7 @@ Grok, regex, CEL and scrubbing on optimised tuned typed primitives. Up to 5x fas
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
 <!-- BADGES:END -->
 
-grippo is a Rust library that parses, filters and scrubs logs and events.
+grippo parses, filters and scrubs logs and events.
 
 ```sh
 cargo add grippo --features grok
@@ -53,7 +53,24 @@ Your grok and regex rules run on grippo with no rewrite. Each runs on [the cheap
 
 ## Formats and nesting
 
-grippo reads [syslog, CEF, LEEF, NDJSON, XML, CSV, key=value, container, web access and AWS logs](https://github.com/hyperi-io/grippo-rs/blob/main/docs/formats.md). Each sits behind its own `format-*` feature. Formats [nest](https://github.com/hyperi-io/grippo-rs/blob/main/docs/parse.md): `syslog > cef` hands the syslog message to the CEF parser without a copy.
+grippo reads [syslog, CEF, LEEF, NDJSON, XML, CSV, key=value, container, web access and AWS logs](https://github.com/hyperi-io/grippo-rs/blob/main/docs/formats.md). Each sits behind its own `format-*` feature. A chain reads a log wrapped inside another in one pass, outermost first. Here a CEF event arrives inside a syslog line:
+
+```rust
+use grippo::format::Formats;
+use grippo::parse::{Fields, ParsePlan};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let plan = ParsePlan::from_chain("syslog > cef", &Formats::stock())?;
+    let line = b"<134>Oct 30 16:05:55 fw01 CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
+    let mut out = Fields::new();
+    plan.parse(line, &mut out);
+    assert_eq!(out.get("hostname").unwrap().bytes, b"fw01".as_slice());
+    assert_eq!(out.get("cef.suser").unwrap().bytes, b"bob".as_slice());
+    Ok(())
+}
+```
+
+[Chains go deeper](https://github.com/hyperi-io/grippo-rs/blob/main/docs/parse.md#decoding-layers). `ndjson > field("payload"):base64 > gzip > ndjson` opens a JSON event whose payload is gzipped JSON in base64.
 
 ## CEL filters
 
@@ -81,9 +98,9 @@ A default build runs slower than our figures. Set `target-cpu=x86-64-v3` with PC
 
 Grok, the formats, CEL filters and scrub are all built from the same two primitives.
 
-![L3 Components -- How grippo's parts build on each other. The field scanners and strmatch are the primitives. Grok lowers its patterns onto them. The formats read values with the scanners. CEL filters work on the records the parsers read. Scrub works through their layers.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/grippo-parts-light.svg)
+![L3 Components -- How grippo's parts build on each other. Strmatch and the field scanners are the primitives. Grok lowers its patterns onto both, and the formats read values with the scanners. Both parsers fill the record that CEL filters and scrub read.](https://raw.githubusercontent.com/hyperi-io/grippo-rs/main/docs/img/grippo-parts-light.svg)
 
-*Figure 1. L3 Components -- How grippo's parts build on each other. A grok parser can run as one hop of a format chain. CEL filters and scrub call strmatch directly.* Up: top of grippo-rs.
+*Figure 1. L3 Components -- How grippo's parts build on each other. CEL filters and scrub call strmatch too.* Up: top of grippo-rs.
 
 - [The API reference](https://docs.rs/grippo).
 - [How the parts and crates fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md) and how a record moves through them.

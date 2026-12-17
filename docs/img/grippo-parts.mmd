@@ -48,24 +48,22 @@ config:
 ---
 flowchart LR
   accTitle: L3 Components -- How grippo's parts build on each other
-  accDescr: The field scanners and strmatch are the primitives. Grok lowers its patterns onto them, and the formats read values with the scanners. CEL filters work on the records the parsers read, and scrub works through their layers.
-  subgraph prims["Primitives"]
-    direction TB
-    field("<b>Field scanners</b>")
-    strmatch[["<b>Strmatch</b>"]]
-  end
-  subgraph parsers["Parsers"]
-    direction TB
-    grok[["<b>Grok and regex</b>"]]
-    format("<b>Formats and nesting</b><br/><span>parse driver, stock formats</span>")
-  end
+  accDescr: Strmatch and the field scanners are the primitives. Grok lowers its patterns onto both, and the formats read values with the scanners. Both parsers fill the record that CEL filters and scrub read.
+  strmatch("<b>Strmatch</b><br/><span>primitive: literals and regex tiers</span>")
+  field("<b>Field scanners</b><br/><span>primitive: IPs, numbers, timestamps</span>")
+  grok("<b>Grok and regex</b><br/><span>parser</span>")
+  format("<b>Formats and nesting</b><br/><span>parser</span>")
+  record("<b>Record</b><br/><span>fields, JSON, text or XML</span>")
   expr("<b>CEL filters</b>")
-  scrub[["<b>Scrub</b>"]]
-  prims --> parsers
-  parsers -->|"records"| expr
-  parsers -->|"layers"| scrub
-  class field,strmatch,grok,format,expr,scrub part
-  %% merrow:begin
+  scrub("<b>Scrub</b>")
+  strmatch --> grok
+  field --> grok
+  field --> format
+  grok --> record
+  format --> record
+  record --> expr
+  record --> scrub
+  class strmatch,field,grok,format,record,expr,scrub part
   classDef ingest fill:#FFFFFF,stroke:#0E8A7D,stroke-width:3px,color:#0F172A
   classDef xform fill:#FFFFFF,stroke:#7B4FB0,stroke-width:3px,color:#0F172A
   classDef load fill:#FFFFFF,stroke:#0072B2,stroke-width:3px,color:#0F172A
@@ -77,6 +75,3 @@ flowchart LR
   classDef error fill:#FFFFFF,stroke:#C2410C,stroke-width:3px,color:#0F172A
   classDef control fill:#FFFFFF,stroke:#334155,stroke-width:3px,color:#0F172A
   classDef part fill:#FFFFFF,stroke:#94A3B8,stroke-width:1.5px,color:#0F172A
-  style prims fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
-  style parsers fill:none,stroke:#0072B2,stroke-width:1.5px,stroke-dasharray:6 4
-  %% merrow:end
