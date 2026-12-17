@@ -113,7 +113,7 @@ The default features are `strmatch` and `parse`. [Every feature](https://github.
 
 A bug or a question goes in an [issue](https://github.com/hyperi-io/grippo-rs/issues). To test a change, follow [the contributing guide](https://github.com/hyperi-io/grippo-rs/blob/main/CONTRIBUTING.md). Report a security problem through [the security policy](https://github.com/hyperi-io/grippo-rs/blob/main/SECURITY.md).
 
-Ported from HyperI's [dfe-transform-elastic](https://github.com/hyperi-io/dfe-transform-elastic) and the other dfe components ([origins](https://github.com/hyperi-io/grippo-rs/blob/main/docs/origins.md)).
+Extracted and ported from HyperI's [dfe-transform-elastic](https://github.com/hyperi-io/dfe-transform-elastic) and the other dfe components ([origins](https://github.com/hyperi-io/grippo-rs/blob/main/docs/origins.md)).
 
 grippo is [Apache-2.0](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE). The repo holds [the third-party notices](https://github.com/hyperi-io/grippo-rs/blob/main/NOTICE), [their licence texts](https://github.com/hyperi-io/grippo-rs/tree/main/LICENSES) and [the texts for the code the crate ships](https://github.com/hyperi-io/grippo-rs/tree/main/crates/grippo/LICENSES).
 
