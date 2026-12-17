@@ -8,6 +8,10 @@
 
 """The exceptions grippo raises, each a `GrippoError`."""
 
+from collections.abc import Iterable
+
+from grippo._rows import Diag
+
 
 class GrippoError(Exception):
     """An error grippo raises.
@@ -38,6 +42,8 @@ class Refusal(GrippoError):
             text nested deeper than grippo or cel compiles.
         index: The text's place in the texts a `ProgramSet` compiled, None
             for one text.
+        diags: A `grippo.expr.Diag` for each error cel made of the text when
+            `grippo.expr.check` raised it, empty for any other refusal.
     """
 
     __module__ = "grippo"
@@ -48,12 +54,14 @@ class Refusal(GrippoError):
         span: tuple[int, int],
         error_class: str,
         index: int | None = None,
+        diags: Iterable[Diag] | None = None,
     ) -> None:
         super().__init__(why, span, error_class)
         self.why = why
         self.span = span
         self.error_class = error_class
         self.index = index
+        self.diags: list[Diag] = [] if diags is None else list(diags)
 
     def __str__(self) -> str:
         """Return the form and where it sits, as `why at start..end`."""

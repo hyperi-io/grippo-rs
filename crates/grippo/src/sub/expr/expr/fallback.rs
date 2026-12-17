@@ -667,6 +667,16 @@ impl Unread {
                 .collect(),
         }
     }
+
+    /// The refusal of `text` for this, its first error placed in the text.
+    /// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
+    pub(super) fn refusal(self, text: &str) -> RefusalError {
+        match self {
+            Self::TooDeep => too_deep(text),
+            Self::TooMany => too_many_names(text),
+            Self::Errors { source, errors } => parse_refusal(text, &source, &errors),
+        }
+    }
 }
 
 /// `f` of cel's tree of `text`, read as the fallback reads it, or why there's
@@ -707,6 +717,48 @@ fn read_via<R>(
             source: source.to_string(),
             errors,
         }),
+    })
+}
+
+/// What cel's tree of a text is read with: the tree, where each node starts, and the
+/// tokens and names [`rewrite`] wrote that place it in the text.
+pub(super) struct Source<'a> {
+    pub(super) expr: &'a IdedExpr,
+    pub(super) info: &'a SourceInfo,
+    /// The tokens of the text as it was given, so a quoted name is one token.
+    pub(super) tokens: &'a [Token<'a>],
+    pub(super) written: &'a [Written],
+}
+
+/// `f` of cel's tree of `text` with its [`Source`], or why there's none. The tree
+/// is ANTLR's, whichever parser [`with_tree`] would route the text to, as only
+/// ANTLR gives every node's offset. `f` runs on the stack the parse needs.
+pub(super) fn with_source<R>(
+    text: &str,
+    root_presence: bool,
+    f: impl FnOnce(&Source<'_>) -> R,
+) -> Result<R, Unread> {
+    let lexed = lex::lex(text);
+    let nested = nesting(&lexed);
+    if nested.brackets > MAX_BRACKETS {
+        return Err(Unread::TooDeep);
+    }
+    let Some((source, written)) = rewrite(&lexed, root_presence) else {
+        return Err(Unread::TooMany);
+    };
+    on_stack(nested.levels, || {
+        match parser().parse_with_source_info(&source) {
+            Ok((expr, info)) => Ok(f(&Source {
+                expr: &expr,
+                info: &info,
+                tokens: &lexed.tokens,
+                written: &written,
+            })),
+            Err(errors) => Err(Unread::Errors {
+                source: source.to_string(),
+                errors,
+            }),
+        }
     })
 }
 
@@ -757,14 +809,10 @@ pub(super) fn with_tree_on<R>(
 }
 
 /// cel's refusal of `text` when its parser rejects it, `None` when it parses.
-/// Text nested past [`MAX_BRACKETS`] is [`ErrorClass::Limit`].
 pub(super) fn cel_refusal(text: &str, root_presence: bool) -> Option<RefusalError> {
-    match with_tree(text, root_presence, |_| ()) {
-        Ok(()) => None,
-        Err(Unread::TooDeep) => Some(too_deep(text)),
-        Err(Unread::TooMany) => Some(too_many_names(text)),
-        Err(Unread::Errors { source, errors }) => Some(parse_refusal(text, &source, &errors)),
-    }
+    with_tree(text, root_presence, |_| ())
+        .err()
+        .map(|unread| unread.refusal(text))
 }
 
 /// The refusal of `text` nested deeper than [`MAX_BRACKETS`], with or
@@ -811,17 +859,17 @@ fn offset(text: &str, (line, column): (isize, isize), bytes: bool) -> usize {
 }
 
 /// Text cel doesn't compile, written into the text it compiles as a variable.
-struct Written {
-    var: String,
+pub(super) struct Written {
+    pub(super) var: String,
     /// The field it names.
-    name: String,
-    span: Range<usize>,
-    kind: Kind,
+    pub(super) name: String,
+    pub(super) span: Range<usize>,
+    pub(super) kind: Kind,
 }
 
 /// What a [`Written`] variable stands for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// `has(name)` on a bare name, under `Options::root_presence`. `quoted`
     /// when the name is in backticks.
     Has { quoted: bool },

@@ -1,0 +1,298 @@
+// Project:   grippo
+// File:      grippo-py/src/mapping.rs
+// Purpose:   A Python Mapping read as a record: a value by path, or the whole as JSON for a program
+// Language:  Rust
+//
+// License:   Apache-2.0
+// Copyright: (c) 2026 HYPERI PTY LIMITED
+
+//! A parsed record held as Python objects, read the way a JSON record is.
+//!
+//! A step looks a key up through `Mapping` semantics at every level, so a
+//! `dict`, a `MappingProxyType` and a `ChainMap` read alike and a
+//! `defaultdict` never inserts. A value converts by its Python type, `bool`
+//! before `int`.
+
+use std::borrow::Cow;
+
+use grippo::json::{MAX_DEPTH, number_form};
+use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{
+    PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyFloatMethods, PyInt,
+    PyList, PyListMethods, PyMapping, PyString, PyTuple, PyTupleMethods, PyType, PyTypeMethods,
+};
+use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python};
+
+use crate::fields::readable;
+use crate::paths::{Read, into_found};
+
+/// One step of a path: a key of a `Mapping`, or a position in a list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Step {
+    Key(String),
+    Index(usize),
+}
+
+/// An object no value of a record is, which `get` returns for an absent key.
+fn absent(py: Python<'_>) -> PyResult<&Py<PyAny>> {
+    static ABSENT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    ABSENT.get_or_try_init(py, || {
+        Ok(py.import("builtins")?.getattr("object")?.call0()?.unbind())
+    })
+}
+
+/// Whether `value` is a `Mapping`, by the ABC.
+fn is_mapping(value: &Bound<'_, PyAny>) -> bool {
+    value.cast::<PyMapping>().is_ok()
+}
+
+/// `collections.ChainMap`, which indexes each of its layers in turn, so a `defaultdict` layer
+/// that lacks a key runs its `__missing__` and answers for the layers below it.
+fn chain_map(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
+    static CHAIN_MAP: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    CHAIN_MAP.import(py, "collections", "ChainMap")
+}
+
+/// The layers of `value` when it is a `ChainMap`.
+fn layers<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if value.is_instance(chain_map(value.py())?)? {
+        return value.getattr("maps").map(Some);
+    }
+    Ok(None)
+}
+
+/// The error for a record that holds itself, or nests past what a path reads.
+fn too_deep() -> PyErr {
+    PyValueError::new_err(format!("the record nests deeper than {MAX_DEPTH} levels"))
+}
+
+/// The value one step below `parent`, `None` where `parent` is no `Mapping`
+/// for a key or no list for an index, the key is absent, or the index is past
+/// the end. An error the lookup itself raises is raised. `depth` counts the
+/// `ChainMap`s the lookup has passed through.
+fn below<'py>(
+    parent: &Bound<'py, PyAny>,
+    step: &Step,
+    depth: usize,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    match step {
+        Step::Key(key) => {
+            // A dict's own lookup never calls `__missing__`.
+            if let Ok(dict) = parent.cast_exact::<PyDict>() {
+                return dict.get_item(key.as_str());
+            }
+            if let Some(layers) = layers(parent)? {
+                if depth >= MAX_DEPTH {
+                    return Err(too_deep());
+                }
+                for layer in layers.try_iter()? {
+                    if let Some(found) = below(&layer?, step, depth + 1)? {
+                        return Ok(Some(found));
+                    }
+                }
+                return Ok(None);
+            }
+            if !is_mapping(parent) {
+                return Ok(None);
+            }
+            let missing = absent(parent.py())?.bind(parent.py());
+            let got = parent.call_method1("get", (key.as_str(), missing))?;
+            Ok((!got.is(missing)).then_some(got))
+        }
+        Step::Index(at) => {
+            if let Ok(list) = parent.cast::<PyList>() {
+                return (*at < list.len()).then(|| list.get_item(*at)).transpose();
+            }
+            if let Ok(tuple) = parent.cast::<PyTuple>() {
+                return (*at < tuple.len()).then(|| tuple.get_item(*at)).transpose();
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// The value of `root` at `steps`, `None` where the path finds nothing.
+pub fn walk<'py>(root: &Bound<'py, PyAny>, steps: &[Step]) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let mut at = root.clone();
+    for step in steps {
+        match below(&at, step, 0)? {
+            Some(next) => at = next,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(at))
+}
+
+/// `root`, checked to be a `Mapping`.
+pub fn mapping_root<'a, 'py>(root: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<'py, PyAny>> {
+    if is_mapping(root) {
+        Ok(root)
+    } else {
+        Err(PyTypeError::new_err(format!(
+            "a record is a Mapping, not {}",
+            root.get_type().name()?
+        )))
+    }
+}
+
+/// What the value at a path reads as: text, a number's text, or a marker.
+pub fn read_leaf(value: &Bound<'_, PyAny>) -> PyResult<Read> {
+    if value.is_none() {
+        return Ok(Read::Null);
+    }
+    // A bool is an int, so it is read first.
+    if let Ok(flag) = value.cast::<PyBool>() {
+        return Ok(Read::Text(flag.is_true().to_string()));
+    }
+    if let Ok(text) = value.cast::<PyString>() {
+        return Ok(Read::Text(readable(text)?.into_owned()));
+    }
+    if value.cast::<PyInt>().is_ok() {
+        return Ok(Read::Number(int_digits(value)?));
+    }
+    if let Ok(float) = value.cast::<PyFloat>() {
+        return Ok(Read::Number(float_text(float.value())?));
+    }
+    if value.cast::<PyList>().is_ok() || value.cast::<PyTuple>().is_ok() || is_mapping(value) {
+        return Ok(Read::Composite);
+    }
+    Err(PyTypeError::new_err(format!(
+        "a value of type {} can't be read as text",
+        value.get_type().name()?
+    )))
+}
+
+/// What a read of `value` is as Python holds it: `MISSING` for none.
+pub fn found_leaf<'py>(
+    py: Python<'py>,
+    value: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    into_found(
+        py,
+        match value {
+            Some(value) => read_leaf(value)?,
+            None => Read::Missing,
+        },
+    )
+}
+
+/// The decimal digits of an int of any size.
+fn int_digits(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    if let Ok(n) = value.extract::<i64>() {
+        return Ok(n.to_string());
+    }
+    if let Ok(n) = value.extract::<u64>() {
+        return Ok(n.to_string());
+    }
+    value.call_method1("__format__", ("d",))?.extract()
+}
+
+/// A finite float's text as `normalised_number` prints the JSON text of it.
+fn float_text(value: f64) -> PyResult<String> {
+    serde_json::Number::from_f64(value)
+        .map(|n| number_form(&n.to_string()).into_owned())
+        .ok_or_else(|| PyValueError::new_err("a float that isn't finite has no JSON text"))
+}
+
+/// `text` written into `out` as a JSON string.
+fn write_string(out: &mut Vec<u8>, text: &Bound<'_, PyString>) -> PyResult<()> {
+    serde_json::to_writer(&mut *out, &*readable(text)?)
+        .map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// `value` written as JSON into `out`, read as a path reads it, `depth`
+/// containers down.
+fn write_json(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
+    if let Ok(string) = value.cast::<PyString>() {
+        return write_string(out, string);
+    }
+    match read_leaf(value)? {
+        Read::Null | Read::Missing => out.extend_from_slice(b"null"),
+        Read::Text(text) => out.extend_from_slice(text.as_bytes()),
+        Read::Number(text) => out.extend_from_slice(text.as_bytes()),
+        Read::Composite => write_composite(out, value, depth)?,
+    }
+    Ok(())
+}
+
+/// The members of the `Mapping` `value`, each key a `str`. A `dict`'s are its own, and any
+/// other `Mapping`'s are looked up as a path looks them up, with `get` and a `ChainMap` layer by
+/// layer, so `__getitem__` is never the way in.
+#[allow(
+    clippy::type_complexity,
+    reason = "a key and its value, as Python holds them"
+)]
+fn members<'py>(
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Vec<(Bound<'py, PyString>, Bound<'py, PyAny>)>> {
+    let not_str = |key: &Bound<'_, PyAny>| -> PyResult<PyErr> {
+        Ok(PyTypeError::new_err(format!(
+            "a record's keys are str, not {}",
+            key.get_type().name()?
+        )))
+    };
+    let mut out = Vec::new();
+    if let Ok(dict) = value.cast_exact::<PyDict>() {
+        for (key, member) in dict.iter() {
+            let Ok(text) = key.cast::<PyString>() else {
+                return Err(not_str(&key)?);
+            };
+            out.push((text.clone(), member));
+        }
+        return Ok(out);
+    }
+    for key in value.try_iter()? {
+        let key = key?;
+        let Ok(text) = key.cast::<PyString>() else {
+            return Err(not_str(&key)?);
+        };
+        if let Some(member) = below(value, &Step::Key(readable(text)?.into_owned()), 0)? {
+            out.push((text.clone(), member));
+        }
+    }
+    Ok(out)
+}
+
+fn write_composite(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
+    if depth >= MAX_DEPTH {
+        return Err(too_deep());
+    }
+    if is_mapping(value) {
+        out.push(b'{');
+        for (i, (key, member)) in members(value)?.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            write_string(out, key)?;
+            out.push(b':');
+            write_json(out, member, depth + 1)?;
+        }
+        out.push(b'}');
+        return Ok(());
+    }
+    out.push(b'[');
+    for (i, member) in value.try_iter()?.enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        write_json(out, &member?, depth + 1)?;
+    }
+    out.push(b']');
+    Ok(())
+}
+
+/// The JSON bytes of a `Mapping` record, each value converted as a path reads
+/// it: a `str` as text, a `bool`, an `int` of any size by its digits, a finite
+/// `float`, `None` as null, and a list, tuple or `Mapping` below.
+///
+/// # Errors
+///
+/// `TypeError` for a root that isn't a `Mapping`, a key that isn't a `str` and
+/// a value of another type. `ValueError` for a float that isn't finite and a
+/// record nested past the depth `read_path` reads.
+pub fn mapping_json(root: &Bound<'_, PyAny>) -> PyResult<Cow<'static, [u8]>> {
+    let mut out = Vec::new();
+    write_json(&mut out, mapping_root(root)?, 0)?;
+    Ok(Cow::Owned(out))
+}

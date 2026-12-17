@@ -83,6 +83,35 @@ fn display_reads_back_only_for_paths_parse_and_from_keys_make() {
 }
 
 #[test]
+fn to_steps_lists_a_path_by_key_and_index_or_says_it_has_no_one_list() {
+    use PathStep::{Index, Key};
+    let listed: &[(&str, &[PathStep<'_>])] = &[
+        ("a", &[Key("a")]),
+        ("a.b", &[Key("a"), Key("b")]),
+        (
+            r#"a["b.c"][2].d"#,
+            &[Key("a"), Key("b.c"), Index(2), Key("d")],
+        ),
+        ("a[0]", &[Key("a"), Index(0)]),
+        (r#"["a"][1]"#, &[Key("a"), Index(1)]),
+        (r#"[""]"#, &[Key("")]),
+    ];
+    for &(text, want) in listed {
+        let path = Path::parse(text).unwrap();
+        assert_eq!(path.to_steps().as_deref(), Some(want), "{text}");
+    }
+    let keys = Path::from_keys(["a", "0"]).unwrap();
+    assert_eq!(keys.to_steps(), Some(vec![Key("a"), Key("0")]));
+    assert_eq!(
+        Path::from_pointer("/a/b").unwrap().to_steps(),
+        Some(vec![Key("a"), Key("b")])
+    );
+    assert_eq!(Path::from_pointer("/a/0").unwrap().to_steps(), None);
+    assert_eq!(Path::from_pointer("").unwrap().to_steps(), Some(vec![]));
+    assert_eq!(Path::whole_key_first("a.b").unwrap().to_steps(), None);
+}
+
+#[test]
 fn a_name_no_parser_quoted_splits_at_its_dots() {
     let cases: &[(&str, &[&str])] = &[
         ("a.b.c", &["a", "b", "c"]),

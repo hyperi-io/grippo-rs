@@ -9,7 +9,7 @@
 """The rows `Report.counts()`, `Report.stand_ins()`, `skipped()` and `rules()` return.
 
 Each is a named tuple, so it reads by name and still compares equal to the
-plain tuple it holds.
+plain tuple it holds. `Diag` and `Stats` are the rows of `grippo.expr`.
 """
 
 from typing import NamedTuple
@@ -49,5 +49,29 @@ class RuleId(NamedTuple):
     layer: str
 
 
+class Diag(NamedTuple):
+    """One error cel made of a CEL text, placed in it.
+
+    `span` is `(start, end)` as `str` indices, `None` where cel gave no
+    position. `line` and `col` count from 1, `col` in characters, and are 0
+    with no `span`.
+    """
+
+    span: tuple[int, int] | None
+    line: int
+    col: int
+    msg: str
+
+
+class Stats(NamedTuple):
+    """What cel's tree of an accepted CEL text weighs."""
+
+    nodes: int
+    max_comprehension_depth: int
+
+
 for _row in (Count, StandIn, Skipped, RuleId):
     _row.__module__ = "grippo"
+
+for _row in (Diag, Stats):
+    _row.__module__ = "grippo.expr"

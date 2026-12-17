@@ -32,7 +32,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// What a read of one path found.
-enum Read {
+pub(crate) enum Read {
     Missing,
     Null,
     Composite,
@@ -43,7 +43,7 @@ enum Read {
 }
 
 /// Why a record can't be read at a path.
-enum Fault {
+pub(crate) enum Fault {
     TooDeep,
     Malformed,
     Kind,
@@ -52,7 +52,7 @@ enum Fault {
 }
 
 impl Fault {
-    fn message(&self) -> Cow<'static, str> {
+    pub(crate) fn message(&self) -> Cow<'static, str> {
         match self {
             Self::TooDeep => Cow::Owned(format!("the record nests deeper than {MAX_DEPTH} levels")),
             Self::Malformed => Cow::Borrowed("the record is malformed where the path was read"),
@@ -69,12 +69,12 @@ impl Fault {
 /// Two members repeat a key when their spellings decode alike. With no backslash in the text
 /// and none needed to spell the key, each spelling is the quoted key's own bytes, so the
 /// quoted key found at most once rules a repeat out. Anything else may repeat.
-fn may_repeat(level: &[u8], key: &str) -> bool {
+pub(crate) fn may_repeat(level: &[u8], key: &str) -> bool {
     memchr(b'\\', level).is_some() || spelled_twice(level, key)
 }
 
 /// Whether `key` needs an escape to spell, or its quoted spelling is in `text` twice.
-fn spelled_twice(text: &[u8], key: &str) -> bool {
+pub(crate) fn spelled_twice(text: &[u8], key: &str) -> bool {
     let needs_escape = |byte: u8| byte == b'"' || byte == b'\\' || byte < 0x20;
     if key.bytes().any(needs_escape) {
         return true;
@@ -152,16 +152,16 @@ fn read(bytes: &[u8], segments: &[String]) -> Result<Read, Fault> {
 }
 
 /// The markers and the number class of `grippo._paths`, fetched once.
-struct Found {
-    missing: Py<PyAny>,
-    null: Py<PyAny>,
-    composite: Py<PyAny>,
-    number_text: Py<PyAny>,
+pub(crate) struct Found {
+    pub(crate) missing: Py<PyAny>,
+    pub(crate) null: Py<PyAny>,
+    pub(crate) composite: Py<PyAny>,
+    pub(crate) number_text: Py<PyAny>,
 }
 
 static FOUND: PyOnceLock<Found> = PyOnceLock::new();
 
-fn found(py: Python<'_>) -> PyResult<&'static Found> {
+pub(crate) fn found(py: Python<'_>) -> PyResult<&'static Found> {
     FOUND.get_or_try_init(py, || {
         let module = py.import("grippo._paths")?;
         let get = |name: &str| module.getattr(name).map(Bound::unbind);
@@ -207,17 +207,22 @@ fn read_path<'py>(
         let keys = keys(segments)?;
         let outcome = detached_over(py, bytes.len(), || read(&bytes, &keys))
             .map_err(|fault| PyValueError::new_err(fault.message().into_owned()))?;
-        let classes = found(py)?;
-        Ok(match outcome {
-            Read::Missing => classes.missing.bind(py).clone(),
-            Read::Null => classes.null.bind(py).clone(),
-            Read::Composite => classes.composite.bind(py).clone(),
-            Read::Text(text) => PyString::new(py, &text).into_any(),
-            Read::Number(text) => classes
-                .number_text
-                .bind(py)
-                .call1(PyTuple::new(py, [text])?)?,
-        })
+        into_found(py, outcome)
+    })
+}
+
+/// `read` as what Python holds: the text, a `NumberText`, or a marker.
+pub(crate) fn into_found<'py>(py: Python<'py>, read: Read) -> PyResult<Bound<'py, PyAny>> {
+    let classes = found(py)?;
+    Ok(match read {
+        Read::Missing => classes.missing.bind(py).clone(),
+        Read::Null => classes.null.bind(py).clone(),
+        Read::Composite => classes.composite.bind(py).clone(),
+        Read::Text(text) => PyString::new(py, &text).into_any(),
+        Read::Number(text) => classes
+            .number_text
+            .bind(py)
+            .call1(PyTuple::new(py, [text])?)?,
     })
 }
 

@@ -36,6 +36,8 @@ mod program;
 mod set;
 #[cfg(feature = "expr-cel")]
 mod time;
+#[cfg(feature = "expr-cel")]
+mod tree;
 mod value;
 mod valued;
 
@@ -46,6 +48,8 @@ pub use names::{Call, Names, names};
 pub use parse::RefusalError;
 pub use program::{Engine, Fallback, MAX_FIELDS, Options, Outcome, Program};
 pub use set::{MAX_SET_FIELDS, ProgramSet, SetError};
+#[cfg(feature = "expr-cel")]
+pub use tree::{Literal, Node, NodeKind, Operator, parse};
 pub use value::EvalError;
 pub use valued::ValueProgram;
 
