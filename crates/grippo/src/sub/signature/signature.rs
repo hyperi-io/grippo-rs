@@ -977,8 +977,9 @@ enum Fold {
     /// An exact signature's into the exact automaton, a folded one's into the
     /// folded automaton.
     AsBuilt,
-    /// Every one into the folded automaton.
-    All,
+    /// Every one into the folded automaton, a DFA when its table takes at
+    /// most `dfa_bytes`.
+    All { dfa_bytes: usize },
 }
 
 /// Each literal's uses as the build collects them, per automaton.
@@ -1016,7 +1017,13 @@ impl<'a> Literals<'a> {
         }
     }
 
-    fn automaton(&self, folded: bool) -> Result<Option<LiteralScan>, SignatureError> {
+    /// The automaton over the literals: a DFA when its table takes at most
+    /// `dfa_bytes`, past [`DFA_LITERALS`] only for a cap over [`DFA_BYTES`].
+    fn automaton(
+        &self,
+        folded: bool,
+        dfa_bytes: usize,
+    ) -> Result<Option<LiteralScan>, SignatureError> {
         if self.bytes.is_empty() {
             return Ok(None);
         }
@@ -1025,12 +1032,12 @@ impl<'a> Literals<'a> {
                 .map_err(automaton_error)
         };
         // The DFA has no size limit to set, so its table is bounded first.
-        let small =
-            self.bytes.len() <= DFA_LITERALS && dfa_estimate(&self.bytes, folded) <= DFA_BYTES;
+        let counted = self.bytes.len() <= DFA_LITERALS || dfa_bytes > DFA_BYTES;
+        let small = counted && dfa_estimate(&self.bytes, folded) <= dfa_bytes;
         let dfa = small
             .then(|| build(Some(AhoCorasickKind::DFA)))
             .and_then(Result::ok)
-            .filter(|ac| ac.memory_usage() <= DFA_BYTES);
+            .filter(|ac| ac.memory_usage() <= dfa_bytes);
         // The default picks a DFA for 100 literals or fewer, whatever its size.
         Ok(Some(match dfa {
             Some(ac) => ac,
@@ -1057,12 +1064,23 @@ impl SignatureSet {
     /// folded signatures takes two. It may fire an exact signature on a span
     /// whose literals match only in another case, and never misses one that
     /// fires in [`Self::new`]'s set, so only a caller that re-checks every
-    /// signature it fires may use it. Anchors keep their own case.
-    pub(crate) fn prefilter<'a, I>(signatures: I) -> Result<Self, SignatureError>
+    /// signature it fires may use it. Anchors keep their own case. The
+    /// automaton is a DFA when its table takes at most `dfa_bytes`.
+    pub(crate) fn prefilter<'a, I>(signatures: I, dfa_bytes: usize) -> Result<Self, SignatureError>
     where
         I: IntoIterator<Item = &'a Signature>,
     {
-        Self::build(signatures, Fold::All)
+        Self::build(signatures, Fold::All { dfa_bytes })
+    }
+
+    /// The bytes the literal automata take.
+    #[cfg(test)]
+    pub(crate) fn automaton_bytes(&self) -> usize {
+        self.automata
+            .iter()
+            .flatten()
+            .map(LiteralScan::memory_usage)
+            .sum()
     }
 
     fn build<'a, I>(signatures: I, fold: Fold) -> Result<Self, SignatureError>
@@ -1108,7 +1126,7 @@ impl SignatureSet {
                 bounded: sig.within.is_some(),
                 anchored: !sig.anchored.is_empty(),
             };
-            let scan = usize::from(sig.folded || fold == Fold::All);
+            let scan = usize::from(sig.folded || fold != Fold::AsBuilt);
             // A folded literal is held in lower case, so an exact one joins it there.
             let key = |l: &'a [u8]| -> Cow<'a, [u8]> {
                 if scan == 1 && !sig.folded && l.iter().any(u8::is_ascii_uppercase) {
@@ -1168,7 +1186,14 @@ impl SignatureSet {
                 scan,
             });
         }
-        let automata = [literals[0].automaton(false)?, literals[1].automaton(true)?];
+        let folded_dfa = match fold {
+            Fold::AsBuilt => DFA_BYTES,
+            Fold::All { dfa_bytes } => dfa_bytes,
+        };
+        let automata = [
+            literals[0].automaton(false, DFA_BYTES)?,
+            literals[1].automaton(true, folded_dfa)?,
+        ];
         let folded_base = literals[0].bytes.len();
         let mut uses = Vec::new();
         let mut spans = Vec::new();

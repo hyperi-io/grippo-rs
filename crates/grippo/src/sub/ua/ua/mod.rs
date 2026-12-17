@@ -361,6 +361,10 @@ fn index_u32(i: usize, domain: Domain) -> Result<u32, UaError> {
 /// a visit on every string that holds it.
 const MAX_FAN_OUT: usize = 9;
 
+/// The most a mixed-case table's literal DFA may take, built once a process.
+/// A larger one stays a contiguous NFA, which reads a string in more steps.
+const PREFILTER_DFA_BYTES: usize = 5 << 20;
+
 /// The literals `src` needs, as [`Table::build`] keys its rule on.
 fn required_of(src: &Source<'_>, domain: Domain) -> Required {
     let plain = literals::rewrite(src.regex);
@@ -488,7 +492,7 @@ impl Table {
         // Every candidate's regex decides, so a folded scan's extra candidates
         // change no answer, and a mix of cases then takes one pass.
         let set = if cases == [true, true] {
-            SignatureSet::prefilter(&sigs)
+            SignatureSet::prefilter(&sigs, PREFILTER_DFA_BYTES)
         } else {
             SignatureSet::new(&sigs)
         }

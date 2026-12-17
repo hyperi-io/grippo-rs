@@ -1041,15 +1041,15 @@ proptest! {
         let sigs: Vec<Signature> = specs.iter().map(|(s, f)| build_spec(s, *f, false)).collect();
         let folded: Vec<Signature> = specs.iter().map(|(s, _)| build_spec(s, true, false)).collect();
         let (exact, wide) = (SignatureSet::new(&sigs).unwrap(), SignatureSet::new(&folded).unwrap());
-        let pre = SignatureSet::prefilter(&sigs).unwrap();
-        let mut scratch = pre.scratch();
+        // A cap of 0 keeps the automaton an NFA, and no cap makes it a DFA.
+        let pres = [0, usize::MAX].map(|cap| SignatureSet::prefilter(&sigs, cap).unwrap());
         let fired = |set: &SignatureSet, spans: &[&[u8]], s: &mut SignatureScratch| -> Vec<usize> {
             matches_spans(set, spans, s).iter().map(|m| m.index).collect()
         };
         let mut sets: Vec<Vec<&[u8]>> = spans.iter().map(|s| vec![s.as_slice()]).collect();
         sets.push(spans.iter().map(Vec::as_slice).collect());
-        for group in &sets {
-            let got = fired(&pre, group, &mut scratch);
+        for (group, pre) in sets.iter().flat_map(|g| pres.iter().map(move |p| (g, p))) {
+            let got = fired(pre, group, &mut pre.scratch());
             prop_assert!(got.is_sorted(), "{:?}", got);
             for i in fired(&exact, group, &mut exact.scratch()) {
                 prop_assert!(got.contains(&i), "exact {} missing from {:?}", i, got);
